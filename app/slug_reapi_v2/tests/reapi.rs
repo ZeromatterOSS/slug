@@ -134,9 +134,26 @@ fn configured_file_write_reapi_plan_reads_retained_platform_properties() {
     ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).unwrap();
+    let platforms = workspace.join(".slug_test_builtin/platforms");
+    std::fs::create_dir_all(platforms.join("host")).unwrap();
+    std::fs::write(
+        platforms.join("MODULE.bazel"),
+        "module(name = \"platforms\", version = \"1.0.0\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        platforms.join("host/BUILD.bazel"),
+        "exports_files([\"constraints.bzl\"])\nplatform(name = \"host\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        platforms.join("host/constraints.bzl"),
+        "HOST_CONSTRAINTS = []\n",
+    )
+    .unwrap();
     std::fs::write(
         workspace.join("MODULE.bazel"),
-        "module(name = \"root\")\nregister_execution_platforms(\"//:platform\")\nregister_toolchains(\"//:toolchain\")\n",
+        "module(name = \"root\")\nbazel_dep(name = \"platforms\", version = \"1.0.0\")\nlocal_path_override(module_name = \"platforms\", path = \".slug_test_builtin/platforms\")\nregister_execution_platforms(\"//:platform\")\nregister_toolchains(\"//:toolchain\")\n",
     )
     .unwrap();
     std::fs::write(
@@ -181,6 +198,27 @@ write(name = "write")
         let evaluation = terminal.as_ref().as_ref().unwrap();
         let views = evaluation.resolved_file_write_semantic_views().unwrap();
         let context = views[0].action().context().clone();
+        let toolchain_row = &views[0].action().toolchain().unwrap().rows()[0];
+        assert_eq!(toolchain_row.requested().label().to_string(), "@@//:type");
+        assert_eq!(
+            toolchain_row
+                .selected()
+                .unwrap()
+                .implementation()
+                .label()
+                .to_string(),
+            "@@//:implementation"
+        );
+        assert_eq!(
+            toolchain_row
+                .selected()
+                .unwrap()
+                .info()
+                .field("marker")
+                .unwrap()
+                .as_str(),
+            Some("retained")
+        );
         let plan = FileWriteReapiPlan::from_resolved(&views[0], &remote_defaults).unwrap();
         assert_eq!(
             plan.command().platform_properties,

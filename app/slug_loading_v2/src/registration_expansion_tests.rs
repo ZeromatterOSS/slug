@@ -9,6 +9,7 @@
  */
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,10 +28,16 @@ use dice::UserComputationData;
 use dupe::Dupe;
 use slug_bzlmod_v2::BzlmodCommandPolicyKey;
 use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
+use slug_bzlmod_v2::HostCanonicalRepositoryRouteKind;
+use slug_bzlmod_v2::HostRepositorySourceRoute;
 use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::OverrideAttributeValue;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_bzlmod_v2::RepoSpec;
+use slug_bzlmod_v2::RepositoryEnvironmentCell;
+use slug_bzlmod_v2::RepositoryEnvironmentNameFrontier;
+use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
+use slug_bzlmod_v2::RepositoryHostInputTransaction;
 use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
@@ -39,7 +46,10 @@ use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+use slug_bzlmod_v2::RepositoryPlatform;
+use slug_bzlmod_v2::RepositoryPlatformKey;
 use slug_bzlmod_v2::RootPackagePolicyInputs;
+use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_bzlmod_v2::inject_root_module_request_inputs;
 use slug_bzlmod_v2::inject_root_package_policy_inputs;
 use slug_configuration_v2::CommandConfigurationOccurrence;
@@ -53,6 +63,7 @@ use slug_events_v2::CaptureEvaluationEvents;
 use slug_events_v2::EvaluationDiagnosticLevel;
 use slug_events_v2::EvaluationEvent;
 use slug_events_v2::EventBatch;
+use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackagePath;
@@ -66,6 +77,7 @@ use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationEpochKey;
+use slug_workspace_v2::PathObservationInstanceId;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
@@ -81,11 +93,13 @@ use starlark_map::sorted_map::SortedMap;
 
 use crate::CommandRegistrationExpansionKey;
 use crate::CommandRegistrationExpansionObservationKey;
+use crate::HostCanonicalRepositoryLoadRouteObservationKey;
 use crate::LoadingPreparationOutcome;
 use crate::ModuleRegistrationExpansionErrorKind;
 use crate::ModuleRegistrationExpansionKey;
 use crate::ModuleRegistrationExpansionObservationKey;
 use crate::ModuleRegistrationFamily;
+use crate::bzl_module::RepositoryPackageInventoryObservationKey;
 use crate::cycle_detector::bzl_load_cycle_detector;
 use crate::registration_expansion::package_postorder;
 
@@ -473,6 +487,405 @@ async fn update_module_epoch(
     updater.commit().await
 }
 
+async fn update_builtin_proof_host_inputs(
+    transaction: DiceTransaction,
+    tracker: Arc<ExpansionTracker>,
+    platform: RepositoryPlatform,
+    frontier: RepositoryEnvironmentNameFrontier,
+) -> DiceTransaction {
+    let workspace =
+        NormalizedAbsolutePath::new(crate::canonical_repository_route_tests::tests::WORKSPACE)
+            .unwrap();
+    let snapshot = RepositoryEnvironmentSnapshot::empty();
+    let mut data = UserComputationData {
+        cycle_detector: Some(bzl_load_cycle_detector()),
+        activation_tracker: Some(tracker),
+        ..Default::default()
+    };
+    data.data.set(CaptureEvaluationEvents);
+    data.data.set(RepositoryHostInputTransaction::new(
+        snapshot.clone(),
+        frontier.clone(),
+    ));
+    let mut updater = transaction.into_updater();
+    updater
+        .changed_to(vec![(
+            RepositoryPlatformKey::new(workspace.dupe()),
+            platform,
+        )])
+        .unwrap();
+    updater
+        .changed_to(
+            frontier
+                .iter()
+                .map(|name| {
+                    (
+                        slug_bzlmod_v2::RepositoryEnvironmentCellKey::new(
+                            workspace.dupe(),
+                            name.clone(),
+                        ),
+                        RepositoryEnvironmentCell::observed(None),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    updater.commit_with_data(data).await
+}
+
+fn registration_fixture_result(
+    demand: &PathObservationDemand,
+    rules_cc_instance: PathObservationInstanceId,
+    winsdk_instance: PathObservationInstanceId,
+    generated_files: &BTreeMap<PathBuf, (Arc<[u8]>, bool)>,
+) -> PathObservationResult {
+    use std::path::Path;
+
+    const MSVC_ENVVARS_FIXTURE: &str = r#"MSVC_ENVVARS = [
+    "BAZEL_VC",
+    "BAZEL_VC_FULL_VERSION",
+    "BAZEL_VS",
+    "BAZEL_WINSDK_FULL_VERSION",
+    "VS90COMNTOOLS",
+    "VS100COMNTOOLS",
+    "VS110COMNTOOLS",
+    "VS120COMNTOOLS",
+    "VS140COMNTOOLS",
+    "VS150COMNTOOLS",
+    "VS160COMNTOOLS",
+    "TMP",
+    "TEMP",
+]
+
+def find_vc_path(*args, **kwargs):
+    return None
+
+def setup_vc_env_vars(*args, **kwargs):
+    return {}
+"#;
+
+    let builtin_workspace = Path::new(crate::canonical_repository_route_tests::tests::WORKSPACE);
+    if demand.namespace() == PathObservationNamespace::Materialization(winsdk_instance) {
+        let logical_root = Path::new("/registration-winsdk");
+        let relative = demand
+            .path()
+            .as_path()
+            .strip_prefix(logical_root)
+            .unwrap_or(Path::new(""));
+        return match demand.operation() {
+            PathObservationOperation::Lstat if relative.as_os_str().is_empty() => {
+                PathObservationResult::Lstat(PathOperationResult::Present(PathLstat::new(
+                    PathNodeKind::Directory,
+                    980,
+                    0,
+                    1,
+                    1,
+                    0o755,
+                )))
+            }
+            PathObservationOperation::Lstat => {
+                PathObservationResult::Lstat(generated_files.get(relative).map_or(
+                    PathOperationResult::Missing,
+                    |(_, executable)| {
+                        PathOperationResult::Present(PathLstat::new(
+                            PathNodeKind::RegularFile,
+                            981 + relative.components().count() as i64,
+                            0,
+                            1,
+                            1,
+                            if *executable { 0o755 } else { 0o644 },
+                        ))
+                    },
+                ))
+            }
+            PathObservationOperation::FileBytes => PathObservationResult::FileBytes(
+                generated_files
+                    .get(relative)
+                    .map_or(PathOperationResult::Missing, |(bytes, _)| {
+                        PathOperationResult::Present(bytes.dupe())
+                    }),
+            ),
+            PathObservationOperation::DirectoryEntries if relative.as_os_str().is_empty() => {
+                PathObservationResult::DirectoryEntries(PathOperationResult::Present(
+                    PathDirectoryEntries::new(generated_files.keys().map(|path| {
+                        PathDirectoryEntry::new(
+                            PathDirectoryName::new(path.as_os_str().to_owned()).unwrap(),
+                            PathDirectoryEntryKind::File,
+                        )
+                    })),
+                ))
+            }
+            PathObservationOperation::DirectoryEntries => {
+                PathObservationResult::DirectoryEntries(PathOperationResult::Missing)
+            }
+            PathObservationOperation::ReadLink => {
+                PathObservationResult::ReadLink(PathOperationResult::Missing)
+            }
+            operation => panic!("unexpected generated registration operation: {operation:?}"),
+        };
+    }
+    let (logical_root, fixture_root) = match demand.namespace() {
+        PathObservationNamespace::Host => (
+            builtin_workspace,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../slug_bzlmod_v2/builtin/bazel_tools"),
+        ),
+        PathObservationNamespace::Materialization(instance) if instance == rules_cc_instance => (
+            Path::new("/registration-rules-cc"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../tests/v2_oracle/fixtures/nonroot-module-extension-semantics/workspace/registry/modules/rules_cc/0.2.17",
+            ),
+        ),
+        namespace => panic!("unexpected registration proof namespace: {namespace:?}"),
+    };
+    let relative = demand
+        .path()
+        .as_path()
+        .strip_prefix(logical_root)
+        .unwrap_or(Path::new(""));
+    let actual = fixture_root.join(relative);
+    let metadata = std::fs::symlink_metadata(&actual).ok();
+    match demand.operation() {
+        PathObservationOperation::Lstat => PathObservationResult::Lstat(metadata.map_or(
+            PathOperationResult::Missing,
+            |metadata| {
+                let kind = if metadata.file_type().is_dir() {
+                    PathNodeKind::Directory
+                } else if metadata.file_type().is_symlink() {
+                    PathNodeKind::Symlink
+                } else {
+                    PathNodeKind::RegularFile
+                };
+                PathOperationResult::Present(PathLstat::new(
+                    kind,
+                    970 + relative.components().count() as i64,
+                    metadata.len() as i64,
+                    1,
+                    1,
+                    if kind == PathNodeKind::Directory {
+                        0o755
+                    } else {
+                        0o644
+                    },
+                ))
+            },
+        )),
+        PathObservationOperation::FileBytes => {
+            let bytes = if demand.namespace()
+                == PathObservationNamespace::Materialization(rules_cc_instance)
+                && relative == Path::new("cc/toolchains/toolchain_config_utils.bzl")
+            {
+                Some(Arc::<[u8]>::from(MSVC_ENVVARS_FIXTURE.as_bytes()))
+            } else {
+                std::fs::read(actual).ok().map(Arc::<[u8]>::from)
+            };
+            PathObservationResult::FileBytes(
+                bytes.map_or(PathOperationResult::Missing, PathOperationResult::Present),
+            )
+        }
+        PathObservationOperation::DirectoryEntries => {
+            let entries = std::fs::read_dir(actual).ok().map(|entries| {
+                PathDirectoryEntries::new(entries.map(|entry| {
+                    let entry = entry.unwrap();
+                    let kind = entry
+                        .file_type()
+                        .ok()
+                        .map(|kind| {
+                            if kind.is_dir() {
+                                PathDirectoryEntryKind::Directory
+                            } else if kind.is_file() {
+                                PathDirectoryEntryKind::File
+                            } else if kind.is_symlink() {
+                                PathDirectoryEntryKind::Symlink
+                            } else {
+                                PathDirectoryEntryKind::Unknown
+                            }
+                        })
+                        .unwrap_or(PathDirectoryEntryKind::Unknown);
+                    PathDirectoryEntry::new(
+                        PathDirectoryName::new(entry.file_name()).unwrap(),
+                        kind,
+                    )
+                }))
+            });
+            PathObservationResult::DirectoryEntries(
+                entries.map_or(PathOperationResult::Missing, PathOperationResult::Present),
+            )
+        }
+        PathObservationOperation::ReadLink => PathObservationResult::ReadLink(
+            std::fs::read_link(actual)
+                .ok()
+                .map(Arc::new)
+                .map_or(PathOperationResult::Missing, PathOperationResult::Present),
+        ),
+        operation => panic!("unexpected registration proof operation: {operation:?}"),
+    }
+}
+
+fn registration_local_materialization(
+    workspace: &NormalizedAbsolutePath,
+    canonical_repo: &str,
+) -> RepositoryMaterializationEpochEntry {
+    RepositoryMaterializationEpochEntry {
+        request: Arc::new(RepositoryMaterializationRequest {
+            id: RepositoryMaterializationRequestId {
+                workspace: workspace.dupe(),
+                canonical_repo: CanonicalRepoName::new(canonical_repo).unwrap(),
+            },
+            repo_spec: RepoSpec {
+                rule_id: RepoRuleId {
+                    bzl_file: CanonicalLabel::parse(
+                        "@@bazel_tools//tools/build_defs/repo:local.bzl",
+                    )
+                    .unwrap(),
+                    rule_name: "local_repository".into(),
+                },
+                attributes: Arc::new(SmallMap::from_iter([(
+                    compact_str::CompactString::new("path"),
+                    OverrideAttributeValue::String("platforms".into()),
+                )])),
+            },
+            kind: RepositoryMaterializationKind::Local {
+                logical_root: NormalizedAbsolutePath::new(format!(
+                    "{}/platforms",
+                    workspace.as_path().display()
+                ))
+                .unwrap(),
+            },
+        }),
+        result: RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Local),
+    }
+}
+
+async fn satisfy_builtin_registration_need(
+    transaction: DiceTransaction,
+    tracker: Arc<ExpansionTracker>,
+    workspace: &NormalizedAbsolutePath,
+    need: SourcePreparationNeeds,
+    rules_cc_instance: PathObservationInstanceId,
+    winsdk_instance: PathObservationInstanceId,
+    mut frontier: RepositoryEnvironmentNameFrontier,
+    materializations: &mut Vec<RepositoryMaterializationEpochEntry>,
+    generated_files: &mut BTreeMap<PathBuf, (Arc<[u8]>, bool)>,
+) -> (DiceTransaction, RepositoryEnvironmentNameFrontier) {
+    let transaction = if let Some(environment) = need.repository_environment() {
+        frontier = environment.names().clone();
+        transaction
+    } else if let Some(request) = need.repository_materializations().values().next() {
+        assert_eq!(need.repository_materializations().len(), 1);
+        let result = match &request.kind {
+            RepositoryMaterializationKind::Immutable => {
+                assert_eq!(request.id.canonical_repo.as_str(), "rules_cc+");
+                RepositoryMaterializationSuccess::Immutable {
+                    source_identity: Arc::from("registration-rules-cc-fixture"),
+                    generation_root: PathBuf::from("/registration-rules-cc"),
+                    observation_instance: rules_cc_instance,
+                }
+            }
+            RepositoryMaterializationKind::GeneratedFileEffects(plan) => {
+                assert_eq!(
+                    request.id.canonical_repo.as_str(),
+                    "bazel_tools+winsdk_configure+local_config_winsdk"
+                );
+                generated_files.clear();
+                generated_files.extend(plan.effects().iter().map(|effect| {
+                    (
+                        PathBuf::from(effect.path()),
+                        (Arc::from(effect.content()), effect.executable()),
+                    )
+                }));
+                assert_eq!(
+                    generated_files
+                        .iter()
+                        .map(|(path, (bytes, executable))| (
+                            path.to_string_lossy().into_owned(),
+                            bytes.to_vec(),
+                            *executable,
+                        ))
+                        .collect::<Vec<_>>(),
+                    [
+                        ("BUILD".to_owned(), Vec::new(), false),
+                        (
+                            "toolchains.bzl".to_owned(),
+                            b"# Auto-generated by winsdk_configure.bzl\n\ndef register_local_rc_exe_toolchains():\n    pass\n".to_vec(),
+                            false,
+                        ),
+                    ]
+                );
+                RepositoryMaterializationSuccess::Immutable {
+                    source_identity: Arc::from("registration-winsdk-effects"),
+                    generation_root: PathBuf::from("/registration-winsdk"),
+                    observation_instance: winsdk_instance,
+                }
+            }
+            RepositoryMaterializationKind::Local { .. } => {
+                panic!("unexpected local registration request: {request:#?}")
+            }
+        };
+        let entry = RepositoryMaterializationEpochEntry {
+            request: request.clone(),
+            result: RepositoryMaterializationResult::Success(result),
+        };
+        materializations.retain(|existing| {
+            existing.request.id.canonical_repo != entry.request.id.canonical_repo
+        });
+        materializations.push(entry);
+        let mut updater = transaction.into_updater();
+        updater
+            .changed_to(vec![(
+                RepositoryMaterializationResultEpochKey {
+                    workspace: workspace.dupe(),
+                },
+                RepositoryMaterializationResultEpoch::new(
+                    workspace.dupe(),
+                    materializations.iter().cloned(),
+                )
+                .unwrap(),
+            )])
+            .unwrap();
+        updater.commit().await
+    } else if let Some(paths) = need.path_observations() {
+        let mut transaction = transaction;
+        let current = transaction.compute(&PathObservationEpochKey).await.unwrap();
+        let mut observations = current
+            .observations()
+            .iter()
+            .map(|(demand, result)| (demand.dupe(), result.dupe()))
+            .collect::<Vec<_>>();
+        for demand in paths.demands() {
+            observations.retain(|(current, _)| current != demand);
+            observations.push((
+                demand.dupe(),
+                Arc::new(registration_fixture_result(
+                    demand,
+                    rules_cc_instance,
+                    winsdk_instance,
+                    generated_files,
+                )),
+            ));
+        }
+        let mut updater = transaction.into_updater();
+        updater
+            .changed_to(vec![(
+                PathObservationEpochKey,
+                PathObservationEpoch::from_shared(observations).unwrap(),
+            )])
+            .unwrap();
+        updater.commit().await
+    } else {
+        panic!("unexpected built-in registration need: {need:#?}");
+    };
+    (
+        update_builtin_proof_host_inputs(
+            transaction,
+            tracker,
+            RepositoryPlatform::new("linux", "x86_64"),
+            frontier.clone(),
+        )
+        .await,
+        frontier,
+    )
+}
+
 fn labels(value: &Arc<crate::ModuleRegistrationExpansion>) -> Vec<String> {
     value
         .labels()
@@ -526,6 +939,237 @@ fn root_epoch_with_missing(
     epoch.file("/workspace/pkg/BUILD.bazel", build, variant);
     epoch.missing(missing);
     epoch.build()
+}
+
+#[tokio::test]
+async fn builtin_bazel_tools_registration_rows_reach_generated_winsdk_repository() {
+    use crate::canonical_repository_route_tests::tests::WORKSPACE as BUILTIN_WORKSPACE;
+    use crate::canonical_repository_route_tests::tests::builtin_graph_dice;
+    use crate::canonical_repository_route_tests::tests::builtin_graph_module;
+    use crate::canonical_repository_route_tests::tests::transaction as builtin_transaction;
+
+    let dice = builtin_graph_dice();
+    let full_root = builtin_graph_module();
+    let module = format!(
+        "{}\n# builtin_graph\nlocal_path_override(module_name='platforms', path='platforms')\n",
+        full_root.split_once("winsdk_configure =").unwrap().0,
+    );
+    let workspace = NormalizedAbsolutePath::new(BUILTIN_WORKSPACE).unwrap();
+    let tracker = Arc::new(ExpansionTracker::default());
+    let transaction = builtin_transaction(
+        &dice,
+        &module,
+        "",
+        false,
+        Some(tracker.dupe() as Arc<dyn ActivationTracker>),
+    )
+    .await;
+    let mut frontier = RepositoryEnvironmentNameFrontier::empty();
+    let mut transaction = update_builtin_proof_host_inputs(
+        transaction,
+        tracker.dupe(),
+        RepositoryPlatform::new("linux", "x86_64"),
+        frontier.clone(),
+    )
+    .await;
+    let selected = transaction
+        .compute(&slug_bzlmod_v2::HostSelectedRegistrationPatternsKey::new(
+            workspace.dupe(),
+        ))
+        .await
+        .unwrap();
+    let LoadingPreparationOutcome::Complete(selected) = selected else {
+        panic!("selected built-in registration rows returned Need")
+    };
+    let selected = selected.as_ref().as_ref().unwrap();
+    let rows = selected.toolchains().collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter().map(|row| row.raw_pattern()).collect::<Vec<_>>(),
+        [
+            "//tools/launcher:all",
+            "//tools/test:all",
+            "@local_config_winsdk//:all",
+            "//tools/res:empty_rc_toolchain",
+        ]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.mapping_context().as_str() == "bazel_tools")
+    );
+    let generated = rows[2]
+        .mapping_target(&ApparentRepoName::new("local_config_winsdk").unwrap())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        generated.as_str(),
+        "bazel_tools+winsdk_configure+local_config_winsdk"
+    );
+
+    let rules_cc_instance = PathObservationInstanceId::new(971);
+    let winsdk_instance = PathObservationInstanceId::new(972);
+    let mut materializations = vec![
+        registration_local_materialization(&workspace, "platforms+"),
+        registration_local_materialization(&workspace, "platforms"),
+    ];
+    let mut generated_files = BTreeMap::new();
+    let route_key =
+        HostCanonicalRepositoryLoadRouteObservationKey::new(workspace.dupe(), generated.clone());
+    let route = loop {
+        let outcome = transaction.compute(&route_key).await.unwrap();
+        match outcome {
+            LoadingPreparationOutcome::Complete(Ok(value)) => break value,
+            LoadingPreparationOutcome::Complete(Err(error)) => {
+                panic!("generated registration route failed: {error:?}")
+            }
+            LoadingPreparationOutcome::Need(need) => {
+                (transaction, frontier) = satisfy_builtin_registration_need(
+                    transaction,
+                    tracker.dupe(),
+                    &workspace,
+                    need,
+                    rules_cc_instance,
+                    winsdk_instance,
+                    frontier,
+                    &mut materializations,
+                    &mut generated_files,
+                )
+                .await;
+            }
+        }
+    };
+    let route = route.result().as_ref().as_ref().unwrap();
+    assert_eq!(
+        route.route().view().kind(),
+        HostCanonicalRepositoryRouteKind::Generated
+    );
+    let inventory_key = RepositoryPackageInventoryObservationKey::new(
+        HostRepositorySourceRoute::canonical(route.input().clone()),
+        PackagePath::root(),
+    );
+    let first = loop {
+        let outcome = transaction.compute(&inventory_key).await.unwrap();
+        match outcome {
+            LoadingPreparationOutcome::Complete(_) => break outcome,
+            LoadingPreparationOutcome::Need(need) => {
+                (transaction, frontier) = satisfy_builtin_registration_need(
+                    transaction,
+                    tracker.dupe(),
+                    &workspace,
+                    need,
+                    rules_cc_instance,
+                    winsdk_instance,
+                    frontier,
+                    &mut materializations,
+                    &mut generated_files,
+                )
+                .await;
+            }
+        }
+    };
+    let LoadingPreparationOutcome::Complete(Ok(first_value)) = &first else {
+        panic!("generated winsdk inventory failed: {first:?}")
+    };
+    let package = first_value.result().as_ref().as_ref().unwrap();
+    assert!(package.targets.is_empty());
+    assert!(package.direct_load_roots.is_empty());
+    assert!(package.reachable_loads.is_empty());
+    let activations = tracker.take();
+    assert!(
+        activations.iter().any(|activation| {
+            activation
+                .key
+                .contains("host-selected-repository-file-effect:")
+        }),
+        "activations: {activations:#?}"
+    );
+    assert!(
+        activations
+            .iter()
+            .all(|activation| !activation.key.contains("unsupported-catalog"))
+    );
+
+    let warm = transaction.compute(&inventory_key).await.unwrap();
+    assert!(RepositoryPackageInventoryObservationKey::equality(
+        &first, &warm
+    ));
+    let LoadingPreparationOutcome::Complete(Ok(warm_value)) = &warm else {
+        panic!("warm winsdk inventory failed")
+    };
+    assert!(Arc::ptr_eq(first_value.result(), warm_value.result()));
+    assert_eq!(
+        activation_for(&tracker.take(), &inventory_key).kind,
+        ActivationKind::Reused
+    );
+
+    let changed = update_builtin_proof_host_inputs(
+        transaction,
+        tracker.dupe(),
+        RepositoryPlatform::new("linux", "aarch64"),
+        frontier.clone(),
+    )
+    .await;
+    materializations.retain(|entry| entry.request.id.canonical_repo != generated);
+    let mut updater = changed.into_updater();
+    updater
+        .changed_to(vec![(
+            RepositoryMaterializationResultEpochKey {
+                workspace: workspace.dupe(),
+            },
+            RepositoryMaterializationResultEpoch::new(
+                workspace.dupe(),
+                materializations.iter().cloned(),
+            )
+            .unwrap(),
+        )])
+        .unwrap();
+    let mut changed = updater.commit().await;
+    let changed_route = changed.compute(&route_key).await.unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(changed_route)) = changed_route else {
+        panic!("platform-changed winsdk route did not complete")
+    };
+    let changed_route = changed_route.result().as_ref().as_ref().unwrap();
+    let changed_inventory_key = RepositoryPackageInventoryObservationKey::new(
+        HostRepositorySourceRoute::canonical(changed_route.input().clone()),
+        PackagePath::root(),
+    );
+    let changed_value = loop {
+        let outcome = changed.compute(&changed_inventory_key).await.unwrap();
+        match outcome {
+            LoadingPreparationOutcome::Complete(value) => break value,
+            LoadingPreparationOutcome::Need(need) => {
+                (changed, frontier) = satisfy_builtin_registration_need(
+                    changed,
+                    tracker.dupe(),
+                    &workspace,
+                    need,
+                    rules_cc_instance,
+                    winsdk_instance,
+                    frontier,
+                    &mut materializations,
+                    &mut generated_files,
+                )
+                .await;
+            }
+        }
+    };
+    let Ok(changed_value) = changed_value else {
+        panic!("platform-changed winsdk inventory failed: {changed_value:?}")
+    };
+    assert!(
+        changed_value
+            .result()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .targets
+            .is_empty()
+    );
+    assert!(tracker.take().iter().any(|activation| {
+        activation
+            .key
+            .contains("host-selected-repository-file-effect:")
+            && activation.kind == ActivationKind::Evaluated
+    }));
 }
 
 #[test]

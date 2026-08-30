@@ -112,6 +112,7 @@ use crate::starlark_label::label_globals;
 use crate::starlark_label::resolve_label;
 use crate::subrule::AttachedSubrules;
 use crate::subrule::ConfigurationFieldValue;
+use crate::subrule::ConfiguredDependencyAttribute;
 use crate::subrule::LateBoundRuleAttribute;
 use crate::subrule::SubruleAttribute;
 use crate::subrule::SubruleAttributeDefault;
@@ -751,6 +752,7 @@ impl BuildSettingDefinition {
 pub struct StarlarkRuleImplementation {
     #[allocative(skip)]
     implementation: FrozenValue,
+    definition_source: Arc<BzlModuleIdentity>,
     dependencies: Arc<[CanonicalLabel]>,
     required_toolchains: Arc<[ToolchainTypeRequirement]>,
     advertised_providers: Arc<[ProviderIdentity]>,
@@ -770,6 +772,7 @@ impl PartialEq for StarlarkRuleImplementation {
         // Frozen callable addresses are retained for Stage 6 lifetime only.
         // The semantic attachment projection below owns package equality.
         self.dependencies == other.dependencies
+            && self.definition_source == other.definition_source
             && self.required_toolchains == other.required_toolchains
             && self.advertised_providers == other.advertised_providers
             && self.required_fragments == other.required_fragments
@@ -787,6 +790,10 @@ impl Eq for StarlarkRuleImplementation {}
 impl StarlarkRuleImplementation {
     pub fn frozen_value(&self) -> FrozenValue {
         self.implementation
+    }
+
+    pub fn definition_source(&self) -> &Arc<BzlModuleIdentity> {
+        &self.definition_source
     }
 
     pub fn dependencies(&self) -> &[CanonicalLabel] {
@@ -860,9 +867,32 @@ impl StarlarkRuleImplementation {
     }
 
     pub fn late_bound_rule_attributes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.late_bound_attributes.iter().map(|attribute| {
+            let schema = &self.schema[attribute.schema_index as usize];
+            (
+                schema.declaration_name(),
+                attribute.identity.field().field_name(),
+            )
+        })
+    }
+
+    pub fn configured_dependency_attributes(
+        &self,
+    ) -> impl Iterator<Item = ConfiguredDependencyAttribute<'_>> {
         self.late_bound_attributes
             .iter()
-            .map(|attribute| (attribute.name.as_str(), attribute.identity.field.as_str()))
+            .map(|attribute| {
+                ConfiguredDependencyAttribute::from_ordinary(
+                    attribute,
+                    &self.schema[attribute.schema_index as usize],
+                )
+            })
+            .chain(
+                self.attached_subrules
+                    .lifted_attributes
+                    .iter()
+                    .map(ConfiguredDependencyAttribute::from_hidden),
+            )
     }
 
     pub fn schema(&self) -> &[AttributeSchema] {
@@ -1499,6 +1529,7 @@ impl PackageRecorder {
         &self,
         name: String,
         implementation: FrozenValue,
+        definition_source: Arc<BzlModuleIdentity>,
         required_toolchains: Arc<[ToolchainTypeRequirement]>,
         advertised_providers: Arc<[ProviderIdentity]>,
         required_fragments: Arc<[CompactString]>,
@@ -1533,6 +1564,7 @@ impl PackageRecorder {
             name,
             PackageTargetKind::StarlarkRule(StarlarkRuleImplementation {
                 implementation,
+                definition_source,
                 dependencies: dependencies.into(),
                 required_toolchains,
                 advertised_providers,
@@ -2656,6 +2688,15 @@ fn direct_toolchain_label(
     }
 }
 
+/// Resolve a rule-implementation string in the defining `.bzl` module's
+/// canonical repository context.
+pub fn resolve_rule_definition_label(
+    value: &str,
+    source: &BzlModuleIdentity,
+) -> anyhow::Result<CanonicalLabel> {
+    resolve_label(value, source)
+}
+
 fn toolchain_requirements(
     value: Option<Value>,
     eval: &Evaluator<'_, '_, '_>,
@@ -3394,6 +3435,8 @@ fn coerce_string_set_default<'v>(
 struct RuleDefinitionGen<V> {
     implementation: V,
     #[trace(unsafe_ignore)]
+    definition_source: Arc<BzlModuleIdentity>,
+    #[trace(unsafe_ignore)]
     required_toolchains: Arc<[ToolchainTypeRequirement]>,
     #[trace(unsafe_ignore)]
     advertised_providers: Arc<[ProviderIdentity]>,
@@ -3418,6 +3461,7 @@ struct RuleDefinitionGen<V> {
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub(crate) struct FrozenRuleDefinition {
     implementation: FrozenValue,
+    definition_source: Arc<BzlModuleIdentity>,
     required_toolchains: Arc<[ToolchainTypeRequirement]>,
     advertised_providers: Arc<[ProviderIdentity]>,
     required_fragments: Arc<[CompactString]>,
@@ -3697,11 +3741,15 @@ impl<'v> Freeze for RuleDefinition<'v> {
             ));
         };
         let implementation = self.implementation.freeze(freezer)?;
+        let first_late_bound_attribute = self
+            .late_bound_attributes
+            .first()
+            .map(|attribute| self.schema[attribute.schema_index as usize].name.clone());
         let implementation = fail_closed_rule_implementation(
             freezer,
             implementation,
             &self.attached_subrules,
-            &self.late_bound_attributes,
+            first_late_bound_attribute,
         );
         let subrule_callables = self
             .subrule_callables
@@ -3711,6 +3759,7 @@ impl<'v> Freeze for RuleDefinition<'v> {
             .into();
         Ok(FrozenRuleDefinition {
             implementation,
+            definition_source: self.definition_source,
             required_toolchains: self.required_toolchains,
             advertised_providers: self.advertised_providers,
             required_fragments: self.required_fragments,
@@ -4784,7 +4833,7 @@ struct AttributeDefinitionGen<V> {
     #[trace(unsafe_ignore)]
     default: Option<CoercedAttributeValue>,
     #[trace(unsafe_ignore)]
-    late_bound_default: Option<crate::subrule::ConfigurationFieldIdentity>,
+    late_bound_default: Option<slug_configuration_v2::ConfigurationFieldIdentity>,
     #[trace(unsafe_ignore)]
     computed_default: bool,
     #[trace(unsafe_ignore)]
@@ -6160,6 +6209,7 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
         }
         let visibility = names.get("visibility").copied();
         let implementation = self.implementation;
+        let definition_source = self.definition_source.clone();
         let required_toolchains = self.required_toolchains.clone();
         let advertised_providers = self.advertised_providers.clone();
         let required_fragments = self.required_fragments.clone();
@@ -6376,6 +6426,7 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                 recorder.starlark_rule(
                     name.to_owned(),
                     implementation,
+                    definition_source,
                     required_toolchains,
                     advertised_providers,
                     required_fragments,
@@ -7472,10 +7523,11 @@ pub(crate) fn package_globals(builder: &mut GlobalsBuilder) {
                     );
                 }
                 if let Some(identity) = &definition.late_bound_default {
-                    late_bound_attributes.push(LateBoundRuleAttribute {
-                        name: name.as_str().into(),
-                        identity: identity.clone(),
-                    });
+                    late_bound_attributes.push((
+                        u32::try_from(user_schema.len()).expect("rule attribute count fits in u32"),
+                        identity.clone(),
+                        definition.required_providers.clone(),
+                    ));
                 }
                 user_schema.push(declared_attribute_schema(name, &definition));
             }
@@ -7483,10 +7535,28 @@ pub(crate) fn package_globals(builder: &mut GlobalsBuilder) {
         let has_transition = user_schema.iter().any(|schema| schema.transition.is_some());
         let mut schema =
             starlark_builtin_schema(executable, test, build_setting_definition, has_transition);
+        let builtin_count = u32::try_from(schema.len()).expect("built-in attribute count fits u32");
         schema.extend(user_schema);
+        let late_bound_attributes = late_bound_attributes
+            .into_iter()
+            .map(
+                |(user_index, identity, required_providers)| LateBoundRuleAttribute {
+                    schema_index: builtin_count
+                        .checked_add(user_index)
+                        .expect("rule attribute count fits u32"),
+                    identity,
+                    required_providers,
+                },
+            )
+            .collect::<Vec<_>>();
         let (attached_subrules, subrule_callables) = attached_subrules(subrules)?;
         Ok(RuleDefinition {
             implementation,
+            definition_source: Arc::new(
+                BzlEvaluationContext::from_evaluator(eval)?
+                    .source_identity_for_call(eval)?
+                    .clone(),
+            ),
             required_toolchains: toolchain_requirements(toolchains, eval)?,
             advertised_providers: advertised_provider_ids(provides, "rule provides")?,
             required_fragments: required_configuration_fragments(fragments),
