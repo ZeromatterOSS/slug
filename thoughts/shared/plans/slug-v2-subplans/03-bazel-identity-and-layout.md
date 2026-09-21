@@ -15,10 +15,11 @@ depend on them.
 - runfiles and output path string behavior;
 - stable serialization for DICE keys and lockfile-facing values.
 
-## Coherent artifact roots (WP766 design checkpoint)
+## Coherent artifact roots (WP766)
 
-This is the independently accepted design, not an accepted runtime surface.
-Canonical Live Status and the current packet own activation. Exact Bazel output
+This accepted bounded contract has configured, publication and real transport
+evidence plus independent final ACCEPT in the WP766 receipt. Canonical Live Status and the current
+packet own activation. Exact Bazel output
 bytes remain M9; the following coordinates use Slug-native configuration tokens.
 
 BuildAPI owns immutable `DerivedArtifactRoot` and `AnalysisArtifactRoot` values.
@@ -93,9 +94,10 @@ remain unchanged. No new DICE key, filesystem observation, lock across compute o
 semantic side registry is introduced. Existing provider/action publication equality
 must include all root facts, including unused configuration payload, and restore A/B/A.
 
-Acceptance requires the packet's invariant-to-test matrix, protected path consumers,
-actual verified generated-file/tree transport and hardened publication evidence;
-getter tests or compilation alone cannot activate this contract. Sibling layout,
+The packet maps its invariant-to-test matrix and protected consumers to configured
+tests, verified generated-file/tree transport, selected publication and target/exec
+cache/change/restore evidence. Getter tests or compilation alone do not establish
+this contract. Sibling layout,
 split genfiles, execution-time path mapping and alternative output-root configuration
 declarations remain unsupported/deferred. Exact existing source paths, content/CAS
 digests, and action-family byte algorithms are not weakened by native output tokens.

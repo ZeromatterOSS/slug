@@ -30,13 +30,13 @@ never selects work. This compaction changes no accepted compatibility surface.
 ### Current packet
 
 Packet: WP-7-66-m7a-coherent-output-roots-r1
-Status: implementing (validation blocked; unaccepted review candidate)
+Status: accepted
 
-WP766 selects coherent output roots across artifacts, Args, actions and transport,
-with independent design ACCEPT and an unaccepted atomic candidate on
-`codex/wp766-output-roots-review`:314 focused selectors pass, CLI check passes;
-NativeLink transport evidence is unavailable and one preexisting incompatible
-legacy Run proof requires explicit reconciliation. WP765 at d6ed76015
+WP766 accepts coherent output roots across artifacts, Args, actions and transport,
+with independent design/final ACCEPT and atomic integration from
+`codex/wp766-output-roots-review`:315 ordinary plus3 fresh NativeLink selectors
+pass, CLI check passes, and legacy Run coverage explicitly preserves its unsupported
+ordinary-analysis boundary. WP765 at d6ed76015
 accepted context recovery, naming and provider classification with47 tests and
 Core/CLI checks. No getter-only prefix or empty derived root is admitted.
 M7A remains partial; M8 unproved.

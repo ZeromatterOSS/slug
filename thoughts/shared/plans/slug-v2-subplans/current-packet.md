@@ -1,7 +1,7 @@
 # Current Slug V2 Work Packet
 
 Packet: WP-7-66-m7a-coherent-output-roots-r1
-Status: implementing (validation blocked; unaccepted review candidate)
+Status: accepted
 
 ## Outcome and compatibility
 
@@ -149,48 +149,65 @@ Split genfiles is likewise not publicly constructible through admitted command o
 transition inputs: cover typed false projection plus actual merged/default and
 missing/expired-context guards without adding a flag just for a test.
 
-## Unaccepted candidate handoff (2026-09-21)
+## Acceptance receipt (2026-09-21)
 
-Base d6ed76015; preserved on local review branch
-`codex/wp766-output-roots-review`. Do not merge/mark accepted from this receipt.
-Independent production review found no material code blocker, including the
-target FileWrite aquery coordinate correction. Final verdict: REVISE for missing
-verified transport and explicit legacy Run proof reconciliation; acceptance is withheld.
+Base d6ed76015; candidate preserved as bbf325c71 on local review branch
+`codex/wp766-output-roots-review`, followed by a test-only Run correction.
+Independent review cleared the production change, including the target FileWrite
+aquery coordinate correction, then cleared the actual transport evidence and Run
+correction design/source. Independent final verdict: ACCEPT for this bounded
+surface and closure receipt. The complete candidate is integrated atomically;
+the preservation commit alone was not acceptance. M7A remains partial; M8 unproved.
 The legacy Run writer remains declaration-checked, not a newly hardened/no-follow
 publisher. Hardened publication claims apply only to the existing fd-relative
 Core staging path.
 
 Pinned nightly2025-09-14 offline/locked no-run/check receipts and exact-selection
-logs are in `target/wp766/`. Latest distinct outcomes:314 pass of315 executed
-selectors; Core staging/prerequisites/collisions/requested/runfiles84, REAPI ordinary44
+logs are in `target/wp766/`. Latest distinct outcomes:315/315 ordinary selectors
+and3/3 supervised NativeLink selectors pass. Core staging/prerequisites/collisions/
+requested/runfiles84, REAPI ordinary44
 and integration21, Analysis protected35 plus broad12 and root/reconstruction3,
 BuildAPI actions34 plus root/Solib/Cargo/runfiles21, Loading7, Configuration merge
 projection and Server materialization/pre-execution guard all pass. Other focused
 source/FileWrite/provider checks are included in the aggregate. CLI direct-dependent
 check passes through Server/REAPI/Core. Three aquery golden/order/semantic checks
 pass; only Slug-native fixture configuration/action display tokens were refreshed.
-Preparation/check total410.245s; one60s capped combined REAPI preparation timed
+Preparation/check total417.975s; one60s capped combined REAPI preparation timed
 out, then split lib/integration preparations passed. Latest successful test runtime
-11.236s; failed invocations retained, not counted as acceptance evidence. No Slug
-binary, daemon or Bazel invocation was used in this packet.
+16.004s including real transport; failed invocations are retained, not counted as
+acceptance evidence. The prerequisite-to-closure working window is about one hour
+(d6ed76015 at22:21UTC); this includes preparation, implementation and review, not a
+performance claim. No Slug binary, daemon or Bazel invocation was used.
 
-Outstanding gates:
+NativeLink setup: published v1.5.2 Linux x86_64 musl release matching archived CI
+source6e63ef9a567ac49c77ab258f3af9331336868bb0, isolated under ignored
+`target/wp766/nativelink-setup`; no global installation. Archive SHA256
+`4de04063b2d0c7d44bef98be4ea726b9005db54e041b222557753e05bf7d2e22`;
+executable SHA256
+`26be65952e402bb43a5d027a8dde2d859d14f267c8195694e9d39c8ea2efc95a`.
+The supervised helper reuses `tools/v2_oracle_lib/nativelink.py`, exact ignored
+selection, a fresh verifying CAS/AC and local worker per test, with teardown and
+process-group cleanup. All3 exit0, selected1/pass1 each:
 
-- NativeLink discovery returns None: no override, sibling checkout/binary, PATH
-  executable or executable found in checked local install/target locations.
-  Reuse `tools/v2_oracle_lib/nativelink.py` with a fresh verifying CAS/AC per test.
-  Run the ignored generated-file/tree cache/change/restore, selected-subset
-  publication and new target/exec coexistence cache/change/restore selectors.
-  The new test is compiled, not executed. User setup direction requested.
-- Extra exploratory selector
-  `runtime::dice::tests::build_command_tests::resolved_run_view_reuses_exact_executable_filewrite_relation`
-  fails at the unchanged DefaultInfo-only legacy Run guard. Baseline d6ed76015
-  already adds OutputGroupInfo to ordinary rules and executable runfiles support
-  while that guard rejects extra providers/manifests/actions. There is no admitted
-  configuration bypass. Source comparison attributes the incompatibility; it is
-  not a baseline runtime waiver. Keep the failed receipt and reconcile this proof
-  explicitly before acceptance; no new ordinary-run support is claimed or enabled.
-- Final independent acceptance and Stage6/9/bootstrap acceptance notes remain open.
+- `action_chain::tests::nativelink_chain_generated_file_tree_cache_change_restore`
+  (2.667s): generated File/Directory topology, bytes/digests, cache A/A/B/A.
+- `action_chain::output_staging::requested_publication_tests::nativelink_requested_subsets_publish_file_and_tree_from_distinct_producers`
+  (0.965s): selected multi-producer files/trees, modes and unselected exclusions.
+- `action_chain::output_staging::requested_publication_tests::nativelink_target_and_exec_roots_coexist_through_cache_change_restore`
+  (1.115s): real configured producers with the same relative output name, distinct
+  target/exec roots, full wire paths, exact physical bytes and no double prefix.
+
+The extra exploratory legacy Run failure is reconciled, not waived. Baseline
+d6ed76015 already added OutputGroupInfo/runfiles support to ordinary analyzed
+executables, incompatible with the existing DefaultInfo-only guard. The retained
+selector `runtime::dice::tests::build_command_tests::resolved_run_view_reuses_exact_executable_filewrite_relation`
+now verifies that real-analysis rejection and separately constructs explicit
+minimal legacy owners through the unchanged validator. Rooted paths, borrowed
+owner/provider, files/runfiles singleton, executable mode, output, closure size and
+owner mismatches are covered. Terminal receipt
+`tests-1790032883933280748.receipt.json`: exit0, selected1/pass1,0.021s;
+Core preparation7.730s. Original failure receipts remain. No production guard,
+public constructor, configuration bypass or ordinary Run activation was added.
 
 Plan status, archive-boundary and diff checks pass. Root/external generated-label
 boundary clarification above is explicit; no new upstream bodies, DICE keys,

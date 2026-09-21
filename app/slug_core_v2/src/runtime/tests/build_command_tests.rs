@@ -793,89 +793,178 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
             "write = rule(implementation = _write, executable = True, toolchains",
         ),
     ];
-    let mut accepted_tx =
+    let mut executable_tx =
         build_root_transaction(&dice, resolved_write_epoch(41, "setting_a", &replacements)).await;
-    let accepted = accepted_tx.compute(&key).await.unwrap();
-    let view = complete_build_evaluation(&accepted)
-        .resolved_run_semantic_view()
-        .unwrap();
-    assert_eq!(view.executable(), "write.txt");
-    assert_eq!(view.file_write().action().output().path(), "write.txt");
+    let executable = executable_tx.compute(&key).await.unwrap();
+    let analyzed = complete_build_evaluation(&executable);
+    let actual_owner = analyzed.sole_requested_analysis().unwrap();
+    let actual_default = actual_owner.providers().default_info().unwrap();
+    assert!(actual_owner.providers().output_group_info().is_some());
+    assert_eq!(actual_owner.providers().len(), 2);
+    assert!(actual_default.files_to_run.support.is_some());
+    assert!(actual_default.files_to_run.runfiles_manifest().is_some());
+    assert!(actual_owner.actions().len() > 1);
+    assert_eq!(
+        analyzed.resolved_run_semantic_view().unwrap_err(),
+        "run target requires only built-in DefaultInfo"
+    );
+
+    // Explicit low-level legacy-view fixture, NOT an admitted analyzed rule.
+    // Real analysis above remains unchanged and rejected. Reuse only its loaded
+    // package/anchor and resolved action-owner context; construct new providers,
+    // action and result instead of stripping completed analysis metadata.
+    use slug_build_api_v2::ActionKind;
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::ActionSpec;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::DefaultInfo;
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_build_api_v2::FilesToRunProvider;
+    use slug_build_api_v2::ProviderCollection;
+    use slug_build_api_v2::ProviderValue;
+    use slug_build_api_v2::RunfilesPackageDepset;
+    let owner_key = actual_owner.configured_target_key().unwrap().clone();
+    let root = DerivedArtifactRoot::bin(
+        owner_key
+            .configuration()
+            .slug_configuration()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    let output = ActionOutput::new(root.clone(), "legacy-write.txt", ActionOutputKind::File);
+    let AnalysisArtifact::Derived { owner, .. } = actual_default.executable.as_ref().unwrap()
+    else {
+        panic!("the scaffold executable must be derived")
+    };
+    let artifact = AnalysisArtifact::Derived {
+        owner: owner.clone(),
+        output: output.clone(),
+    };
+    let mut info = DefaultInfo::from_file_target(artifact.clone());
+    info.default_runfiles.files = info.files().clone();
+    info.data_runfiles.files = info.files().clone();
+    let action = |output, executable| {
+        ActionSpec::new(
+            ActionKind::Write {
+                content: "legacy\n".to_owned(),
+                is_executable: executable,
+            },
+            "FileWrite",
+            vec![output],
+        )
+    };
+    let write = action(output.clone(), true);
+    let context = actual_owner
+        .actions()
+        .iter()
+        .find(|action| matches!(action.kind(), ActionKind::Write { .. }))
+        .unwrap()
+        .context()
+        .clone();
+    let providers = |info| ProviderCollection::new(vec![ProviderValue::DefaultInfo(info)]).unwrap();
+    let node = |providers, specs| {
+        Arc::new(
+            ConfiguredNodeResult::new_rule(
+                owner_key.clone(),
+                providers,
+                Some(slug_loading_v2::RuleCapability {
+                    rule_class: "legacy_view_fixture".into(),
+                    executable: true,
+                    test_kind: None,
+                }),
+                RunfilesPackageDepset::empty(),
+            )
+            .with_action_specs(specs, vec![context.clone()])
+            .unwrap(),
+        )
+    };
+    let evaluation = |requested, closure: Vec<Arc<ConfiguredNodeResult>>| {
+        let mut target = analyzed.targets[0].clone();
+        target.analysis = Some(requested);
+        BuildCommandEvaluation {
+            anchor: analyzed.anchor.clone(),
+            targets: vec![target].into(),
+            action_closure: super::ValidatedActionClosure::new(closure.into()).unwrap(),
+        }
+    };
+    let owner = node(providers(info.clone()), vec![write.clone()]);
+    let minimal = evaluation(owner.clone(), vec![owner.clone()]);
+    let view = minimal.resolved_run_semantic_view().unwrap();
+    assert_eq!(
+        view.executable(),
+        format!("{}/legacy-write.txt", root.path())
+    );
+    assert_eq!(view.file_write().action().output(), &output);
+    assert!(std::ptr::eq(view.owner(), owner.as_ref()));
     assert!(std::ptr::eq(
-        view.owner().providers().default_info().unwrap(),
         view.default_info(),
+        owner.providers().default_info().unwrap()
     ));
 
-    let fail_closed_cases = [
-        (
-            42,
-            vec![
-                (
-                    "def _write(ctx):",
-                    "Extra = provider(fields = {\"value\": \"value\"})\ndef _write(ctx):",
-                ),
-                (
-                    "ctx.actions.write(out, \"content\\n\")",
-                    "ctx.actions.write(out, \"content\\n\", is_executable = True)",
-                ),
-                (
-                    "return [DefaultInfo(files = depset([out]))]",
-                    "return [DefaultInfo(executable = out), Extra(value = \"extra\")]",
-                ),
-                (
-                    "write = rule(implementation = _write, toolchains",
-                    "write = rule(implementation = _write, executable = True, toolchains",
-                ),
-            ],
-            "run target requires only built-in DefaultInfo",
-        ),
-        (
-            43,
-            vec![
-                (
-                    "ctx.actions.write(out, \"content\\n\")",
-                    "ctx.actions.write(out, \"content\\n\", is_executable = True)",
-                ),
-                (
-                    "return [DefaultInfo(files = depset([out]))]",
-                    "return [DefaultInfo(executable = out, files = depset([]))]",
-                ),
-                (
-                    "write = rule(implementation = _write, toolchains",
-                    "write = rule(implementation = _write, executable = True, toolchains",
-                ),
-            ],
-            "run files and runfiles must contain only the executable",
-        ),
-        (
-            44,
-            vec![
-                (
-                    "return [DefaultInfo(files = depset([out]))]",
-                    "return [DefaultInfo(executable = out)]",
-                ),
-                (
-                    "write = rule(implementation = _write, toolchains",
-                    "write = rule(implementation = _write, executable = True, toolchains",
-                ),
-            ],
-            "run executable is not the sole executable FileWrite output",
-        ),
-    ];
-    for (variant, replacements, expected) in fail_closed_cases {
-        let mut transaction = build_root_transaction(
-            &dice,
-            resolved_write_epoch(variant, "setting_a", &replacements),
-        )
-        .await;
-        let outcome = transaction.compute(&key).await.unwrap();
+    let mut empty_files = DefaultInfo::empty();
+    empty_files.executable = Some(artifact.clone());
+    empty_files.files_to_run = FilesToRunProvider::single_executable_without_support(artifact);
+    empty_files.default_runfiles = info.default_runfiles.clone();
+    empty_files.data_runfiles = info.data_runfiles.clone();
+    let mut empty_default_runfiles = info.clone();
+    empty_default_runfiles.default_runfiles.files =
+        slug_build_api_v2::AnalysisDepset::empty(slug_build_api_v2::DepsetOrder::Default);
+    let mut empty_data_runfiles = info.clone();
+    empty_data_runfiles.data_runfiles = empty_default_runfiles.default_runfiles.clone();
+    for invalid in [empty_files, empty_default_runfiles, empty_data_runfiles] {
+        let invalid_owner = node(providers(invalid), vec![write.clone()]);
         assert_eq!(
-            complete_build_evaluation(&outcome)
+            evaluation(invalid_owner.clone(), vec![invalid_owner])
                 .resolved_run_semantic_view()
                 .unwrap_err(),
-            expected
+            "run files and runfiles must contain only the executable"
         );
     }
+    for invalid_write in [
+        action(output.clone(), false),
+        action(
+            ActionOutput::new(root.clone(), "different.txt", ActionOutputKind::File),
+            true,
+        ),
+    ] {
+        let invalid_owner = node(providers(info.clone()), vec![invalid_write]);
+        assert_eq!(
+            evaluation(invalid_owner.clone(), vec![invalid_owner])
+                .resolved_run_semantic_view()
+                .unwrap_err(),
+            "run executable is not the sole executable FileWrite output"
+        );
+    }
+    let extra = action(
+        ActionOutput::new(root, "extra.txt", ActionOutputKind::File),
+        true,
+    );
+    let extra_owner = node(providers(info.clone()), vec![write, extra]);
+    for closure in [vec![], vec![extra_owner]] {
+        assert_eq!(
+            evaluation(owner.clone(), closure)
+                .resolved_run_semantic_view()
+                .unwrap_err(),
+            "run requires exactly one action in the configured closure"
+        );
+    }
+    let other = Arc::new(ConfiguredNodeResult::new_rule(
+        slug_analysis_v2::ConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:other").unwrap(),
+            owner_key.configuration().clone(),
+        ),
+        providers(info),
+        owner.rule_capability().cloned(),
+        RunfilesPackageDepset::empty(),
+    ));
+    assert_eq!(
+        evaluation(other, vec![owner])
+            .resolved_run_semantic_view()
+            .unwrap_err(),
+        "run executable is not the sole executable FileWrite output"
+    );
 }
 
 #[tokio::test]
