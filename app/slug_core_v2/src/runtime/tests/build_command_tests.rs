@@ -974,11 +974,11 @@ async fn filewrite_aquery_text_matches_frozen_baseline() {
             "action 'Writing file write.txt'\n",
             "  Mnemonic: FileWrite\n",
             "  Target: //:write\n",
-            "  Configuration: slugcfg-v2:3a50fb29d36af6da954342aa166fc2b92c736ec3fc625f6f34bab5272cec7975\n",
+            "  Configuration: slugcfg-v2:d207d0a23a88560854476d34d8fef18d11d94904baa2b0aef3a91fa08c6faa88\n",
             "  Execution platform: //:platform\n",
-            "  SlugActionToken: slugact-display-v1:cba388ad89797e0c8b0c8db2dc49cdb04fed142c96a1cdd5ff5e591529599b67\n",
+            "  SlugActionToken: slugact-display-v1:7e8274de9c2b4d7554a28fb7a61b3af4f2e777f5251055dcf7899e7a650e82f7\n",
             "  Inputs: []\n",
-            "  Outputs: [bazel-out/slugcfg-v2-3a50fb29d36af6da954342aa166fc2b92c736ec3fc625f6f34bab5272cec7975/bin/write.txt]\n",
+            "  Outputs: [bazel-out/slugcfg-v2-d207d0a23a88560854476d34d8fef18d11d94904baa2b0aef3a91fa08c6faa88/bin/write.txt]\n",
             "  IsExecutable: false\n\n",
         )
     );
@@ -2146,13 +2146,13 @@ struct PublicSingletonFixture {
 impl PublicSingletonFixture {
     fn new() -> Self {
         let workspace = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-    fs::write(
-        workspace.path().join("MODULE.bazel"),
-        "print('MODULE_EVENT')\nmodule(name = 'publication')\n",
-    )
-    .unwrap();
-    fs::create_dir(workspace.path().join("pkg")).unwrap();
-    let build_file = workspace.path().join("pkg/BUILD.bazel");
+        fs::write(
+            workspace.path().join("MODULE.bazel"),
+            "print('MODULE_EVENT')\nmodule(name = 'publication')\n",
+        )
+        .unwrap();
+        fs::create_dir(workspace.path().join("pkg")).unwrap();
+        let build_file = workspace.path().join("pkg/BUILD.bazel");
         let audit = Arc::new(ExternalQueryActivationAudit::default());
         let runtime = test_runtime(workspace.path())
             .unwrap()
@@ -2611,41 +2611,41 @@ struct PublicMultiFixture {
 
 impl PublicMultiFixture {
     fn new() -> Self {
-    let stable_parent_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/incremental/slug-public-observed-multi");
-    fs::create_dir_all(&stable_parent_root).unwrap();
-    let stable_parent = tempfile::tempdir_in(stable_parent_root).unwrap();
-    let workspace = tempfile::tempdir_in(stable_parent.path()).unwrap();
-    fs::write(
-        workspace.path().join("MODULE.bazel"),
-        configured_test_module("print('MODULE')\nmodule(name = 'multi')\n"),
-    )
-    .unwrap();
-    let good_defs = "print('BZL')\ndef _leaf(ctx):\n    print('LEAF_ANALYSIS')\n    return [DefaultInfo(files = depset([]))]\nleaf = rule(implementation = _leaf)\ndef _impl(ctx):\n    print('ANALYSIS')\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl, attrs = {'dep': attr.label()})\n";
-    fs::write(workspace.path().join("defs.bzl"), good_defs).unwrap();
-    fs::write(
+        let stable_parent_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/incremental/slug-public-observed-multi");
+        fs::create_dir_all(&stable_parent_root).unwrap();
+        let stable_parent = tempfile::tempdir_in(stable_parent_root).unwrap();
+        let workspace = tempfile::tempdir_in(stable_parent.path()).unwrap();
+        fs::write(
+            workspace.path().join("MODULE.bazel"),
+            configured_test_module("print('MODULE')\nmodule(name = 'multi')\n"),
+        )
+        .unwrap();
+        let good_defs = "print('BZL')\ndef _leaf(ctx):\n    print('LEAF_ANALYSIS')\n    return [DefaultInfo(files = depset([]))]\nleaf = rule(implementation = _leaf)\ndef _impl(ctx):\n    print('ANALYSIS')\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl, attrs = {'dep': attr.label()})\n";
+        fs::write(workspace.path().join("defs.bzl"), good_defs).unwrap();
+        fs::write(
             workspace.path().join("BUILD.bazel"),
             "print('BUILD')\nload('//:defs.bzl', 'probe')\nexports_files(['one.txt', 'two.txt'])\nprobe(name = 'rule', dep = '//dep:leaf')\n",
         )
         .unwrap();
-    fs::create_dir(workspace.path().join("dep")).unwrap();
-    fs::write(
-        workspace.path().join("dep/BUILD.bazel"),
-        "load('//:defs.bzl', 'leaf')\nleaf(name = 'leaf')\n",
-    )
-    .unwrap();
-    fs::write(workspace.path().join("one.txt"), b"one").unwrap();
-    fs::write(workspace.path().join("two.txt"), b"two").unwrap();
-    let audit = Arc::new(ExternalQueryActivationAudit::default());
-    let command_policy = configured_test_command_policy(workspace.path());
-    let runtime = test_runtime(workspace.path())
-        .unwrap()
-        .with_activation_audit(audit.dupe());
-    let targets = [
-        TargetPattern::parse("//:one.txt").unwrap(),
-        TargetPattern::parse("//:rule").unwrap(),
-        TargetPattern::parse("//:two.txt").unwrap(),
-    ];
+        fs::create_dir(workspace.path().join("dep")).unwrap();
+        fs::write(
+            workspace.path().join("dep/BUILD.bazel"),
+            "load('//:defs.bzl', 'leaf')\nleaf(name = 'leaf')\n",
+        )
+        .unwrap();
+        fs::write(workspace.path().join("one.txt"), b"one").unwrap();
+        fs::write(workspace.path().join("two.txt"), b"two").unwrap();
+        let audit = Arc::new(ExternalQueryActivationAudit::default());
+        let command_policy = configured_test_command_policy(workspace.path());
+        let runtime = test_runtime(workspace.path())
+            .unwrap()
+            .with_activation_audit(audit.dupe());
+        let targets = [
+            TargetPattern::parse("//:one.txt").unwrap(),
+            TargetPattern::parse("//:rule").unwrap(),
+            TargetPattern::parse("//:two.txt").unwrap(),
+        ];
         Self {
             _stable_parent: stable_parent,
             workspace,
@@ -2731,11 +2731,11 @@ fn public_multi_observed_superset_certificate_and_dependency_order() {
         .runtime
         .runtime
         .block_on(compute_observed_build_with_epoch(
-        &fixture.runtime,
-        &observed_key,
-        snapshot.path_observations.dupe(),
-        tracker.dupe(),
-    ));
+            &fixture.runtime,
+            &observed_key,
+            snapshot.path_observations.dupe(),
+            tracker.dupe(),
+        ));
     let observed = complete_observed_build(&observed);
     assert_eq!(observed.result().as_ref().as_ref().unwrap(), public);
     assert!(
@@ -2817,11 +2817,11 @@ fn public_multi_source_edit_restore_without_event_replay() {
         .runtime
         .runtime
         .block_on(compute_observed_build_with_epoch(
-        &fixture.runtime,
-        &observed_key,
-        edited_snapshot.path_observations.dupe(),
-        Arc::new(ObservedBuildTracker::default()),
-    ));
+            &fixture.runtime,
+            &observed_key,
+            edited_snapshot.path_observations.dupe(),
+            Arc::new(ObservedBuildTracker::default()),
+        ));
     let edited = complete_observed_build(&edited_outcome);
     assert!(
         edited
