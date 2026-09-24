@@ -5,12 +5,12 @@
 //! file effects and launches only the finite rules_cc Linux GCC probe grammar.
 
 use std::fmt;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 use std::path::Path;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 use slug_bzlmod_v2::RepositoryExecuteRequest;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 use slug_bzlmod_v2::RepositoryExecuteResult;
 
 #[derive(Debug)]
@@ -48,33 +48,36 @@ impl fmt::Display for RepositoryProcessError {
 
 impl std::error::Error for RepositoryProcessError {}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub(super) async fn run_repository_execute(
     _request: &RepositoryExecuteRequest,
     _workspace: &Path,
     _bwrap_path: &Path,
 ) -> Result<RepositoryExecuteResult, RepositoryProcessError> {
     Err(RepositoryProcessError::Policy(
-        "confined GCC probes require Linux",
+        "confined GCC probes require Linux with glibc",
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux {
+    use std::ffi::CStr;
+    use std::ffi::CString;
     use std::ffi::OsString;
     use std::fs::File;
     use std::fs::Metadata;
     use std::io;
     use std::io::Read;
     use std::io::Seek;
+    use std::mem::MaybeUninit;
     use std::os::fd::AsRawFd;
     use std::os::fd::FromRawFd;
     use std::os::fd::OwnedFd;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
     use std::path::Path;
-    use std::process::Stdio;
+    use std::ptr;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -85,10 +88,7 @@ mod linux {
     use slug_bzlmod_v2::RepositoryExecuteOptions;
     use slug_bzlmod_v2::RepositoryExecuteRequest;
     use slug_bzlmod_v2::RepositoryExecuteResult;
-    use tokio::io::AsyncRead;
-    use tokio::io::AsyncReadExt;
-    use tokio::process::Child;
-    use tokio::process::Command;
+    use tokio::io::unix::AsyncFd;
 
     use super::RepositoryProcessError;
 
@@ -511,119 +511,14 @@ mod linux {
         runtime_limit: Duration,
     ) -> Result<(i32, Vec<u8>, Vec<u8>), RepositoryProcessError> {
         let mut status_file = fixed_status_file()?;
-        let status_fd = duplicate_status_fd(&status_file)?;
-        let mut command = Command::new(bwrap_path);
-        command.env_clear();
-        command.args([
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-net",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--die-with-parent",
-            "--clearenv",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--symlink",
-            "usr/bin",
-            "/bin",
-            "--symlink",
-            "usr/lib",
-            "/lib",
-            "--symlink",
-            "usr/lib64",
-            "/lib64",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--size",
-            TMPFS_BYTES,
-            "--tmpfs",
-            "/tmp",
-            "--ro-bind",
-        ]);
-        command.arg(prefix_root).arg(EXEC_ROOT);
-        command.args([
-            "--chdir",
-            EXEC_ROOT,
-            "--setenv",
-            "PATH",
-            "/usr/bin:/bin",
-            "--setenv",
-            "LC_ALL",
-            "C",
-            "--setenv",
-            "TMPDIR",
-            "/tmp",
-            "--json-status-fd",
-            "3",
-            "--",
-        ]);
-        command.args(argv);
-        command.stdin(Stdio::null());
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-        command.kill_on_drop(true);
-        let inherited_fd = status_fd.as_raw_fd();
-        // Only async-signal-safe descriptor operations run in the forked child.
-        unsafe {
-            command.as_std_mut().pre_exec(move || {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::dup2(inherited_fd, 3) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                let flags = libc::fcntl(3, libc::F_GETFD);
-                if flags == -1 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                // Preserve fd 3 only for bwrap's status protocol. Every
-                // unrelated inherited descriptor is closed by exec, without
-                // closing Rust's own exec-error pipe before it reports errors.
-                if libc::syscall(
-                    libc::SYS_close_range,
-                    4_u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) == -1
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = ChildReaper::new(
-            command
-                .spawn()
-                .map_err(|error| RepositoryProcessError::LauncherSpawn(error.raw_os_error()))?,
-        );
-        drop(status_fd);
-        let stdout = child
-            .child_mut()
-            .stdout
-            .take()
-            .ok_or(RepositoryProcessError::Sandbox("stdout pipe unavailable"))?;
-        let stderr = child
-            .child_mut()
-            .stderr
-            .take()
-            .ok_or(RepositoryProcessError::Sandbox("stderr pipe unavailable"))?;
+        let (mut child, stdout, stderr) = spawn_bwrap(bwrap_path, prefix_root, argv, &status_file)?;
         let completed = tokio::time::timeout(runtime_limit, async {
             let (stdout, stderr) =
                 tokio::try_join!(capture_bounded(stdout), capture_bounded(stderr))?;
-            // Do not reap the launcher while a descendant may still hold a
-            // captured pipe. The unreaped PID pins its process-group identity
-            // on every output-error, timeout, and cancellation kill path.
-            let exit = child.child_mut().wait().await;
-            child.forget_reaped();
-            Ok((
-                stdout,
-                stderr,
-                exit.map_err(|_| RepositoryProcessError::Sandbox("sandbox wait failed"))?,
-            ))
+            // waitpid(WNOHANG) is the only reaper. Until both pipes reach EOF,
+            // the launcher PID remains reserved even if it has exited.
+            let exit = child.wait_reap().await?;
+            Ok((stdout, stderr, exit))
         })
         .await;
         let (stdout, stderr, exit) = match completed {
@@ -638,12 +533,270 @@ mod linux {
             }
         };
         let status_code = sandbox_exit_code(&mut status_file)?;
-        if Some(status_code) != exit.code() {
+        if Some(status_code) != exit {
             return Err(RepositoryProcessError::Sandbox(
                 "sandbox status and child exit differ",
             ));
         }
         Ok((status_code, stdout, stderr))
+    }
+
+    fn bwrap_argv(
+        bwrap_path: &Path,
+        prefix_root: &Path,
+        argv: &[OsString],
+    ) -> Result<Vec<CString>, RepositoryProcessError> {
+        let mut arguments: Vec<OsString> = std::iter::once(bwrap_path.as_os_str().to_owned())
+            .chain(
+                [
+                    "--unshare-user",
+                    "--unshare-pid",
+                    "--unshare-net",
+                    "--unshare-ipc",
+                    "--unshare-uts",
+                    "--die-with-parent",
+                    "--clearenv",
+                    "--ro-bind",
+                    "/usr",
+                    "/usr",
+                    "--symlink",
+                    "usr/bin",
+                    "/bin",
+                    "--symlink",
+                    "usr/lib",
+                    "/lib",
+                    "--symlink",
+                    "usr/lib64",
+                    "/lib64",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "--size",
+                    TMPFS_BYTES,
+                    "--tmpfs",
+                    "/tmp",
+                    "--ro-bind",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+            .collect();
+        arguments.push(prefix_root.as_os_str().to_owned());
+        arguments.push(OsString::from(EXEC_ROOT));
+        arguments.extend(
+            [
+                "--chdir",
+                EXEC_ROOT,
+                "--setenv",
+                "PATH",
+                "/usr/bin:/bin",
+                "--setenv",
+                "LC_ALL",
+                "C",
+                "--setenv",
+                "TMPDIR",
+                "/tmp",
+                "--json-status-fd",
+                "3",
+                "--",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        arguments.extend(argv.iter().cloned());
+        arguments
+            .into_iter()
+            .map(|argument| {
+                CString::new(argument.as_bytes()).map_err(|_| {
+                    RepositoryProcessError::Policy("repository execute argv contains NUL")
+                })
+            })
+            .collect()
+    }
+
+    type AddClosefrom =
+        unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, libc::c_int) -> libc::c_int;
+
+    fn resolve_closefrom_with(
+        resolve: impl FnOnce(&CStr) -> *mut libc::c_void,
+    ) -> Result<AddClosefrom, RepositoryProcessError> {
+        let name = CStr::from_bytes_with_nul(b"posix_spawn_file_actions_addclosefrom_np\0")
+            .expect("static symbol name is terminated");
+        let symbol = resolve(name);
+        if symbol.is_null() {
+            return Err(RepositoryProcessError::Launcher(
+                "glibc close-from spawn action is unavailable",
+            ));
+        }
+        Ok(unsafe { std::mem::transmute::<*mut libc::c_void, AddClosefrom>(symbol) })
+    }
+
+    fn resolve_closefrom() -> Result<AddClosefrom, RepositoryProcessError> {
+        resolve_closefrom_with(|name| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) })
+    }
+
+    fn spawn_code(code: libc::c_int) -> Result<(), RepositoryProcessError> {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(RepositoryProcessError::LauncherSpawn(Some(code)))
+        }
+    }
+
+    struct SpawnActions(libc::posix_spawn_file_actions_t);
+
+    impl SpawnActions {
+        fn new() -> Result<Self, RepositoryProcessError> {
+            let mut value = MaybeUninit::uninit();
+            spawn_code(unsafe { libc::posix_spawn_file_actions_init(value.as_mut_ptr()) })?;
+            Ok(Self(unsafe { value.assume_init() }))
+        }
+
+        fn ptr(&mut self) -> *mut libc::posix_spawn_file_actions_t {
+            &mut self.0
+        }
+    }
+
+    impl Drop for SpawnActions {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawn_file_actions_destroy(self.ptr()) };
+        }
+    }
+
+    struct SpawnAttributes(libc::posix_spawnattr_t);
+
+    impl SpawnAttributes {
+        fn new() -> Result<Self, RepositoryProcessError> {
+            let mut value = MaybeUninit::uninit();
+            spawn_code(unsafe { libc::posix_spawnattr_init(value.as_mut_ptr()) })?;
+            Ok(Self(unsafe { value.assume_init() }))
+        }
+
+        fn ptr(&mut self) -> *mut libc::posix_spawnattr_t {
+            &mut self.0
+        }
+    }
+
+    impl Drop for SpawnAttributes {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawnattr_destroy(self.ptr()) };
+        }
+    }
+
+    fn pipe_pair() -> Result<(OwnedFd, OwnedFd), RepositoryProcessError> {
+        let mut descriptors = [-1, -1];
+        if unsafe { libc::pipe2(descriptors.as_mut_ptr(), libc::O_CLOEXEC) } == -1 {
+            return Err(RepositoryProcessError::Sandbox(
+                "capture pipe creation failed",
+            ));
+        }
+        Ok(unsafe {
+            (
+                OwnedFd::from_raw_fd(descriptors[0]),
+                OwnedFd::from_raw_fd(descriptors[1]),
+            )
+        })
+    }
+
+    fn duplicate_source(file: &impl AsRawFd) -> Result<OwnedFd, RepositoryProcessError> {
+        let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 4) };
+        if descriptor < 4 {
+            return Err(RepositoryProcessError::Sandbox(
+                "spawn source descriptor normalization failed",
+            ));
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+    }
+
+    fn nonblocking_pipe(file: OwnedFd) -> Result<AsyncFd<OwnedFd>, RepositoryProcessError> {
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        if flags == -1
+            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
+                == -1
+        {
+            return Err(RepositoryProcessError::Sandbox("capture pipe setup failed"));
+        }
+        AsyncFd::new(file)
+            .map_err(|_| RepositoryProcessError::Sandbox("capture pipe registration failed"))
+    }
+
+    fn spawn_bwrap(
+        bwrap_path: &Path,
+        prefix_root: &Path,
+        argv: &[OsString],
+        status_file: &File,
+    ) -> Result<(ChildReaper, AsyncFd<OwnedFd>, AsyncFd<OwnedFd>), RepositoryProcessError> {
+        let closefrom = resolve_closefrom()?;
+        let arguments = bwrap_argv(bwrap_path, prefix_root, argv)?;
+        let argv_pointers: Vec<*mut libc::c_char> = arguments
+            .iter()
+            .map(|argument| argument.as_ptr().cast_mut())
+            .chain(std::iter::once(ptr::null_mut()))
+            .collect();
+        let environment = [ptr::null_mut()];
+        let (stdout_read, stdout_write) = pipe_pair()?;
+        let (stderr_read, stderr_write) = pipe_pair()?;
+        let stdout_source = duplicate_source(&stdout_write)?;
+        let stderr_source = duplicate_source(&stderr_write)?;
+        let status_source = duplicate_source(status_file)?;
+        // The child sees only normalized sources >=4. This is important when
+        // daemon descriptors 0..=3 are closed or reassigned by its caller.
+        drop(stdout_write);
+        drop(stderr_write);
+        let stdout_read = nonblocking_pipe(stdout_read)?;
+        let stderr_read = nonblocking_pipe(stderr_read)?;
+
+        let mut actions = SpawnActions::new()?;
+        let dev_null =
+            CStr::from_bytes_with_nul(b"/dev/null\0").expect("static path is terminated");
+        spawn_code(unsafe {
+            libc::posix_spawn_file_actions_addopen(
+                actions.ptr(),
+                0,
+                dev_null.as_ptr(),
+                libc::O_RDONLY,
+                0,
+            )
+        })?;
+        for (source, target) in [
+            (&stdout_source, 1),
+            (&stderr_source, 2),
+            (&status_source, 3),
+        ] {
+            spawn_code(unsafe {
+                libc::posix_spawn_file_actions_adddup2(actions.ptr(), source.as_raw_fd(), target)
+            })?;
+        }
+        spawn_code(unsafe { closefrom(actions.ptr(), 4) })?;
+
+        let mut attributes = SpawnAttributes::new()?;
+        spawn_code(unsafe {
+            libc::posix_spawnattr_setflags(attributes.ptr(), libc::POSIX_SPAWN_SETSID)
+        })?;
+        let mut pid = 0;
+        let result = unsafe {
+            libc::posix_spawn(
+                &mut pid,
+                arguments[0].as_ptr(),
+                actions.ptr(),
+                attributes.ptr(),
+                argv_pointers.as_ptr(),
+                environment.as_ptr(),
+            )
+        };
+        spawn_code(result)?;
+        if pid <= 0 {
+            return Err(RepositoryProcessError::Sandbox(
+                "spawn did not return a positive launcher PID",
+            ));
+        }
+        // All writer/source copies close before capture begins. The reader
+        // FDs are the only remaining parent endpoints for these pipes.
+        drop(stdout_source);
+        drop(stderr_source);
+        drop(status_source);
+        Ok((ChildReaper::new(pid), stdout_read, stderr_read))
     }
 
     fn fixed_status_file() -> Result<File, RepositoryProcessError> {
@@ -657,16 +810,6 @@ mod linux {
         }
         tempfile::tempfile_in(status_parent)
             .map_err(|_| RepositoryProcessError::Sandbox("status file creation failed"))
-    }
-
-    fn duplicate_status_fd(file: &File) -> Result<OwnedFd, RepositoryProcessError> {
-        let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
-        if descriptor == -1 {
-            return Err(RepositoryProcessError::Sandbox(
-                "status descriptor duplication failed",
-            ));
-        }
-        Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
     }
 
     fn sandbox_exit_code(file: &mut File) -> Result<i32, RepositoryProcessError> {
@@ -717,16 +860,39 @@ mod linux {
             ))
     }
 
-    async fn capture_bounded(
-        mut stream: impl AsyncRead + Unpin,
+    async fn capture_bounded(stream: AsyncFd<OwnedFd>) -> Result<Vec<u8>, RepositoryProcessError> {
+        capture_bounded_with(stream, |fd, buffer| {
+            let count = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(count as usize)
+            }
+        })
+        .await
+    }
+
+    async fn capture_bounded_with(
+        stream: AsyncFd<OwnedFd>,
+        mut read: impl FnMut(libc::c_int, &mut [u8]) -> io::Result<usize>,
     ) -> Result<Vec<u8>, RepositoryProcessError> {
         let mut bytes = Vec::new();
         let mut buffer = [0_u8; 8192];
         loop {
-            let count = stream
-                .read(&mut buffer)
+            let mut ready = stream
+                .readable()
                 .await
                 .map_err(|_| RepositoryProcessError::Sandbox("sandbox output read failed"))?;
+            let count = match ready.try_io(|inner| read(inner.get_ref().as_raw_fd(), &mut buffer)) {
+                Ok(Ok(count)) => count,
+                Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(Err(_)) => {
+                    return Err(RepositoryProcessError::Sandbox(
+                        "sandbox output read failed",
+                    ));
+                }
+                Err(_) => continue,
+            };
             if count == 0 {
                 return Ok(bytes);
             }
@@ -738,64 +904,140 @@ mod linux {
     }
 
     struct ChildReaper {
-        child: Option<Child>,
-        process_group: libc::pid_t,
+        pid: libc::pid_t,
+        owned: bool,
     }
 
     impl ChildReaper {
-        fn new(child: Child) -> Self {
-            let process_group = child.id().expect("spawned child has a PID") as libc::pid_t;
-            Self {
-                child: Some(child),
-                process_group,
+        fn new(pid: libc::pid_t) -> Self {
+            Self { pid, owned: true }
+        }
+
+        fn try_reap(&mut self) -> Result<Option<Option<i32>>, RepositoryProcessError> {
+            let mut status = 0;
+            let result = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+            if result == 0 {
+                return Ok(None);
+            }
+            if result == self.pid {
+                self.owned = false;
+                return Ok(Some(if libc::WIFEXITED(status) {
+                    Some(libc::WEXITSTATUS(status))
+                } else {
+                    None
+                }));
+            }
+            let errno = io::Error::last_os_error().raw_os_error();
+            if errno == Some(libc::EINTR) {
+                return Ok(None);
+            }
+            // ECHILD means the PID might be reusable. Never signal that group
+            // after ownership has been lost, even on an infrastructure error.
+            self.owned = false;
+            Err(RepositoryProcessError::Sandbox(
+                "launcher child ownership was lost",
+            ))
+        }
+
+        async fn wait_reap(&mut self) -> Result<Option<i32>, RepositoryProcessError> {
+            loop {
+                if let Some(exit) = self.try_reap()? {
+                    return Ok(exit);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
 
-        fn child_mut(&mut self) -> &mut Child {
-            self.child.as_mut().expect("live sandbox child")
-        }
-
-        fn kill_group(&self) {
-            // The launcher called setsid before exec, so this positive PID is
-            // its unique process-group ID. Its unreaped Child handle retains
-            // the PID while this signal is sent, preventing ID reuse.
-            if self.child.is_some() && self.process_group > 0 {
-                unsafe { libc::kill(-self.process_group, libc::SIGKILL) };
+        fn kill_group(&mut self) {
+            if !self.owned {
+                return;
+            }
+            // WNOWAIT proves the direct launcher remains our unreaped child;
+            // it does not release the PID before the process-group signal.
+            let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+            loop {
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        self.pid as libc::id_t,
+                        info.as_mut_ptr(),
+                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                    )
+                };
+                if result == 0 {
+                    let observed = unsafe { info.assume_init().si_pid() };
+                    if observed != 0 && observed != self.pid {
+                        self.owned = false;
+                        return;
+                    }
+                    unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+                    return;
+                }
+                if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    self.owned = false;
+                    return;
+                }
             }
         }
 
         async fn kill_and_reap(&mut self) {
             self.kill_group();
-            if let Some(mut child) = self.child.take() {
-                let _ = child.start_kill();
-                if tokio::time::timeout(REAP_TIMEOUT, child.wait())
-                    .await
-                    .is_err()
-                {
-                    // Keep ownership of a stubborn child until it is reaped;
-                    // dropping the handle after a timeout can leave a zombie.
-                    tokio::spawn(async move {
-                        let _ = child.wait().await;
-                    });
-                }
+            if self.owned {
+                let _ = tokio::time::timeout(REAP_TIMEOUT, self.wait_reap()).await;
             }
-        }
-
-        fn forget_reaped(&mut self) {
-            self.child.take();
         }
     }
 
     impl Drop for ChildReaper {
         fn drop(&mut self) {
             self.kill_group();
-            if let Some(mut child) = self.child.take() {
-                let _ = child.start_kill();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = child.wait().await;
-                    });
+            if self.owned {
+                let pid = self.pid;
+                self.owned = false;
+                // A detached OS waiter outlives cancellation of the caller's
+                // Tokio task and cannot recursively create another owner.
+                if std::thread::Builder::new()
+                    .name("slug-repository-reap".into())
+                    .stack_size(64 * 1024)
+                    .spawn(move || {
+                        reap_blocking(pid);
+                    })
+                    .is_err()
+                {
+                    // Under severe memory pressure even a small waiter thread
+                    // can fail; retain the only owner until SIGKILL is reaped.
+                    reap_blocking(pid);
                 }
+            }
+        }
+    }
+
+    fn reap_blocking(pid: libc::pid_t) {
+        if let Err(errno) = reap_blocking_with(pid, || {
+            let mut status = 0;
+            let result = unsafe { libc::waitpid(pid, &mut status, 0) };
+            let errno = (result == -1)
+                .then(|| io::Error::last_os_error().raw_os_error())
+                .flatten();
+            (result, errno)
+        }) {
+            // For a positive owned PID and options=0, only EINTR and ECHILD
+            // are expected. Do not strand a waiter on a permanent host error.
+            eprintln!("repository launcher reap failed (os error {errno:?})");
+        }
+    }
+
+    fn reap_blocking_with(
+        pid: libc::pid_t,
+        mut wait: impl FnMut() -> (libc::pid_t, Option<i32>),
+    ) -> Result<(), Option<i32>> {
+        loop {
+            let (result, errno) = wait();
+            if result == pid || errno == Some(libc::ECHILD) {
+                return Ok(());
+            }
+            if errno != Some(libc::EINTR) {
+                return Err(errno);
             }
         }
     }
@@ -814,11 +1056,15 @@ mod linux {
         use slug_workspace_v2::NormalizedAbsolutePath;
         use slug_workspace_v2::PathObservationNamespace;
 
-        use super::ChildReaper;
         use super::ProbeForm;
         use super::RepositoryProcessError;
         use super::match_form;
+        use super::nonblocking_pipe;
+        use super::pipe_pair;
+        use super::reap_blocking_with;
+        use super::resolve_closefrom_with;
         use super::run_sandboxed;
+        use super::spawn_bwrap;
         use super::validate_environment;
         use super::validate_launcher;
         use super::validate_prefix;
@@ -866,6 +1112,75 @@ mod linux {
                 validate_launcher(workspace.path(), &inside),
                 Err(RepositoryProcessError::Launcher(_))
             ));
+        }
+
+        #[test]
+        fn missing_runtime_closefrom_symbol_fails_only_this_runner() {
+            assert!(matches!(
+                resolve_closefrom_with(|_| std::ptr::null_mut()),
+                Err(RepositoryProcessError::Launcher(_))
+            ));
+        }
+
+        #[test]
+        fn blocking_reaper_retries_eintr_until_owned_pid_or_echild() {
+            let pid = 4242;
+            let mut outcomes = [
+                (-1, Some(libc::EINTR)),
+                (-1, Some(libc::EINTR)),
+                (pid, None),
+            ]
+            .into_iter();
+            assert_eq!(
+                reap_blocking_with(pid, || outcomes.next().expect("one result per retry")),
+                Ok(())
+            );
+            assert!(outcomes.next().is_none());
+            let mut outcomes = [(-1, Some(libc::EINTR)), (-1, Some(libc::ECHILD))].into_iter();
+            assert_eq!(
+                reap_blocking_with(pid, || outcomes.next().expect("one result per retry")),
+                Ok(())
+            );
+            assert!(outcomes.next().is_none());
+        }
+
+        #[test]
+        fn blocking_reaper_stops_on_unexpected_wait_error() {
+            let mut calls = 0;
+            let result = reap_blocking_with(4242, || {
+                calls += 1;
+                (-1, Some(libc::EINVAL))
+            });
+            assert_eq!(result, Err(Some(libc::EINVAL)));
+            assert_eq!(calls, 1);
+        }
+
+        #[tokio::test]
+        async fn bounded_capture_retries_eintr_without_losing_readiness() {
+            let (read, write) = pipe_pair().unwrap();
+            let stream = nonblocking_pipe(read).unwrap();
+            assert_eq!(
+                unsafe { libc::write(write.as_raw_fd(), b"ok".as_ptr().cast(), 2) },
+                2
+            );
+            drop(write);
+            let mut interrupted = false;
+            let bytes = super::capture_bounded_with(stream, |fd, buffer| {
+                if !interrupted {
+                    interrupted = true;
+                    return Err(std::io::Error::from_raw_os_error(libc::EINTR));
+                }
+                let count = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+                if count < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(count as usize)
+                }
+            })
+            .await
+            .unwrap();
+            assert!(interrupted);
+            assert_eq!(bytes, b"ok");
         }
 
         #[test]
@@ -1314,24 +1629,103 @@ mod linux {
             );
         }
 
+        #[test]
+        fn sandbox_reassigns_closed_parent_stdio_and_fd3_without_leak() {
+            assert!(
+                bwrap().is_file(),
+                "Linux sandbox prerequisite is unavailable"
+            );
+            if let Some(marker) = std::env::var_os("SLUG_WP839_STDIO_CHILD_MARKER") {
+                let prefix = tempfile::tempdir_in("/tmp").unwrap();
+                let reserved = std::fs::File::open("/dev/null").unwrap();
+                unsafe { assert_eq!(libc::dup2(reserved.as_raw_fd(), 3), 3) };
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                for descriptor in 0..=3 {
+                    unsafe { libc::close(descriptor) };
+                }
+                let command = vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "printf out; printf err >&2; test ! -e /proc/self/fd/3".into(),
+                ];
+                let (code, stdout, stderr) = runtime
+                    .block_on(run_sandboxed(
+                        bwrap(),
+                        prefix.path(),
+                        &command,
+                        Duration::from_secs(3),
+                    ))
+                    .unwrap();
+                assert_eq!(
+                    (code, stdout.as_slice(), stderr.as_slice()),
+                    (0, b"out".as_slice(), b"err".as_slice())
+                );
+                let host_fd = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .read(true)
+                    .write(true)
+                    .open(prefix.path().join("fd3-host"))
+                    .unwrap();
+                unsafe {
+                    assert_eq!(libc::dup2(host_fd.as_raw_fd(), 3), 3);
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    assert!(flags >= 0);
+                    assert_eq!(libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC), 0);
+                }
+                let (code, stdout, stderr) = runtime
+                    .block_on(run_sandboxed(
+                        bwrap(),
+                        prefix.path(),
+                        &command,
+                        Duration::from_secs(3),
+                    ))
+                    .unwrap();
+                assert_eq!(
+                    (code, stdout.as_slice(), stderr.as_slice()),
+                    (0, b"out".as_slice(), b"err".as_slice())
+                );
+                assert_eq!(
+                    std::fs::metadata(prefix.path().join("fd3-host"))
+                        .unwrap()
+                        .len(),
+                    0
+                );
+                std::fs::write(marker, b"ran").unwrap();
+                return;
+            }
+            let parent = tempfile::tempdir_in("/tmp").unwrap();
+            let marker = parent.path().join("ran");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("sandbox_reassigns_closed_parent_stdio_and_fd3_without_leak")
+                .env("SLUG_WP839_STDIO_CHILD_MARKER", &marker)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "isolated closed-stdio test failed");
+            assert_eq!(std::fs::read(marker).unwrap(), b"ran");
+        }
+
         #[tokio::test]
         async fn dropped_runner_child_is_killed_and_reaped() {
-            let mut command = tokio::process::Command::new("/usr/bin/sleep");
-            command.arg("30").kill_on_drop(true);
-            unsafe {
-                use std::os::unix::process::CommandExt;
-                command.as_std_mut().pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        Err(std::io::Error::last_os_error())
-                    } else {
-                        Ok(())
-                    }
-                });
-            }
-            let child = command.spawn().unwrap();
-            let reaper = ChildReaper::new(child);
-            let pid = reaper.child.as_ref().unwrap().id().unwrap() as libc::pid_t;
+            assert!(
+                bwrap().is_file(),
+                "Linux sandbox prerequisite is unavailable"
+            );
+            let prefix = tempfile::tempdir_in("/tmp").unwrap();
+            let status = super::fixed_status_file().unwrap();
+            let (reaper, stdout, stderr) = spawn_bwrap(
+                bwrap(),
+                prefix.path(),
+                &["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                &status,
+            )
+            .unwrap();
+            let pid = reaper.pid;
             drop(reaper);
+            drop(stdout);
+            drop(stderr);
             let gone = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     if unsafe { libc::kill(pid, 0) } == -1 {
@@ -1499,5 +1893,5 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(super) use linux::run_repository_execute;

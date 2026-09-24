@@ -1,7 +1,7 @@
 # Current Slug V2 Work Packet
 
 Packet: WP-7-139-m7a-repository-execute-gcc-probes-r1
-Status: IMPLEMENTATION CANDIDATE; authentic smoke resource-blocked; FINAL REVISE; M7A remains partial
+Status: ACCEPTED; M7A remains partial
 
 ## Outcome and compatibility
 
@@ -143,6 +143,54 @@ sandbox guarantee. Core validates the launcher path/type/executable bits and
 rejects workspace aliasing, but does not attest its bytes. This limitation is
 **Slug-native** and must not be presented as Bazel-exact isolation.
 
+### Low-commit launcher correction after resource-blocked review
+
+The authentic smoke reached the launcher, but `tokio::process::Command`'s
+`pre_exec` closure forced Rust's `fork` route and failed with host `ENOMEM`
+while committed memory exceeded the host commit limit. Keep the same guarded
+argv, bwrap mounts, status-JSON protocol, limits and process-group ownership;
+change only the Linux/GNU launcher transport to glibc `posix_spawn` so it can
+use its low-commit `CLONE_VM|CLONE_VFORK` route. This execute slice requires
+`POSIX_SPAWN_SETSID` and `posix_spawn_file_actions_addclosefrom_np` (glibc
+2.34 or newer). Resolve the latter symbol at runtime and fail only this runner
+closed when absent: do not make the whole Slug binary require glibc 2.34 merely
+to load. Other Linux libcs/older glibc are **unsupported/deferred** for this
+execute slice. No shell/helper, semantic fallback, or fork fallback is admitted.
+
+Before constructing file actions, normalize every parent source descriptor
+(both pipe write ends and the status file) to distinct CLOEXEC FDs at least 4;
+daemon stdio and FD 3 may already be closed or reused. Ordered file actions
+set stdin to `/dev/null`, route bounded stdout/stderr pipes, duplicate only
+the isolated status file onto FD 3, then close every FD from 4 upward before
+exec. The bwrap launcher receives an empty environment and
+remains outside any repository-controlled PATH. `POSIX_SPAWN_SETSID` gives it
+a unique process group. Immediately after successful spawn, the parent closes
+all pipe write ends and normalized source copies, retaining only pipe read
+ends and the isolated status reader; failed spawn closes every owned FD.
+The raw launcher PID remains unreaped until both pipes
+reach EOF; then a nonblocking `waitpid` loop runs within the same effective
+timeout. On output-limit, timeout or future drop, an RAII owner signals the
+group and ensures eventual reap independently of caller cancellation. Disarm
+that owner immediately upon successful reap, before another await. Unexpected
+`ECHILD` is infrastructure failure and must never trigger a signal to a
+possibly reused process-group ID. An absent
+status record remains a launcher/setup failure, never a compiler result.
+The owned pipe buffers are command/async scratch; no new DICE key, retained
+cache, transcript identity, or semantic owner is introduced.
+
+Independent DESIGN correction review accepted this bounded transport on
+2026-09-24; it did not accept implementation or authentic progression. Final
+rereview must cover spawn/file-action order, inherited-FD
+closure including an intentionally writable host FD, runtime absence of the
+close-from symbol, a parent with 0/1/2/3
+closed or reassigned, child/status FD isolation, launcher/setup versus
+nonzero-child outcomes, early launcher exit
+with a descendant holding output open, output/timeout/drop cleanup and PID
+reuse safety. Rebuild the CLI and rerun the same authentic cquery only after
+these focused gates; record host commit headroom around that one retry. If
+`posix_spawn` itself fails from resources, preserve the candidate and report
+the new environmental evidence rather than weakening isolation.
+
 A read-only mount can hide a denied write if a child ignores `EROFS`,
 so source guarding and the Slug-native classification remain essential.
 An overlay's final upper-layer scan is insufficient: a create-then-delete
@@ -247,7 +295,45 @@ unrelated process using about 20 GiB RSS. This is a fail-closed host resource
 stop, not proof that the authenticated GCC sequence passed or that its sandbox
 contract is impossible. Do not kill unrelated processes or weaken isolation.
 Independent FINAL review returned **REVISE** only for this missing authentic
-progression; it found no remaining FD/PGID or finite-guard code blocker. On a
-host with adequate commit headroom, rerun the same rebuilt CLI command with
-before/after memory receipts, then complete the final review and Stage 5/9
-owner notes before acceptance. No M7A closure is claimed.
+progression; it found no remaining FD/PGID or finite-guard code blocker. The
+low-commit correction and second authentic replay below supersede this
+resource hold. No M7A closure was claimed at that point.
+
+## Accepted low-commit correction (2026-09-24)
+
+The Linux/GNU runner now uses direct glibc `posix_spawn` with `SETSID` and a
+runtime-gated close-from file action. It preserves the same guarded GCC
+forms, staged read-only sandbox, fixed child environment, status protocol,
+bounded output/time and DICE transcript owner. Source FDs are distinct
+CLOEXEC descriptors at least 4, then ordered file actions map stdin,
+stdout, stderr and status FD 3 before closing all higher child FDs. The
+parent retains an unreaped raw launcher PID through pipe EOF, kills its
+process group on timeout/error/drop only while ownership is verified, and
+reaps independently of caller cancellation. Interrupted output reads and
+blocking waits retry. Missing glibc close-from support fails only this
+execute slice closed; no shell/fork semantic fallback is admitted.
+
+Pinned Core JSON no-run passed; exact-selector preflight found 18 focused
+runner tests and all 18 passed, including closed/reassigned 0–3, inherited
+FD 9, status isolation, descendant-held pipe, timeout, cancellation, and
+injected EINTR cases. The rebuilt CLI passed a fresh one-row Slug replay of
+`repository-rule-execute-gcc-probes` at
+`/tmp/slug-wp839-fixture-final-oS9Uae`; the fresh ignored-RC Bazel 9.2
+generation and independent fixture verification above remain the accepted
+oracle receipt. Format, diff, plan-status and archive checks passed, with no
+stale `slugd` before or after smoke. Independent FINAL rereview returned
+**ACCEPT** after the EINTR correction.
+
+The rebuilt authentic Rust-toolchain `cquery //:probe --output=label` from
+`/tmp/slug-wp797-authentic-2YQmSt` no longer failed with `ENOMEM`; it ran
+about 60 seconds and stopped at the unchanged WP838 64-candidate
+`repository_ctx.which` limit. The pinned rules_cc 0.2.17
+`unix_cc_configure.bzl:272-273,332-340,376-417` source orders a GCC lookup
+and two `execute([cc, "-v"])` calls before the later tool lookups that can
+exhaust that limit. Thus authentic progression through the first
+two GCC probes is accepted, but `--version`, compile probes, full
+`local_config_cc`, and root C++ toolchain remain unproven. Pre/post host
+receipts were `Committed_AS=48,296,604/48,364,088 kB` against
+`CommitLimit=48,427,772 kB`; no ambient credentials or Bazel RC contents
+were inspected or copied. The later `which` boundary belongs to a successor
+packet; M7A remains partial.

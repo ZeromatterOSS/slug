@@ -30,17 +30,18 @@ never selects work. This compaction changes no accepted compatibility surface.
 ### Current packet
 
 Packet: WP-7-139-m7a-repository-execute-gcc-probes-r1
-Status: IMPLEMENTATION CANDIDATE; authentic smoke resource-blocked; FINAL REVISE; M7A remains partial
+Status: ACCEPTED; M7A remains partial
 
 WP839 targets the authentic rules_cc 0.2.17 Linux GCC
 `repository_ctx.execute` first stop with an ordered, DICE-owned process
 transcript and Core-owned confined runner. A fresh offline Bazel 9.2 GCC probe
 proves preceding generated-file input and result fields. The bounded
-Slug-native process policy and lease-scoped DICE invalidation have an
-implementation candidate with passing offline Bazel/Slug replay. Final review
-returned REVISE because the authentic cquery's sandbox spawn failed closed with
-host `ENOMEM` before GCC progression could be witnessed; no M7A advancement is
-accepted. Full C++ toolchain/root Build remain deferred. See
+Slug-native process policy and lease-scoped DICE invalidation are accepted
+with passing offline Bazel/Slug replay. A low-commit Linux/GNU launcher
+correction cleared the host `ENOMEM` stop; authentic cquery consumed two
+source-ordered GCC `-v` probes before the separate pre-existing `which`
+candidate limit. Later compiler probes and full C++ toolchain/root Build
+remain deferred. See
 `slug-v2-subplans/current-packet.md`; M7A is partial.
 
 WP794 at `38dec0791` repaired the shared selected file-effect fixture's
