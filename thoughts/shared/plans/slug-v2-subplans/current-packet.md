@@ -1,7 +1,7 @@
 # Current Slug V2 Work Packet
 
 Packet: WP-7-185-m7a-generated-owner-cycle-path-r1
-Status: independently reviewed implementation underway; atomic activation pending; M7A remains partial
+Status: accepted after independent FINAL review; M7A remains partial
 
 ## Outcome and inherited authority
 
@@ -141,31 +141,73 @@ check passes. Token retains no cache and never replaces semantic equality. WP883
 accepted design and WP880 metadata memory repair remain protected; measured root
 peak~302MiB with no sampled swap, generated host-tools Label is the proved frontier.
 
-## Preserved candidate receipt (2026-10-01)
+## Consolidated validation receipt (2026-10-01)
 
-Local review branch `review/wp885-generated-owner-cycle-path`, base47ed22e5b.
-This is preservation, not acceptance or partial activation on main. Independent
-design and provisional final-source review ACCEPT; full final remains pending
-executed mixed native/shared gates and actual-root replay. Production source is
-frozen; remaining corrections are fixture-only, preserving the contract.
+Review branch `review/wp885-generated-owner-cycle-path`, base47ed22e5b,
+preservation revisionf4ae7b50b. Preservation is not acceptance or partial
+activation on main. Independent design and FINAL reviews ACCEPT; all required runtime gates pass.
+Independent FINAL ACCEPT covers the actual diff and all45 gates. Production
+source is unchanged since the preservation revision; later deltas
+correct the shared native fixture, wrap one Loading test panic during scoped
+rustfmt, and update acceptance documentation. The Loading format-only delta
+preserves its executed semantic evidence.
 
 Pinned nightly2025-09-14: Loading27/27 PASS (aggregate0.348s; no-run30.895s),
 Analysis3/3 PASS (0.016s; no-run13.793s), Core protected9/9 and native
 independent/missing-package/mapping A/B/A/producer A/B/A4/4 PASS
-(5.922/8.827/8.976/8.826s; Core no-run8.331s). Four direct crate check PASS
-24.907s. Executable selection, SHA256, exact command, exit/pass count and logs
-are retained in target/wp885/{loading-bounded,analysis-final,core-restoration}*;
-their production sources remain unchanged. Test fixture-only correction gets
-new executable/preflight evidence rather than claiming the old failures passed.
+(5.922/8.827/8.976/8.826s; Core no-run8.331s). Mixed native cold/warm cycle
+insertion/removal PASS0.164s (fixture no-run8.836s). Shared genuine reciprocal
+roots PASS5.722s (final no-run8.733s), with equal actual live context, distinct
+proxies/effect trackers, both delegated roots independently started before
+dependency discovery, strict typed cycle terminals and unchanged accepted
+events/no generated roots. Total45 focused gates pass across source-valid
+receipts; no ignored/zero-test evidence. Executable selection/SHA256, commands,
+exit/pass counts and logs are target/wp885/{loading-bounded,analysis-final,
+core-restoration,core-archive-diagnostic,core-shared-progress}*. Earlier Core
+protected/path source is unchanged by later fixture-only corrections.
 
-Mixed native original local_path registry source failed closed at unsupported
-transport, now authored as deterministic archive/SRI/file URL; changes repack
-and restoration proves original integrity. Shared-root timeout is being
-attributed with bounded setup and unchanged two-second actual-root barrier/
-completion cap. Neither pending gate is waived. Default CLI preparation hit
-60s twice (CLI then separate Core dependency shape); prepared default CLI
-completed24.374s without feature/profile changes. Latest Core fixture no-run
-completed8.836s. No default CLI runtime proof yet. Plan/archive/diff checks PASS.
-WP880 memory repair remains accepted: reporting metadata replaces whole-file
-payload retention; actual root daemon high-water308796KiB, sampled swap zero.
-Full bootstrap and deeper graph memory remain unproved.
+Four direct crate check PASS24.907s. Default CLI preparation hit separate60s
+caps before dependencies were ready; prepared default CLI PASS24.374s without
+feature/profile changes. Actual root on f4ae7b50b terminates naturally exit2
+in22.381s including cleanup, advancing beyond generated host-tools Label into
+crate_universe's unsupported scratch_path.get_child at extensions.bzl578.
+Peak owned group RSS+swap1143025664bytes (1090.074MiB), zero sampled swap,
+unchanged tracked inputs/CLI, socket shutdown with group gone/no remaining Slug.
+No4GiB/180s cap reached. Receipt /tmp/slug-wp885-20261001/receipts/frontier.json
+and inputs-before/after. No unchanged root replay needed.
+
+Retained failures are fixture corrections, not waived gates: unsupported
+registry local_path became the admitted deterministic archive/SRI/file URL
+route, repacking changes source identity and A restoration restores integrity.
+Shared preparation stalled before roots while retained current-thread runtime
+was idle; scoped RAII pump drives it during independent external requests.
+One native attempt tracker cannot install three times, so requests now own
+distinct normal effect trackers. Strict bounded outcome diagnostics then
+identified Host ext.bzl Lstat Need: failed terminals prune preparation and
+an accepted warm command did not preserve that closure. The final fixture
+uses the actual NativeDemandAbortGuard Need/retry/progress protocol before
+the pump, fresh per-round trackers, transaction drop/idle drain and path-only
+needs; no direct input fabrication or Need-as-terminal acceptance. Source
+preparation has a cumulative5s async bound/16 rounds, external commit/cleanup
+a separate5s bound, and both genuine roots retain their2s barrier/completion
+bound; overall focused operation cap remains20s. All runtime evidence runs
+serially; fixture-only corrections do not change production ownership.
+
+Plan/archive/diff checks PASS. WP880 memory repair remains accepted: advisory
+metadata replaces whole-file payload retention; old root daemon peak308796KiB
+and sampled swap zero. Current1090.074MiB run reaches a deeper frontier.
+Full bootstrap/deeper graph memory remain unproved. Preparation/test/review
+time is attributed above; elapsed source packet work spans retained turns
+(first scratch receipt18:56:48UTC), not a claimed workflow speedup.
+
+FINAL review confirms full structural identity, pending-parent/attempt lifecycle,
+pure-family projections, poison invalidation, source-owned preparation and
+native no-publication. Production/test growth exceeds the original review
+trigger; the independent reviewer accepts cohesive graph/proxy modules and
+distinct public-DICE cancellation, historical-checking, native A/B/A/archive/
+independent-request discriminators. Elapsed receipt span110min13s from first
+scratch creation to final review20:47:01UTC includes retained turns and
+corrections; no speedup claim. Coupled activation is accepted atomically.
+Next ready work is a bounded source/ownership audit of scratch_path.get_child
+and its actual crate_universe consumer closure; no adjacent scratch I/O is
+admitted by this packet.

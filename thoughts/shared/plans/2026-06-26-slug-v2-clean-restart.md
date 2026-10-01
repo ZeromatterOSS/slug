@@ -35,14 +35,17 @@ or compatibility work merely to close a Linux bootstrap packet.
 ### Current packet
 
 Packet: WP-7-185-m7a-generated-owner-cycle-path-r1
-Status: independently reviewed implementation underway; atomic activation pending; M7A remains partial
+Status: accepted after independent FINAL review; M7A remains partial
 
-Integrate WP883's complete mixed-cycle/owner contract with WP884's accepted live
-context token. Loading graph and source-owned path admission, Core scoped binding
-and cancellation retirement land atomically after independent design/final review,
-warm/shared/cycle/immutable-root gates and a rebuilt actual-root replay. Full
-configuration, deeper memory and bootstrap remain unproved. See
-`slug-v2-subplans/current-packet.md`.
+WP885 accepts WP883's complete mixed-cycle/owner contract with WP884's live
+context token. Loading path admission/graph, Core binding and actor retirement
+land atomically after independent FINAL ACCEPT and45 focused source-valid
+gates. Default CLI root replay advances beyond host-tools generated Label into
+crate_universe scratch_path.get_child, exit2 naturally, peak1090.074MiB/zero
+swap and unchanged hashes/scoped cleanup. WP880 reporting-memory fix remains
+protected. Full configuration/deeper memory/bootstrap remain unproved. Next
+ready work is a bounded source/ownership audit of that scratch consumer closure.
+See `slug-v2-subplans/current-packet.md`.
 
 WP794 at `38dec0791` repaired the shared selected file-effect fixture's
 empty download transaction, restoring 19/19 file-effect tests while WP793's

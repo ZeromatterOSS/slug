@@ -104,7 +104,9 @@ third = module_extension(implementation=third_impl, tag_classes={'path':path_tag
         tracker.take();
         let terminal = outcome(&mut tx, &key).await;
         let SourcePreparationOutcome::Need(need) = terminal else {
-            panic!("independent generated owner must request its actual materialization: {terminal:?}")
+            panic!(
+                "independent generated owner must request its actual materialization: {terminal:?}"
+            )
         };
         assert_eq!(need.repository_materializations().len(), 1, "{need:?}");
         let request = need.repository_materializations().values().next().unwrap();

@@ -9,6 +9,113 @@ use slug_bzlmod_v2::HostSelectedExtensionDemandObservationKey;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificateObservationKey;
 
+fn bounded_outcome_debug(value: &impl std::fmt::Debug) -> String {
+    struct Output {
+        text: String,
+        remaining: usize,
+        truncated: bool,
+    }
+    impl std::fmt::Write for Output {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            if let Some((end, _)) = text.char_indices().nth(self.remaining) {
+                self.text.push_str(&text[..end]);
+                self.truncated = true;
+                Err(std::fmt::Error)
+            } else {
+                self.text.push_str(text);
+                self.remaining -= text.chars().count();
+                Ok(())
+            }
+        }
+    }
+    let mut output = Output {
+        text: String::new(),
+        remaining: 1536,
+        truncated: false,
+    };
+    let _ignored = std::fmt::write(&mut output, format_args!("{value:?}"));
+    if output.truncated {
+        output.text.push_str("...");
+    }
+    output.text
+}
+
+async fn prepare_shared_certificate_keys(
+    transaction: &mut dice::DiceTransaction,
+    workspace: &NormalizedAbsolutePath,
+) -> SourcePreparationOutcome<Vec<HostSelectedExtensionOwnerCertificateObservationKey>> {
+    let mapping = match transaction
+        .compute(&HostRootRepositoryMappingObservationKey::new(
+            workspace.dupe(),
+        ))
+        .await
+        .unwrap()
+    {
+        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Complete(mapping) => mapping,
+    };
+    let mapping = mapping
+        .as_ref()
+        .unwrap()
+        .result()
+        .as_ref()
+        .as_ref()
+        .unwrap()
+        .view()
+        .unwrap();
+    let mut keys = Vec::new();
+    for apparent in ["proof", "tools"] {
+        let canonical = mapping
+            .mapping()
+            .find(|(name, _)| name.as_str() == apparent)
+            .unwrap()
+            .1
+            .clone();
+        let demand = match transaction
+            .compute(&HostSelectedExtensionDemandObservationKey::new(
+                workspace.dupe(),
+                canonical,
+            ))
+            .await
+            .unwrap()
+        {
+            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(demand) => demand,
+        };
+        keys.push(HostSelectedExtensionOwnerCertificateObservationKey::new(
+            workspace.dupe(),
+            demand
+                .as_ref()
+                .unwrap()
+                .result()
+                .as_ref()
+                .as_ref()
+                .unwrap()
+                .owner()
+                .clone(),
+        ));
+    }
+    for (index, key) in keys.iter().enumerate() {
+        match transaction.compute(key).await.unwrap() {
+            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(Ok(certificate)) => {
+                let error = certificate.result().as_ref().as_ref().unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("cycle detected in generated repository dependencies"),
+                    "preparation root {index}: {error:?}"
+                );
+            }
+            outcome => panic!(
+                "preparation root {index} must return a complete typed cycle: {}",
+                bounded_outcome_debug(&outcome)
+            ),
+        }
+    }
+    SourcePreparationOutcome::Complete(keys)
+}
+
 struct RootGate {
     entered: tokio::sync::Semaphore,
     released: Mutex<bool>,
@@ -72,6 +179,17 @@ impl UserCycleDetector for GatedDetector {
 struct GateCleanup {
     gate: Arc<RootGate>,
     requests: Vec<tokio::task::AbortHandle>,
+    attempts: Vec<Arc<AttemptEffectTracker>>,
+}
+
+struct RuntimePumpStop(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for RuntimePumpStop {
+    fn drop(&mut self) {
+        if let Some(stop) = self.0.take() {
+            let _ignored = stop.send(());
+        }
+    }
 }
 
 impl Drop for GateCleanup {
@@ -79,6 +197,9 @@ impl Drop for GateCleanup {
         self.gate.release();
         for request in &self.requests {
             request.abort();
+        }
+        for attempt in &self.attempts {
+            let _ignored = attempt.finish_suppressed();
         }
     }
 }
@@ -104,6 +225,7 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
     );
     assert_eq!(consumer_completion_count(&prepared), 0);
     assert!(fixture.generated_roots().is_empty());
+    let prior_events = accepted_native_snapshot(&fixture.runtime).events;
 
     let request = NativeDemandRequestInputBundle {
         command_policy: fixture.policy.clone(),
@@ -121,75 +243,77 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
             .unwrap()
             .into_command(),
     );
-    command.begin_attempt().unwrap();
+    // Retain preparation in this native command's owned snapshot instead of
+    // assuming a prior failed command published its defining-source closure.
+    let workspace = NormalizedAbsolutePath::new(fixture.runtime.workspace.clone()).unwrap();
+    let preparation_started = std::time::Instant::now();
+    let mut prepared_keys = None;
+    for round in 0..16 {
+        command.begin_attempt().unwrap();
+        let remaining = Duration::from_secs(5)
+            .checked_sub(preparation_started.elapsed())
+            .expect("source-owned preparation exceeded five seconds");
+        let outcome = fixture.runtime.runtime.block_on(async {
+            tokio::time::timeout(remaining, async {
+                let mut updater = fixture
+                    .runtime
+                    .dice
+                    .updater_with_data(command.attempt_user_computation_data().unwrap());
+                command.inject_attempt(&mut updater).unwrap();
+                let mut transaction = fixture.runtime.request_revision.commit(updater).await;
+                let outcome = prepare_shared_certificate_keys(&mut transaction, &workspace).await;
+                match &outcome {
+                    SourcePreparationOutcome::Need(_) => command.seal_retry().unwrap(),
+                    SourcePreparationOutcome::Complete(_) => command.suppress_attempt().unwrap(),
+                }
+                drop(transaction);
+                fixture.runtime.dice.wait_for_idle().await;
+                outcome
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("source-owned preparation round {round} exceeded five seconds")
+            })
+        });
+        match outcome {
+            SourcePreparationOutcome::Complete(keys) => {
+                prepared_keys = Some(keys);
+                break;
+            }
+            SourcePreparationOutcome::Need(needs) => {
+                assert!(needs.root_module_bootstrap_request().is_none(), "{needs:?}");
+                assert!(needs.repository_environment().is_none(), "{needs:?}");
+                assert!(needs.repository_materializations().is_empty(), "{needs:?}");
+                assert!(needs.selected_extension_downloads().is_empty(), "{needs:?}");
+                assert!(needs.repository_executes().is_empty(), "{needs:?}");
+                assert!(needs.path_observations().is_some(), "{needs:?}");
+                command.progress(&needs).unwrap(); // Normal owned observation, outside block_on.
+            }
+        }
+    }
+    let keys =
+        prepared_keys.expect("source-owned path preparation must finish within sixteen rounds");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(async {
-        let stage = std::cell::Cell::new("preparing metadata transaction");
+    // The workspace retains a current-thread runtime. Its canceled predecessors
+    // and legacy detector actors still require polling while the independent
+    // request roots run on this separate multithread runtime.
+    std::thread::scope(|scope| {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let retained_runtime = &fixture.runtime.runtime;
+        scope.spawn(move || {
+            retained_runtime.block_on(async {
+                let _ignored = stopped.await;
+            });
+        });
+        // Drop signals before the scoped thread joins, including on failure.
+        let _stop = RuntimePumpStop(Some(stop));
+        runtime.block_on(async {
+        let stage = std::cell::Cell::new("committing independently bound root transactions");
         tokio::time::timeout(Duration::from_secs(5), async {
-            let workspace = NormalizedAbsolutePath::new(fixture.runtime.workspace.clone()).unwrap();
-            let mut updater = fixture
-                .runtime
-                .dice
-                .updater_with_data(command.attempt_user_computation_data().unwrap());
-            command.inject_attempt(&mut updater).unwrap();
-            let mut metadata = fixture.runtime.request_revision.commit(updater).await;
-            stage.set("reading observed root mapping");
-            let SourcePreparationOutcome::Complete(mapping) = metadata
-                .compute(&HostRootRepositoryMappingObservationKey::new(
-                    workspace.dupe(),
-                ))
-                .await
-                .unwrap()
-            else {
-                panic!("prepared mapping must complete")
-            };
-            let observed_mapping = mapping.as_ref().unwrap();
-            let mapping = observed_mapping
-                .result()
-                .as_ref()
-                .as_ref()
-                .unwrap()
-                .view()
-                .unwrap();
-            let mut keys = Vec::new();
-            for apparent in ["proof", "tools"] {
-                stage.set("reading observed owner demand");
-                let canonical = mapping
-                    .mapping()
-                    .find(|(name, _)| name.as_str() == apparent)
-                    .unwrap()
-                    .1
-                    .clone();
-                let SourcePreparationOutcome::Complete(demand) = metadata
-                    .compute(&HostSelectedExtensionDemandObservationKey::new(
-                        workspace.dupe(),
-                        canonical,
-                    ))
-                    .await
-                    .unwrap()
-                else {
-                    panic!("prepared demand metadata must complete")
-                };
-                keys.push(HostSelectedExtensionOwnerCertificateObservationKey::new(
-                    workspace.dupe(),
-                    demand
-                        .as_ref()
-                        .unwrap()
-                        .result()
-                        .as_ref()
-                        .as_ref()
-                        .unwrap()
-                        .owner()
-                        .clone(),
-                ));
-            }
-            drop(metadata);
-            stage.set("retiring metadata workers");
-            fixture.runtime.dice.wait_for_idle().await;
             let gate = Arc::new(RootGate {
                 entered: tokio::sync::Semaphore::new(0),
                 released: Mutex::new(false),
@@ -198,13 +322,32 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
             let mut cleanup = GateCleanup {
                 gate: gate.clone(),
                 requests: Vec::new(),
+                attempts: Vec::new(),
             };
             let mut transactions = Vec::new();
             let mut proxies = Vec::new();
             let mut wrappers = Vec::new();
             for key in keys {
                 stage.set("committing independently bound root transaction");
-                let mut data = command.attempt_user_computation_data().unwrap();
+                // Each request installs its own effect tracker exactly once.
+                // The native command still owns the sole shared input snapshot.
+                let attempt = CommandEffectOwner::new().begin_attempt().unwrap();
+                let native = command.command();
+                assert!(native.download_results.is_empty());
+                assert!(native.execute_transcript.records().is_empty());
+                let mut data = fixture.runtime.user_computation_data_with_repository_host_inputs(
+                    Some(attempt.clone()),
+                    native.inputs.request.repository_environment.clone(),
+                    native.repository_environment_frontier.clone(),
+                ).unwrap();
+                install_selected_extension_download_transaction(
+                    &mut data,
+                    &fixture.runtime.workspace,
+                    &native.download_results,
+                ).unwrap();
+                data.data.set(RepositoryExecuteEpoch::active(native.lease.0, native.execute_transcript.dupe()));
+                assert!(data.data.get::<CaptureEvaluationEvents>().is_ok());
+                cleanup.attempts.push(attempt);
                 let proxy = data.cycle_detector.as_ref().unwrap().clone();
                 proxies.push(proxy.clone());
                 let wrapper = Arc::new(GatedDetector {
@@ -227,6 +370,7 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
                 !Arc::ptr_eq(&proxies[0], &proxies[1]),
                 "each request owns a fresh proxy"
             );
+            assert!(!Arc::ptr_eq(&cleanup.attempts[0], &cleanup.attempts[1]));
             stage.set("starting and completing the two genuine roots");
             tokio::time::timeout(Duration::from_secs(2), async {
             let mut tasks = Vec::new();
@@ -245,11 +389,13 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
             );
             gate.release();
             stage.set("awaiting reciprocal certificate cycle terminals");
-            for task in tasks {
-                let SourcePreparationOutcome::Complete(Ok(certificate)) =
-                    task.await.unwrap().unwrap()
-                else {
-                    panic!("both source-owned certificate waits must terminate")
+            for (index, task) in tasks.into_iter().enumerate() {
+                let certificate = match task.await.unwrap().unwrap() {
+                    SourcePreparationOutcome::Complete(Ok(certificate)) => certificate,
+                    outcome => panic!(
+                        "source-owned certificate root {index} must return a complete typed cycle terminal: {}",
+                        bounded_outcome_debug(&outcome),
+                    ),
                 };
                 let error = certificate.result().as_ref().as_ref().unwrap_err();
                 assert!(
@@ -261,6 +407,9 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
             }
             stage.set("retiring genuine-root workers");
             fixture.runtime.dice.wait_for_idle().await;
+            for attempt in cleanup.attempts.drain(..) {
+                attempt.finish_suppressed().unwrap();
+            }
             })
             .await
             .unwrap_or_else(|_| {
@@ -273,10 +422,15 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
         })
         .await
         .unwrap_or_else(|_| panic!("shared-root preparation/cleanup exceeded five seconds; stage={}", stage.get()));
+        });
     });
     drop(runtime);
     // AbortGuard restores/closes the single native input lease after all DICE
     // workers retire; each transaction above had separate userdata and proxy.
     drop(command);
+    assert_eq!(
+        accepted_native_snapshot(&fixture.runtime).events,
+        prior_events
+    );
     assert!(fixture.generated_roots().is_empty());
 }
