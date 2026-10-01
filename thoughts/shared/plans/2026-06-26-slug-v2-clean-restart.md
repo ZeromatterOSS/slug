@@ -34,16 +34,15 @@ or compatibility work merely to close a Linux bootstrap packet.
 
 ### Current packet
 
-Packet: WP-7-184-m7a-dice-live-context-identity-r1
-Status: accepted live-context prerequisite; atomic owner-cycle integration next; M7A remains partial
+Packet: WP-7-185-m7a-generated-owner-cycle-path-r1
+Status: independently reviewed implementation underway; atomic activation pending; M7A remains partial
 
-WP884's readonly DiceLiveContextId exposes existing engine/version/cache epoch
-without allocation, ownership or semantic changes. Six focused public lifecycle/
-cancellation controls and Loading/Analysis/Core/CLI checks pass; independent final
-ACCEPT. WP883 at ec7e75983 owns the complete mixed-cycle contract; now integrate
-exact-context proxy/graph/path admission atomically with warm/shared/cancellation
-and real immutable-root gates. Full configuration, deeper memory and bootstrap
-remain unproved. See `slug-v2-subplans/current-packet.md`.
+Integrate WP883's complete mixed-cycle/owner contract with WP884's accepted live
+context token. Loading graph and source-owned path admission, Core scoped binding
+and cancellation retirement land atomically after independent design/final review,
+warm/shared/cycle/immutable-root gates and a rebuilt actual-root replay. Full
+configuration, deeper memory and bootstrap remain unproved. See
+`slug-v2-subplans/current-packet.md`.
 
 WP794 at `38dec0791` repaired the shared selected file-effect fixture's
 empty download transaction, restoring 19/19 file-effect tests while WP793's
