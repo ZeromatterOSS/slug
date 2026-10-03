@@ -108,6 +108,209 @@ held.close()
                     owner.close()
                 self.assertEqual(s.children(os.getpid()), set())
 
+    def test_child_operations_contexts_owners_eof_union_and_native_redaction(self):
+        sites = s.ChildSite
+        modes = {"open": sites.TASK_OPEN, "next": sites.TASK_NEXT,
+                 "read": sites.CHILDREN_READ, "parse": sites.PID_PARSE,
+                 "enter": sites.TASK_OPEN, "exit": sites.TASK_CLOSE,
+                 "mask": sites.TASK_CLOSE, "unrelated_close": sites.TASK_CLOSE}
+        for context in s.ChildContext:
+            for owner in s.ChildOwner:
+                for mode, site in modes.items():
+                    for number in (errno.EACCES, -7, None):
+                        with self.subTest(context=context, owner=owner, mode=mode, errno=number):
+                            def fail():
+                                raise OSError(number, "native-secret", "/private-secret")
+                            class Tasks:
+                                def __init__(self):
+                                    self.rows = iter([SimpleNamespace(path="one"),
+                                                      SimpleNamespace(path="two")])
+                                    self.advanced = False
+                                def __enter__(self):
+                                    if mode == "enter": fail()
+                                    return self
+                                def __exit__(self, *_):
+                                    if mode in ("exit", "mask", "unrelated_close"): fail()
+                                def __iter__(self): return self
+                                def __next__(self):
+                                    if mode == "next" and self.advanced: fail()
+                                    self.advanced = True
+                                    return next(self.rows)
+                            def scanned(_):
+                                if mode == "open": fail()
+                                return Tasks()
+                            def read(path):
+                                if path.parent.name == "two":
+                                    if mode == "read": fail()
+                                    if mode == "mask":
+                                        raise OSError(errno.ENOENT, "body-secret")
+                                    if mode == "unrelated_close":
+                                        raise IndexError("body-secret")
+                                    if mode == "parse": return "invalid-secret"
+                                return "2 +3 -4 2"
+                            with patch.object(s.os, "scandir", side_effect=scanned), \
+                                    patch.object(s.Path, "read_text", new=read):
+                                with self.assertRaises(s.AccountingError) as caught:
+                                    s.children(123, context=context, owner=owner)
+                            error = caught.exception
+                            expected = s.ChildFailure(site, s.ChildOrigin.INVALID_METADATA if
+                                                      mode == "parse" else s.ChildOrigin.OS_ERROR,
+                                                      context, owner,
+                                                      None if mode == "parse" else number)
+                            self.assertEqual(error.detail, expected)
+                            self.assertEqual(str(error), "child_accounting_unavailable")
+                            self.assertIsNone(error.__cause__)
+                            self.assertIsNone(error.__context__)
+                            self.assertNotIn("secret", repr(error))
+                            self.assertNotIn("secret", repr(error.detail))
+        # Exact inherited int/union semantics and true iterator EOF stay success.
+        rows = [SimpleNamespace(path="one"), SimpleNamespace(path="two")]
+        with patch.object(s.os, "scandir") as scanned, \
+                patch.object(s.Path, "read_text", side_effect=["2 +3 -4 2", "3 5"]):
+            scanned.return_value.__enter__.return_value = iter(rows)
+            self.assertEqual(s.children(123), {2, 3, -4, 5})
+        with patch.object(s.os, "scandir") as scanned:
+            scanned.return_value.__enter__.return_value = iter(())
+            self.assertEqual(s.children(123), set())
+        native = IndexError("unchanged-domain")
+        with patch.object(s.os, "scandir") as scanned, \
+                patch.object(s.Path, "read_text", side_effect=native):
+            scanned.return_value.__enter__.return_value = iter(rows)
+            with self.assertRaises(IndexError) as caught: s.children(123)
+        self.assertIs(caught.exception, native)
+
+    def test_child_scalar_domains_immutability_and_disk_api_preservation(self):
+        args = (s.ChildSite.CHILDREN_READ, s.ChildOrigin.OS_ERROR,
+                s.ChildContext.ACTIVE_DISCOVERY, s.ChildOwner.ROOT)
+        for number in (None, -(2 ** 31), -1, 0, 2 ** 31 - 1):
+            detail = s.ChildFailure(*args, number)
+            self.assertEqual(detail.errno, number)
+            with self.assertRaises(AttributeError): detail.errno = 7
+        for slot in range(4):
+            for value in (999, True, 1.0, s.DiskSite.ROOT_OPEN):
+                invalid = list(args); invalid[slot] = value
+                with self.assertRaises(ValueError): s.ChildFailure(*invalid)
+        for number in (True, 1.0, 2 ** 31, -(2 ** 31) - 1):
+            with self.assertRaises(ValueError): s.ChildFailure(*args, number)
+        disk = s.DiskFailure(s.DiskSite.ROOT_OPEN, s.DiskOrigin.OS_ERROR, errno.ENOENT)
+        self.assertEqual(s.AccountingError("disk", disk).detail, disk)
+        self.assertEqual(s.AccountingError("child", detail).detail, detail)
+        self.assertIsNone(s.AccountingError("absent").detail)
+        with self.assertRaises(ValueError): s.AccountingError("bad", object())
+        for field in ("context", "owner"):
+            for value in (0, True, None, s.DiskSite.ROOT_OPEN):
+                with patch.object(s.os, "scandir", side_effect=AssertionError("unexpected IO")) \
+                        as opened:
+                    with self.assertRaises(ValueError): s.children(123, **{field: value})
+                    opened.assert_not_called()
+
+    def test_first_child_detail_real_join_and_later_child_disk_precedence(self):
+        first = s.ChildFailure(s.ChildSite.CHILDREN_READ, s.ChildOrigin.OS_ERROR,
+                               s.ChildContext.STOPPED_DISCOVERY, s.ChildOwner.ROOT, errno.ENOENT)
+        later = s.ChildFailure(s.ChildSite.TASK_OPEN, s.ChildOrigin.OS_ERROR,
+                               s.ChildContext.TERMINAL_DISCOVERY, s.ChildOwner.SUPERVISOR,
+                               errno.EACCES)
+        disk = s.DiskFailure(s.DiskSite.ROOT_OPEN, s.DiskOrigin.OS_ERROR, errno.EACCES)
+        real_children, real_disk, real_preserve = s.children, s.disk_sample, s.preserve_log
+        for case in ("child_child", "child_disk", "disk_child", "unrelated_child"):
+            with self.subTest(case=case):
+                faults = []
+                def children(pid, *, context=s.ChildContext.UNKNOWN, owner=s.ChildOwner.UNKNOWN):
+                    if case.startswith("child") and owner == s.ChildOwner.ROOT \
+                            and context == s.ChildContext.STOPPED_DISCOVERY and not faults:
+                        self.assertEqual(s.process_stat(pid).state, "T")
+                        faults.append(True)
+                        raise s.AccountingError("child_accounting_unavailable", first)
+                    return real_children(pid, context=context, owner=owner)
+                def census(*args, **kwargs):
+                    if not case.startswith("child"):
+                        raise s.AccountingError("disk_accounting_unavailable" if
+                                                case == "disk_child" else "forced_unrelated",
+                                                disk if case == "disk_child" else None)
+                    return real_disk(*args, **kwargs)
+                def cleanup(*args):
+                    real_preserve(*args)
+                    raise s.AccountingError("later_cleanup", disk if case == "child_disk" else later)
+                with patch.object(s, "children", side_effect=children), \
+                        patch.object(s, "disk_sample", side_effect=census), \
+                        patch.object(s, "preserve_log", side_effect=cleanup):
+                    result, _ = self.run_child("import time; time.sleep(20)")
+                self.assertEqual(len(faults), int(case.startswith("child")))
+                self.assertEqual(result["refusal"], "child_accounting_unavailable" if
+                                 case.startswith("child") else "disk_accounting_unavailable" if
+                                 case == "disk_child" else "forced_unrelated")
+                actual = tuple(result["child_failure_" + k] for k in
+                               ("site", "origin", "context", "owner", "errno"))
+                self.assertEqual(actual, (3, 1, 3, 2, errno.ENOENT) if
+                                 case.startswith("child") else (0, 0, 0, 0, None))
+                self.assertEqual((result["disk_failure_site"], result["disk_failure_origin"],
+                                  result["disk_failure_errno"]),
+                                 (1, 1, errno.EACCES) if case == "disk_child" else (0, 0, None))
+                self.assertTrue(result["term_sent"])
+                self.assertFalse(result["supervision_ok"])
+
+    def test_actual_vanished_thread_children_file_refuses_without_skipping(self):
+        code = r"""
+import os, sys, threading
+release = threading.Event()
+def worker():
+    print(threading.get_native_id(), flush=True)
+    release.wait()
+thread = threading.Thread(target=worker); thread.start()
+try:
+    while True:
+        command = sys.stdin.buffer.read(1)
+        if command == b"T":
+            release.set(); thread.join(); print("joined", flush=True)
+        else: break
+finally:
+    release.set(); thread.join()
+"""
+        parent = os.getpid()
+        probe = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 start_new_session=True,
+                                 preexec_fn=lambda: s.parent_death_guard(parent))
+        owner = None
+        try:
+            self.assertTrue(select.select([probe.stdout], [], [], 2)[0])
+            tid = int(probe.stdout.readline(32))
+            owner = s.OwnedProcess.pin(probe.pid, {parent})
+            real_read = s.Path.read_text
+            handoffs = []
+            def read(path, *args, **kwargs):
+                if path.parent.name == str(tid) and path.name == "children":
+                    handoffs.append(True)
+                    probe.stdin.write(b"T"); probe.stdin.flush()
+                    self.assertTrue(select.select([probe.stdout], [], [], 2)[0])
+                    self.assertEqual(probe.stdout.readline(32), b"joined\n")
+                    until = time.monotonic() + 1
+                    while path.exists():
+                        self.assertLess(time.monotonic(), until)
+                        os.sched_yield()
+                return real_read(path, *args, **kwargs)
+            with patch.object(s.Path, "read_text", new=read):
+                with self.assertRaises(s.AccountingError) as caught:
+                    s.children(probe.pid, context=s.ChildContext.ACTIVE_DISCOVERY,
+                               owner=s.ChildOwner.ROOT)
+            self.assertEqual(handoffs, [True])
+            self.assertEqual(caught.exception.detail,
+                             s.ChildFailure(s.ChildSite.CHILDREN_READ, s.ChildOrigin.OS_ERROR,
+                                            s.ChildContext.ACTIVE_DISCOVERY, s.ChildOwner.ROOT,
+                                            errno.ENOENT))
+            self.assertEqual(str(caught.exception), "child_accounting_unavailable")
+            self.assertIsNone(caught.exception.__cause__)
+            self.assertIsNone(caught.exception.__context__)
+        finally:
+            try:
+                probe.communicate(b"Q", timeout=2)
+            except subprocess.TimeoutExpired:
+                probe.kill()  # Only this still-unreaped direct fixture child.
+                probe.communicate(timeout=2)
+            if owner is not None: owner.close()
+        self.assertEqual(probe.returncode, 0)
+        self.assertEqual(s.children(os.getpid()), set())
+
     def test_stopped_multithread_census_fresh_cycles_exact_totals_and_progress(self):
         with self.census_child(True) as (probe, owner, root, held_fd):
             cycles = s.CensusCycles()

@@ -1,0 +1,89 @@
+{
+  "packet": "WP-7-199-m7a-request-selected-source-profile-r1",
+  "status": "validated_unmerged_reference_main_authoritative_component_3ecb4a657",
+  "production_baseline": "606eb7d29a4520503aa8a03772f83f185fad85cf",
+  "metadata_baseline": "88810d7b10ab253512e45ef1f17e3380f3141e55",
+  "compatibility": "Slug-native Linux supervisor diagnostics, unchanged admission and resource policy",
+  "contract_sha256": "8999518db1d38ba4e25f33379a8c61ec3ee59be090891944e7beba3f5d4fd9f1",
+  "source_sha256": {
+    "scripts/v2_source_admission_supervisor.py": "f263137a90146cdd69ddcc8fe415c0e949e5d4053f8ab394b86169519bc455de",
+    "scripts/v2_source_admission_supervisor_tests.py": "3d2928c966d59228b3511d591e2e2ea858ce294c9f4ca231b6b0dbf4354c7bf7"
+  },
+  "source_implementation": "isolated reference; no replacement of other writer main source",
+  "independent_design": {
+    "author": "/root/frontier_review",
+    "path": "target/wp899/resume-child-accounting-aligned-design-review.md",
+    "sha256": "a9f37eb9b35871c9a50bc485743aff9cea1351ec32c269530c1dd45bbb9b0864"
+  },
+  "independent_final": {
+    "author": "/root/frontier_review",
+    "path": "target/wp899/resume-child-accounting-final-review.md",
+    "sha256": "6ccf903cd80e5286fa379b96a9bb035b6387785b94f1ae90bbbe7073ca6140f1"
+  },
+  "validation": {
+    "isolated_module": {
+      "command": [
+        "timeout",
+        "--signal=TERM",
+        "--kill-after=3s",
+        "30s",
+        "/usr/bin/python3.12",
+        "scripts/v2_source_admission_supervisor_tests.py",
+        "-v"
+      ],
+      "selected": 29,
+      "passed": 29,
+      "exit_code": 0,
+      "elapsed_seconds": 3.4295589300454594,
+      "receipt_sha256": "f61f61dee4c4df1bb0c7975864ca7bbbdfd33c9fd592383dc1c5ab4e7e7ee0ad",
+      "log_sha256": "b15ed82b9020438c42ba5ff21b534ec9c906749d8e3e19d2bb00c2e2f24af003",
+      "protected25_method_bytes_unchanged": true,
+      "skipped": false
+    },
+    "four_new_tests_against_main_production": {
+      "command": [
+        "timeout",
+        "--signal=TERM",
+        "--kill-after=3s",
+        "30s",
+        "/usr/bin/python3.12",
+        "-I",
+        "-c",
+        "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name=\"__main__\")",
+        "/run/media/system/Colossus/dev/slug/scripts",
+        "/run/media/system/Colossus/dev/slug-child-accounting-resume/scripts/v2_source_admission_supervisor_tests.py",
+        "SupervisorTests.test_actual_vanished_thread_children_file_refuses_without_skipping",
+        "SupervisorTests.test_child_operations_contexts_owners_eof_union_and_native_redaction",
+        "SupervisorTests.test_child_scalar_domains_immutability_and_disk_api_preservation",
+        "SupervisorTests.test_first_child_detail_real_join_and_later_child_disk_precedence",
+        "-v"
+      ],
+      "selected": 4,
+      "passed": 4,
+      "exit_code": 0,
+      "elapsed_seconds": 0.12548010802129284,
+      "main_source_sha256": "f377e34e9a295d106967f1d9e0c3f4c001fd494d5b2b8a3589fd87dbfd37089c",
+      "receipt_sha256": "e87080bf7fb269ff132d2935c800e721ea36913933d009c81b7a76a7e115df1a",
+      "log_sha256": "160c97c4d9ce4197052badf84e71c703eae5359b4b3a9b1f190ae5a39e55f768",
+      "no_repeat_of25protected_on_main": true
+    },
+    "syntax_ast": true,
+    "diff_check": true,
+    "archive_check": true,
+    "plan_status": true,
+    "cargo_required": false
+  },
+  "observable_result": "fixed selected site/origin/context/owner/nullable errno survive original first refusal; native error text/cause/context excluded; exact parser EOF/union/close and strict policy remain",
+  "discriminating_fixture": "cooperating guarded direct child thread retires after task enumeration via pipe handshake; actual ENOENT retains READ/knowncontext/owner, childjoined; controlled evidence does not attribute global9",
+  "actual_root_launch_by_this_root": false,
+  "main_shared_source_edits_by_this_root": false,
+  "main_authoritative_component": "3ecb4a657892f046fcedc6032fe49c2a45fb095b",
+  "no_merge_activation_push": true,
+  "unproved": [
+    "global9 cause",
+    "global8 first BufferLimit producer",
+    "full WP899 actual source admission",
+    "historical40GB attribution",
+    "whole-build memory closure"
+  ]
+}
