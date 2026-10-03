@@ -247,6 +247,109 @@ async fn registry_admission_128_then_129_repeat_or_new_has_no_source_open_or_byt
     }
 }
 
+#[tokio::test]
+async fn default_registry_512_admission_saturates_fixed_recorder_and_refuses_before_io() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("source");
+    std::fs::write(&path, b"x").unwrap();
+    let mut sentinel = watch(&path);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let owner = SourceServiceScope::new_for_test(
+        NormalizedAbsolutePath::new("/registry-association-test").unwrap(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        SourceServiceLimits::default(),
+    )
+    .unwrap();
+    let ledger = owner.arm_registry_association_for_test().unwrap();
+    let clone = ledger.clone();
+    let charged = ledger.snapshot().charged_bytes;
+    let lower = scope(128);
+    let lower_ledger = lower.arm_registry_association_for_test().unwrap();
+    assert_eq!(charged, lower_ledger.snapshot().charged_bytes);
+    drop(lower_ledger);
+    assert_eq!(lower.snapshot().live_buffer_bytes, 0);
+    let adapter = ScopedRegistryIo::new(owner.clone());
+    for ordinal in 1..=512 {
+        let identity = url(&format!("file:///display-{ordinal}"));
+        assert_eq!(
+            adapter.read_local_exact(&identity, &path).await.unwrap(),
+            RegistryIoOutcome::Found(Arc::from(&b"x"[..]))
+        );
+        let observed = ledger.snapshot();
+        assert_eq!(observed.admitted_entries, ordinal);
+        assert_eq!(observed.scope_admitted_entries, ordinal);
+        assert_eq!(observed.charged_bytes, charged);
+        assert_eq!(owner.snapshot().live_buffer_bytes, charged);
+        if ordinal == 1 || ordinal == 128 || ordinal == 129 || ordinal == 512 {
+            let positive = drain_events(&mut sentinel);
+            assert_ne!(positive & libc::IN_OPEN, 0);
+            assert_ne!(positive & libc::IN_ACCESS, 0);
+            assert_eq!(observed.complete, ordinal <= 128);
+            assert_eq!(observed.retained_rows, ordinal.min(128));
+            assert_eq!(observed.admitted_distinct, ordinal.min(128));
+            assert_eq!(observed.admitted_repeated, 0);
+            assert_eq!(
+                observed.first_limit_relation,
+                RegistryLimitRelation::Unknown
+            );
+            let storage = ledger.state.lock().unwrap();
+            assert_eq!(storage.slab.len(), 2 << 20);
+            assert_eq!(storage.slab.capacity(), 2 << 20);
+            assert_eq!(storage.rows.len(), 128);
+        }
+    }
+    let before = owner.snapshot();
+    assert_eq!(before.registry_attempts, 512);
+    assert_eq!(before.registry_admitted_bytes, 512);
+    let refused = url("file:///display-513");
+    let expected = Some(RegistryRefusalCause {
+        site: RegistryRefusalSite::Scope,
+        detail: RegistryRefusalDetail::Scope(RegistryRefusalScopeFailure::Limit(
+            RegistryRefusalScopeCounter::RegistryAttempts,
+        )),
+    });
+    for sticky in 0..=1 {
+        let error = adapter.read_local_exact(&refused, &path).await.unwrap_err();
+        assert_eq!(error.cause, expected);
+        assert_eq!(drain_events(&mut sentinel), 0);
+        let after = owner.snapshot();
+        assert_eq!(after.registry_attempts, before.registry_attempts);
+        assert_eq!(
+            after.registry_admitted_bytes,
+            before.registry_admitted_bytes
+        );
+        assert_eq!(after.live_buffer_bytes, before.live_buffer_bytes);
+        assert_eq!(after.peak_buffer_bytes, before.peak_buffer_bytes);
+        let observed = clone.snapshot();
+        assert!(!observed.complete);
+        assert_eq!(
+            observed.first_limit_relation,
+            RegistryLimitRelation::Unknown
+        );
+        assert_eq!(observed.first_limit_call_ordinal, Some(513));
+        assert_eq!(observed.attempted_entries, 513 + sticky);
+        assert_eq!(observed.refused_entries, 1 + sticky);
+        assert_eq!(observed.sticky_refused_entries, sticky);
+        owner.cancel();
+        assert_eq!(
+            owner.check(),
+            Err(SourceServiceError::Limit(SourceCounter::RegistryAttempts))
+        );
+    }
+    drop(ledger);
+    assert_eq!(owner.snapshot().live_buffer_bytes, charged);
+    let weak = Arc::downgrade(&owner);
+    drop(adapter);
+    drop(owner);
+    let retained = weak.upgrade().unwrap();
+    assert_eq!(retained.snapshot().live_buffer_bytes, charged);
+    drop(clone);
+    assert_eq!(retained.snapshot().live_buffer_bytes, 0);
+    drop(retained);
+    assert!(weak.upgrade().is_none());
+}
+
 #[test]
 fn concurrent_registry_charge_creator_and_sticky_caller_preserve_exact_order() {
     let owner = scope(1);

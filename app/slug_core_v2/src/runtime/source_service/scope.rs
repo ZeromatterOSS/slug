@@ -41,7 +41,7 @@ impl Default for SourceServiceLimits {
     fn default() -> Self {
         Self {
             registry_object_bytes: 1 << 20,
-            registry_attempts: 128,
+            registry_attempts: 512,
             registry_admitted_bytes: 128 << 20,
             source_attempts: 64,
             transferred_bytes: 2 << 30,

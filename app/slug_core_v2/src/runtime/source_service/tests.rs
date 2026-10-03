@@ -23,6 +23,87 @@ fn scope(limits: SourceServiceLimits) -> Arc<SourceServiceScope> {
 }
 
 #[test]
+fn source_scope_registry_profile_constructor_preserves_other_ceilings() {
+    let limits = SourceServiceLimits::default();
+    assert_eq!(limits.registry_attempts, 512);
+    assert_eq!(limits.registry_object_bytes, 1 << 20);
+    assert_eq!(limits.registry_admitted_bytes, 128 << 20);
+    assert_eq!(limits.source_attempts, 64);
+    assert_eq!(limits.transferred_bytes, 2 << 30);
+    assert_eq!(limits.decoded_bytes, 2 << 30);
+    assert_eq!(limits.written_bytes, 2 << 30);
+    assert_eq!(limits.live_buffer_bytes, 16 << 20);
+
+    for registry_attempts in [128, 512] {
+        let owner = scope(SourceServiceLimits {
+            registry_attempts,
+            ..limits
+        });
+        assert_eq!(owner.limits().registry_attempts, registry_attempts);
+        owner
+            .charge(SourceCounter::RegistryAttempts, registry_attempts)
+            .unwrap();
+        assert_eq!(owner.snapshot().registry_attempts, registry_attempts);
+        assert_eq!(
+            owner.charge(SourceCounter::RegistryAttempts, 1),
+            Err(SourceServiceError::Limit(SourceCounter::RegistryAttempts))
+        );
+        assert_eq!(owner.snapshot().registry_attempts, registry_attempts);
+    }
+
+    for invalid in [
+        SourceServiceLimits {
+            registry_attempts: 0,
+            ..limits
+        },
+        SourceServiceLimits {
+            registry_attempts: 513,
+            ..limits
+        },
+        SourceServiceLimits {
+            registry_object_bytes: (1 << 20) + 1,
+            ..limits
+        },
+        SourceServiceLimits {
+            registry_admitted_bytes: (128 << 20) + 1,
+            ..limits
+        },
+        SourceServiceLimits {
+            source_attempts: 65,
+            ..limits
+        },
+        SourceServiceLimits {
+            transferred_bytes: (2 << 30) + 1,
+            ..limits
+        },
+        SourceServiceLimits {
+            decoded_bytes: (2 << 30) + 1,
+            ..limits
+        },
+        SourceServiceLimits {
+            written_bytes: (2 << 30) + 1,
+            ..limits
+        },
+        SourceServiceLimits {
+            live_buffer_bytes: (16 << 20) + 1,
+            ..limits
+        },
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert_eq!(
+            SourceServiceScope::new(
+                NormalizedAbsolutePath::new("/source-service-test").unwrap(),
+                deadline,
+                deadline + Duration::from_secs(1),
+                invalid,
+            )
+            .err(),
+            Some(SourceServiceError::InvalidLimits)
+        );
+    }
+}
+
+#[test]
 fn source_scope_inclusive_counters_first_poison_and_no_refund() {
     for counter in [
         SourceCounter::RegistryAttempts,

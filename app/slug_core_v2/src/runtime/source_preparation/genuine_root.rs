@@ -1689,6 +1689,63 @@ fn genuine_registry_association_receipt_requires_complete_settled_same_scope_ori
     assert_eq!(budget.used_bytes(), 0);
 }
 
+#[tokio::test]
+async fn genuine_registry_receipt_marks_natural_recorder_saturation_incomplete() {
+    use slug_bzlmod_v2::RegistryIo;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("registry-entry");
+    std::fs::write(&path, b"x").unwrap();
+    let work = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let scope = source_service::SourceServiceScope::new_for_test(
+        slug_workspace_v2::NormalizedAbsolutePath::new("/registry-receipt-profile").unwrap(),
+        work,
+        work + std::time::Duration::from_secs(1),
+        source_service::SourceServiceLimits::default(),
+    )
+    .unwrap();
+    let weak_scope = Arc::downgrade(&scope);
+    let recorder = scope.arm_registry_association_for_test().unwrap();
+    let adapter = source_service::ScopedRegistryIo::new(scope.clone());
+    for ordinal in 0..129 {
+        let url = slug_bzlmod_v2::RegistryFileUrl::new(format!("file:///entry-{ordinal}"));
+        assert_eq!(
+            adapter.read_local_exact(&url, &path).await.unwrap(),
+            slug_bzlmod_v2::RegistryIoOutcome::Found(Arc::from(&b"x"[..]))
+        );
+    }
+    scope.check().unwrap();
+    let snapshot = recorder.snapshot();
+    assert!(!snapshot.complete);
+    assert_eq!(snapshot.admitted_entries, 129);
+    assert_eq!(snapshot.scope_admitted_entries, 129);
+    assert_eq!(snapshot.retained_rows, 128);
+    assert_eq!(
+        snapshot.first_limit_relation,
+        RegistryLimitRelation::Unknown
+    );
+    let budget = ImageDescriptorBudget::new(128 * 1024);
+    let mut receipt = Receipt::new(&budget).unwrap();
+    emit_registry_association(snapshot, true, true, None, None, &mut receipt).unwrap();
+    for row in [
+        "registry_identity_counts_complete=0\n",
+        "registry_association_admitted_entries=129\n",
+        "registry_association_retained_rows=128\n",
+        "registry_first_limit_relation=0\n",
+        "registry_first_exhaustion_origin_paired=0\n",
+        "registry_selected_leaf_call_identity_proved=0\n",
+    ] {
+        assert!(receipt.text.contains(row), "missing {row}");
+    }
+    drop(receipt);
+    assert_eq!(budget.used_bytes(), 0);
+    drop(adapter);
+    drop(recorder);
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    drop(scope);
+    assert!(weak_scope.upgrade().is_none());
+}
+
 #[test]
 fn genuine_receipt_schema_excludes_dynamic_errors_and_bounds_values() {
     let budget = ImageDescriptorBudget::new(128 * 1024);
