@@ -1,0 +1,73 @@
+{
+  "base": "b9fa8320687aa01045a6f619da87771bda7ae7c7",
+  "historical_failure": "normal-final-build exit101 missingRepositoryWorkspaceEpoch Dupe; correctedderive verifiedbyprotocol-build-v2",
+  "log_sha256": {
+    "normal-final-build.jsonl": "192cc2f409b904060ea40a4583bd530d2cbe86e58a466eb5ebe4072a55bcac97",
+    "protocol-build-v2.jsonl": "e68b1753d1a6ec058ba452b78da72df79db655f02958afd486246649dc770ecc",
+    "protocol-build-v2.stderr": "e4f002b7916c3ff38bc3795d2df3c470372da1da5d22eec5b5a7f378a9359ab9",
+    "protocol-owner-preflight.txt": "b0cd46209bd9f85a75bd96df751a0da42e97aad39d1140d6995a9041c9e57936",
+    "protocol-owner-tests.txt": "f280bc5f79478a097937f5c4893ee83ee26291a46587dd68791424703f756307",
+    "protocol-preflight-v2.txt": "8cf1db6033e1f56db590ce4c8a3a7376cabde6e434ecd869cd1271276c556f6e",
+    "protocol-tests-v2.txt": "790f00c79f1d6b743ee2da5ee34f55c82f44532256c0b427e0aec5b2c25779ab"
+  },
+  "normal_build": "protocol-build-v2.jsonl exit0 after correctedDupe/padding/accounting",
+  "packet": "WP-7-425-m7a-general-repository-process",
+  "remaining": [
+    "Independent rereview of3material retention/cwd corrections",
+    "Workspace path-storage owner test and directdependent/owned gates",
+    "No production activation; native/source/fullconfinement integration absent"
+  ],
+  "source_sha256": {
+    "app/slug_bzlmod_v2/src/lib.rs": "c4a308b8d8e213509cdbc67d7771f69f50ab499d7e36c9d23cc42776f3f3159a",
+    "app/slug_bzlmod_v2/src/module_version.rs": "555df59909e4bbc9c25d8ec5c4a9a26200063804a28727ec763eabb9e9b3e1ae",
+    "app/slug_bzlmod_v2/src/repository_workspace.rs": "e59fce11909e4e924af7dc9db17bf76c9f030e1cf41cca196d5366a9d2f884e0",
+    "app/slug_bzlmod_v2/src/repository_workspace/operation.rs": "b7b862249c4e9c99106fb7132ed99f9519c4fae7f38612396497f917dd78f779",
+    "app/slug_bzlmod_v2/src/repository_workspace/sequence.rs": "1551de2ba39fd1b81f4479dce323b43557c5562e959b0ce72c5840315bda71b5",
+    "app/slug_bzlmod_v2/src/repository_workspace/state.rs": "aa8a13a98af9f51c241019056eb4b340893fa82d05abe223bba398e37276c5bf",
+    "app/slug_bzlmod_v2/src/repository_workspace/tests.rs": "1a3db9554bcc0cfcefd26b4fa75c7cdd8dc957c53da7af3983958e300bcc16ef",
+    "app/slug_bzlmod_v2/src/selected_repo_spec/selected_extension_demand.rs": "9416045650adf3a0166ca756104505d306bcdef6dba60aee8073b953da637a73",
+    "app/slug_workspace_v2/src/path_observation.rs": "bff534ced704abe865a07bedcb724a8213805a0d1025a15f65515d43fd85b11e"
+  },
+  "status": "UNACCEPTED_CANDIDATE_PRESERVED",
+  "tests": [
+    {
+      "command": [
+        "/run/media/system/Colossus/dev/slug/target/debug/deps/slug_bzlmod_v2-ed63207f7a9528b3",
+        "--exact",
+        "repository_workspace::tests::all_position_arguments_environment_removal_empty_and_requested_timeout_are_literal",
+        "repository_workspace::tests::archive_deeper_than_256_preserves_lane_while_delete_and_process_keep_own_limits",
+        "repository_workspace::tests::argument_environment_archive_metadata_charge_actual_spare_storage_and_owner_arrays",
+        "repository_workspace::tests::equal_argv_new_index_is_a_new_sample_not_replay",
+        "repository_workspace::tests::equal_foreign_bodies_are_compared_then_replaced_without_double_retention",
+        "repository_workspace::tests::execute_cwd_requires_selected_instance_and_repository_subtree_before_need",
+        "repository_workspace::tests::fresh_empty_revoked_epochs_reject_stale_reservations_and_global_state_overflow",
+        "repository_workspace::tests::incorrect_read_write_delete_results_and_reverse_mode_are_not_certificates",
+        "repository_workspace::tests::nonzero_exit_keeps_writes_deletions_modes_and_later_read",
+        "repository_workspace::tests::owner_layout_rounds_byte_tails_and_refuses_impossible_array_layouts",
+        "repository_workspace::tests::process_body_exact_limit_and_new_version_plus_one_count_complete_history",
+        "repository_workspace::tests::process_entry_and_depth_exact_plus_one_do_not_lower_archive_admission",
+        "repository_workspace::tests::process_names_and_absolute_path_have_exact_plus_one_limits",
+        "repository_workspace::tests::protocol_debug_redacts_body_argv_environment_and_captured_bytes",
+        "repository_workspace::tests::replay_requires_full_operation_index_predecessor_and_generation",
+        "repository_workspace::tests::reservation_rejects_zero_and_retains_full_generation_policy_identity",
+        "repository_workspace::tests::state_rejects_missing_parent_duplicate_special_modes_and_escaping_link",
+        "repository_workspace::tests::state_versions_metadata_and_retained_bodies_have_exact_plus_one_policies"
+      ],
+      "elapsed_seconds": 0.052290386999629845,
+      "executable_sha256": "edc669d3ca89df1499bf46a262c5d67e68ea67268c357e25e3e2b3c82afa23e9",
+      "exit_code": 0,
+      "selected": 18
+    },
+    {
+      "command": [
+        "/run/media/system/Colossus/dev/slug/target/debug/deps/slug_bzlmod_v2-ed63207f7a9528b3",
+        "--exact",
+        "module_version::repository_workspace_storage_tests::complete_version_storage_includes_both_shared_identifier_arrays",
+        "selected_repo_spec::selected_extension_demand::repository_workspace_storage_tests::complete_owner_storage_covers_foreign_spare_strings_and_version_guards"
+      ],
+      "elapsed_seconds": 0.0012142550003773067,
+      "exit_code": 0,
+      "selected": 2
+    }
+  ]
+}
