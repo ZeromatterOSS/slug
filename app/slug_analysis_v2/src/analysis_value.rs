@@ -463,6 +463,14 @@ pub(crate) struct AnalysisConfiguredTargetValue {
 }
 
 impl AnalysisConfiguredTargetValue {
+    pub(crate) fn providers(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&ProviderIdentity, FrozenValue)> {
+        self.providers
+            .iter()
+            .map(|(identity, value)| (identity, *value))
+    }
+
     fn files(&self) -> Option<FrozenValue> {
         let default = self
             .providers
@@ -944,12 +952,31 @@ impl<'a> AnalysisValueMaterializer<'a> {
         key: &ConfiguredNodeKey,
         providers: ProviderCollection,
     ) -> Result<FrozenValue, String> {
-        let identity = key.configured_target().map_or_else(
-            || AnalysisTargetIdentity::null(key.label().clone()),
-            |configured| analysis_configured_key(configured).into(),
-        );
-        self.target(&ConfiguredTargetValue::new(identity, providers))
+        self.target(&configured_target_value(key, providers))
     }
+
+    pub(crate) fn cquery_target(
+        &mut self,
+        key: &ConfiguredNodeKey,
+        providers: &ProviderCollection,
+    ) -> Result<FrozenValue, String> {
+        let value = configured_target_value(key, providers.clone());
+        slug_build_api_v2::PublishedValueArenaBuilder::new()
+            .audit_owner_configured_target_at_depth(&value, 0)
+            .map_err(|error| error.to_string())?;
+        self.target(&value)
+    }
+}
+
+fn configured_target_value(
+    key: &ConfiguredNodeKey,
+    providers: ProviderCollection,
+) -> ConfiguredTargetValue {
+    let identity = key.configured_target().map_or_else(
+        || AnalysisTargetIdentity::null(key.label().clone()),
+        |configured| analysis_configured_key(configured).into(),
+    );
+    ConfiguredTargetValue::new(identity, providers)
 }
 
 #[derive(Default)]

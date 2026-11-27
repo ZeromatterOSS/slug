@@ -190,11 +190,19 @@ impl ProviderId {
     pub fn exported_name(&self) -> &str {
         &self.0.exported_name
     }
+
+    /// The text components used when exposing this identity as a provider name.
+    pub fn display_parts(&self) -> [&str; 3] {
+        [self.source_label(), "%", self.exported_name()]
+    }
 }
 
 impl fmt::Display for ProviderId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}%{}", self.source_label(), self.exported_name())
+        for part in self.display_parts() {
+            f.write_str(part)?;
+        }
+        Ok(())
     }
 }
 
