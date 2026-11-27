@@ -5426,6 +5426,34 @@ root_rule(name = "root", deps = [":left", ":right"])
     );
 }
 
+#[test]
+fn aquery_spawn_text_matches_one_shot_and_daemon() {
+    let (workspace, registry) = local_cli_workspace("aquery-spawn", "aquery_spawn", "");
+    let (_cleanup, output_base) = daemon_fixture();
+    let output_base_arg = format!("--output_base={}", output_base.display());
+    let run = |base: Option<&str>| {
+        let output = slug()
+            .current_dir(&workspace)
+            .args(base)
+            .args(["aquery", "//:one", "--output=text"])
+            .arg(&registry)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = run(None);
+    assert_eq!(text, run(Some(&output_base_arg)));
+    assert!(text.starts_with("action 'Action shared.out'\n"), "{text}");
+    assert!(
+        text.contains("  Mnemonic: Action\n  Target: //:one\n"),
+        "{text}"
+    );
+    assert!(text.contains("  Command Line: (exec "), "{text}");
+    assert!(text.contains("parameter)\n"), "{text}");
+}
+
 mod configured_action_conflicts {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
