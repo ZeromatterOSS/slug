@@ -35,21 +35,14 @@ configuration domains on both routes against same-host Bazel 9.2 with one
 retained daemon. Bazel ActionKey projection is deferred. Build forwards ordered
 distdirs. Frozen FileWrite passed with selected builtin prerequisites. `ad344eef7` passed
 configured conditional spill lowering and reached NativeLink capabilities.
-The first execution precheck exhausted the 2 GiB decoded-byte quota before CAS
-staging. It started at 1,867,997,193 bytes and selected 794,211,606 bytes across
-56 direct Archive digests. The kernel read-only seal passed original-FD
-`EROFS`, live-writer `EBUSY`, retirement and Source/Process controls. Certified
-Archive repeats reuse prior actual digests after fresh descriptor, name and
-scope checks. Ordinary reads and mismatched digests still hash the payload.
-Native tests reject foreign receipt owners and preserve mutable-source checks.
-At cut `af078ea71`, a detached trace passed the first precheck and exhausted
-SourceAttempts64 on the second. Two Source snapshots contributed 14 repeat
-content requests per check. The Source snapshot seal passed original-FD
-`EROFS`, live-writer `EBUSY`, pre-seal drift, retirement and Process controls.
-Sealed Source certificate repeats passed at exactly 64 acquisitions without
-reading payloads. A missing certificate still refused acquisition 65.
-At `1e87600ed`, 109 rechecks took 0.242 s. The first Rustc uploaded 606 MB in
-1.385 s and expired in CAS readback after 24.981 s of preparation.
+Sealed Archive and Source certificates reuse actual digests after fresh
+descriptor, path and scope checks. Ordinary reads and mismatches hash bytes.
+Original FDs returned `EROFS`, live writers blocked sealing with `EBUSY`, and
+foreign receipts and pre-seal drift refused. Sealed repeats passed at 64 Source
+acquisitions. A missing certificate refused acquisition 65. With both seals,
+109 rechecks took 0.242 s. The first Rustc staged 606 MB and expired during CAS
+readback after 24.981 s of preparation (`1e87600ed`). The prior quota traces
+remain in `dbc7a0235`, lines 39–55.
 REAPI certifies the full source frontier before remote effects and publication.
 Cold/warm CrateInfo matched four rows. RootCompute took 9.979/8.062 s and
 Archive dispatch 8.725/8.183 s. Warm discarded 15,096 completed prefix rows
@@ -94,6 +87,10 @@ NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Current native controls passed pre-payload quota transfer, last-reader
 release and distinct nested Host proc confinement (`63f755beb75d`,
 `67e975d54431`). Bash startup reads its own process group.
+Core now retains the protected launcher pair in its runtime bank. An installed
+Core probe held exactly two image descriptors across two cqueries and returned
+to baseline on drop. A fresh default CLI kept General disabled. Next qualify
+protected CLI startup and managed daemon ownership on this code.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
