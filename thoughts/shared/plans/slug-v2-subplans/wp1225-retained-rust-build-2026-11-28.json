@@ -1,0 +1,145 @@
+{
+  "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+  "comparisons": [
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6608022465650981,
+      "wall_pass": false,
+      "wall_ratio": 7.198060706981662
+    },
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6412636378439993,
+      "wall_pass": false,
+      "wall_ratio": 7.537174466630043
+    }
+  ],
+  "fixture": "rules-rust-073-toolchain-owner",
+  "input_variant": "pinned-sha",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "lifecycle": "one exact cquery prime per daemon, followed by full Build on an empty NativeLink CAS and Action Cache",
+  "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+  "order": [
+    "bazel",
+    "slug",
+    "slug",
+    "bazel"
+  ],
+  "rss_ratio_ceiling": 1.25,
+  "sample_interval_seconds": 0.005,
+  "slug_sha256": "f4112836ffd807759bc4c4e771f6868295f4b612e6321446af69266527d39133",
+  "wall_ratio_ceiling": 1.25,
+  "source_revision": "8aa4cb8a24130772f34d1f1292b3a57a97429ffe",
+  "evidence_directory": "/run/media/system/Colossus/dev/.bp.5kh0UR",
+  "driver_sha256": "2d40e33efba63998a18825554d7bb179b1e22c5f0b529be45dcabfdd71eeca4c",
+  "raw_summary_sha256": "6a0c2644b587ad22a89f3f23885dda6bdc5116d93aa3b66683dccc6639f11e60",
+  "memory_accounting": "Sampled client and authenticated daemon process trees. Deduplicated only kcmp-verified shared virtual memory. RSS ratio uses the conservative Slug peak and verified Bazel peak.",
+  "retirement": "All four authenticated daemon generations retired.",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "published_probe": "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208",
+  "probe_stdout": "rules_rust 0.73",
+  "counter_status": "No instruction or cycle counters collected",
+  "lanes": [
+    {
+      "elapsed_ns": 3190000140,
+      "exit": 0,
+      "idle_server_rss_kib": 633996,
+      "pid": 3989229,
+      "samples": {
+        "accounted_peak_kib": 1048356,
+        "events": 564,
+        "races": 1,
+        "raw_peak_kib": 1048356,
+        "retained_samples": 564,
+        "verified_peak_kib": 1048356,
+        "verified_samples": 564
+      },
+      "tool": "bazel",
+      "lane": "0-bazel",
+      "before_first_worker_ms": 1979.289048,
+      "first_to_last_worker_ms": 1163.69605,
+      "after_last_worker_ms": 47.017302,
+      "prime_stdout_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    },
+    {
+      "elapsed_ns": 22961814663,
+      "exit": 0,
+      "idle_server_rss_kib": 596120,
+      "pid": 3990329,
+      "samples": {
+        "accounted_peak_kib": 692756,
+        "events": 4463,
+        "races": 3,
+        "raw_peak_kib": 692756,
+        "retained_samples": 4463,
+        "verified_peak_kib": 692756,
+        "verified_samples": 4461
+      },
+      "tool": "slug",
+      "lane": "1-slug",
+      "before_first_worker_ms": 20245.266472,
+      "first_to_last_worker_ms": 2501.808737,
+      "after_last_worker_ms": 214.741734,
+      "prime_stdout_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    },
+    {
+      "elapsed_ns": 23248214259,
+      "exit": 0,
+      "idle_server_rss_kib": 596192,
+      "pid": 3991778,
+      "samples": {
+        "accounted_peak_kib": 693088,
+        "events": 4521,
+        "races": 3,
+        "raw_peak_kib": 693088,
+        "retained_samples": 4521,
+        "verified_peak_kib": 693088,
+        "verified_samples": 4520
+      },
+      "tool": "slug",
+      "lane": "2-slug",
+      "before_first_worker_ms": 20380.818488,
+      "first_to_last_worker_ms": 2597.896347,
+      "after_last_worker_ms": 269.501794,
+      "prime_stdout_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    },
+    {
+      "elapsed_ns": 3084473414,
+      "exit": 0,
+      "idle_server_rss_kib": 590776,
+      "pid": 3993126,
+      "samples": {
+        "accounted_peak_kib": 1080816,
+        "events": 545,
+        "races": 1,
+        "raw_peak_kib": 1080816,
+        "retained_samples": 545,
+        "verified_peak_kib": 1080816,
+        "verified_samples": 545
+      },
+      "tool": "bazel",
+      "lane": "3-bazel",
+      "before_first_worker_ms": 1878.58719,
+      "first_to_last_worker_ms": 1158.803472,
+      "after_last_worker_ms": 47.084462,
+      "prime_stdout_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    }
+  ]
+}

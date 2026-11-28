@@ -90,9 +90,9 @@ and dispatch. The protected CLI qualification passed one-shot and retained
 cqueries, foreign-workspace refusal, two cold contenders and exact generation
 retirement. A live generic daemon kept its endpoint on the same output base.
 Both public cquery routes capture and admit bounded Starlark source. The
-current protected CLI matched all four pinned Rust CrateInfo rows per route
-with empty stderr and one retained generation. Next qualify equivalent
-retained Rust Builds on this code, including wall time and RSS.
+protected CLI matched four pinned Rust CrateInfo rows per route with empty
+stderr. Both [retained Build pairs][retained-build] match the four worker
+outputs and published executable. Next attribute the pre-worker latency.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -183,12 +183,12 @@ The bounded six-archive gate and authored General glob cquery are accepted.
 The authentic inactive Rust driver, scoped HTTPS freshness, repeated Workspace
 publication, Archive envelope and public Rust action comparison passed.
 Production activation, its Rust REAPI gate and full Slug closure remain open
-under the [bootstrap readiness matrix][readiness]. Five paired CrateInfo rows
-had conservative RSS 0.753×–1.118× Bazel (`1e87600ed`). Raw peaks reached
-1.765×/1.798×. Count verified shared address spaces once. Warm cquery took
-22.558/0.051 s. Cold pinned Builds matched four worker outputs, with RSS
-0.591× Bazel and wall 26.755/13.799 s (`c9ecdce9e189`). Retained Build RSS
-and Build latency remain open. Reassess new prerequisites under the skill.
+under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
+0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
+Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
+Retained RSS passed at 0.641×–0.661×. Retained wall was 22.962–23.248 s
+versus 3.084–3.190 s. Slug spent 20.245–20.381 s before the first worker began.
+The 1.25× Build latency gate remains open.
 
 ## Evidence and history
 
@@ -236,6 +236,7 @@ Full chronology is pinned to Git commit
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
+[retained-build]: wp1225-retained-rust-build-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
