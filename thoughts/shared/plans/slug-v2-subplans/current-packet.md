@@ -58,9 +58,8 @@ work deadline before probe publication. A bounded trace on `1e87600ed` counted
 117 local metadata steps and four Rustc steps. The first 109 rechecks consumed
 0.242 s. The first Rustc uploaded 606 MB in 1.385 s and expired in verified
 CAS readback, after 24.981 s of command preparation.
-REAPI now records provisional metadata in staging and checks the full source
-frontier before each remote-bound step. Nine checks passed, including stale
-source refusal, final retry and generated CAS eviction/corruption.
+REAPI stages provisional metadata and certifies the full frontier before
+remote effects. Nine stale-source, retry and CAS eviction/corruption checks passed.
 One runtime's cold/warm profile matched all four
 CrateInfo rows. Cold/warm RootCompute took 9.979/8.062 s and Archive dispatch
 8.725/8.183 s. The warm command discarded 15,096 completed module-toolchain
@@ -76,19 +75,19 @@ ActionChain CAS readback requires drained upload readers and closes new opens.
 Queued, running, buffered and cancelled read owners passed retirement checks.
 NativeLink confirmed that a held reader prevents Execute. A real cache miss
 followed by a downstream Host source change also produced zero Execute calls.
-General ActionChain completion closes native repository process admission
-before transport starts and waits for worker retirement under the original
-Source deadline. Job ownership covers reap, capture and result delivery,
-including dropped replies. Dormant sealed backing remains charged.
-Four native lifecycle and six NativeLink cases passed, including actual
-post-delivery retirement and General repository execution through publication.
+General ActionChain closes process admission before transport and waits through
+reap, capture and result delivery under the original deadline. Dormant sealed
+backing stays charged. Four native lifecycle and six NativeLink cases passed.
 Observed file registry jobs drain after DICE idle before command recovery
 and with process jobs before ActionChain transport. A real cancelled cquery
 kept its lease Busy until the file worker retired, then resolved the same
 registry module. Scoped HTTPS resolver jobs retain parser credit through
 cancellation and drain under the original Source deadline before transport or
-recovery. Prove the exact local Build admits zero external source I/O.
-Pooled Registry HTTPS still needs lifecycle ownership before a clock split.
+recovery. At protected cut `d05c3753b`, cold Build, cold cquery and retained
+Build each admitted six scoped HTTP requests. Native Registry and legacy
+external counts were zero. Both Builds reached CAS staging, settled their
+leases and hit WorkDeadline. Attribute and resolve the six admissions before
+qualifying local acquisition. Pooled Registry HTTPS still needs lifecycle ownership.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
