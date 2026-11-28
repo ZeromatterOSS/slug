@@ -76,10 +76,10 @@ tools and a missing pinned tinyjson crate. Keep the original freshness control.
 The authored SHA-pinned variant at `3efd37aaa` matched Bazel 9.2 CrateInfo and
 four ordered action rows. Cold and retained Builds admitted zero external
 source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
-Both settled at WorkDeadline. A held NativeLink read retired before Build
-returned and at its live relay before cleanup ended. AC, Execute and publication
-stayed gated. Same-runtime EOF recovery reused the upload and published both
-outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
+Both hit WorkDeadline. Held NativeLink readback retired before Build returned
+and at its live relay before cleanup ended. No AC, Execute or publication ran.
+EOF on the same runtime reused the upload and published both outputs.
+`a09a97840` measured 60 singleton BatchReads at 1.36 s versus
 36 streams at 0.44–0.45 s including verification for the same first Rustc.
 Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` cut small
 RPCs from 60 to 28 for the same 96 inputs (`ff37208e3`). Cold expired awaiting
@@ -88,8 +88,9 @@ Trace `4d11e905a` expired in final Rustc ByteStream after three worker results.
 Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
 request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
-Both had zero external Source I/O. Trace the final client phase. General
-Registry needs an owned H1/H2 pool with weak transaction capability.
+Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
+495 ms left at stage entry. Improve cold margin under the original clock.
+General Registry needs an owned H1/H2 pool with weak transaction capability.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
@@ -98,9 +99,8 @@ diagnostic-only integration, source-demand pruning, Need cacheability, new repos
 routes, unselected syntax, global path caches and concurrent Archive batching
 remain outside scope.
 
-Prior tuning receipts are pinned at `124b41411`. See the [pinned XZ revision][xz-design],
-[six-archive gate][xz-receipt], [archive attribution][frontier] and
-[typed Registration classifier][registration].
+Prior receipts at `124b41411`. [XZ][xz-design], [six-archive
+gate][xz-receipt], [Archive attribution][frontier] and [Registration][registration].
 
 ## Outcome and compatibility
 
