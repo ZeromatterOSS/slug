@@ -15,6 +15,95 @@ use crate::runtime::repository_physical_root::native_tests::reservation;
 use crate::runtime::repository_physical_root::tests::resources;
 use crate::runtime::repository_physical_root::tests::scope;
 
+#[test]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn process_job_drain_closes_admission_and_wakes_only_after_the_last_job() {
+    use std::future::Future;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::task::Context;
+    use std::task::Poll;
+    use std::task::Wake;
+    use std::task::Waker;
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let scope = scope();
+    let command = RepositoryWorkspaceCommand::new(
+        scope.workspace().clone(),
+        1,
+        RepositoryWorkspaceRetentionLimits::new(2, 64 * 1024, 1024 * 1024).unwrap(),
+        bank.clone(),
+        scope,
+        &|| true,
+    )
+    .unwrap();
+    let observer = command.retirement_observer();
+    let first = observer.begin_process_job().unwrap();
+    let last = observer.begin_process_job().unwrap();
+    let setup = observer.worker_guard();
+    assert_eq!(observer.owner_count_for_test(), 4);
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+
+    let mut cancelled = Box::pin(observer.close_process_jobs());
+    assert!(cancelled.as_mut().poll(&mut context).is_pending());
+    assert_eq!(
+        observer.begin_process_job().err().unwrap().kind(),
+        io::ErrorKind::WouldBlock,
+    );
+    let mut duplicate = Box::pin(observer.close_process_jobs());
+    assert!(matches!(
+        duplicate.as_mut().poll(&mut context),
+        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert!(observer.begin_process_job().is_err());
+    drop(cancelled);
+    drop(observer.begin_process_job().unwrap());
+
+    let mut waiting = Box::pin(observer.close_process_jobs());
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    drop(first);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+    std::thread::scope(|threads| {
+        threads.spawn(move || drop(last));
+    });
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    let Poll::Ready(Ok(closed)) = waiting.as_mut().poll(&mut context) else {
+        panic!("last job retired but the drain did not complete");
+    };
+    assert_eq!(observer.owner_count_for_test(), 2);
+    assert!(observer.begin_process_job().is_err());
+    drop(closed);
+    drop(observer.begin_process_job().unwrap());
+
+    // Also cover last retirement before first poll. No wake is necessary and
+    // the dormant setup/command owners still cannot hold up the job drain.
+    let mut idle = Box::pin(observer.close_process_jobs());
+    let Poll::Ready(Ok(closed)) = idle.as_mut().poll(&mut context) else {
+        panic!("already idle process admission did not close");
+    };
+    drop(closed);
+    drop(idle);
+    drop(waiting);
+    drop(duplicate);
+    drop(setup);
+    drop(command);
+    assert!(observer.wait_until(std::time::Instant::now()));
+    assert!(bank.snapshot().retained_bytes > baseline);
+    drop(observer);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
 fn execute(selected: &RepositoryWorkspaceReservation) -> RepositoryWorkspaceOperation {
     RepositoryWorkspaceOperation::Execute(
         RepositoryWorkspaceExecute::new(

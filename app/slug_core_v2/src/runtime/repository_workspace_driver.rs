@@ -148,6 +148,29 @@ impl NativeDemandCommand<'_> {
                 Ok(())
             }))
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) async fn close_general_process_jobs(
+        &self,
+    ) -> Result<
+        Option<crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'_>>,
+        NativeDemandSessionError,
+    > {
+        let Some(progress) = &self.workspace_progress else {
+            return Ok(None);
+        };
+        let active = || {
+            self.runtime
+                .repository_materializer
+                .session_is_active(self.repository_session)
+        };
+        progress.close_process_jobs(&active).await.map(Some)
+    }
+
     pub(super) fn repository_requests_equal(
         &self,
         left: &RepositoryMaterializationRequest,
@@ -371,6 +394,7 @@ mod native {
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_physical_root::PhysicalRootError;
+    use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResources;
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
     use crate::runtime::repository_physical_root::ResourceCredit;
@@ -412,6 +436,27 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
     impl NativeWorkspaceProgress {
+        pub(super) async fn close_process_jobs(
+            &self,
+            active: &dyn Fn() -> bool,
+        ) -> Result<RepositoryProcessJobDrain<'_>, NativeDemandSessionError> {
+            command_source_work(Some(&self.scope), async {
+                if !active() {
+                    return Err(physical(PhysicalRootError::Inactive));
+                }
+                let drained = self
+                    .retirement
+                    .close_process_jobs()
+                    .await
+                    .map_err(|error| physical(PhysicalRootError::Io(error)))?;
+                if !active() {
+                    return Err(physical(PhysicalRootError::Inactive));
+                }
+                Ok(drained)
+            })
+            .await
+        }
+
         pub(in crate::runtime::dice) fn new(
             runtime: &WorkspaceRuntime,
             token: super::super::super::repository_io::RepositorySessionToken,

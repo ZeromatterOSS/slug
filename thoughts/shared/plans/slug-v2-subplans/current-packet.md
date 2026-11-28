@@ -76,8 +76,14 @@ ActionChain CAS readback requires drained upload readers and closes new opens.
 Queued, running, buffered and cancelled read owners passed retirement checks.
 NativeLink confirmed that a held reader prevents Execute. A real cache miss
 followed by a downstream Host source change also produced zero Execute calls.
-Next prove native repository dispatch has closed and every live job has
-retired through reap and capture, with dormant sealed backing still charged.
+General ActionChain completion closes native repository process admission
+before transport starts and waits for worker retirement under the original
+Source deadline. Job ownership covers reap, capture and result delivery,
+including dropped replies. Dormant sealed backing remains charged.
+Four native lifecycle and six NativeLink cases passed, including actual
+post-delivery retirement and General repository execution through publication.
+Next prove retirement of observed local registry reads after DICE cancellation.
+HTTPS request and DNS ownership need separate evidence before a clock split.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
