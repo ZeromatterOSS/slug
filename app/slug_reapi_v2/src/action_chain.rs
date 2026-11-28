@@ -38,6 +38,8 @@ use binding::BoundInputs;
 use binding::validate_paths;
 
 mod output_staging;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+mod readback_probe;
 mod result;
 pub use result::ActionChainStepResult;
 pub use result::LocalManifestResult;
@@ -72,6 +74,8 @@ pub struct ActionChainReapiSession {
     cache: CacheClient,
     channel: tonic::transport::Channel,
     identity: Arc<()>,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    probe_session: u64,
 }
 pub struct StagedChainAction {
     session: Arc<()>,
@@ -363,6 +367,8 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     cache,
                     channel,
                     identity: Arc::new(()),
+                    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                    probe_session: readback_probe::next_session(),
                 })
             })
             .await
@@ -375,7 +381,11 @@ impl ActionChainTransport for ActionChainReapiTransport {
         index: usize,
     ) -> Result<Self::Staged, Self::Error> {
         let native_scope = session.inputs.clone();
-        native_scope
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        let mut trace = readback_probe::StageProbe::begin(session, index);
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        let mut probe = trace.as_mut();
+        let staged = native_scope
             .run_while_active(async move {
                 session
                     .inputs
@@ -429,11 +439,19 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     .map(|entry| entry.digest().clone())
                     .chain(blobs.keys().cloned())
                     .collect();
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.plan(&identity.action_digest, &required, &session.cache);
+                }
                 let missing = session
                     .cache
                     .find_missing(&required)
                     .await
                     .map_err(cache_error)?;
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.missing(missing.len());
+                }
                 // Check CAS-only provenance first, even when the digest also has local bytes.
                 session
                     .inputs
@@ -486,15 +504,35 @@ impl ActionChainTransport for ActionChainReapiTransport {
                             digest: digest.clone(),
                         });
                     }
+                    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                    if let Some(probe) = probe.as_deref_mut() {
+                        probe.uploaded(digest);
+                    }
+                }
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.enter(readback_probe::Phase::ReaderDrain);
                 }
                 session
                     .inputs
                     .with_drained_source_readers(async {
+                        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                        if let Some(probe) = probe.as_deref_mut() {
+                            probe.enter(readback_probe::Phase::Readback);
+                        }
                         for digest in &required {
                             session
                                 .inputs
                                 .check_active()
                                 .map_err(|e| protocol(e.to_string()))?;
+                            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                            if let Some(probe) = probe.as_deref_mut() {
+                                probe
+                                    .read(&session.cache, digest)
+                                    .await
+                                    .map_err(cache_error)?;
+                                continue;
+                            }
                             session
                                 .cache
                                 .read_blob_verified(digest, |_| Ok(()))
@@ -520,8 +558,12 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     },
                 })
             })
-            .await
-            .map_err(|e| protocol(e.to_string()))?
+            .await;
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        if let Some(trace) = trace.as_mut() {
+            trace.complete(&staged);
+        }
+        staged.map_err(|e| protocol(e.to_string()))?
     }
 
     async fn stage_for_execution(

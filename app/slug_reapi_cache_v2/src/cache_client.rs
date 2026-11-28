@@ -21,7 +21,13 @@ use crate::ReapiDigest;
 use crate::proto;
 use crate::proto::google::bytestream;
 
+#[cfg(feature = "cas-readback-probe")]
+mod readback_probe;
 mod reader_upload;
+#[cfg(feature = "cas-readback-probe")]
+use readback_probe::Phase as ReadbackPhase;
+#[cfg(feature = "cas-readback-probe")]
+pub use readback_probe::ReadbackProbe;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TransferPolicy {
@@ -274,48 +280,139 @@ impl CacheClient {
     pub async fn read_blob_verified<F>(
         &self,
         digest: &ReapiDigest,
-        mut sink: F,
+        sink: F,
     ) -> Result<(), CacheError>
     where
         F: FnMut(&[u8]) -> Result<(), CacheError>,
     {
+        self.read_blob_verified_inner(
+            digest,
+            sink,
+            #[cfg(feature = "cas-readback-probe")]
+            None,
+        )
+        .await
+    }
+
+    #[cfg(feature = "cas-readback-probe")]
+    pub async fn read_blob_verified_profiled(
+        &self,
+        digest: &ReapiDigest,
+        probe: &mut ReadbackProbe,
+    ) -> Result<(), CacheError> {
+        self.read_blob_verified_inner(digest, |_| Ok(()), Some(probe))
+            .await
+    }
+
+    fn uses_batch_read(&self, digest: &ReapiDigest) -> bool {
+        digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64
+    }
+
+    #[cfg(feature = "cas-readback-probe")]
+    pub fn readback_probe_plan(
+        &self,
+        required: &BTreeSet<ReapiDigest>,
+    ) -> ([[u128; 2]; 2], String) {
+        let mut counts_bytes = [[0u128; 2]; 2];
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"slug-wp425-cas-readback-plan-v1");
+        for digest in required {
+            let route = usize::from(!self.uses_batch_read(digest));
+            counts_bytes[route][0] += 1;
+            counts_bytes[route][1] += u128::from(digest.size_bytes());
+            fingerprint.update([route as u8]);
+            fingerprint.update(digest.hash().as_bytes());
+            fingerprint.update(digest.size_bytes().to_be_bytes());
+        }
+        (counts_bytes, format!("{:x}", fingerprint.finalize()))
+    }
+
+    #[cfg(feature = "cas-readback-probe")]
+    pub fn readback_probe_route(&self, digest: &ReapiDigest) -> usize {
+        usize::from(!self.uses_batch_read(digest))
+    }
+
+    async fn read_blob_verified_inner<F>(
+        &self,
+        digest: &ReapiDigest,
+        mut sink: F,
+        #[cfg(feature = "cas-readback-probe")] mut probe: Option<&mut ReadbackProbe>,
+    ) -> Result<(), CacheError>
+    where
+        F: FnMut(&[u8]) -> Result<(), CacheError>,
+    {
+        // The active timer remains in the caller's probe when the wrapper drops
+        // a pending RPC. Await wall includes the actual Tonic/prost client work.
+        macro_rules! measure {
+            ($phase:ident, $operation:expr) => {{
+                #[cfg(feature = "cas-readback-probe")]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.begin(ReadbackPhase::$phase);
+                }
+                let result = $operation;
+                #[cfg(feature = "cas-readback-probe")]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.end();
+                }
+                result
+            }};
+        }
         let mut hasher = Sha256::new();
         let mut size = 0u64;
-        if digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64 {
+        macro_rules! consume {
+            ($bytes:expr) => {{
+                measure!(
+                    SizeAndSha,
+                    consume_chunk($bytes, digest, &mut size, &mut hasher, &mut sink)
+                )?;
+                #[cfg(feature = "cas-readback-probe")]
+                if let Some(probe) = probe.as_deref_mut() {
+                    probe.consumed($bytes.len());
+                }
+            }};
+        }
+        if self.uses_batch_read(digest) {
             let mut cas =
                 proto::content_addressable_storage_client::ContentAddressableStorageClient::new(
                     self.channel.clone(),
                 );
-            let response = cas
-                .batch_read_blobs(proto::BatchReadBlobsRequest {
+            let response = measure!(
+                Batch,
+                cas.batch_read_blobs(proto::BatchReadBlobsRequest {
                     instance_name: self.instance_name.clone(),
                     digests: vec![to_proto(digest)],
                     ..Default::default()
                 })
                 .await
-                .map_err(CacheError::Transport)?
-                .into_inner();
+            )
+            .map_err(CacheError::Transport)?
+            .into_inner();
             let bytes = validate_read_response(digest, &response)?;
-            consume_chunk(bytes, digest, &mut size, &mut hasher, &mut sink)?;
+            consume!(bytes);
         } else {
             let mut client =
                 bytestream::byte_stream_client::ByteStreamClient::new(self.channel.clone());
-            let mut responses = client
-                .read(bytestream::ReadRequest {
-                    resource_name: self.resource_name(digest, false),
-                    read_offset: 0,
-                    read_limit: 0,
-                })
-                .await
-                .map_err(CacheError::Transport)?
-                .into_inner();
-            while let Some(response) = responses.message().await.map_err(CacheError::Transport)? {
+            let mut responses = measure!(
+                StreamOpen,
+                client
+                    .read(bytestream::ReadRequest {
+                        resource_name: self.resource_name(digest, false),
+                        read_offset: 0,
+                        read_limit: 0,
+                    })
+                    .await
+            )
+            .map_err(CacheError::Transport)?
+            .into_inner();
+            while let Some(response) =
+                measure!(StreamBody, responses.message().await).map_err(CacheError::Transport)?
+            {
                 for chunk in response.data.chunks(self.policy.chunk_bytes) {
-                    consume_chunk(chunk, digest, &mut size, &mut hasher, &mut sink)?;
+                    consume!(chunk);
                 }
             }
         }
-        verify_download(digest, size, hasher)
+        measure!(SizeAndSha, verify_download(digest, size, hasher))
     }
 
     fn resource_name(&self, digest: &ReapiDigest, upload: bool) -> String {

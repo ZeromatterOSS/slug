@@ -13,6 +13,7 @@ source-admission-probe = [
     "slug_core_v2/native-probe-observer",
     "slug_server_v2/source-admission-probe",
 ]
+cas-readback-probe = ["source-admission-probe", "slug_reapi_v2/cas-readback-probe"]
 
 [dependencies]
 slug_commands_v2 = { workspace = true }

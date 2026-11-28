@@ -86,6 +86,8 @@ pub(super) fn disconnected_session(
         cache: CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap(),
         channel,
         identity: Arc::new(()),
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        probe_session: 0,
     }
 }
 

@@ -221,6 +221,8 @@ pub(in crate::runtime) struct SourceServiceScope {
     workspace: NormalizedAbsolutePath,
     work_deadline: Instant,
     cleanup_deadline: Instant,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    readback_probe_id: u64,
     limits: SourceServiceLimits,
     cancelled: tokio::sync::watch::Sender<bool>,
     state: Mutex<ScopeState>,
@@ -286,6 +288,8 @@ impl SourceServiceScope {
             workspace,
             work_deadline,
             cleanup_deadline,
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            readback_probe_id: crate::runtime::source_admission_receipt::next_readback_scope(),
             limits,
             cancelled: tokio::sync::watch::channel(false).0,
             state: Mutex::new(ScopeState::default()),
@@ -460,6 +464,15 @@ impl SourceServiceScope {
     }
     pub(in crate::runtime) fn work_deadline(&self) -> Instant {
         self.work_deadline
+    }
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    pub(in crate::runtime) fn readback_probe_scope(&self) -> (u64, u128) {
+        (
+            self.readback_probe_id,
+            self.work_deadline
+                .saturating_duration_since(Instant::now())
+                .as_micros(),
+        )
     }
     pub(in crate::runtime) fn cleanup_deadline(&self) -> Instant {
         self.cleanup_deadline

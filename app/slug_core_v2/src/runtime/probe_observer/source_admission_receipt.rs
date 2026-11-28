@@ -11,6 +11,16 @@ use super::WorkspaceRuntime;
 use super::probe_observer::SourceAdmissionSnapshot;
 use super::probe_observer::source_admissions;
 
+#[cfg(feature = "cas-readback-probe")]
+#[path = "cas_readback_receipt.rs"]
+mod cas_readback;
+#[cfg(feature = "cas-readback-probe")]
+pub use cas_readback::ReadbackProbeReceipt;
+#[cfg(feature = "cas-readback-probe")]
+pub(in crate::runtime) use cas_readback::next_readback_scope;
+#[cfg(feature = "cas-readback-probe")]
+pub use cas_readback::readback_probe_enabled;
+
 const MAX_LOG_BYTES: u64 = 8 * 1024;
 const MAX_TURNS: u64 = 8;
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
