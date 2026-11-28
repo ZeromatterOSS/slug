@@ -84,9 +84,10 @@ request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
 495 ms left at stage entry. A cold CPU profile (`218efc1c11fb`) sampled
-`lzma_decode` in 308/1,398 preparation samples. Physical reads took 141 ms
-within the 1.38 s first upload. Attribute codec callers to improve cold margin
-under the original clock.
+`lzma_decode` in 308/1,398 preparation samples. A capped stack prefix
+(`9b332e17ec27`) ties it to generated Archive extraction. Physical reads
+took 141 ms of the 1.38 s first upload. Improve cold margin under the
+original clock with equal archive work.
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
