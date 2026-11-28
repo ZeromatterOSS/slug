@@ -111,6 +111,41 @@ impl Drop for ObserveReadDrop<'_> {
 
 #[cfg(test)]
 impl ReadbackProbe {
+    async fn verify_required(
+        &self,
+        cache: &CacheClient,
+        inputs: &NativeActionChainInputs,
+        required: &BTreeSet<ReapiDigest>,
+    ) -> Result<(), RemoteExecutionError> {
+        let mut before = required.clone();
+        let mut after = before.split_off(&self.digest);
+        assert!(after.remove(&self.digest));
+        cache
+            .verify_required_blobs(&before, || inputs.check_active())
+            .await
+            .map_err(cache_error)?;
+        inputs.check_active().map_err(|e| protocol(e.to_string()))?;
+        // Tuple fields drop in order, including on cancellation.
+        let mut read = (
+            Box::pin(self.cache.read_blob_verified(&self.digest, |chunk| {
+                self.observe_chunk(inputs, chunk);
+                Ok(())
+            })),
+            ObserveReadDrop {
+                receipt: &self.client_retired,
+                verified: false,
+            },
+        );
+        let result = read.0.as_mut().await;
+        read.1.verified = result.is_ok();
+        drop(read);
+        result.map_err(cache_error)?;
+        cache
+            .verify_required_blobs(&after, || inputs.check_active())
+            .await
+            .map_err(cache_error)
+    }
+
     fn observe_chunk(&self, inputs: &NativeActionChainInputs, chunk: &[u8]) {
         use std::sync::atomic::Ordering;
 
@@ -554,41 +589,17 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 session
                     .inputs
                     .with_drained_source_readers(async {
-                        for digest in &required {
-                            session
-                                .inputs
-                                .check_active()
-                                .map_err(|e| protocol(e.to_string()))?;
-                            #[cfg(test)]
-                            if let Some(probe) = session
-                                .readback_probe
-                                .as_ref()
-                                .filter(|probe| &probe.digest == digest)
-                            {
-                                // Tuple fields drop in order, including on cancellation.
-                                let mut read = (
-                                    Box::pin(probe.cache.read_blob_verified(digest, |chunk| {
-                                        probe.observe_chunk(&session.inputs, chunk);
-                                        Ok(())
-                                    })),
-                                    ObserveReadDrop {
-                                        receipt: &probe.client_retired,
-                                        verified: false,
-                                    },
-                                );
-                                let result = read.0.as_mut().await;
-                                read.1.verified = result.is_ok();
-                                drop(read);
-                                result.map_err(cache_error)?;
-                                continue;
-                            }
-                            session
-                                .cache
-                                .read_blob_verified(digest, |_| Ok(()))
-                                .await
-                                .map_err(cache_error)?;
+                        #[cfg(test)]
+                        if let Some(probe) = &session.readback_probe {
+                            return probe
+                                .verify_required(&session.cache, &session.inputs, &required)
+                                .await;
                         }
-                        Ok::<_, RemoteExecutionError>(())
+                        session
+                            .cache
+                            .verify_required_blobs(&required, || session.inputs.check_active())
+                            .await
+                            .map_err(cache_error)
                     })
                     .await
                     .map_err(|e| protocol(e.to_string()))??;

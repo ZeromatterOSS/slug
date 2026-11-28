@@ -22,6 +22,7 @@ use crate::proto;
 use crate::proto::google::bytestream;
 
 mod reader_upload;
+mod required_reads;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TransferPolicy {
@@ -274,6 +275,19 @@ impl CacheClient {
     pub async fn read_blob_verified<F>(
         &self,
         digest: &ReapiDigest,
+        sink: F,
+    ) -> Result<(), CacheError>
+    where
+        F: FnMut(&[u8]) -> Result<(), CacheError>,
+    {
+        let batch = digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64;
+        self.read_blob_verified_on_route(digest, batch, sink).await
+    }
+
+    async fn read_blob_verified_on_route<F>(
+        &self,
+        digest: &ReapiDigest,
+        batch: bool,
         mut sink: F,
     ) -> Result<(), CacheError>
     where
@@ -281,7 +295,7 @@ impl CacheClient {
     {
         let mut hasher = Sha256::new();
         let mut size = 0u64;
-        if digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64 {
+        if batch {
             let mut cas =
                 proto::content_addressable_storage_client::ContentAddressableStorageClient::new(
                     self.channel.clone(),
@@ -457,8 +471,18 @@ fn validate_read_response<'a>(
         .transpose()?
         .as_ref()
         != Some(expected)
-        || response.compressor != 0
     {
+        return Err(CacheError::Protocol(
+            "BatchReadBlobs returned a different digest or compressor".to_owned(),
+        ));
+    }
+    read_response_data(response)
+}
+
+fn read_response_data(
+    response: &proto::batch_read_blobs_response::Response,
+) -> Result<&[u8], CacheError> {
+    if response.compressor != 0 {
         return Err(CacheError::Protocol(
             "BatchReadBlobs returned a different digest or compressor".to_owned(),
         ));
