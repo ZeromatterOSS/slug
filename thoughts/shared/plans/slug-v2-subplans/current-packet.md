@@ -76,17 +76,17 @@ source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
 Both hit WorkDeadline. Held NativeLink readback retired before Build returned
 and at its live relay before cleanup ended. No AC, Execute or publication ran.
 EOF on the same runtime reused the upload and published both outputs.
-`a09a97840` measured 60 singleton BatchReads at 1.36 s versus
-36 streams at 0.44–0.45 s including verification for the same first Rustc.
-Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` cut small
-RPCs from 60 to 28 for the same 96 inputs (`ff37208e3`). Cold expired awaiting
-five digests. Lookahead `4ef19b9b2` coalesces across streams with sorted errors.
-Trace `4d11e905a` expired in final Rustc ByteStream after three worker results.
+For the same 96 first Rustc inputs, small BatchReads fell from 60 singleton
+RPCs at 1.36 s (`a09a97840`) to 28 adjacent (`d8c38c031`) to six lookahead
+(`4ef19b9b2`). Lookahead preserves sorted errors across large streams.
 Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
 request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
-495 ms left at stage entry. Improve cold margin under the original clock.
+495 ms left at stage entry. A cold CPU profile (`218efc1c11fb`) sampled
+`lzma_decode` in 308/1,398 preparation samples. Physical reads took 141 ms
+within the 1.38 s first upload. Attribute codec callers to improve cold margin
+under the original clock.
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
