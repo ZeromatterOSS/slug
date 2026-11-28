@@ -84,9 +84,10 @@ request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
 495 ms left at stage entry. Cold stacks attributed XZ to generated Archive.
-The six pinned single-block XZ archives each decoded once (820,514,816 bytes,
-4.13 s CPU, `a7e10113d492`). Physical reads took 141 ms of the 1.38 s first
-upload. Improve cold margin under the original clock with equal work.
+The six pinned XZ archives each decoded once (820,514,816 bytes, 4.13 s CPU,
+`a7e10113d492`). NativeLink transfer tuning did not recover cold margin.
+Check unary overlap on the exact mixed closures (`607ae3c0bccc`) within
+the existing two-response, 1 MiB request and sorted-error bounds.
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
