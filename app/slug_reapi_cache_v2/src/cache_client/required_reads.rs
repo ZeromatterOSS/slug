@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 
+use futures::future::Either;
+use futures::future::select;
 use prost::Message;
 use sha2::Digest as _;
 use sha2::Sha256;
@@ -22,10 +24,13 @@ const MAX_BATCH_DIGESTS: usize = 64;
 const DIGEST_OVERHEAD: usize = 256;
 // Covers the instance field tag and the largest possible encoded length.
 const INSTANCE_OVERHEAD: usize = 16;
+// Resource separator, blobs prefix, digest, size, and protobuf/gRPC framing.
+const STREAM_REQUEST_OVERHEAD: usize = 128;
 
 struct BatchLimits {
     response_bytes: u64,
     count: usize,
+    pair_streams: bool,
 }
 
 impl BatchLimits {
@@ -39,6 +44,10 @@ impl BatchLimits {
                     .saturating_sub(instance_name_bytes.saturating_add(INSTANCE_OVERHEAD))
                     / DIGEST_OVERHEAD,
             ),
+            // Both requests together fit the local wire budget. Keep larger
+            // names on the existing single-stream path.
+            pair_streams: instance_name_bytes.saturating_add(STREAM_REQUEST_OVERHEAD)
+                <= MAX_WIRE_BYTES / 2,
         }
     }
 
@@ -70,6 +79,31 @@ impl BatchLimits {
             bytes_left = left;
         }
         Ok((self.response_bytes - bytes_left) as usize)
+    }
+
+    fn next_pair_stream<'a>(
+        &self,
+        remaining: impl Iterator<Item = &'a ReapiDigest>,
+        last_batched: Option<&ReapiDigest>,
+        failed_small: Option<&ReapiDigest>,
+        check_active: &mut impl FnMut() -> io::Result<()>,
+    ) -> Result<Option<&'a ReapiDigest>, CacheError> {
+        if !self.pair_streams {
+            return Ok(None);
+        }
+        for digest in remaining {
+            if !self.batches(digest) {
+                active(check_active)?;
+                return Ok(Some(digest));
+            }
+            if last_batched.is_none_or(|last| digest > last)
+                || failed_small.is_some_and(|failed| digest >= failed)
+            {
+                break;
+            }
+            active(check_active)?;
+        }
+        Ok(None)
     }
 }
 
@@ -148,7 +182,30 @@ where
     while let Some(digest) = remaining.next() {
         active(&mut check_active)?;
         if !limits.batches(digest) {
-            read_stream(digest).await?;
+            let second = limits.next_pair_stream(
+                remaining.clone(),
+                last_batched,
+                deferred.as_ref().map(|(failed, _)| *failed),
+                &mut check_active,
+            )?;
+            if let Some(second) = second {
+                verify_stream_pair(read_stream(digest), read_stream(second), || {
+                    // Deliver the second outcome only after the original
+                    // sorted checks on the verified gap and second digest.
+                    loop {
+                        let next = remaining
+                            .next()
+                            .expect("second stream is in the same cursor");
+                        active(&mut check_active)?;
+                        if next == second {
+                            return Ok(());
+                        }
+                    }
+                })
+                .await?;
+            } else {
+                read_stream(digest).await?;
+            }
             continue;
         }
         if last_batched.is_none_or(|last| digest > last) {
@@ -174,6 +231,28 @@ where
         }
     }
     Ok(())
+}
+
+async fn verify_stream_pair(
+    first: impl Future<Output = Result<(), CacheError>>,
+    second: impl Future<Output = Result<(), CacheError>>,
+    between: impl FnOnce() -> Result<(), CacheError>,
+) -> Result<(), CacheError> {
+    // Each existing verifier keeps its own 4 MiB encoded frame cap. Both
+    // futures live here so an error or scope cancellation drops pending reads.
+    futures::pin_mut!(first, second);
+    match select(first, second).await {
+        Either::Left((result, second)) => {
+            result?;
+            between()?;
+            second.await
+        }
+        Either::Right((result, first)) => {
+            first.await?;
+            between()?;
+            result
+        }
+    }
 }
 
 fn active(check_active: &mut impl FnMut() -> io::Result<()>) -> Result<(), CacheError> {
@@ -230,6 +309,9 @@ fn verify_read_response(
     consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))?;
     verify_download(digest, size, hasher)
 }
+
+#[cfg(test)]
+mod stream_pair_tests;
 
 #[cfg(test)]
 mod tests {
