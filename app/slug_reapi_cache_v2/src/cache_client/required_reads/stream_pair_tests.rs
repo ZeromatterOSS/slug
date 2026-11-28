@@ -1,0 +1,269 @@
+use std::future::ready;
+use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::SeqCst;
+use std::task::Context;
+use std::task::Poll;
+
+use super::*;
+
+struct StreamGate {
+    released: AtomicBool,
+    polled: AtomicBool,
+    returned: AtomicBool,
+    dropped: AtomicBool,
+    error: Option<&'static str>,
+}
+
+impl StreamGate {
+    fn new(released: bool, error: Option<&'static str>) -> Self {
+        Self {
+            released: AtomicBool::new(released),
+            polled: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
+            dropped: AtomicBool::new(false),
+            error,
+        }
+    }
+}
+
+struct ControlledRead<'a>(&'a StreamGate);
+
+impl Future for ControlledRead<'_> {
+    type Output = Result<(), CacheError>;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        let gate = self.0;
+        gate.polled.store(true, SeqCst);
+        if !gate.released.load(SeqCst) {
+            return Poll::Pending;
+        }
+        assert!(!gate.returned.swap(true, SeqCst));
+        Poll::Ready(
+            gate.error
+                .map_or(Ok(()), |error| Err(CacheError::Protocol(error.to_owned()))),
+        )
+    }
+}
+
+impl Drop for ControlledRead<'_> {
+    fn drop(&mut self) {
+        self.0.dropped.store(true, SeqCst);
+    }
+}
+
+struct Fixture {
+    required: BTreeSet<ReapiDigest>,
+    first_small: ReapiDigest,
+    gap_small: ReapiDigest,
+    streams: [ReapiDigest; 3],
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let first_small = ReapiDigest::of_bytes(b"second");
+        let gap_small = ReapiDigest::of_bytes(b"two");
+        let streams = [0x20_u8, 0x50, 0x60]
+            .map(|tag| ReapiDigest::new(format!("{tag:02x}{}", "0".repeat(62)), 2048).unwrap());
+        assert!(first_small < streams[0] && streams[0] < gap_small && gap_small < streams[1]);
+        let required = [first_small.clone(), gap_small.clone()]
+            .into_iter()
+            .chain(streams.iter().cloned())
+            .collect();
+        Self {
+            required,
+            first_small,
+            gap_small,
+            streams,
+        }
+    }
+
+    fn driver<'a>(
+        &'a self,
+        limits: BatchLimits,
+        gap_missing: bool,
+        gates: &'a [StreamGate; 3],
+        check_active: impl FnMut() -> io::Result<()> + Send + 'a,
+    ) -> impl Future<Output = Result<(), CacheError>> + 'a {
+        verify_required_in_order(
+            &self.required,
+            limits,
+            check_active,
+            move |group, _| {
+                let responses = group
+                    .iter()
+                    .rev()
+                    .map(|digest| {
+                        let (data, missing): (&[u8], bool) = if *digest == &self.first_small {
+                            (b"second", false)
+                        } else {
+                            assert_eq!(*digest, &self.gap_small);
+                            (b"two", gap_missing)
+                        };
+                        proto::batch_read_blobs_response::Response {
+                            digest: Some(to_proto(digest)),
+                            status: Some(proto::google::rpc::Status {
+                                code: if missing {
+                                    tonic::Code::NotFound as i32
+                                } else {
+                                    0
+                                },
+                                message: if missing {
+                                    "gap missing".to_owned()
+                                } else {
+                                    String::new()
+                                },
+                                ..Default::default()
+                            }),
+                            data: data.to_vec(),
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+                ready(Ok(proto::BatchReadBlobsResponse { responses }))
+            },
+            move |digest| {
+                let index = self
+                    .streams
+                    .iter()
+                    .position(|stream| stream == digest)
+                    .unwrap();
+                ControlledRead(&gates[index])
+            },
+        )
+    }
+}
+
+#[test]
+fn pair_overlaps_across_a_verified_small_and_delivers_oldest_error() {
+    let fixture = Fixture::new();
+    let gates = [
+        StreamGate::new(false, Some("older stream")),
+        StreamGate::new(true, Some("newer stream")),
+        StreamGate::new(false, None),
+    ];
+    let mut task = Box::pin(fixture.driver(BatchLimits::new(1024, 0), false, &gates, || Ok(())));
+    let mut context = Context::from_waker(futures::task::noop_waker_ref());
+    assert!(task.as_mut().poll(&mut context).is_pending());
+    assert!(gates[0].polled.load(SeqCst));
+    assert!(gates[1].returned.load(SeqCst));
+    assert!(!gates[2].polled.load(SeqCst));
+
+    gates[0].released.store(true, SeqCst);
+    let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
+        panic!("the older failure must end the pair");
+    };
+    assert_eq!(error.to_string(), "older stream");
+    assert!(!gates[2].polled.load(SeqCst));
+}
+
+#[test]
+fn older_failure_and_parent_cancellation_drop_both_inflight_reads() {
+    let fixture = Fixture::new();
+    for parent_cancelled in [false, true] {
+        let gates = [
+            StreamGate::new(false, Some("older stream")),
+            StreamGate::new(false, None),
+            StreamGate::new(false, None),
+        ];
+        let mut task =
+            Box::pin(fixture.driver(BatchLimits::new(1024, 0), false, &gates, || Ok(())));
+        let mut context = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(task.as_mut().poll(&mut context).is_pending());
+        assert!(
+            gates[..2]
+                .iter()
+                .all(|gate| gate.polled.load(SeqCst) && !gate.dropped.load(SeqCst))
+        );
+
+        if parent_cancelled {
+            drop(task);
+        } else {
+            gates[0].released.store(true, SeqCst);
+            assert!(matches!(
+                task.as_mut().poll(&mut context),
+                Poll::Ready(Err(_))
+            ));
+            assert!(!gates[1].returned.load(SeqCst));
+            assert!(
+                gates[1].dropped.load(SeqCst),
+                "the pending sibling must retire before error delivery"
+            );
+        }
+        assert!(gates[..2].iter().all(|gate| gate.dropped.load(SeqCst)));
+        assert!(!gates[2].polled.load(SeqCst));
+    }
+}
+
+#[test]
+fn small_failures_and_unchecked_small_digests_stop_pairing() {
+    let fixture = Fixture::new();
+    // 300 bytes fit the first small digest but not both. The other case
+    // delivers a typed eviction for the gap in the first unary reply.
+    for (budget, gap_missing) in [(300, false), (1024, true)] {
+        let gates = [
+            StreamGate::new(false, None),
+            StreamGate::new(true, None),
+            StreamGate::new(true, None),
+        ];
+        let mut task =
+            Box::pin(fixture.driver(BatchLimits::new(budget, 0), gap_missing, &gates, || Ok(())));
+        let mut context = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(task.as_mut().poll(&mut context).is_pending());
+        assert!(gates[0].polled.load(SeqCst));
+        assert!(!gates[1].polled.load(SeqCst));
+
+        gates[0].released.store(true, SeqCst);
+        if gap_missing {
+            let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
+                panic!("the known gap refusal must remain visible in order");
+            };
+            assert_eq!(error.to_string(), "CAS status 5: gap missing");
+            assert!(!gates[1].polled.load(SeqCst));
+        } else {
+            assert!(matches!(
+                task.as_mut().poll(&mut context),
+                Poll::Ready(Ok(()))
+            ));
+            assert!(gates[1].returned.load(SeqCst));
+            assert!(gates[2].returned.load(SeqCst));
+        }
+    }
+}
+
+#[test]
+fn source_refusal_at_the_sorted_gap_retires_the_newer_read() {
+    let fixture = Fixture::new();
+    let gates = [
+        StreamGate::new(false, None),
+        StreamGate::new(false, None),
+        StreamGate::new(false, None),
+    ];
+    let mut task = Box::pin(
+        fixture.driver(BatchLimits::new(1024, 0), false, &gates, || {
+            if gates[0].returned.load(SeqCst) {
+                return Err(io::Error::other("original Source scope refused at the gap"));
+            }
+            Ok(())
+        }),
+    );
+    let mut context = Context::from_waker(futures::task::noop_waker_ref());
+    assert!(task.as_mut().poll(&mut context).is_pending());
+    assert!(gates[1].polled.load(SeqCst));
+
+    gates[0].released.store(true, SeqCst);
+    let Poll::Ready(Err(CacheError::Source(message))) = task.as_mut().poll(&mut context) else {
+        panic!("the ordered Source check must refuse before accepting the newer read");
+    };
+    assert_eq!(message, "original Source scope refused at the gap");
+    assert!(gates[1].dropped.load(SeqCst));
+    assert!(!gates[1].returned.load(SeqCst));
+}
+
+#[test]
+fn pair_is_bounded_by_both_request_names() {
+    let exact_instance_bytes = MAX_WIRE_BYTES / 2 - STREAM_REQUEST_OVERHEAD;
+    assert!(BatchLimits::new(1024, exact_instance_bytes).pair_streams);
+    assert!(!BatchLimits::new(1024, exact_instance_bytes + 1).pair_streams);
+    assert!(!BatchLimits::new(1024, usize::MAX).pair_streams);
+}
