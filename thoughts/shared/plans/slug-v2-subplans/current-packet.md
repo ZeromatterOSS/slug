@@ -83,13 +83,13 @@ outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
 36 streams at 0.44–0.45 s including verification for the same first Rustc.
 Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` cut small
 RPCs from 60 to 28 for the same 96 inputs (`ff37208e3`). Cold expired awaiting
-five digests. Lookahead `4ef19b9b2` coalesces across streams in the same fenced
-action and preserves sorted per-digest outcomes. At `40b69f1df`, retained
-published the same worker-matched `//pkg:probe` in 24.445 s, down from 26.803 s
-at `97825fd2d`. Cold wrote the third action to CAS after two verified workers.
-Trace `4d11e905a` verified three workers and expired in final Rustc ByteStream
-verification before AC. Source I/O stayed local. Review bounded stream overlap.
-General Registry needs a command-owned HTTP/1 and HTTP/2 pool.
+five digests. Lookahead `4ef19b9b2` coalesces across streams with sorted errors.
+Trace `4d11e905a` expired in final Rustc ByteStream after three worker results.
+Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
+request limit. At `2174dd31a`, cold and retained matched four worker results.
+Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
+Both had zero external Source I/O. Trace the final client phase. General
+Registry needs an owned H1/H2 pool with weak transaction capability.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
