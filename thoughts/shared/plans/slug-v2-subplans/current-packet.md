@@ -91,6 +91,9 @@ Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
 and retired it on acceptance. Bazel adds only `tower-service`.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
+Current native controls passed pre-payload quota transfer, last-reader
+release and distinct nested Host proc confinement (`63f755beb75d`,
+`67e975d54431`). Bash startup reads its own process group.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,

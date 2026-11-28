@@ -165,6 +165,7 @@ const ZERO_ARGUMENT_ALLOWED: &[i32] = &[
     107, // geteuid
     108, // getegid
     110, // getppid
+    111, // getpgrp: reads the caller's group
     112, // setsid: namespace-wide cleanup is independent of sessions/groups
     115, // getgroups
     118, // getresuid

@@ -9,7 +9,6 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::Instant;
 
-use super::super::native_fixture::BWRAP;
 use super::super::native_fixture::DEADLINE;
 use super::super::native_fixture::Reap;
 use super::super::native_fixture::STDERR_BYTES;
@@ -19,6 +18,7 @@ use super::super::native_fixture::nonblocking;
 use super::super::native_fixture::pause;
 use super::super::native_fixture::preflight_for;
 use super::super::native_fixture::receive_bounded;
+use super::super::process_owner::bwrap_path;
 use super::super::tests::resources;
 use super::super::tests::scope;
 use super::*;
@@ -268,7 +268,8 @@ fn launch_inner(
             .map_err(|e| fail(format!("{e:?}")))?;
         preflight_for(&binary, HELPER)?;
     }
-    if !Path::new(BWRAP).is_file() {
+    let launcher = bwrap_path();
+    if !launcher.is_file() {
         return Err(fail("required bwrap unavailable"));
     }
     let _control_credit = resources
@@ -295,7 +296,7 @@ fn launch_inner(
     let mut nonce = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
     let text = nonce.iter().map(|v| format!("{v:02x}")).collect::<String>();
-    let mut command = Command::new(BWRAP);
+    let mut command = Command::new(launcher);
     let namespace = if let Some(transition) = transition.as_ref() {
         Some(
             transition

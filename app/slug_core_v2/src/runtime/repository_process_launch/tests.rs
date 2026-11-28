@@ -19,12 +19,8 @@ use crate::runtime::repository_physical_root::process_owner::{self};
 #[path = "view_probe_tests.rs"]
 mod readonly_tests;
 fn platform() -> ProcessPlatform {
-    ProcessPlatform::compiled_cli(
-        std::env::var_os("SLUG_V2_BIN")
-            .expect("supervisor must select actual compiled CLI")
-            .into(),
-        "/home/linuxbrew/.linuxbrew/Cellar/bubblewrap/0.11.2/bin/bwrap".into(),
-    )
+    crate::runtime::repository_physical_root::initialize::platform()
+        .expect("supervisor must select actual compiled CLI")
 }
 fn scope(selected: &RepositoryWorkspaceReservation) -> Arc<SourceServiceScope> {
     let deadline = Instant::now() + Duration::from_secs(26);
@@ -173,7 +169,12 @@ fn native_general_runner_preserves_same_root_nonzero_env_cwd_replay_and_followin
     let RepositoryWorkspaceResult::Execute(result) = first.result() else {
         panic!("actual execute result")
     };
-    assert_eq!(result.return_code(), 7);
+    assert_eq!(
+        result.return_code(),
+        7,
+        "stderr {}",
+        String::from_utf8_lossy(result.stderr())
+    );
     assert_eq!(
         result.stdout(),
         b"literal ;$(untouched)|base-value|x:|unset"
@@ -244,8 +245,13 @@ fn native_general_runner_preserves_same_root_nonzero_env_cwd_replay_and_followin
 }
 
 #[test]
-#[ignore = "actual CLI confinement/capability/resource proof; finite supervisor required"]
+#[ignore = "requires the actual CLI, a distinct nested Host proc mount, and a finite supervisor"]
 fn native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limits() {
+    assert_ne!(
+        std::fs::canonicalize("/run/host/proc").expect("nested Host proc fixture required"),
+        std::path::Path::new("/proc"),
+        "the nested Host proc fixture must be separate from /proc"
+    );
     assert!(
         std::fs::read_link("/run/host/proc/self").is_ok(),
         "explicit nested Host proc fixture required"
@@ -269,11 +275,13 @@ fn native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limi
     let scope = scope(&selected);
     let runtime = runtime();
     let command = start(selected.clone(), bank.clone(), scope.clone(), &runtime);
-    let script = r#"import os, errno, resource, socket, ctypes, fcntl, sys, signal, time
+    let script = r#"import os, errno
+# Check the inherited table before extension imports open their own descriptors.
 for fd in range(3, 16):
-    try: os.fstat(fd)
+    try: info = os.fstat(fd)
     except OSError as e: assert e.errno == errno.EBADF
-    else: raise AssertionError(('inherited fd',fd))
+    else: raise AssertionError(('inherited fd', fd, oct(info.st_mode)))
+import resource, socket, ctypes, fcntl, sys, signal, time
 status = open('/proc/self/status').read()
 for name in ('CapInh','CapPrm','CapEff','CapBnd','CapAmb'):
     assert int(next(x.split()[1] for x in status.splitlines() if x.startswith(name+':')),16) == 0
@@ -470,7 +478,12 @@ print('main-exit',flush=True)
     else {
         panic!()
     };
-    assert_eq!(result.return_code(), 127);
+    assert_eq!(
+        result.return_code(),
+        127,
+        "stderr {}",
+        String::from_utf8_lossy(result.stderr())
+    );
     assert!(
         transcript
             .current()

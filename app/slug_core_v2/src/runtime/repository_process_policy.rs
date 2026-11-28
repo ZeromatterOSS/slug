@@ -384,6 +384,7 @@ const UNCONDITIONAL: &[libc::c_long] = &[
     libc::SYS_getrandom,
     libc::SYS_getpid,
     libc::SYS_getppid,
+    libc::SYS_getpgrp, // Reads only the caller's process group.
     libc::SYS_gettid,
     libc::SYS_getuid,
     libc::SYS_geteuid,

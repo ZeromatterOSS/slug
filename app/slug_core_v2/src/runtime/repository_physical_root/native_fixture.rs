@@ -19,7 +19,8 @@ use std::time::Instant;
 
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 
-pub(super) const BWRAP: &str = "/home/linuxbrew/.linuxbrew/Cellar/bubblewrap/0.11.2/bin/bwrap";
+use super::process_owner::bwrap_path;
+
 const HELPER: &str =
     "runtime::repository_physical_root::native_fixture::trusted_tmpfs_fixture_helper";
 const MAGIC: &[u8; 8] = b"SLUG425R";
@@ -349,11 +350,10 @@ pub(super) fn bound_subdirectory(mode: RepositoryWorkspaceMode) -> File {
 }
 
 fn root_checked(mode: RepositoryWorkspaceMode, bound_subdirectory: bool) -> io::Result<File> {
-    let launcher = Path::new(BWRAP);
+    let launcher = bwrap_path();
     let metadata = std::fs::metadata(launcher)?;
-    if !metadata.is_file()
-        || unsafe { libc::access(std::ffi::CString::new(BWRAP).unwrap().as_ptr(), libc::X_OK) } != 0
-    {
+    let launcher_name = std::ffi::CString::new(launcher.as_os_str().as_bytes())?;
+    if !metadata.is_file() || unsafe { libc::access(launcher_name.as_ptr(), libc::X_OK) } != 0 {
         return Err(failure("required pinned bwrap path is not executable"));
     }
     let binary = std::env::current_exe()?;

@@ -136,6 +136,15 @@ fn failure(message: &'static str) -> PhysicalRootError {
     invalid(message).into()
 }
 
+pub(super) fn bwrap_path() -> &'static Path {
+    let system = Path::new("/usr/bin/bwrap");
+    if system.is_file() {
+        system
+    } else {
+        Path::new("/home/linuxbrew/.linuxbrew/Cellar/bubblewrap/0.11.2/bin/bwrap")
+    }
+}
+
 /// Paths are chosen by Slug's trusted installation, never by an Execute argv.
 /// Current executable startup must be protected against external writers.
 pub(super) struct ProcessPlatform {
@@ -151,13 +160,8 @@ pub(super) struct ProcessPlatform {
 }
 impl ProcessPlatform {
     pub(super) fn current() -> io::Result<Self> {
-        let bwrap = if Path::new("/usr/bin/bwrap").is_file() {
-            PathBuf::from("/usr/bin/bwrap")
-        } else {
-            PathBuf::from("/home/linuxbrew/.linuxbrew/Cellar/bubblewrap/0.11.2/bin/bwrap")
-        };
         Ok(Self {
-            bwrap,
+            bwrap: bwrap_path().into(),
             helper: std::env::current_exe()?,
             test_images: false,
             #[cfg(test)]
@@ -188,9 +192,9 @@ impl ProcessPlatform {
         self
     }
     #[cfg(any(test, feature = "repository-workspace-test-support"))]
-    pub(super) fn compiled_cli(helper: PathBuf, bwrap: PathBuf) -> Self {
+    pub(super) fn compiled_cli(helper: PathBuf) -> Self {
         Self {
-            bwrap,
+            bwrap: bwrap_path().into(),
             helper,
             test_images: true,
             #[cfg(test)]
