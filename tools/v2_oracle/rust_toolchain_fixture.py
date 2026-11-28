@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Stage pinned inputs for the unchanged Rust toolchain owner fixture.
+"""Stage verified inputs for the original or pinned-SHA Rust owner fixture.
 
 This tool authors test inputs only. It performs no network access, archive
-extraction, module substitution, Slug invocation or semantic result injection.
+extraction, repository substitution, Slug invocation or semantic result injection.
 The existing configured fixture keeps its own independent byte limits.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import hashlib
+from io import BytesIO
 import json
 import os
 import shutil
@@ -26,6 +27,8 @@ else:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_ROOT = REPO_ROOT / "tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner"
 INVENTORY = FIXTURE_ROOT / "native-inputs.json"
+PINNED_SHA_INVENTORY = FIXTURE_ROOT / "pinned-sha-inputs.json"
+RUST_DIST_PREFIX = "https://static.rust-lang.org/dist/"
 CHUNK_BYTES = 64 << 10
 MAX_INVENTORY_BYTES = 64 << 10
 MAX_CACHE_ROWS = 32
@@ -44,21 +47,39 @@ def _digest(value: object) -> str:
     return value
 
 
-def _load_inventory() -> tuple[dict, tuple[configured.Object, ...], tuple[configured.Object, ...]]:
+def _read_inventory(path: Path) -> tuple[dict, str]:
     # The small checked-in inventory is control data, never a payload buffer.
-    with INVENTORY.open("rb") as stream:
+    with path.open("rb") as stream:
         encoded = stream.read(MAX_INVENTORY_BYTES + 1)
     if len(encoded) > MAX_INVENTORY_BYTES:
         raise configured.FixtureError("Rust inventory exceeds its byte bound")
     raw = json.loads(encoded)
-    if raw.get("version") != 1 or raw.get("fixture") != FIXTURE_ROOT.name:
+    if not isinstance(raw, dict) or raw.get("version") != 1 or raw.get("fixture") != FIXTURE_ROOT.name:
         raise configured.FixtureError("unsupported Rust input inventory")
+    return raw, hashlib.sha256(encoded).hexdigest()
+
+
+def _load_inventory(
+    *, variant: str = "original",
+) -> tuple[dict, tuple[configured.Object, ...], tuple[configured.Object, ...]]:
+    if variant not in ("original", "pinned-sha"):
+        raise configured.FixtureError("unknown Rust fixture variant")
+    raw, inventory_digest = _read_inventory(INVENTORY)
     rows = raw.get("objects")
     workspace = raw.get("workspace")
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CACHE_ROWS:
         raise configured.FixtureError("Rust cache inventory count refused")
     if not isinstance(workspace, list) or not 1 <= len(workspace) <= MAX_WORKSPACE_ROWS:
         raise configured.FixtureError("Rust workspace inventory count refused")
+    original_count = len(rows)
+    if variant == "pinned-sha":
+        variant_inventory, variant_digest = _read_inventory(PINNED_SHA_INVENTORY)
+        archive = variant_inventory["archive"]
+        if (variant_inventory.get("variant") != variant or not isinstance(archive, dict)
+                or archive.get("kind") != "archive" or original_count == MAX_CACHE_ROWS):
+            raise configured.FixtureError("unsupported pinned-SHA Rust input inventory")
+        rows = [*rows, archive]
+
     objects: list[configured.Object] = []
     destinations: set[str] = set()
     archive_names: set[str] = set()
@@ -105,11 +126,53 @@ def _load_inventory() -> tuple[dict, tuple[configured.Object, ...], tuple[config
             size=_integer(row["size"], "workspace size"),
             source_url="repository-owned unchanged Rust owner fixture", kind="root",
         ))
-    if (sum(item.size for item in objects) != _integer(raw["aggregate_cache_bytes"], "cache aggregate")
+    if (sum(item.size for item in objects[:original_count]) != _integer(raw["aggregate_cache_bytes"], "cache aggregate")
             or sum(item.size for item in files) != _integer(raw["aggregate_workspace_bytes"], "workspace aggregate")):
         raise configured.FixtureError("Rust inventory aggregate differs from its declared bound")
-    raw["inventory_sha256"] = hashlib.sha256(encoded).hexdigest()
+    raw["inventory_sha256"] = inventory_digest
+    if variant == "pinned-sha":
+        raw["objects"] = rows
+        raw["aggregate_cache_bytes"] += objects[-1].size
+        raw["variant_inventory_sha256"] = variant_digest
+        checksums = _tool_checksums(variant_inventory["tool_paths"], objects[:original_count])
+        for row in rows:
+            if row["source_url"].removeprefix(RUST_DIST_PREFIX) in checksums:
+                row["provenance"] = (
+                    "Bazel 9.2.0 canonical reproducibility diagnostic in expected/oracle.json "
+                    "with bytes verified against the digest-addressed cache"
+                )
+        raw["tool_checksums"] = checksums
     return raw, tuple(objects), tuple(files)
+
+
+def _tool_checksums(paths: object, objects: list[configured.Object]) -> dict[str, str]:
+    if (not isinstance(paths, list) or len(paths) != 5
+            or any(not isinstance(path, str) for path in paths) or len(set(paths)) != len(paths)):
+        raise configured.FixtureError("pinned-SHA Rust inventory requires five distinct tool paths")
+    tools = {item.source_url: item.sha256 for item in objects if item.kind == "tool_archive"}
+    urls = {path: f"{RUST_DIST_PREFIX}{path}" for path in sorted(paths)}
+    if any(url not in tools for url in urls.values()):
+        raise configured.FixtureError("pinned-SHA Rust tool path is missing from the original inventory")
+    return {path: tools[url] for path, url in urls.items()}
+
+
+def _pinned_module(module: configured.Object, checksums: dict[str, str]) -> bytes:
+    dates = {path.partition("/")[0] for path in checksums}
+    if len(dates) != 1 or module.size > MAX_INVENTORY_BYTES:
+        raise configured.FixtureError("pinned-SHA Rust module input refused")
+    date, = dates
+    anchor = f'    versions = [{json.dumps("nightly/" + date)}],\n'.encode("ascii")
+    buffer = BytesIO()
+    with configured._held_archive(FIXTURE_ROOT, module) as (source, _):
+        configured._stream_archive(source, module, buffer)
+    original = buffer.getvalue()
+    if original.count(anchor) != 1:
+        raise configured.FixtureError("pinned-SHA Rust nightly does not match the original MODULE")
+    lines = ["    sha256s = {\n"]
+    for path, digest in checksums.items():
+        lines.append(f"        {json.dumps(path)}: {json.dumps(digest)},\n")
+    lines.append("    },\n")
+    return original.replace(anchor, anchor + "".join(lines).encode("ascii"), 1)
 
 
 def _copy(source_root: Path, item: configured.Object, destination: Path) -> None:
@@ -226,8 +289,8 @@ def _flat_archive_links(destination: Path, archives: tuple[configured.Object, ..
     }
 
 
-def assemble(cache_root: Path, destination: Path) -> dict:
-    raw, objects, workspace = _load_inventory()
+def assemble(cache_root: Path, destination: Path, *, variant: str = "original") -> dict:
+    raw, objects, workspace = _load_inventory(variant=variant)
     cache_root = cache_root.absolute()
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -240,14 +303,30 @@ def assemble(cache_root: Path, destination: Path) -> dict:
         base_manifest = tomllib.load(stream)
     # Validate the WHOLE base+extension set before creating any destination.
     archives = _archive_objects(base_manifest, objects)
+    original_module = None
+    module = None
+    if variant == "pinned-sha":
+        original_module = next((item for item in workspace if item.destination == "workspace/MODULE.bazel"), None)
+        if original_module is None:
+            raise configured.FixtureError("original Rust MODULE missing from the inventory")
+        module = _pinned_module(original_module, raw["tool_checksums"])
+        effective_module = replace(original_module, size=len(module), sha256=hashlib.sha256(module).hexdigest())
+        workspace = tuple(effective_module if item is original_module else item for item in workspace)
+    workspace_bytes = sum(item.size for item in workspace)
     base = configured.assemble(destination)
     try:
-        # Base assembly's local registry/mirror paths remain correct. Its tiny
-        # conflicts workspace is replaced by the six byte-exact owner inputs;
-        # no released Starlark body or generated repository output is authored.
+        # The base registry/mirror paths stay valid after replacing its conflicts workspace.
         shutil.rmtree(destination / "workspace")
         for item in workspace:
-            _copy(FIXTURE_ROOT, item, destination / item.destination)
+            path = destination / item.destination
+            if module is not None and item.destination == "workspace/MODULE.bazel":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as stream:
+                    if stream.write(module) != len(module):
+                        raise configured.FixtureError("short staged write: workspace/MODULE.bazel")
+                path.chmod(0o644)
+            else:
+                _copy(FIXTURE_ROOT, item, path)
         for item in objects:
             _copy(cache_root, item, destination / item.destination)
         base_inventory = destination / "inventory.json"
@@ -269,11 +348,18 @@ def assemble(cache_root: Path, destination: Path) -> dict:
             "cache_object_count": len(objects),
             "objects": raw["objects"],
             "cache_source_bytes": raw["aggregate_cache_bytes"],
-            "workspace_source_bytes": raw["aggregate_workspace_bytes"],
+            "workspace_source_bytes": workspace_bytes,
             "configured_source_bytes": base["source_bytes"],
-            "aggregate_source_bytes": base["source_bytes"] + raw["aggregate_cache_bytes"] + raw["aggregate_workspace_bytes"],
+            "aggregate_source_bytes": base["source_bytes"] + raw["aggregate_cache_bytes"] + workspace_bytes,
             "classification": raw["classification"],
         }
+        if original_module is not None:
+            result.update(
+                variant=variant,
+                variant_inventory_sha256=raw["variant_inventory_sha256"],
+                original_module={"bytes": original_module.size, "sha256": original_module.sha256},
+                classification="Authored pinned-SHA workspace; verified original repository source archives.",
+            )
         (destination / "inventory.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         return result
     except BaseException:
@@ -288,9 +374,10 @@ def main() -> int:
                         help="Bazel content_addressable/sha256 directory (not extracted repository cache)")
     parser.add_argument("--output", type=Path, required=True,
                         help="fresh destination; never an existing workspace")
+    parser.add_argument("--variant", choices=("original", "pinned-sha"), default="original")
     args = parser.parse_args()
     try:
-        print(json.dumps(assemble(args.cache_root, args.output), sort_keys=True))
+        print(json.dumps(assemble(args.cache_root, args.output, variant=args.variant), sort_keys=True))
         return 0
     except (configured.FixtureError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Rust fixture staging refused: {error}", file=sys.stderr)
