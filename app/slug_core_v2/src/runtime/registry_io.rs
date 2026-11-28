@@ -123,6 +123,10 @@ impl RegistryIo for HyperRegistryIo {
                 cause: None,
                 message: format!("invalid registry URL {}: {error}", url.as_str()).into(),
             })?;
+        #[cfg(feature = "native-probe-observer")]
+        crate::runtime::probe_observer::record_source_admission(
+            crate::runtime::probe_observer::SourceAdmission::RegistryRemote,
+        );
         let response = client
             .get(uri)
             .await
@@ -206,7 +210,13 @@ impl HyperRegistryIo {
         )))]
         let read = tokio::fs::read(path).await;
         match read {
-            Ok(bytes) => Ok(RegistryIoOutcome::Found(Arc::from(bytes))),
+            Ok(bytes) => {
+                #[cfg(feature = "native-probe-observer")]
+                crate::runtime::probe_observer::record_source_admission(
+                    crate::runtime::probe_observer::SourceAdmission::RegistryFile,
+                );
+                Ok(RegistryIoOutcome::Found(Arc::from(bytes)))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(RegistryIoOutcome::NotFound)
             }
@@ -293,6 +303,8 @@ mod tests {
     #[tokio::test]
     async fn exact_http_adapter_distinguishes_success_not_found_and_other_statuses() {
         let io = HyperRegistryIo::new();
+        #[cfg(feature = "native-probe-observer")]
+        let before = super::super::probe_observer::source_admissions().registry_remote;
 
         let (url, request) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody").await;
         assert_eq!(
@@ -323,11 +335,15 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("registry GET"));
+        #[cfg(feature = "native-probe-observer")]
+        assert!(super::super::probe_observer::source_admissions().registry_remote >= before + 4);
     }
 
     #[tokio::test]
     async fn exact_adapter_reads_local_file_success_not_found_and_error() {
         let io = local_io_for_test();
+        #[cfg(feature = "native-probe-observer")]
+        let before = super::super::probe_observer::source_admissions().registry_file;
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("MODULE.bazel");
         tokio::fs::write(&file, b"module(name = 'local')")
@@ -342,6 +358,8 @@ mod tests {
             found,
             RegistryIoOutcome::Found(Arc::from(&b"module(name = 'local')"[..]))
         );
+        #[cfg(feature = "native-probe-observer")]
+        assert!(super::super::probe_observer::source_admissions().registry_file > before);
 
         let absent = directory.path().join("absent.MODULE.bazel");
         assert_eq!(

@@ -67,6 +67,8 @@ fn scope(work: Instant, cleanup: Instant) -> Arc<SourceServiceScope> {
 
 #[tokio::test]
 async fn cancelled_scoped_https_keeps_resolver_and_parser_charge_until_cleanup() {
+    #[cfg(feature = "native-probe-observer")]
+    let before_http = crate::runtime::probe_observer::source_admissions().scoped_http;
     let work = Instant::now() + Duration::from_secs(27);
     let cleanup = work + Duration::from_secs(3);
     let scope = scope(work, cleanup);
@@ -134,6 +136,8 @@ async fn cancelled_scoped_https_keeps_resolver_and_parser_charge_until_cleanup()
     assert_pending(draining.as_mut()).await;
     assert_eq!(scope.dns_state_for_test(), (1, true));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    #[cfg(feature = "native-probe-observer")]
+    assert!(crate::runtime::probe_observer::source_admissions().scoped_http >= before_http + 2);
     assert_eq!(
         scope.snapshot().live_buffer_bytes,
         before.live_buffer_bytes + PARSER_BYTES

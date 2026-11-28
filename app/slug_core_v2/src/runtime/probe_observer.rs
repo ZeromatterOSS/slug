@@ -11,6 +11,7 @@ pub(crate) mod family_counts;
 pub(crate) mod mapping;
 #[cfg(test)]
 pub(crate) mod snapshot_work;
+mod source_admission;
 #[cfg(test)]
 pub(crate) mod workspace_progress;
 #[cfg(test)]
@@ -31,6 +32,10 @@ use dice::DiceEvent;
 use dice::DiceEventListener;
 
 use self::mapping::*;
+pub(crate) use self::source_admission::SourceAdmission;
+pub use self::source_admission::SourceAdmissionSnapshot;
+pub(crate) use self::source_admission::record_source_admission;
+pub use self::source_admission::source_admissions;
 
 const SAMPLE_INTERVAL: u64 = 1024;
 

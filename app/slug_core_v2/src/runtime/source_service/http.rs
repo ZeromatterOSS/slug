@@ -221,17 +221,34 @@ pub(in crate::runtime) async fn request_scoped_typed(
     let dns_error = |error| {
         SourceTransportFailure::io(RegistryRefusalSite::Dns, &error, "source DNS lookup failed")
     };
+    let resolved = scope
+        .during_at(SourceTimeoutSite::Dns, Duration::from_secs(15), async {
+            #[cfg(feature = "native-probe-observer")]
+            crate::runtime::probe_observer::record_source_admission(
+                crate::runtime::probe_observer::SourceAdmission::ScopedHttp,
+            );
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            let resolved = super::dns::lookup(scope, host, port, credit).await;
+            #[cfg(not(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            )))]
+            let resolved = tokio::net::lookup_host((host, port)).await;
+            Ok(resolved)
+        })
+        .await
+        .map_err(SourceTransportFailure::scope)?;
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    let (addresses, credit) = scope
-        .during_at(SourceTimeoutSite::Dns, Duration::from_secs(15), async {
-            Ok(super::dns::lookup(scope, host, port, credit).await)
-        })
-        .await
-        .map_err(SourceTransportFailure::scope)?
+    let (addresses, credit) = resolved
         .and_then(|reply| reply.adopt())
         .map_err(dns_error)?;
     #[cfg(not(all(
@@ -239,13 +256,7 @@ pub(in crate::runtime) async fn request_scoped_typed(
         target_arch = "x86_64",
         target_pointer_width = "64"
     )))]
-    let addresses = scope
-        .during_at(SourceTimeoutSite::Dns, Duration::from_secs(15), async {
-            Ok(tokio::net::lookup_host((host, port)).await)
-        })
-        .await
-        .map_err(SourceTransportFailure::scope)?
-        .map_err(dns_error)?;
+    let addresses = resolved.map_err(dns_error)?;
     // Check the 64+1 bound after the original DNS scope observes completion.
     let bounded = bounded_addresses_typed(scope, addresses)?;
     let mut connected = None;
