@@ -46,6 +46,8 @@ mod process_owner;
 pub(in crate::runtime) use process_owner::InstalledProcessPlatform;
 #[path = "repository_workspace_progress.rs"]
 mod progress;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use progress::command::RepositoryProcessJobDrain;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
 mod image;

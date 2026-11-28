@@ -14,11 +14,12 @@ use super::*;
 
 const CHUNK: usize = 64 * 1024;
 struct Chunk {
-    reader: NativeSourceReader,
     bytes: Vec<u8>,
     result: io::Result<usize>,
     position: usize,
     _credit: NativeReaderCredit,
+    // The reader's activity permit retires after chunk bytes and credit.
+    reader: NativeSourceReader,
 }
 enum State {
     Idle(Option<NativeSourceReader>),
@@ -72,14 +73,14 @@ impl AsyncRead for NativeAsyncSourceReader {
                         return Poll::Ready(Err(io::Error::other("native read chunk allocation")));
                     }
                     bytes.resize(CHUNK, 0);
-                    // Move one pre-armed owner into the queued job. Even a
-                    // closure that never starts drops reader/bytes before credit.
+                    // Move one pre-armed owner into the queued job. Its bytes
+                    // and credit retire before the reader's activity permit.
                     let mut chunk = Chunk {
-                        reader,
                         bytes,
                         result: Ok(0),
                         position: 0,
                         _credit: credit,
+                        reader,
                     };
                     self.state = State::Reading(tokio::task::spawn_blocking(move || {
                         chunk.result = chunk.reader.read(&mut chunk.bytes);

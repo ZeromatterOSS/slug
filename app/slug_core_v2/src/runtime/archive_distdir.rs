@@ -128,6 +128,10 @@ impl ArchiveDistdirPolicy {
                 ) {
                     Ok(capture) => {
                         live()?;
+                        #[cfg(feature = "native-probe-observer")]
+                        crate::runtime::probe_observer::record_source_admission(
+                            crate::runtime::probe_observer::SourceAdmission::ArchiveDistdir,
+                        );
                         return Ok(Some(capture));
                     }
                     Err(FileCaptureError::Miss(_)) => {
@@ -206,6 +210,8 @@ mod tests {
 
     #[test]
     fn verified_distdir_hit_and_ordered_miss() {
+        #[cfg(feature = "native-probe-observer")]
+        let before = crate::runtime::probe_observer::source_admissions().archive_distdir;
         let root = tempfile::tempdir().unwrap();
         let policy = ArchiveDistdirPolicy::from_request(
             root.path(),
@@ -239,6 +245,8 @@ mod tests {
         let mut bytes = Vec::new();
         captured.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"verified");
+        #[cfg(feature = "native-probe-observer")]
+        assert!(crate::runtime::probe_observer::source_admissions().archive_distdir > before);
         let path = captured.path().to_owned();
         drop(captured);
         assert!(!path.exists());

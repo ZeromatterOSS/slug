@@ -9,6 +9,10 @@ version = "0.1.0"
 [features]
 default = []
 native-probe-observer = ["slug_core_v2/native-probe-observer"]
+source-admission-probe = [
+    "slug_core_v2/native-probe-observer",
+    "slug_server_v2/source-admission-probe",
+]
 
 [dependencies]
 slug_commands_v2 = { workspace = true }

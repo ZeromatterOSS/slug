@@ -30,6 +30,9 @@ use wire::RunMode;
 use wire::RunPlan;
 
 use super::super::repository_process_wire as wire;
+use super::progress::command::RepositoryProcessJob;
+#[cfg(test)]
+use super::progress::command::RepositoryWorkspaceResultDeliveryProbe;
 use super::*;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::Observer;
@@ -384,6 +387,55 @@ impl Drop for Cancel {
         self.0.store(true, Ordering::Release);
     }
 }
+
+struct ProcessWorker<L: ProcessLaunch> {
+    platform: ProcessPlatform,
+    stop: Arc<AtomicBool>,
+    credit: resources::ResourceCredit,
+    send: tokio::sync::oneshot::Sender<Result<L::Output, PhysicalRootError>>,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    probe: Option<Arc<Observer>>,
+    #[cfg(test)]
+    result_delivery: Option<RepositoryWorkspaceResultDeliveryProbe>,
+    // LAST, including when the OS refuses to start this thread. Drop the
+    // launch and control credits before retiring admission.
+    admitted: (L, Option<RepositoryProcessJob>),
+}
+
+impl<L: ProcessLaunch> ProcessWorker<L> {
+    fn run(self) {
+        let (launch, job) = self.admitted;
+        #[cfg(test)]
+        let cleanup_deadline = launch.scope().cleanup_deadline();
+        let result = drive(
+            launch,
+            self.platform,
+            self.stop,
+            self.credit,
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            self.probe.as_deref(),
+        );
+        #[cfg(test)]
+        let finished = result.is_ok();
+        let delivery = self.send.send(result);
+        #[cfg(test)]
+        let delivered = delivery.is_ok();
+        // A refused receiver drops the complete output before the job retires.
+        drop(delivery);
+        #[cfg(test)]
+        if finished
+            && delivered
+            && let Some(probe) = self.result_delivery
+        {
+            probe.delivered.store(true, Ordering::Release);
+            while probe.release_on_drop.strong_count() != 0 && Instant::now() < cleanup_deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        drop(job);
+    }
+}
+
 /// No native child exists if worker creation fails. A dropped future only sets
 /// cancellation; the existing worker retains every command/root/credit owner.
 pub(super) async fn run<L: ProcessLaunch>(
@@ -398,39 +450,45 @@ pub(super) async fn run<L: ProcessLaunch>(
         ProcessImages::Fixture { .. } => {}
     }
     #[cfg(test)]
-    let platform = match launch.process_probe() {
-        Some(probe) => platform.observe_for_test(probe.stage, probe.hold_before_hello),
-        None => platform,
+    let (platform, result_delivery) = match launch.process_probe() {
+        Some(probe) => (
+            platform.observe_for_test(probe.stage, probe.hold_before_hello),
+            probe
+                .result_delivery
+                .filter(|_| launch.mode().is_finalize()),
+        ),
+        None => (platform, None),
     };
-    let credit = launch
+    let job = launch
+        .retirement_observer()
+        .map(|observer| observer.begin_process_job())
+        .transpose()?;
+    // A later admission failure drops the launch before the job, too.
+    let admitted = (launch, job);
+    let credit = admitted
+        .0
         .resources()
         .reserve(CONTROL_BYTES, CONTROL_FDS, TEMP_BACKING)?;
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Cancel(stop.clone());
     let (send, mut receive) = tokio::sync::oneshot::channel();
-    let scope = launch.scope().clone();
+    let scope = admitted.0.scope().clone();
     let deadline = Instant::now() + TOTAL_TIME;
-    let worker_retirement = launch
-        .retirement_observer()
-        .map(|observer| observer.worker_guard());
-    #[cfg(all(test, feature = "native-probe-observer"))]
-    let probe = crate::runtime::probe_observer::capture();
+    let worker = ProcessWorker {
+        platform,
+        stop,
+        credit,
+        send,
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        probe: crate::runtime::probe_observer::capture(),
+        #[cfg(test)]
+        result_delivery,
+        admitted,
+    };
     std::thread::Builder::new()
         .name("slug-repository-owner".into())
         .stack_size(THREAD_STACK)
-        .spawn(move || {
-            let result = drive(
-                launch,
-                platform,
-                stop,
-                credit,
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                probe.as_deref(),
-            );
-            let _ = send.send(result);
-            // A refused receiver drops the complete output before this guard.
-            drop(worker_retirement);
-        })
+        .spawn(move || worker.run())
         .map_err(PhysicalRootError::Io)?;
     loop {
         tokio::select! {

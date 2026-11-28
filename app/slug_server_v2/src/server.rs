@@ -786,6 +786,11 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
     };
     match request {
         DaemonRequest::Build(request) => {
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            let mut source_admission = {
+                use slug_core_v2::runtime::source_admission_receipt as probe;
+                probe::Receipt::begin(probe::Role::Daemon, probe::Command::Build)
+            };
             if request.targets.is_empty() {
                 return build_request_error("build requires at least one target");
             }
@@ -815,6 +820,10 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 Err(error) => return build_request_error(&error),
             };
             let remote = build_remote_config(&request);
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.begin_runtime(&daemon.runtime);
+            }
             let result = daemon.build_with_repository_environment_and_distdirs(
                 &targets,
                 &remote,
@@ -827,6 +836,10 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 request.configuration_overlay.clone(),
                 archive_distdirs,
             );
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.finish_runtime(&daemon.runtime);
+            }
             DaemonResponse {
                 exit_code: result.exit_code,
                 stdout: result.stdout,
@@ -982,6 +995,11 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
             }
         }
         DaemonRequest::Cquery(request) => {
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            let mut source_admission = {
+                use slug_core_v2::runtime::source_admission_receipt as probe;
+                probe::Receipt::begin(probe::Role::Daemon, probe::Command::Cquery)
+            };
             let (command_policy, environment_policy, lockfile_mode, registry_urls) =
                 match request.bzlmod.normalize() {
                     Ok(inputs) => inputs,
@@ -1008,6 +1026,10 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                     run_launch_plan: None,
                 };
             }
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.begin_runtime(&daemon.runtime);
+            }
             let result = daemon.cquery_with_repository_environment_and_distdirs(
                 &request.expression,
                 request.include_implicit,
@@ -1021,6 +1043,10 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 request.configuration_overlay.clone(),
                 &request.distdirs,
             );
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.finish_runtime(&daemon.runtime);
+            }
             DaemonResponse {
                 exit_code: result.exit_code,
                 stdout: result.stdout,

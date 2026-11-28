@@ -89,11 +89,20 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         Ok(policy) => policy,
         Err(error) => return emit_error(&error, "one-shot"),
     };
+    #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+    let mut source_admission = {
+        use slug_core_v2::runtime::source_admission_receipt as probe;
+        probe::Receipt::begin(probe::Role::OneShot, probe::Command::Cquery)
+    };
     let accepted = match startup
         .new_runtime(&workspace)
         .map_err(CqueryCommandError::infrastructure)
         .and_then(|runtime| {
-            runtime.cquery_command_with_repository_environment_and_distdirs(
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.begin_runtime(&runtime);
+            }
+            let result = runtime.cquery_command_with_repository_environment_and_distdirs(
                 &request.expression,
                 request.include_implicit,
                 request.include_tool,
@@ -104,7 +113,12 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
                 repository_environment,
                 request.configuration_overlay.clone(),
                 archive_distdirs,
-            )
+            );
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.finish_runtime(&runtime);
+            }
+            result
         }) {
         Ok(accepted) => accepted,
         Err(error) => {

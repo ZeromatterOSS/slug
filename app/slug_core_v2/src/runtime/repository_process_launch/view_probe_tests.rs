@@ -570,6 +570,12 @@ fn native_shared_domain_readonly_view_renews_while_same_executor_root_remains_wr
 #[test]
 #[ignore = "actual compiled CLI Process finalization/data-only lifetime proof; finite native supervisor required"]
 fn native_process_finalization_preserves_actual_record_and_data_after_setup_authority_drops() {
+    use std::future::Future;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::task::Context;
+    use std::task::Waker;
+
     let temporary = tempfile::tempdir().unwrap();
     let selected = reservation(
         &Path::new(wire::RESERVED_PREFIX).join(temporary.path().file_name().unwrap()),
@@ -595,13 +601,37 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
     assert_eq!(count, 1);
     let request = final_request(&command, &selected);
     let retirement = command.retirement_observer();
-    let finalized = runtime
+    let prior = runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), retirement.close_process_jobs()).await
+        })
+        .unwrap()
+        .unwrap();
+    drop(prior);
+    let delivered = Arc::new(AtomicBool::new(false));
+    let release_worker = Arc::new(());
+    let command = command.hold_finalization_delivery_for_test(delivered.clone(), &release_worker);
+    let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    let (send, receive) = tokio::sync::oneshot::channel();
-    assert!(send.send(finalized).is_ok());
-    assert!(!retirement.wait_until(std::time::Instant::now()));
-    let (command, sealed, view) = runtime.block_on(receive).unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !delivered.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("real finalization worker delivered its result");
+    });
+    let mut draining = Box::pin(retirement.close_process_jobs());
+    assert!(
+        draining
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "delivery must precede process job retirement"
+    );
+    assert!(retirement.begin_process_job().is_err());
     assert_eq!(
         command.epoch().transcripts().unwrap()[0].records().len(),
         count
@@ -615,7 +645,20 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         "standalone finalized view still owns setup descriptors/domain"
     );
     drop(view);
-    assert!(retirement.wait_until(std::time::Instant::now() + Duration::from_secs(1)));
+    assert_eq!(
+        retirement.owner_count_for_test(),
+        1,
+        "only the actual result-delivery worker still owns setup retirement"
+    );
+    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    drop(release_worker);
+    let drain = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(1), draining).await })
+        .unwrap()
+        .unwrap();
+    assert!(retirement.wait_until(std::time::Instant::now()));
+    assert!(retirement.begin_process_job().is_err());
+    drop(drain);
     drop(retirement);
     assert_eq!(
         bank.snapshot().backing_bytes,

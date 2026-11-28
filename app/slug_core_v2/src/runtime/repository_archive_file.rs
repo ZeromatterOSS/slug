@@ -88,7 +88,7 @@ pub(super) fn capture_file(
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    capture_path(
+    let capture = capture_path(
         &file_path(original)?,
         capture,
         integrity,
@@ -96,7 +96,12 @@ pub(super) fn capture_file(
         subject,
         active,
         scope,
-    )
+    )?;
+    #[cfg(feature = "native-probe-observer")]
+    crate::runtime::probe_observer::record_source_admission(
+        crate::runtime::probe_observer::SourceAdmission::ArchiveFile,
+    );
+    Ok(capture)
 }
 
 /// Candidate failures may advance distdir lookup; fatal failures must not fall through.

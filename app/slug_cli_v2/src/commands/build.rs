@@ -125,9 +125,18 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         );
     }
 
+    #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+    let mut source_admission = {
+        use slug_core_v2::runtime::source_admission_receipt as probe;
+        probe::Receipt::begin(probe::Role::OneShot, probe::Command::Build)
+    };
     if let Some(transport) = transport {
         let accepted = startup.new_runtime(&workspace).and_then(|runtime| {
-            runtime
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.begin_runtime(&runtime);
+            }
+            let result = runtime
                 .execute_and_publish_requested_actions_with_repository_environment_and_distdirs(
                     &request.targets,
                     request.bzlmod_policy,
@@ -138,8 +147,12 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
                     request.configuration_overlay,
                     archive_distdirs,
                     &transport,
-                )
-                .map_err(|error| error.to_string())
+                );
+            #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+            if let Some(receipt) = &mut source_admission {
+                receipt.finish_runtime(&runtime);
+            }
+            result.map_err(|error| error.to_string())
         });
         let accepted = match accepted {
             Ok(accepted) => accepted,
@@ -173,18 +186,25 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
     }
 
     let accepted = match startup.new_runtime(&workspace).and_then(|runtime| {
-        runtime
-            .build_command_with_repository_environment_and_distdirs(
-                &request.targets,
-                request.bzlmod_policy.clone(),
-                environment_policy,
-                request.lockfile_mode.clone(),
-                &request.registry_urls,
-                repository_environment,
-                request.configuration_overlay.clone(),
-                archive_distdirs,
-            )
-            .map_err(|error| error.to_string())
+        #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+        if let Some(receipt) = &mut source_admission {
+            receipt.begin_runtime(&runtime);
+        }
+        let result = runtime.build_command_with_repository_environment_and_distdirs(
+            &request.targets,
+            request.bzlmod_policy.clone(),
+            environment_policy,
+            request.lockfile_mode.clone(),
+            &request.registry_urls,
+            repository_environment,
+            request.configuration_overlay.clone(),
+            archive_distdirs,
+        );
+        #[cfg(all(feature = "source-admission-probe", target_os = "linux"))]
+        if let Some(receipt) = &mut source_admission {
+            receipt.finish_runtime(&runtime);
+        }
+        result.map_err(|error| error.to_string())
     }) {
         Ok(accepted) => accepted,
         Err(error) => {

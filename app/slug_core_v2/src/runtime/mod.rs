@@ -46,6 +46,9 @@ pub use native_source_access::NativeSourceReader;
 mod path_observation;
 #[cfg(feature = "native-probe-observer")]
 pub mod probe_observer;
+#[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+#[path = "probe_observer/source_admission_receipt.rs"]
+pub mod source_admission_receipt;
 mod process_host;
 pub mod reapi;
 mod registry_io;
@@ -107,6 +110,7 @@ pub use cquery_starlark::capture_cquery_starlark_file;
 pub use cquery_starlark::format_cquery_starlark_file;
 pub use cquery_starlark::publish_cquery_starlark_file;
 pub use cquery_starlark::validate_cquery_starlark_source;
+pub use dice::ActionChainCacheProbe;
 pub use dice::ActionChainOutputTransport;
 pub use dice::ActionChainResult;
 pub use dice::ActionChainStage;

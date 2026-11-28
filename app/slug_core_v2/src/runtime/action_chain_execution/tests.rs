@@ -169,6 +169,7 @@ enum Behavior {
     Normal,
     StageSource,
     StageModule,
+    CacheMissSource,
     RetrySource,
     LocalBeforeRemoteSource,
     AllLocalRetrySource,
@@ -221,6 +222,7 @@ struct Fake {
     behavior: Behavior,
     starts: AtomicUsize,
     stages: AtomicUsize,
+    cache_probes: AtomicUsize,
     executions: AtomicUsize,
     output_stages: AtomicUsize,
     session_drops: Arc<AtomicUsize>,
@@ -233,6 +235,7 @@ impl Fake {
             behavior,
             starts: AtomicUsize::new(0),
             stages: AtomicUsize::new(0),
+            cache_probes: AtomicUsize::new(0),
             executions: AtomicUsize::new(0),
             output_stages: AtomicUsize::new(0),
             session_drops: Arc::new(AtomicUsize::new(0)),
@@ -353,6 +356,7 @@ impl ActionChainTransport for Fake {
     ) -> Result<ActionChainStage<Self::Staged>, Self::Error> {
         let staged = self.stage(session, index).await?;
         let mutate = match self.behavior {
+            Behavior::CacheMissSource if index == 0 => false,
             Behavior::LocalBeforeRemoteSource if index == 0 => true,
             Behavior::AllLocalRetrySource => {
                 session.attempt == 0 && index + 1 == session.inputs.plan().unwrap().actions().len()
@@ -364,6 +368,30 @@ impl ActionChainTransport for Fake {
         }
         session.executed.push(index);
         Ok(ActionChainStage::CompletedLocally)
+    }
+    async fn probe_action_cache(
+        &self,
+        session: &mut Session,
+        index: usize,
+        staged: usize,
+    ) -> Result<ActionChainCacheProbe<usize>, Self::Error> {
+        self.cache_probes.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(staged, index);
+        if matches!(self.behavior, Behavior::CacheMissSource) {
+            assert_eq!(index, 1);
+            assert_eq!(session.executed, [0]);
+            assert!(
+                session.inputs.plan().unwrap().actions()[index]
+                    .action()
+                    .spawn_spec()
+                    .is_some()
+            );
+            assert_eq!(session.bytes, b"aaa");
+            fs::write(self.root.join("input"), b"bbb")?;
+            Ok(ActionChainCacheProbe::Miss(staged))
+        } else {
+            Ok(ActionChainCacheProbe::Deferred(staged))
+        }
     }
     async fn execute(
         &self,
@@ -674,10 +702,42 @@ fn local_completion_cannot_bypass_the_next_remote_execution_frontier() {
     );
     assert_eq!(transport.starts.load(Ordering::SeqCst), 1);
     assert_eq!(transport.stages.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.cache_probes.load(Ordering::SeqCst), 0);
     assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
     assert_eq!(transport.output_stages.load(Ordering::SeqCst), 0);
     assert_eq!(transport.session_drops.load(Ordering::SeqCst), 1);
     assert_eq!(transport.output_drops.load(Ordering::SeqCst), 0);
+    workspace.assert_restored(&before);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn action_cache_miss_revalidates_host_source_before_execute() {
+    let workspace = Workspace::new();
+    let path = workspace.output_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"old").unwrap();
+    let before = workspace.snapshot();
+    let transport = Fake::new(workspace.root.path(), Behavior::CacheMissSource);
+
+    let error = workspace.publish(&transport).unwrap_err();
+    assert!(
+        error.to_string().contains("changed before execution"),
+        "{error}"
+    );
+    assert_eq!(transport.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.stages.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.cache_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.output_stages.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.session_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.output_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(
+        fs::read(workspace.root.path().join("input")).unwrap(),
+        b"bbb"
+    );
+    workspace.assert_stage_cleanup();
     workspace.assert_restored(&before);
 }
 

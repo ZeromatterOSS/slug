@@ -16,6 +16,17 @@ use crate::runtime::repository_physical_root::InstalledProcessPlatform;
 ))]
 use crate::runtime::repository_physical_root::RepositoryWorkspaceLauncher;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) struct GeneralJobDrain<'a> {
+    _processes: crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'a>,
+    _registry: Option<crate::runtime::registry_io::LocalRegistryDrain<'a>>,
+    _dns: source_service::ScopedDnsDrain<'a>,
+}
+
 fn refusal(message: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::anyhow!(message))
 }
@@ -145,9 +156,91 @@ impl NativeDemandCommand<'_> {
             .runtime
             .block_on(command_source_cleanup(self.command_scope.as_ref(), async {
                 self.runtime.dice.wait_for_idle().await;
+                // Join detached I/O after DICE retires its cancelled computations.
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                if self.workspace_progress.is_some() {
+                    let scope = self
+                        .command_source_scope()
+                        .expect("native workspace admission requires the original Source scope");
+                    let _registry = self.close_local_registry_jobs().await?;
+                    let _dns = scope
+                        .close_dns_jobs()
+                        .await
+                        .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+                }
                 Ok(())
             }))
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) async fn close_general_jobs(
+        &self,
+    ) -> Result<Option<GeneralJobDrain<'_>>, NativeDemandSessionError> {
+        let Some(progress) = &self.workspace_progress else {
+            return Ok(None);
+        };
+        let scope = self
+            .command_source_scope()
+            .expect("native workspace admission requires the original Source scope");
+        let active = || {
+            self.runtime
+                .repository_materializer
+                .session_is_active(self.repository_session)
+        };
+        command_source_work(Some(scope), async {
+            use crate::runtime::repository_physical_root::PhysicalRootError;
+
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            let registry = self.close_local_registry_jobs().await?;
+            let dns = scope
+                .close_dns_jobs()
+                .await
+                .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+            let processes = progress.close_process_jobs().await?;
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            Ok(Some(GeneralJobDrain {
+                _processes: processes,
+                _registry: registry,
+                _dns: dns,
+            }))
+        })
+        .await
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    async fn close_local_registry_jobs(
+        &self,
+    ) -> Result<Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>, NativeDemandSessionError>
+    {
+        let Some(jobs) = &self.runtime.local_registry_jobs else {
+            return Ok(None);
+        };
+        jobs.close()
+            .await
+            .map(Some)
+            .map_err(|error| NativeDemandSessionError::Computation(error.into()))
+    }
+
     pub(super) fn repository_requests_equal(
         &self,
         left: &RepositoryMaterializationRequest,
@@ -371,6 +464,7 @@ mod native {
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_physical_root::PhysicalRootError;
+    use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
     use crate::runtime::repository_physical_root::RepositoryRootResources;
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
@@ -433,6 +527,15 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
     impl NativeWorkspaceProgress {
+        pub(super) async fn close_process_jobs(
+            &self,
+        ) -> Result<RepositoryProcessJobDrain<'_>, NativeDemandSessionError> {
+            self.retirement
+                .close_process_jobs()
+                .await
+                .map_err(|error| physical(PhysicalRootError::Io(error)))
+        }
+
         pub(in crate::runtime::dice) fn new(
             runtime: &WorkspaceRuntime,
             token: super::super::super::repository_io::RepositorySessionToken,

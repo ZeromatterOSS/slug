@@ -35,6 +35,8 @@ pub struct NativeSourceReader {
     #[cfg(all(test, target_os = "linux"))]
     gate: Option<Arc<ReadGate>>,
     _credit: NativeReaderCredit,
+    // Admission remains live through FD, lease, and reader credit retirement.
+    _activity: Option<ReadPermit>,
 }
 impl std::fmt::Debug for NativeSourceReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -56,7 +58,7 @@ impl NativeSourceReader {
         scope: Option<Arc<SourceServiceScope>>,
         resources: Arc<NativeReaderResources>,
     ) -> io::Result<Self> {
-        open(source, roots, scope, resources)
+        open(source, roots, scope, resources, None)
     }
     pub fn digest(&self) -> FileContentDigest {
         self.expected
@@ -76,10 +78,11 @@ pub(super) fn open(
     roots: &SelectedRepositoryRoots,
     scope: Option<Arc<SourceServiceScope>>,
     resources: Arc<NativeReaderResources>,
+    activity: Option<ReadPermit>,
 ) -> io::Result<NativeSourceReader> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (source, roots, scope, resources);
+        let _ = (source, roots, scope, resources, activity);
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "native source reading requires Linux",
@@ -187,6 +190,7 @@ pub(super) fn open(
             #[cfg(all(test, target_os = "linux"))]
             gate: None,
             _credit: credit,
+            _activity: activity,
         };
         reader.check()?;
         Ok(reader)
@@ -275,6 +279,7 @@ pub(super) fn host_for_test(
     scope: Option<Arc<SourceServiceScope>>,
     resources: Arc<NativeReaderResources>,
     gate: Option<Arc<ReadGate>>,
+    activity: Option<ReadPermit>,
 ) -> io::Result<NativeSourceReader> {
     if let Some(scope) = &scope {
         scope.check().map_err(refusal)?;
@@ -301,5 +306,6 @@ pub(super) fn host_for_test(
         expected,
         gate,
         _credit: credit,
+        _activity: activity,
     })
 }
