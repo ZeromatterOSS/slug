@@ -300,6 +300,22 @@ impl std::fmt::Debug for NativeActionChainInputs {
     }
 }
 
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "native_source_access/scope_probe.rs"]
+mod scope_probe;
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use scope_probe::NativeSourceScopeIntegrationTestProbe;
+
 #[cfg(test)]
 #[path = "native_source_access/tests.rs"]
 mod tests;

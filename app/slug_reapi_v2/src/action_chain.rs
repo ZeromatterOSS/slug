@@ -72,6 +72,58 @@ pub struct ActionChainReapiSession {
     cache: CacheClient,
     channel: tonic::transport::Channel,
     identity: Arc<()>,
+    #[cfg(test)]
+    readback_probe: Option<ReadbackProbe>,
+}
+
+#[cfg(test)]
+struct ReadbackProbe {
+    digest: ReapiDigest,
+    cache: CacheClient,
+    received_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    blocked_opens: Arc<std::sync::atomic::AtomicUsize>,
+    source_uploads: Arc<std::sync::atomic::AtomicUsize>,
+    client_retired: Arc<std::sync::Mutex<Option<ReadbackRetirement>>>,
+}
+
+#[cfg(test)]
+struct ReadbackRetirement {
+    at: std::time::Instant,
+    verified: bool,
+}
+
+#[cfg(test)]
+struct ObserveReadDrop<'a> {
+    receipt: &'a std::sync::Mutex<Option<ReadbackRetirement>>,
+    verified: bool,
+}
+
+#[cfg(test)]
+impl Drop for ObserveReadDrop<'_> {
+    fn drop(&mut self) {
+        let previous = self.receipt.lock().unwrap().replace(ReadbackRetirement {
+            at: std::time::Instant::now(),
+            verified: self.verified,
+        });
+        assert!(previous.is_none());
+    }
+}
+
+#[cfg(test)]
+impl ReadbackProbe {
+    fn observe_chunk(&self, inputs: &NativeActionChainInputs, chunk: &[u8]) {
+        use std::sync::atomic::Ordering;
+
+        if !chunk.is_empty() {
+            assert!(matches!(
+                inputs.open_source(0),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock,
+            ));
+            self.blocked_opens.fetch_add(1, Ordering::Relaxed);
+            self.received_bytes
+                .fetch_add(chunk.len(), Ordering::Release);
+        }
+    }
 }
 pub struct StagedChainAction {
     session: Arc<()>,
@@ -363,6 +415,8 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     cache,
                     channel,
                     identity: Arc::new(()),
+                    #[cfg(test)]
+                    readback_probe: None,
                 })
             })
             .await
@@ -481,6 +535,16 @@ impl ActionChainTransport for ActionChainReapiTransport {
                             .upload_reader_verified(digest, file.into_async())
                             .await
                             .map_err(cache_error)?;
+                        #[cfg(test)]
+                        if let Some(probe) = session
+                            .readback_probe
+                            .as_ref()
+                            .filter(|probe| &probe.digest == digest)
+                        {
+                            probe
+                                .source_uploads
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                     } else {
                         return Err(RemoteExecutionError::MissingBlobData {
                             digest: digest.clone(),
@@ -495,6 +559,29 @@ impl ActionChainTransport for ActionChainReapiTransport {
                                 .inputs
                                 .check_active()
                                 .map_err(|e| protocol(e.to_string()))?;
+                            #[cfg(test)]
+                            if let Some(probe) = session
+                                .readback_probe
+                                .as_ref()
+                                .filter(|probe| &probe.digest == digest)
+                            {
+                                // Tuple fields drop in order, including on cancellation.
+                                let mut read = (
+                                    Box::pin(probe.cache.read_blob_verified(digest, |chunk| {
+                                        probe.observe_chunk(&session.inputs, chunk);
+                                        Ok(())
+                                    })),
+                                    ObserveReadDrop {
+                                        receipt: &probe.client_retired,
+                                        verified: false,
+                                    },
+                                );
+                                let result = read.0.as_mut().await;
+                                read.1.verified = result.is_ok();
+                                drop(read);
+                                result.map_err(cache_error)?;
+                                continue;
+                            }
                             session
                                 .cache
                                 .read_blob_verified(digest, |_| Ok(()))
@@ -713,6 +800,22 @@ mod artifact_symlink_tests;
     target_pointer_width = "64"
 ))]
 mod original_repository_tests;
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod readback_endpoint;
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod readback_retirement_tests;
 
 #[cfg(all(
     test,

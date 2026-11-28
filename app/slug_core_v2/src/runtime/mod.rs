@@ -167,6 +167,13 @@ pub use file_write_aquery_text::format_file_write_aquery_text;
 pub use file_write_aquery_text::format_file_write_aquery_text_output;
 pub use file_write_aquery_text::format_file_write_aquery_text_output_for_scope;
 pub use file_write_identity::FileWriteSemanticIdentity;
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use native_source_access::NativeSourceScopeIntegrationTestProbe;
 pub use process_host::ProcessHostOwner;
 pub use slug_analysis_v2::ConfiguredNodeKind;
 pub use slug_bzlmod_v2::BzlmodCommandPolicyKey;

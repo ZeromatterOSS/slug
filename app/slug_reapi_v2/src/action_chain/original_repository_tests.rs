@@ -59,6 +59,16 @@ pub(super) struct Fixture {
     pub(super) module: String,
     definitions: String,
 }
+type PublishedCommand = Result<
+    slug_core_v2::runtime::AcceptedCommand<
+        Result<
+            slug_core_v2::runtime::RequestedActionResult<ActionChainRemoteResult>,
+            slug_core_v2::runtime::BuildCommandError,
+        >,
+    >,
+    slug_core_v2::runtime::BuildCommandError,
+>;
+
 impl Fixture {
     pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -122,23 +132,27 @@ impl Fixture {
     pub(super) fn publish<T: ActionChainOutputTransport<Output = ActionChainRemoteResult>>(
         &self,
         transport: &T,
-    ) -> Result<
-        slug_core_v2::runtime::AcceptedCommand<
-            Result<
-                slug_core_v2::runtime::RequestedActionResult<ActionChainRemoteResult>,
-                slug_core_v2::runtime::BuildCommandError,
-            >,
-        >,
-        slug_core_v2::runtime::BuildCommandError,
-    > {
+    ) -> PublishedCommand {
+        self.publish_targets(
+            &[
+                TargetPattern::parse("//:one").unwrap(),
+                TargetPattern::parse("//:consume").unwrap(),
+            ],
+            transport,
+        )
+    }
+    pub(super) fn publish_targets<
+        T: ActionChainOutputTransport<Output = ActionChainRemoteResult>,
+    >(
+        &self,
+        targets: &[TargetPattern],
+        transport: &T,
+    ) -> PublishedCommand {
         self.runtime
             .as_ref()
             .unwrap()
             .execute_and_publish_requested_actions_with_repository_environment(
-                &[
-                    TargetPattern::parse("//:one").unwrap(),
-                    TargetPattern::parse("//:consume").unwrap(),
-                ],
+                targets,
                 BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
                 BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
                 LockfileMode::Update,

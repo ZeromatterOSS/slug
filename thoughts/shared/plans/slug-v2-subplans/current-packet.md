@@ -85,8 +85,11 @@ tools and a missing pinned tinyjson crate. Keep the original freshness control.
 The authored SHA-pinned variant at `3efd37aaa` matched Bazel 9.2 CrateInfo and
 four ordered action rows. Cold and retained Builds admitted zero external
 source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
-Both settled at WorkDeadline before publication. Next prove CAS readback
-client retirement before Execute. Pooled Registry HTTPS still needs ownership.
+Both settled at WorkDeadline before publication. A held NativeLink readback
+retired locally before Build returned and at the live peer before cleanup
+ended. No AC, Execute or publication followed. Same-runtime EOF recovery
+reused the verified upload and published both outputs. Profile pinned Rust CAS
+routes next. Pooled Registry HTTPS still needs ownership.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
