@@ -1,5 +1,7 @@
 //! Owned diagnostic archive transport. Baseline capture remains separate.
 use super::*;
+#[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+use crate::runtime::dice::source_service::ArchiveHttpOrigin;
 use crate::runtime::dice::source_service::SourceBufferSite;
 use crate::runtime::dice::source_service::SourceBufferUnit;
 #[cfg(all(test, target_os = "linux"))]
@@ -290,6 +292,8 @@ fn capture_one_with_expected(
     .map_err(|e| e.to_string())?;
     let mut capture =
         tempfile::NamedTempFile::new().map_err(|_| "creating source capture failed")?;
+    #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+    let mut origin = ArchiveHttpOrigin::new(&url, subject, expected.is_some());
     for redirect in 0..=MAX_REDIRECTS {
         live()?;
         validate_https(&url)?;
@@ -301,8 +305,17 @@ fn capture_one_with_expected(
             )
             .map_err(|e| e.to_string())?;
         }
-        let mut response =
-            runtime.block_on(request_scoped(scope, &url, SourceHttpAdmission::Archive))?;
+        #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+        if let Some(origin) = &mut origin {
+            origin.redirect = redirect;
+        }
+        let mut response = runtime.block_on(request_scoped(
+            scope,
+            &url,
+            SourceHttpAdmission::Archive,
+            #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+            origin.as_ref(),
+        ))?;
         let status = response.status();
         if redirect_status(status) {
             let location = response

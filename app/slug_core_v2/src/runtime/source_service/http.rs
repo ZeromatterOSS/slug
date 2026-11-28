@@ -186,6 +186,24 @@ pub(in crate::runtime) async fn request_scoped_typed(
     url: &url::Url,
     admission: SourceHttpAdmission,
 ) -> Result<ScopedHttpResponse, SourceTransportFailure> {
+    request_scoped_inner(
+        scope,
+        url,
+        admission,
+        #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+        None,
+    )
+    .await
+}
+
+async fn request_scoped_inner(
+    scope: &Arc<SourceServiceScope>,
+    url: &url::Url,
+    admission: SourceHttpAdmission,
+    #[cfg(all(feature = "native-probe-observer", target_os = "linux"))] origin: Option<
+        &super::ArchiveHttpOrigin,
+    >,
+) -> Result<ScopedHttpResponse, SourceTransportFailure> {
     scope
         .check_network()
         .map_err(SourceTransportFailure::scope)?;
@@ -227,6 +245,8 @@ pub(in crate::runtime) async fn request_scoped_typed(
             crate::runtime::probe_observer::record_source_admission(
                 crate::runtime::probe_observer::SourceAdmission::ScopedHttp,
             );
+            #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+            super::http_origin_receipt::record(admission, origin, url);
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -440,10 +460,19 @@ pub(in crate::runtime) async fn request_scoped(
     scope: &Arc<SourceServiceScope>,
     url: &url::Url,
     admission: SourceHttpAdmission,
+    #[cfg(all(feature = "native-probe-observer", target_os = "linux"))] origin: Option<
+        &super::ArchiveHttpOrigin,
+    >,
 ) -> Result<ScopedHttpResponse, String> {
-    request_scoped_typed(scope, url, admission)
-        .await
-        .map_err(SourceTransportFailure::into_message)
+    request_scoped_inner(
+        scope,
+        url,
+        admission,
+        #[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+        origin,
+    )
+    .await
+    .map_err(SourceTransportFailure::into_message)
 }
 #[cfg(test)]
 pub(super) async fn request_test_io(

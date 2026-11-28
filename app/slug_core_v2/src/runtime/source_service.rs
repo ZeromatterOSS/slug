@@ -24,6 +24,9 @@ mod dns_retirement_tests;
 mod failure;
 #[path = "source_service/http.rs"]
 mod http;
+#[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+#[path = "source_service/http_origin_receipt.rs"]
+mod http_origin_receipt;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "source_service/offline_archive.rs"]
 mod offline_archive;
@@ -68,6 +71,8 @@ pub(super) use failure::SourceTransportFailure;
 pub(in crate::runtime) use http::SourceHttpAdmission;
 pub(in crate::runtime) use http::request_scoped;
 pub(super) use http::request_scoped_typed;
+#[cfg(all(feature = "native-probe-observer", target_os = "linux"))]
+pub(in crate::runtime) use http_origin_receipt::ArchiveHttpOrigin;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::runtime) use offline_archive::OfflineArchiveBacking;
 pub(in crate::runtime) use registry::ScopedRegistryIo;
