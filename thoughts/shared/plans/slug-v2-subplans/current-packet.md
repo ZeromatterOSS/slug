@@ -83,11 +83,10 @@ Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
 request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
-495 ms left at stage entry. A cold CPU profile (`218efc1c11fb`) sampled
-`lzma_decode` in 308/1,398 preparation samples. A capped stack prefix
-(`9b332e17ec27`) ties it to generated Archive extraction. Physical reads
-took 141 ms of the 1.38 s first upload. Improve cold margin under the
-original clock with equal archive work.
+495 ms left at stage entry. Cold stacks attributed XZ to generated Archive.
+The six pinned single-block XZ archives each decoded once (820,514,816 bytes,
+4.13 s CPU, `a7e10113d492`). Physical reads took 141 ms of the 1.38 s first
+upload. Improve cold margin under the original clock with equal work.
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
