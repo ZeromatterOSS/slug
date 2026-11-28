@@ -211,13 +211,45 @@ impl ActionChainOutputTransport for ActionChainReapiTransport {
         session: &mut Self::Session,
         stages: &[PlannedActionOutputStaging],
     ) -> Result<(), Self::Error> {
-        let selected = selected_outputs(session, stages)?;
-        for (stage, selected) in stages.iter().zip(selected) {
-            for (index, output) in selected.into_iter().enumerate() {
-                stage_output(&session.cache, stage.staging(), index, output).await?;
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        let mut trace =
+            readback_probe::EffectProbe::begin(session, None, None, "requested_outputs");
+        let result = async {
+            let selected = selected_outputs(session, stages)?;
+            for (stage, selected) in stages.iter().zip(selected) {
+                for (index, output) in selected.into_iter().enumerate() {
+                    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                    let transfer = matches!(
+                        output,
+                        SelectedOutput::File(_) | SelectedOutput::Directory(_)
+                    );
+                    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                    if transfer && let Some(trace) = trace.as_mut() {
+                        let ordinal = stage.action_index();
+                        let action = session.results[ordinal]
+                            .remote()
+                            .map(|remote| &remote.action_digest);
+                        let digest = match output {
+                            SelectedOutput::File(file) => Some(file.digest()),
+                            _ => None,
+                        };
+                        trace.begin_download(ordinal, action, digest);
+                    }
+                    stage_output(&session.cache, stage.staging(), index, output).await?;
+                    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                    if transfer && let Some(trace) = trace.as_mut() {
+                        trace.finish_download();
+                    }
+                }
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        if let Some(trace) = trace.as_mut() {
+            trace.finish(if result.is_ok() { "ready" } else { "refused" });
+        }
+        result
     }
 }
 

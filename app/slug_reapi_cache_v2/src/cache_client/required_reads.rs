@@ -14,6 +14,16 @@ use super::consume_chunk;
 use super::from_proto;
 use super::proto;
 use super::read_response_data;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use super::readback_probe::Phase;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use super::readback_probe::ReadTiming;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use super::readback_probe::ReadbackPlan;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use super::readback_probe::ReadbackProbe;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use super::readback_probe::digest_row;
 use super::to_proto;
 use super::verify_download;
 
@@ -78,12 +88,61 @@ fn digest_budget(digest: &ReapiDigest) -> u64 {
 }
 
 impl CacheClient {
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    pub fn readback_probe_plan(&self, required: &BTreeSet<ReapiDigest>) -> ReadbackPlan {
+        let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
+        let mut remaining = required.iter();
+        let mut group = Vec::with_capacity(limits.count.min(required.len()));
+        let mut last_batched = None;
+        let mut required_counts = [[0; 2]; 2];
+        let mut planned_rpcs = [0; 2];
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"slug-wp425-cas-readback-plan-v1");
+        let mut shape = Sha256::new();
+        shape.update(b"slug-wp425-cas-group-shape-v1");
+        while let Some(digest) = remaining.next() {
+            let route = usize::from(!limits.batches(digest));
+            required_counts[route][0] += 1;
+            required_counts[route][1] += u128::from(digest.size_bytes());
+            digest_row(&mut fingerprint, route, digest);
+            if route == 1 {
+                planned_rpcs[1] += 1;
+                shape.update([1]);
+                shape.update(1u64.to_be_bytes());
+                shape.update(0u64.to_be_bytes());
+            } else if last_batched.is_none_or(|last| digest > last) {
+                let response_limit = limits
+                    .prepare_group(
+                        std::iter::once(digest).chain(remaining.clone()),
+                        &mut group,
+                        &mut || Ok(()),
+                    )
+                    .expect("census has no effectful scope check");
+                last_batched = group.last().copied();
+                planned_rpcs[0] += 1;
+                shape.update([0]);
+                shape.update((group.len() as u64).to_be_bytes());
+                shape.update((response_limit as u64).to_be_bytes());
+            }
+        }
+        ReadbackPlan {
+            required: required_counts,
+            required_sha256: format!("{:x}", fingerprint.finalize()),
+            planned_rpcs,
+            group_shape_sha256: format!("{:x}", shape.finalize()),
+            limits: [limits.response_bytes, limits.count as u64],
+        }
+    }
+
     /// Verify this action's complete required closure. Small blobs can be read
     /// ahead of streams, with per-digest failures reported in sorted order.
     pub async fn verify_required_blobs(
         &self,
         required: &BTreeSet<ReapiDigest>,
         check_active: impl FnMut() -> io::Result<()> + Send,
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))] probe: Option<
+            &mut ReadbackProbe,
+        >,
     ) -> Result<(), CacheError> {
         let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
         verify_required_in_order(
@@ -103,6 +162,8 @@ impl CacheClient {
                 // could fit the ordinary uncapped singleton BatchRead.
                 self.read_blob_verified_on_route(digest, false, |_| Ok(()))
             },
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            probe,
         )
         .await
     }
@@ -136,6 +197,9 @@ async fn verify_required_in_order<'a, Batch, Stream>(
     mut check_active: impl FnMut() -> io::Result<()> + Send,
     mut read_batch: impl FnMut(&[&ReapiDigest], usize) -> Batch + Send,
     mut read_stream: impl FnMut(&'a ReapiDigest) -> Stream + Send,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))] mut probe: Option<
+        &mut ReadbackProbe,
+    >,
 ) -> Result<(), CacheError>
 where
     Batch: Future<Output = Result<proto::BatchReadBlobsResponse, CacheError>> + Send,
@@ -145,10 +209,34 @@ where
     let mut group = Vec::with_capacity(limits.count.min(required.len()));
     let mut last_batched = None;
     let mut deferred = None;
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    let mut sorted_position = 0;
     while let Some(digest) = remaining.next() {
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        let first_required = {
+            let position = sorted_position;
+            sorted_position += 1;
+            position
+        };
         active(&mut check_active)?;
         if !limits.batches(digest) {
-            read_stream(digest).await?;
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.begin(1, first_required, &[digest]);
+                probe.timing().begin(Phase::ByteStreamVerify);
+            }
+            let result = read_stream(digest).await;
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.timing().end();
+                if result.is_ok() {
+                    let timing = probe.timing();
+                    timing.returned = true;
+                    timing.verified(digest);
+                    probe.finish();
+                }
+            }
+            result?;
             continue;
         }
         if last_batched.is_none_or(|last| digest > last) {
@@ -160,9 +248,40 @@ where
                 &mut check_active,
             )?;
             active(&mut check_active)?;
-            let response = read_batch(&group, response_limit).await?;
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.begin(0, first_required, &group);
+                probe.timing().begin(Phase::BatchRpc);
+            }
+            let response = read_batch(&group, response_limit).await;
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                let timing = probe.timing();
+                timing.end();
+                timing.returned = response.is_ok();
+            }
+            let response = response?;
             active(&mut check_active)?;
-            deferred = verify_batch_response(&group, &response, &mut check_active)?;
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.timing().begin(Phase::BatchVerify);
+            }
+            let verification = verify_batch_response(
+                &group,
+                &response,
+                &mut check_active,
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                probe.as_deref_mut().map(ReadbackProbe::timing),
+            );
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.timing().end();
+                if let Ok(failed) = &verification {
+                    probe.record_deferred(failed.as_ref().map(|(digest, _)| *digest));
+                    probe.finish();
+                }
+            }
+            deferred = verification?;
             last_batched = group.last().copied();
             // Drop all response bytes before the cursor reaches any stream.
         }
@@ -186,6 +305,9 @@ fn verify_batch_response<'a>(
     requested: &[&'a ReapiDigest],
     batch: &proto::BatchReadBlobsResponse,
     check_active: &mut impl FnMut() -> io::Result<()>,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))] mut probe: Option<
+        &mut ReadTiming,
+    >,
 ) -> Result<Option<DigestFailure<'a>>, CacheError> {
     let incomplete =
         || CacheError::Protocol("BatchReadBlobs omitted or duplicated response".to_owned());
@@ -215,6 +337,10 @@ fn verify_batch_response<'a>(
         let response = response.ok_or_else(incomplete)?;
         if let Err(error) = verify_read_response(digest, response) {
             return Ok(Some((digest, error)));
+        }
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        if let Some(probe) = probe.as_deref_mut() {
+            probe.verified(digest);
         }
     }
     Ok(None)
@@ -336,6 +462,8 @@ mod tests {
                 &requested,
                 &proto::BatchReadBlobsResponse { responses },
                 &mut || Ok(()),
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                None,
             )?
             .map_or(Ok(()), |(_, failure)| Err(failure))
         };
@@ -394,13 +522,19 @@ mod tests {
             responses: vec![second, first],
         };
         let mut checked = 0;
-        let error = verify_batch_response(&requested, &batch, &mut || {
-            checked += 1;
-            if checked == 2 {
-                return Err(io::Error::other("original scope refused"));
-            }
-            Ok(())
-        })
+        let error = verify_batch_response(
+            &requested,
+            &batch,
+            &mut || {
+                checked += 1;
+                if checked == 2 {
+                    return Err(io::Error::other("original scope refused"));
+                }
+                Ok(())
+            },
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            None,
+        )
         .unwrap_err();
         assert_eq!(checked, 2);
         assert!(
@@ -466,6 +600,8 @@ mod tests {
                         .and_then(|()| verify_download(digest, size, hasher)),
                     )
                 },
+                #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+                None,
             )
             .await
             .unwrap_err();
@@ -500,6 +636,8 @@ mod tests {
             |_| -> std::future::Ready<Result<(), CacheError>> {
                 panic!("cancelled scan cannot dispatch a stream")
             },
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            None,
         )
         .await
         .unwrap_err();

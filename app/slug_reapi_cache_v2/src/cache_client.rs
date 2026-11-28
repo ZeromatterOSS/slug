@@ -21,8 +21,14 @@ use crate::ReapiDigest;
 use crate::proto;
 use crate::proto::google::bytestream;
 
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+mod readback_probe;
 mod reader_upload;
 mod required_reads;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+pub use readback_probe::ReadbackPlan;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+pub use readback_probe::ReadbackProbe;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TransferPolicy {
