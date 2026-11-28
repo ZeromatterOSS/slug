@@ -5,6 +5,21 @@
 mod buffer_provenance;
 #[path = "source_service/diagnostic.rs"]
 mod diagnostic;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "source_service/dns.rs"]
+mod dns;
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "source_service/dns_retirement_tests.rs"]
+mod dns_retirement_tests;
 #[path = "source_service/failure.rs"]
 mod failure;
 #[path = "source_service/http.rs"]
@@ -43,6 +58,12 @@ pub(in crate::runtime::dice) use diagnostic::DiagnosticObserver;
 pub(in crate::runtime::dice) use diagnostic::ScopedPreparedSourceViewLease;
 pub(in crate::runtime::dice) use diagnostic::SourcePreparationDiagnosticRuntime;
 pub(in crate::runtime) use diagnostic::WorkspaceSourceServices;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use dns::ScopedDnsDrain;
 pub(super) use failure::SourceTransportFailure;
 pub(in crate::runtime) use http::SourceHttpAdmission;
 pub(in crate::runtime) use http::request_scoped;

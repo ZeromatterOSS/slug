@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+use std::alloc::Layout;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::cell::RefMut;
@@ -30,15 +31,20 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use allocative::Allocative;
 use bumpalo::Bump;
 use dupe::Dupe;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_set::SmallSet;
 
 use crate::cast;
 use crate::cast::transmute;
 use crate::collections::StarlarkHashValue;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::eval::runtime::profile::instant::ProfilerInstant;
 use crate::values::AllocFrozenValue;
 use crate::values::AllocValue;
@@ -89,6 +95,7 @@ pub struct OwnedHeap {
     peak_allocated: Cell<usize>,
     arena: FastCell<Arena<Bump>>,
     str_interner: RefCell<StringValueInterner<'static>>,
+    execution_budget: Option<Arc<ExecutionBudget>>,
 }
 
 impl Debug for OwnedHeap {
@@ -106,16 +113,27 @@ impl Default for OwnedHeap {
 impl OwnedHeap {
     /// Create a new [`OwnedHeap`].
     pub fn new() -> Self {
+        Self::new_with_execution_budget(None)
+    }
+
+    pub(crate) fn new_with_execution_budget(
+        execution_budget: Option<Arc<ExecutionBudget>>,
+    ) -> Self {
         Self {
             peak_allocated: Default::default(),
             arena: Default::default(),
             str_interner: Default::default(),
+            execution_budget,
         }
     }
 
     /// Get access to the underlying [`Heap`].
     pub fn as_ref<'v>(&'v self) -> Heap<'v> {
         Heap(self, PhantomData)
+    }
+
+    pub(crate) fn execution_budget(&self) -> Option<&Arc<ExecutionBudget>> {
+        self.execution_budget.as_ref()
     }
 }
 
@@ -137,6 +155,16 @@ impl<'v> Debug for Heap<'v> {
 }
 
 impl<'v> Heap<'v> {
+    /// Monotone account shared by all cooperating heaps in this request.
+    pub fn execution_budget(self) -> Option<&'v ExecutionBudget> {
+        self.0.execution_budget.as_deref()
+    }
+
+    pub(crate) fn bounded_operation_budget(self) -> Option<&'v ExecutionBudget> {
+        self.execution_budget()
+            .filter(|budget| budget.bounds_operations())
+    }
+
     /// Create a heap and use it within the closure
     ///
     /// Heap is discarded at the end of the closure.
@@ -266,6 +294,13 @@ impl FrozenHeapRef {
 }
 
 impl FrozenHeap {
+    pub(crate) fn checked_chunk_value_size<A: AValue<'static>>(
+        extra_len: usize,
+    ) -> Option<crate::values::layout::value_alloc_size::ValueAllocSize> {
+        A::checked_alloc_size_for_extra_len(extra_len)
+            .filter(|size| ChunkAllocator::fits_fresh_chunk(size.size()))
+    }
+
     /// Create a new [`FrozenHeap`].
     pub fn new() -> Self {
         Self::default()
@@ -290,6 +325,45 @@ impl FrozenHeap {
         }
     }
 
+    /// Publish a heap containing a bounded freeze's already allocated module object.
+    pub(crate) fn into_ref_after_bounded_freeze(
+        self,
+        budget: &ExecutionBudget,
+    ) -> Result<FrozenHeapRef, ExecutionLimit> {
+        let FrozenHeap {
+            mut arena, refs, ..
+        } = self;
+        let refs = refs.into_inner();
+        let count = refs.len();
+        let dependencies = Layout::array::<FrozenHeapRef>(count)
+            .map_err(|_| budget.refuse(ExecutionLimit::AllocationBytes))?;
+        // The pinned std ArcInner has two atomic counters before its payload.
+        let owner = Layout::new::<[AtomicUsize; 2]>()
+            .extend(Layout::new::<FrozenFrozenHeap>())
+            .map_err(|_| budget.refuse(ExecutionLimit::AllocationBytes))?
+            .0
+            .pad_to_align();
+        let bytes = dependencies
+            .size()
+            .checked_add(owner.size())
+            .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))?;
+        budget.charge(1 + count.max(ExecutionBudget::text_work(bytes)), bytes)?;
+        let mut retained = Vec::new();
+        retained
+            .try_reserve_exact(count)
+            .map_err(|_| budget.refuse(ExecutionLimit::AllocationFailed))?;
+        retained.extend(refs);
+        if retained.capacity() != count {
+            budget.charge(count, dependencies.size())?;
+        }
+        let refs = retained.into_boxed_slice();
+        arena.finish();
+        Ok(FrozenHeapRef(Some(Arc::new(FrozenFrozenHeap {
+            arena,
+            refs,
+        }))))
+    }
+
     /// Keep the argument [`FrozenHeapRef`] alive as long as this [`FrozenHeap`]
     /// is kept alive. Used if a [`FrozenValue`] in this heap points at values in another
     /// [`FrozenHeap`].
@@ -302,6 +376,35 @@ impl FrozenHeap {
         if !refs.contains(heap) {
             refs.insert(heap.dupe());
         }
+    }
+
+    /// Retain the original frozen heap after admitting lookup and any growth.
+    pub fn add_reference_budgeted(
+        &self,
+        heap: &FrozenHeapRef,
+        budget: &ExecutionBudget,
+    ) -> Result<(), ExecutionLimit> {
+        budget.charge(1, 0)?;
+        if heap.0.is_none() {
+            return Ok(());
+        }
+
+        let mut refs = self.refs.borrow_mut();
+        budget.charge(refs.len(), 0)?;
+        // Owner equality compares pointers. Pay for the complete linear walk
+        // without invoking the ordinary hash-based membership lookup.
+        if refs.iter().any(|retained| retained == heap) {
+            return Ok(());
+        }
+        refs.try_insert_unique_hashed_bounded(Hashed::new(heap.dupe()), |work, bytes| {
+            budget.charge(work, bytes)
+        })
+        .map_err(|error| match error {
+            BoundedMapError::Operation(limit) => limit,
+            BoundedMapError::SizeOverflow => budget.refuse(ExecutionLimit::AllocationBytes),
+            BoundedMapError::AllocationFailed => budget.refuse(ExecutionLimit::AllocationFailed),
+            BoundedMapError::RowCountMismatch => unreachable!("bounded insert adds one row"),
+        })
     }
 
     pub(in crate::values::layout) fn string_interner(
@@ -668,12 +771,17 @@ impl<'v> Tracer<'v> {
 #[cfg(test)]
 mod tests {
     use starlark_derive::starlark_module;
+    use starlark_map::small_set::SmallSet;
 
+    use super::FrozenHeap;
     use super::FrozenHeapRef;
     use super::Heap;
     use crate as starlark;
     use crate::assert::Assert;
     use crate::environment::GlobalsBuilder;
+    use crate::eval::ExecutionBudget;
+    use crate::eval::ExecutionLimit;
+    use crate::values::OwnedFrozenValue;
     use crate::values::StringValue;
 
     #[test]
@@ -681,6 +789,83 @@ mod tests {
     where
         FrozenHeapRef: Send + Sync,
     {
+    }
+
+    #[test]
+    fn budgeted_owner_attachment_retains_the_exact_original() {
+        let original = OwnedFrozenValue::alloc("published original");
+        let destination = FrozenHeap::new();
+        let bytes = SmallSet::<FrozenHeapRef>::with_capacity(1)
+            .retained_storage_bytes_upper_bound()
+            .unwrap();
+
+        let short = ExecutionBudget::new(2, bytes - 1, 8);
+        assert_eq!(
+            original.owned_value_budgeted(&destination, &short).err(),
+            Some(ExecutionLimit::AllocationBytes)
+        );
+        assert!(destination.refs.borrow().is_empty());
+
+        let exact = ExecutionBudget::new(2, bytes, 8);
+        let value = original.owned_value_budgeted(&destination, &exact).unwrap();
+        assert!(value.ptr_eq(original.value()));
+        assert_eq!(exact.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
+
+        let duplicate = ExecutionBudget::new(2, 0, 8);
+        destination
+            .add_reference_budgeted(original.owner(), &duplicate)
+            .unwrap();
+        assert_eq!(duplicate.check(), Ok(()));
+        assert_eq!(destination.refs.borrow().len(), 1);
+        drop(original);
+        assert_eq!(value.unpack_str(), Some("published original"));
+    }
+
+    #[test]
+    fn budgeted_owner_growth_and_index_probe_refusals_preserve_guards() {
+        let originals = std::array::from_fn::<_, 66, _>(|_| {
+            OwnedFrozenValue::alloc("independently owned original")
+        });
+        let destination = FrozenHeap::new();
+        let room = ExecutionBudget::new(1 << 20, 1 << 20, 8);
+        for original in &originals[..64] {
+            destination
+                .add_reference_budgeted(original.owner(), &room)
+                .unwrap();
+        }
+        let assert_retained_prefix = |count| {
+            let refs = destination.refs.borrow();
+            assert_eq!(refs.len(), count);
+            assert!(
+                refs.iter()
+                    .eq(originals[..count].iter().map(OwnedFrozenValue::owner))
+            );
+        };
+        let short = ExecutionBudget::new(1 << 20, 0, 8);
+        assert_eq!(
+            destination.add_reference_budgeted(originals[64].owner(), &short),
+            Err(ExecutionLimit::AllocationBytes)
+        );
+        assert_retained_prefix(64);
+        destination
+            .add_reference_budgeted(originals[64].owner(), &room)
+            .unwrap();
+        assert_retained_prefix(65);
+
+        // Admit membership and row production, with no remaining index probe work.
+        let short = ExecutionBudget::new(1 + 65 + 1, 0, 8);
+        assert_eq!(
+            destination.add_reference_budgeted(originals[65].owner(), &short),
+            Err(ExecutionLimit::Work)
+        );
+        assert_retained_prefix(65);
+
+        let no_growth = ExecutionBudget::new(1 << 20, 0, 8);
+        destination
+            .add_reference_budgeted(originals[65].owner(), &no_growth)
+            .unwrap();
+        assert_retained_prefix(66);
+        assert!(destination.refs.borrow().contains(originals[65].owner()));
     }
 
     #[test]

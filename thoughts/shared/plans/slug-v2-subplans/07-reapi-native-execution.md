@@ -74,9 +74,11 @@ WP-7-25 adds native-library search and default direct/indirect link recipes,
 including their forced parameter bytes through the real Linux argument builder.
 WP753 adds the pinned Cargo runfiles mapping closure with structural captures and forced
 parameter bytes; it does not activate the full Cargo action/toolchain path.
-Other callback families, native Cc providers/toolchains, conditional spilling
-and resolved Spawn execution staging remain open. These components do not widen the bounded
-FileWrite executor or bypass `ValidatedActionClosure`.
+The configured REAPI routes now use Bazel 9.2's ordered conditional spill rule
+with the retained owner's `min_param_file_size`. The public flag is deferred.
+Other callback families, full native Cc and resolved Spawn execution staging
+remain open. The bounded FileWrite executor and `ValidatedActionClosure` gates
+still apply.
 
 Ordinary source/tool inputs have a fixed-memory content observation prerequisite
 in WP-7-27: Core streams SHA-256 with a 64 KiB buffer, retaining only a 40-byte
@@ -215,6 +217,13 @@ preflights every action before connecting, binds each generated input by its exa
 planned producer/output kind, and retains only verified output metadata. Missing
 generated CAS content fails before consumer Execute even if a source or virtual
 file has the same digest; no producer rerun or local-output fallback is admitted.
+After input uploads, verified CAS readback requires no live native source
+reader or open in progress. The gate closes reader admission for readback.
+An async reader retains its permit through queued or running blocking work
+and releases it after its descriptor and chunk credits retire.
+The explicit Action Cache lookup follows full source certification. A miss
+returns the same staged action for a fresh certificate check before Execute
+submission. A hit follows the existing verified output path.
 
 The chain rebuilds input Directory messages from verified producer file children,
 marks source/generated/forced-param files executable, preserves empty declared tree
@@ -302,6 +311,11 @@ whole-plan preflight, exact generated input binding and verified result/CAS hand
 requested results have no singular selected action. Portable tests exercise actual
 preflight/binding/result projection; unchanged chain wire/CAS evidence is reused, not a
 new multi-root backend smoke claim.
+
+REAPI can complete artifact aliases and runfiles metadata provisionally in staging.
+Generated aliases still verify CAS in that phase. Every remote-bound step, including
+Action Cache lookup, requires the full pre-execution certificate. Final source
+certification gates publication for every chain, including a wholly local chain.
 
 Requested preparation also retains source-certified failed build evaluations. Its
 read-only evaluation() view returns the original typed error; plan() reports failure
@@ -401,6 +415,17 @@ cleanup, and may leave harmless orphan entries after partial publication. No aut
 or extra power-loss guarantee is claimed. Host sources retain observed requested paths.
 The complete batch is staged/sealed and preflighted before installing backing then trees
 under final native source validation; established partial-publication errors remain explicit.
+
+For repeated Workspace capture, select one local publication projection for
+typed runfiles and artifact aliases. When a verified target lies within the
+Workspace, derive a contained relative literal from the final link parent.
+Use the verified absolute target if projection exceeds Linux's path limit.
+Validate and seal that literal through confined output staging. Its `readlink`
+spelling is Slug-native. The manifest owner emits absolute paths, and REAPI
+derives identity from the logical layout and input digests. External Host
+targets use absolute spelling and fall outside Workspace capture. Source
+capture applies its normal relative-link verifier. Publication uses existing
+source/digest and exact producer authority.
 
 WP750 evidence covers exact pairing, overlay/conflict handling, missing/corrupt backing,
 mode preservation, confined cleanup, typed mixed-result provenance, warning restoration,

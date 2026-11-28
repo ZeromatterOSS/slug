@@ -881,7 +881,7 @@ fn normal_selected_owner_tls_step_timeout_retains_origin_and_retires_recorder() 
     let module = f.workspace.path().join("MODULE.bazel");
     let mut text = std::fs::read_to_string(&module).unwrap();
     text.push_str("\nbazel_dep(name='timeout_probe',version='1.0')\n");
-    std::fs::write(module, text).unwrap();
+    std::fs::write(module, &text).unwrap();
     let server = StalledRegistryServer::new();
     // Fixture/listener setup precedes the common clock; the original15s TLS
     // step expires first without changing the production timeout algorithm.
@@ -990,9 +990,12 @@ fn normal_selected_owner_tls_step_timeout_retains_origin_and_retires_recorder() 
     assert!(!origin.step_add_overflow);
     // The first scope creator is proved, not the selected leaf's own call.
     assert!(recorder.same_scope(&scope));
-    assert_eq!(scope.snapshot().source_attempts, 0);
-    assert_eq!(scope.snapshot().registry_admitted_bytes, 0);
-    assert_eq!(scope.snapshot().live_buffer_bytes, snapshot.charged_bytes);
+    // The scoped Host capture reads the authored module before registry admission.
+    let charged = scope.snapshot();
+    assert_eq!(charged.source_attempts, 1);
+    assert_eq!(charged.decoded_bytes, text.len() as u64);
+    assert_eq!(charged.registry_admitted_bytes, 0);
+    assert_eq!(charged.live_buffer_bytes, snapshot.charged_bytes);
     drop(error);
     drop(scope);
     assert!(scope_weak.upgrade().is_some());

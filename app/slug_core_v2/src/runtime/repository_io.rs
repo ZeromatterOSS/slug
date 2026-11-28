@@ -43,6 +43,7 @@ use slug_bzlmod_v2::RepositoryTransportError;
 use slug_bzlmod_v2::install_repository_io;
 use slug_bzlmod_v2::source_identity;
 use slug_identity_v2::CanonicalRepoName;
+use slug_workspace_v2::DirectoryTraversalObservation;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathLstat;
 use slug_workspace_v2::PathNodeKind;
@@ -324,6 +325,23 @@ fn native_comparison_error(
             RepositorySessionError::SourceService(error)
         }
         _ => RepositorySessionError::NativeWorkspace("native request comparison refused".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn native_root_observation_error(
+    error: super::repository_physical_root::PhysicalRootError,
+    fallback: impl FnOnce() -> RepositorySessionError,
+) -> RepositorySessionError {
+    use super::path_observation::rooted::RootedObservationError;
+    use super::repository_physical_root::PhysicalRootError;
+
+    match error {
+        PhysicalRootError::SourceService(cause)
+        | PhysicalRootError::Observation(RootedObservationError::SourceService(cause)) => {
+            RepositorySessionError::SourceService(cause)
+        }
+        _ => fallback(),
     }
 }
 
@@ -672,7 +690,7 @@ impl RepositoryMaterializer {
         let demands = std::mem::take(&mut physical.legacy);
         let observed = observe(&root_owners, roots, demands).map_err(native_observation_error)?;
         #[cfg(target_os = "linux")]
-        let observed = physical.observe(self, token, observed)?;
+        let (observed, _) = physical.observe(self, token, observed, None)?;
         self.check_source_scope(self.source_scope.as_ref())?;
         let reusable = accepted
             .into_iter()
@@ -1273,14 +1291,39 @@ impl RepositoryMaterializer {
             self.observe_native_impl(
                 token,
                 demands,
+                None,
                 &mut |_| {},
                 &mut super::path_observation::report_unassociated_charge,
             )
         }
         #[cfg(not(all(test, target_os = "linux")))]
         {
-            self.observe_native_impl(token, demands)
+            self.observe_native_impl(token, demands, None)
         }
+    }
+
+    /// The revision owner has checked that these certificate rows belong to
+    /// the current full observation epoch before invoking this observer.
+    pub(super) fn observe_native_certificate(
+        &self,
+        token: RepositorySessionToken,
+        demands: Vec<PathObservationDemand>,
+        certificate: &PathObservationEpoch,
+        #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
+            &PathObservationDemand,
+        ),
+        #[cfg(all(test, target_os = "linux"))]
+        on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+    ) -> Result<PathObservationEpoch, RepositorySessionError> {
+        self.observe_native_impl(
+            token,
+            demands,
+            Some(certificate),
+            #[cfg(all(test, target_os = "linux"))]
+            on_first_refusal,
+            #[cfg(all(test, target_os = "linux"))]
+            on_charge,
+        )
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1293,6 +1336,7 @@ impl RepositoryMaterializer {
         self.observe_native_impl(
             token,
             demands,
+            None,
             on_first_refusal,
             &mut super::path_observation::report_unassociated_charge,
         )
@@ -1306,13 +1350,15 @@ impl RepositoryMaterializer {
         on_first_refusal: &mut dyn FnMut(&PathObservationDemand),
         on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
     ) -> Result<PathObservationEpoch, RepositorySessionError> {
-        self.observe_native_impl(token, demands, on_first_refusal, on_charge)
+        self.observe_native_impl(token, demands, None, on_first_refusal, on_charge)
     }
 
     fn observe_native_impl(
         &self,
         token: RepositorySessionToken,
         demands: impl IntoIterator<Item = PathObservationDemand>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+        certificate: Option<&PathObservationEpoch>,
         #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
             &PathObservationDemand,
         ),
@@ -1371,16 +1417,32 @@ impl RepositoryMaterializer {
         )
         .map_err(native_observation_error);
         #[cfg(target_os = "linux")]
-        let observed = observed.and_then(|legacy| physical.observe(self, token, legacy));
-        #[cfg(target_os = "linux")]
-        let observed = observed.and_then(|current| sources.observe(self, token, current));
+        let observed = observed
+            .and_then(|legacy| physical.observe(self, token, legacy, certificate))
+            .and_then(|(current, pending)| {
+                sources
+                    .observe(self, token, current, certificate)
+                    .map(|epoch| (epoch, pending))
+            });
         self.check_source_scope(self.source_scope.as_ref())?;
         let state = self
             .state
             .lock()
             .expect("repository materializer mutex poisoned");
-        matching_validated_active(&state, token)?;
-        observed
+        let active = matching_validated_active(&state, token)?;
+        #[cfg(target_os = "linux")]
+        {
+            let (epoch, pending) = observed?;
+            physical.recheck(&state, active)?;
+            drop(state);
+            physical.publish_archive_digests(pending);
+            Ok(epoch)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = active;
+            observed
+        }
     }
 
     pub(super) fn accept(
@@ -1521,6 +1583,8 @@ impl RepositoryMaterializer {
             validation,
             &mut |left, right| comparison.equal(left, right),
         )?;
+        #[cfg(target_os = "linux")]
+        let claim_domain;
         let released = {
             let mut state = self
                 .state
@@ -1613,6 +1677,10 @@ impl RepositoryMaterializer {
             }
             state.accepted_roots = retained;
             let previous = std::mem::replace(&mut state.accepted, accepted);
+            #[cfg(target_os = "linux")]
+            {
+                claim_domain = state.claim_domain.clone();
+            }
             #[cfg(not(target_os = "linux"))]
             let old_credit = ();
             // Semantic owners retire before guarded rows; scratch and vector
@@ -1620,6 +1688,10 @@ impl RepositoryMaterializer {
             (previous, active, released, old_credit, snapshot)
         };
         drop(released);
+        #[cfg(target_os = "linux")]
+        if let Some(domain) = claim_domain {
+            domain.prune_retired_claims();
+        }
         Ok(())
     }
 
@@ -1627,16 +1699,34 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
     ) -> Result<(), RepositorySessionError> {
+        #[cfg(target_os = "linux")]
+        let claim_domain;
         let released = {
             let mut state = self
                 .state
                 .lock()
                 .expect("repository materializer mutex poisoned");
             matching_active(&state, token)?;
+            #[cfg(target_os = "linux")]
+            {
+                claim_domain = state.claim_domain.clone();
+            }
             state.active.take().expect("matching active session exists")
         };
         drop(released);
+        #[cfg(target_os = "linux")]
+        if let Some(domain) = claim_domain {
+            domain.prune_retired_claims();
+        }
         Ok(())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::runtime) fn claim_inventory_for_test(
+        &self,
+    ) -> Option<reservations::NativeClaimInventory> {
+        let domain = self.state.lock().unwrap().claim_domain.clone()?;
+        Some(domain.claim_inventory_for_test())
     }
 }
 
@@ -1978,6 +2068,22 @@ fn observation_is_dirty(
             lstat_is_dirty(previous, observed, has_file_content)
         }
         (
+            PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                DirectoryTraversalObservation::ExactLstat(previous),
+            )),
+            PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                DirectoryTraversalObservation::ExactLstat(observed),
+            )),
+        ) => lstat_is_dirty(
+            &PathOperationResult::Present(*previous),
+            &PathOperationResult::Present(*observed),
+            has_file_content,
+        ),
+        (
+            PathObservationResult::DirectoryTraversal(previous),
+            PathObservationResult::DirectoryTraversal(observed),
+        ) => previous != observed,
+        (
             PathObservationResult::FileBytes(previous),
             PathObservationResult::FileBytes(observed),
         ) => previous != observed,
@@ -2020,6 +2126,9 @@ fn observation_has_error(result: &PathObservationResult) -> bool {
             matches!(result, PathOperationResult::Error(_))
         }
         PathObservationResult::DirectoryEntries(result) => {
+            matches!(result, PathOperationResult::Error(_))
+        }
+        PathObservationResult::DirectoryTraversal(result) => {
             matches!(result, PathOperationResult::Error(_))
         }
         PathObservationResult::InputImage(_) => true,
@@ -6271,6 +6380,43 @@ mod tests {
             NormalizedAbsolutePath::new("/observed").unwrap(),
             operation,
         )
+    }
+
+    #[test]
+    fn retained_validation_preserves_legacy_lstat_fallback_and_exact_traversal_identity() {
+        use slug_workspace_v2::DirectoryTraversalWitness;
+
+        let demand = validation_demand(PathObservationOperation::DirectoryTraversal);
+        let raw = |mtime| {
+            PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                DirectoryTraversalObservation::ExactLstat(PathLstat::new(
+                    PathNodeKind::Directory,
+                    12,
+                    mtime,
+                    mtime,
+                    2,
+                    0o700,
+                )),
+            ))
+        };
+        let witness = |inode| {
+            PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                DirectoryTraversalObservation::Directory(DirectoryTraversalWitness::new(
+                    1, inode, 0o40700, 1000, 1000, 3, true,
+                )),
+            ))
+        };
+        let dirty = |previous, fresh| {
+            let previous = [(demand.clone(), previous)];
+            let fresh = PathObservationEpoch::new([(demand.clone(), fresh)]).unwrap();
+            validation_epoch_is_dirty(&previous, &fresh)
+        };
+        assert_ne!(raw(1), raw(2));
+        assert!(!dirty(raw(1), raw(2)));
+        assert!(dirty(raw(1), witness(2)));
+        assert!(dirty(witness(2), raw(1)));
+        assert!(!dirty(witness(2), witness(2)));
+        assert!(dirty(witness(2), witness(3)));
     }
 
     #[test]

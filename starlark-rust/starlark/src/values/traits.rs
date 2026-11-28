@@ -30,6 +30,7 @@
 //! hold several values.
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Display;
 use std::fmt::Write;
@@ -48,6 +49,7 @@ use crate::docs::DocProperty;
 use crate::environment::Methods;
 use crate::eval::Arguments;
 use crate::eval::Evaluator;
+use crate::eval::ExecutionBudget;
 use crate::private::Private;
 use crate::typing::Ty;
 use crate::typing::TyBasic;
@@ -61,6 +63,7 @@ use crate::values::Heap;
 use crate::values::Trace;
 use crate::values::Value;
 use crate::values::ValueError;
+use crate::values::ValueTextMode;
 use crate::values::demand::Demand;
 use crate::values::error::ControlError;
 use crate::values::function::FUNCTION_TYPE;
@@ -311,6 +314,15 @@ pub trait StarlarkValue<'v>:
         None
     }
 
+    /// Return the same registry as `get_methods` after trusted initialization.
+    /// Bounded lookup must not initialize a registry for a script receiver.
+    fn get_methods_bounded() -> Option<&'static Methods>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Return the documentation for this value.
     ///
     /// This should be the doc-item that is expected to be generated when this value appears as a
@@ -367,6 +379,17 @@ pub trait StarlarkValue<'v>:
     /// override this without changing their debug representation.
     fn collect_str(&self, collector: &mut String) {
         self.collect_repr(collector)
+    }
+
+    /// Opt in to bounded rendering of this value. Implementations must write
+    /// directly to `output` without unmetered temporary allocations or work.
+    /// Return `None` when this representation has no admitted writer.
+    fn write_bounded_text(
+        &self,
+        _mode: ValueTextMode,
+        _output: &mut dyn fmt::Write,
+    ) -> Option<fmt::Result> {
+        None
     }
 
     /// Invoked to print `repr` when a cycle is the object stack is detected.
@@ -429,6 +452,13 @@ pub trait StarlarkValue<'v>:
     fn equals(&self, _other: Value<'v>) -> crate::Result<bool> {
         // Type is only equal via a pointer
         Ok(false)
+    }
+
+    /// Compare an already distinct value to `None` during bounded evaluation.
+    /// Opt in only when this matches ordinary equality without allocation or
+    /// more than constant work. Return `None` when that comparison is unmodeled.
+    fn equals_none_bounded(&self) -> Option<bool> {
+        None
     }
 
     /// Compare `self` with `other`.
@@ -610,6 +640,18 @@ pub trait StarlarkValue<'v>:
     /// [`get_attr`](Self::get_attr).
     fn get_attr_hashed(&self, attribute: Hashed<&str>, heap: Heap<'v>) -> Option<Value<'v>> {
         self.get_attr(attribute.key(), heap)
+    }
+
+    /// Project a field during bounded attribute lookup. Return `None` for a
+    /// missing field and refuse existing fields without a bounded projection.
+    /// The implementation must admit its work and allocations before use.
+    fn get_attr_bounded(
+        &self,
+        _attribute: &str,
+        _heap: Heap<'v>,
+        _budget: &ExecutionBudget,
+    ) -> crate::Result<Option<Value<'v>>> {
+        Ok(None)
     }
 
     /// Return true if an attribute of name `attribute` exists for the current

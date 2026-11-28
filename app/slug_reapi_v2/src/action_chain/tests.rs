@@ -225,14 +225,19 @@ fn whole_chain_preflight_rejects_downstream_policy_and_empty_tree_param_collisio
             "execution requirements",
         ),
         (
-            DEFS.replace("use_always = True", "use_always = False"),
-            "conditional",
-        ),
-        (
             DEFS.replace(
                 "declare_directory('emptytree')",
                 "declare_directory('done-0.params')",
             ),
+            "namespace conflict",
+        ),
+        (
+            DEFS.replace("use_always = True", "use_always = False")
+                .replace("args.add('consume')", "args.add('x' * 32768)")
+                .replace(
+                    "declare_directory('emptytree')",
+                    "declare_directory('done-0.params')",
+                ),
             "namespace conflict",
         ),
     ] {
@@ -261,6 +266,47 @@ fn whole_chain_preflight_rejects_downstream_policy_and_empty_tree_param_collisio
         .len(),
         3
     );
+    workspace.assert_no_outputs();
+}
+
+#[test]
+fn whole_chain_preflight_projects_inline_and_spilled_conditional_args() {
+    let workspace = Workspace::new();
+    let conditional = DEFS.replace("use_always = True", "use_always = False");
+    let long = "x".repeat(32_768);
+    for step in ["consume", &long] {
+        std::fs::write(
+            workspace.root.join("defs.bzl"),
+            conditional.replace("args.add('consume')", &format!("args.add('{step}')")),
+        )
+        .unwrap();
+        let prepared = workspace.prepare();
+        let mut templates = Template::prepare(
+            &prepared,
+            &Default::default(),
+            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        )
+        .unwrap();
+        let Template::Spawn {
+            command, expanded, ..
+        } = templates.pop().unwrap()
+        else {
+            panic!("selected consumer must be a Spawn");
+        };
+        let file = command.output_files[0].strip_suffix("/done").unwrap();
+        let input = format!("{file}/file");
+        if step == "consume" {
+            assert_eq!(&command.argv[1..], [step, &input]);
+            assert!(expanded.param_files().is_empty());
+        } else {
+            let [params] = expanded.param_files() else {
+                panic!("long Args must spill once");
+            };
+            assert_eq!(params.path(), format!("{file}/done-0.params"));
+            assert_eq!(&command.argv[1..], [format!("@{}", params.path())]);
+            assert_eq!(params.bytes(), format!("{step}\n{input}\n").as_bytes());
+        }
+    }
     workspace.assert_no_outputs();
 }
 
@@ -392,6 +438,8 @@ enum CasMutation {
 struct CheckedTransport {
     inner: ActionChainReapiTransport,
     mutation: Option<CasMutation>,
+    hold_source_reader: bool,
+    change_source_after_cache_miss: Option<PathBuf>,
     executions: AtomicUsize,
     resource_counters: std::sync::Mutex<Vec<Arc<AtomicUsize>>>,
 }
@@ -461,9 +509,28 @@ impl ActionChainTransport for CheckedTransport {
     ) -> Result<Self::Staged, Self::Error> {
         self.assert_resource_zero();
         check_projection(session, index);
+        let _reader = self
+            .hold_source_reader
+            .then(|| session.inputs.open_source(0).unwrap());
         let result = self.inner.stage(session, index).await;
         self.assert_resource_zero();
         result
+    }
+    async fn probe_action_cache(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+        staged: Self::Staged,
+    ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
+        self.assert_resource_zero();
+        let probe = self.inner.probe_action_cache(session, index, staged).await?;
+        self.assert_resource_zero();
+        if matches!(&probe, ActionChainCacheProbe::Miss(_))
+            && let Some(path) = &self.change_source_after_cache_miss
+        {
+            std::fs::write(path, b"changed after Action Cache miss").unwrap();
+        }
+        Ok(probe)
     }
     async fn execute(
         &self,
@@ -546,9 +613,40 @@ fn transport(mutation: Option<CasMutation>) -> CheckedTransport {
         )
         .unwrap(),
         mutation,
+        hold_source_reader: false,
+        change_source_after_cache_miss: None,
         executions: AtomicUsize::new(0),
         resource_counters: std::sync::Mutex::new(Vec::new()),
     }
+}
+
+#[test]
+#[ignore = "requires supervised fresh verifying NativeLink"]
+fn nativelink_chain_refuses_readback_while_a_source_reader_is_held() {
+    let workspace = Workspace::new();
+    let mut transport = transport(None);
+    transport.hold_source_reader = true;
+    let error = workspace.run(&transport).unwrap_err().to_string();
+    assert!(error.contains("native source readers are not drained"), "{error}");
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    workspace.assert_no_outputs();
+}
+
+#[test]
+#[ignore = "requires supervised fresh verifying NativeLink"]
+fn nativelink_chain_rechecks_producer_sources_after_a_cache_miss() {
+    let workspace = Workspace::new();
+    let source = workspace.root.join("input");
+    let mut transport = transport(None);
+    transport.change_source_after_cache_miss = Some(source.clone());
+    let error = workspace.run(&transport).unwrap_err().to_string();
+    assert!(error.contains("changed before execution"), "{error}");
+    assert_eq!(
+        std::fs::read(source).unwrap(),
+        b"changed after Action Cache miss"
+    );
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    workspace.assert_no_outputs();
 }
 
 #[test]

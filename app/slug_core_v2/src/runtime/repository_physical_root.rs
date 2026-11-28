@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use slug_bzlmod_v2::RepositoryWorkspaceBody;
 use slug_bzlmod_v2::RepositoryWorkspaceBodyAllocation;
@@ -32,6 +33,9 @@ use super::repository_root_io::RootIoLimits;
 
 #[path = "repository_workspace_archive.rs"]
 mod archive;
+mod archive_digests;
+use archive_digests::ArchiveDigestReceipts;
+pub(in crate::runtime) use archive_digests::PendingArchiveDigestReceipts;
 #[path = "repository_mount_lease.rs"]
 mod mount_lease;
 use mount_lease::readonly_quota::FrozenArchiveQuota;
@@ -40,6 +44,8 @@ use mount_lease::readonly_quota::FrozenArchiveQuota;
 mod process_owner;
 #[path = "repository_workspace_progress.rs"]
 mod progress;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use progress::command::RepositoryProcessJobDrain;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
 mod image;
@@ -117,6 +123,16 @@ pub(in crate::runtime) enum PhysicalRootError {
     Observation(RootedObservationError),
 }
 impl PhysicalRootError {
+    /// Recover an already recorded cause from the operation's checked scope.
+    pub(in crate::runtime) fn with_source_cause(self, scope: &SourceServiceScope) -> Self {
+        match self {
+            error @ (Self::Mutation(_) | Self::Io(_)) => {
+                scope.first_error().map_or(error, Self::SourceService)
+            }
+            error => error,
+        }
+    }
+
     pub(super) fn mount(error: mount_lease::MountLeaseError) -> Self {
         match error {
             mount_lease::MountLeaseError::Root(error) => error,
@@ -232,6 +248,7 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
     // Only final-state allocations; complete historical bodies have a separate
     // native request guard. State payloads retire before these shared leases.
     _body_coverage: Option<NativeBodySet>,
+    archive_digests: Mutex<ArchiveDigestReceipts>,
     credit: resources::ResourceCredit,
 }
 
@@ -412,13 +429,59 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
+        self.observe_inner(demands, scope, active, None)
+    }
+
+    pub(in crate::runtime) fn observe_with_archive_digests<'root>(
+        &'root self,
+        demands: &[PathObservationDemand],
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        certificate: Option<&PathObservationEpoch>,
+    ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
+    {
+        let mut pending = PendingArchiveDigestReceipts::new(self);
+        let observations =
+            self.observe_inner(demands, scope, active, Some((&mut pending, certificate)))?;
+        Ok((observations, pending))
+    }
+
+    pub(in crate::runtime) fn publish_archive_digests(
+        &self,
+        pending: PendingArchiveDigestReceipts<'_>,
+    ) {
+        pending.publish(self);
+    }
+
+    fn observe_inner(
+        &self,
+        demands: &[PathObservationDemand],
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        tracking: Option<(
+            &mut PendingArchiveDigestReceipts<'_>,
+            Option<&PathObservationEpoch>,
+        )>,
+    ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_origin(scope, active)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
         self.validate_backing()?;
+        // The frozen backing is authenticated above. A read-only detached
+        // view alone cannot qualify: inspect the original parent FD.
+        let tracking = tracking.filter(|_| {
+            self.mode == RepositoryWorkspaceMode::Archive
+                && self.frozen_archive_quota.is_some()
+                && mount_lease::readonly::check_readonly(&self.file).is_ok()
+        });
+        let tracked = tracking.is_some();
         let owner = SealedGeneralObservation::new(self, scope, active)?;
-        let result = super::path_observation::rooted::observe_sealed_general(&owner, demands)
-            .map_err(PhysicalRootError::Observation)?;
+        let result =
+            super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
+                .map_err(PhysicalRootError::Observation)?;
         self.validate_backing()?;
+        if tracked {
+            mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
+        }
         self.check_origin(scope, active)?;
         Ok(result)
     }
@@ -428,14 +491,20 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<RepositoryRootReader, PhysicalRootError> {
-        reader::open(self, relative, scope, active)
+        reader::open(self, relative, scope, active, None)
     }
     fn validate_backing(&self) -> Result<(), PhysicalRootError> {
-        if backing_identity_for_quota(&self.file, self.native_quota())? != self.identity {
+        self.validated_backing_flags().map(|_| ())
+    }
+    fn validated_backing_flags(&self) -> Result<u64, PhysicalRootError> {
+        let (identity, flags) =
+            backing_identity_and_flags_for_quota(&self.file, self.native_quota())?;
+        if identity != self.identity {
             return Err(PhysicalRootError::RootIdentity);
         }
         self.backing
-            .matches_data(&self.resources, self.mode, self.frozen_archive_quota)
+            .matches_data(&self.resources, self.mode, self.frozen_archive_quota)?;
+        Ok(flags)
     }
 }
 
@@ -480,6 +549,13 @@ fn backing_identity_for_quota(
     file: &File,
     expected: (u64, u64),
 ) -> Result<RootIdentity, PhysicalRootError> {
+    backing_identity_and_flags_for_quota(file, expected).map(|(identity, _)| identity)
+}
+
+fn backing_identity_and_flags_for_quota(
+    file: &File,
+    expected: (u64, u64),
+) -> Result<(RootIdentity, u64), PhysicalRootError> {
     let fd = file.as_raw_fd();
     let stat = nix::sys::stat::fstat(file).map_err(io::Error::from)?;
     if stat.st_mode & libc::S_IFMT != libc::S_IFDIR || stat.st_ino != 1 {
@@ -546,11 +622,14 @@ fn backing_identity_for_quota(
     {
         return Err(PhysicalRootError::Backing);
     }
-    Ok(RootIdentity {
-        device: stat.st_dev as u64,
-        inode: stat.st_ino as u64,
-        mount: extended.stx_mnt_id,
-    })
+    Ok((
+        RootIdentity {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+            mount: extended.stx_mnt_id,
+        },
+        vfs.f_flag as u64,
+    ))
 }
 
 #[cfg(test)]

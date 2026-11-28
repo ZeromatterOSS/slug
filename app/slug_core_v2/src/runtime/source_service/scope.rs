@@ -224,6 +224,12 @@ pub(in crate::runtime) struct SourceServiceScope {
     limits: SourceServiceLimits,
     cancelled: tokio::sync::watch::Sender<bool>,
     state: Mutex<ScopeState>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    dns: super::dns::ScopedDnsJobs,
     #[cfg(all(test, target_os = "linux"))]
     registry_association: std::sync::OnceLock<std::sync::Weak<super::RegistryRequestAssociation>>,
     #[cfg(all(test, target_os = "linux"))]
@@ -283,6 +289,12 @@ impl SourceServiceScope {
             limits,
             cancelled: tokio::sync::watch::channel(false).0,
             state: Mutex::new(ScopeState::default()),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            dns: super::dns::ScopedDnsJobs::default(),
             #[cfg(all(test, target_os = "linux"))]
             registry_association: std::sync::OnceLock::new(),
             #[cfg(all(test, target_os = "linux"))]
@@ -524,6 +536,10 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn check(&self) -> Result<(), SourceServiceError> {
         self.check_locked(&mut self.state(), false)
     }
+    /// Read the recorded failure without checking the clock or changing scope state.
+    pub(in crate::runtime) fn first_error(&self) -> Option<SourceServiceError> {
+        self.state().first
+    }
     pub(super) fn check_network(&self) -> Result<(), SourceServiceError> {
         self.check()?;
         if self.limits.allow_network {
@@ -641,9 +657,56 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn snapshot(&self) -> SourceServiceCounters {
         self.state().counters
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn dns_jobs(&self) -> &super::dns::ScopedDnsJobs {
+        &self.dns
+    }
+
+    /// Close blocking resolver admission for this original Source scope and
+    /// wait for any detached lookup and its unclaimed reply to retire.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) async fn close_dns_jobs(
+        &self,
+    ) -> std::io::Result<super::ScopedDnsDrain<'_>> {
+        self.dns.close().await
+    }
+
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) fn set_dns_gate_for_test(
+        &self,
+        host: &str,
+        gate: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.dns.set_gate_for_test(host, gate);
+    }
+
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) fn dns_state_for_test(&self) -> (usize, bool) {
+        self.dns.state_for_test()
+    }
+
     #[cfg(test)]
     pub(in crate::runtime::dice) fn first_error_for_test(&self) -> Option<SourceServiceError> {
-        self.state().first
+        self.first_error()
     }
     pub(in crate::runtime) fn charge(
         &self,

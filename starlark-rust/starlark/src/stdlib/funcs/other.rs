@@ -26,17 +26,40 @@ use crate as starlark;
 use crate::environment::GlobalsBuilder;
 use crate::eval::Evaluator;
 use crate::values::AllocValue;
+use crate::values::BoundedText;
 use crate::values::FrozenStringValue;
 use crate::values::Heap;
+use crate::values::UnpackValue;
 use crate::values::Value;
 use crate::values::ValueError;
 use crate::values::ValueLike;
+use crate::values::ValueTextMode;
 use crate::values::list::AllocList;
-use crate::values::tuple::UnpackTuple;
+use crate::values::tuple::TupleRef;
 use crate::values::typing::StarlarkIter;
 use crate::values::typing::never::StarlarkNever;
 use crate::values::typing::ty::AbstractType;
 use crate::values::value_of_unchecked::ValueOfUnchecked;
+
+#[cfg(test)]
+mod bounded_len_tests;
+mod sorted_budget;
+
+fn attribute_name<'v>(value: Value<'v>, heap: Heap<'v>) -> crate::Result<&'v str> {
+    let Some(budget) = heap.bounded_operation_budget() else {
+        return <&str>::unpack_named_param(value, "attr");
+    };
+    budget.charge(1, 0)?;
+    value.unpack_str().ok_or_else(|| {
+        let typ = value.get_type();
+        ValueError::bounded_message(
+            budget,
+            format_args!(
+                "Type of parameter `attr` doesn't match, expected `string`, actual `{typ}`"
+            ),
+        )
+    })
+}
 
 #[starlark_module]
 pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
@@ -50,24 +73,49 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// fail("oops", 1, False)  # fail: oops 1 False
     /// # "#, "oops 1 False");
     /// ```
+    #[starlark(bounded_function)]
     fn fail<'v>(
-        #[starlark(args)] args: UnpackTuple<Value<'v>>,
-        #[starlark(require = named, default = "")] attr: &str,
+        #[starlark(args)] args: &'v TupleRef<'v>,
+        #[starlark(require = named, default = ValueOfUnchecked::new(FrozenStringValue::default().to_frozen_value().to_value()))]
+        attr: ValueOfUnchecked<'v, &'v str>,
+        heap: Heap<'v>,
     ) -> starlark::Result<StarlarkNever> {
-        let mut s = String::new();
-        for x in args.items {
-            s.push(' ');
-            match x.unpack_str() {
-                Some(x) => s.push_str(x),
-                None => x.collect_repr(&mut s),
+        let attr = attribute_name(attr.get(), heap)?;
+        // Bazel prefixes every argument and the optional attribute suffix with a space.
+        let message = if let Some(budget) = heap.bounded_operation_budget() {
+            let mut text = BoundedText::new(budget, usize::MAX);
+            for value in args.iter() {
+                text.push_str(" ")?;
+                if let Some(value) = value.unpack_str() {
+                    text.push_str(value)?;
+                } else {
+                    text.write_value(value, ValueTextMode::Repr)?;
+                }
             }
-        }
-        // Include attr info if provided (Bazel compatibility)
-        if !attr.is_empty() {
-            s.push_str(&format!(" (in attribute '{}')", attr));
-        }
+            if !attr.is_empty() {
+                text.push_str(" (in attribute '")?;
+                text.push_str(attr)?;
+                text.push_str("')")?;
+            }
+            text.finish()?
+        } else {
+            let mut text = String::new();
+            for value in args.iter() {
+                text.push(' ');
+                match value.unpack_str() {
+                    Some(value) => text.push_str(value),
+                    None => value.collect_repr(&mut text),
+                }
+            }
+            if !attr.is_empty() {
+                text.push_str(" (in attribute '");
+                text.push_str(attr);
+                text.push_str("')");
+            }
+            text
+        };
         Err(starlark::Error::new_kind(starlark::ErrorKind::Fail(
-            anyhow::Error::msg(s),
+            anyhow::Error::msg(message),
         )))
     }
 
@@ -141,8 +189,19 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// "capitalize" in dir("abc")
     /// # "#);
     /// ```
-    #[starlark(speculative_exec_safe)]
-    fn dir(#[starlark(require = pos)] x: Value) -> anyhow::Result<Vec<String>> {
+    #[starlark(speculative_exec_safe, bounded_function)]
+    fn dir<'v>(
+        #[starlark(require = pos)] x: Value<'v>,
+        heap: Heap<'v>,
+    ) -> starlark::Result<Vec<String>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            return Err(budget
+                .refuse(crate::eval::ExecutionLimit::UnsupportedOperation {
+                    operation: "attribute enumeration",
+                    value_type: x.get_type(),
+                })
+                .into());
+        }
         Ok(x.dir_attr())
     }
 
@@ -194,19 +253,20 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// getattr("banana", "split")("a") == ["b", "n", "n", ""] # equivalent to "banana".split("a")
     /// # "#);
     /// ```
-    #[starlark(speculative_exec_safe)]
+    #[starlark(speculative_exec_safe, bounded_function)]
     fn getattr<'v>(
         #[starlark(require = pos)] a: Value<'v>,
-        #[starlark(require = pos)] attr: &str,
+        #[starlark(require = pos)] attr: ValueOfUnchecked<'v, &'v str>,
         #[starlark(require = pos)] default: Option<Value<'v>>,
         heap: Heap<'v>,
     ) -> starlark::Result<Value<'v>> {
+        let attr = attribute_name(attr.get(), heap)?;
         // TODO(nga): this doesn't cache string hash, so it is suboptimal.
         match a.get_attr(attr, heap)? {
             Some(v) => Ok(v),
             None => match default {
                 Some(x) => Ok(x),
-                None => ValueError::unsupported_owned(a.get_type(), &format!(".{attr}"), None),
+                None => Err(a.attribute_not_supported(attr, heap)),
             },
         }
     }
@@ -217,13 +277,13 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     ///
     /// `hasattr(x, name)` reports whether x has an attribute (field or method)
     /// named `name`.
-    #[starlark(speculative_exec_safe)]
+    #[starlark(speculative_exec_safe, bounded_function)]
     fn hasattr<'v>(
         #[starlark(require = pos)] a: Value<'v>,
-        #[starlark(require = pos)] attr: &str,
+        #[starlark(require = pos)] attr: ValueOfUnchecked<'v, &'v str>,
         heap: Heap<'v>,
-    ) -> anyhow::Result<bool> {
-        Ok(a.has_attr(attr, heap))
+    ) -> starlark::Result<bool> {
+        a.try_has_attr(attribute_name(attr.get(), heap)?, heap)
     }
 
     /// [hash](
@@ -290,8 +350,9 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// # "#, "not supported");
     /// ```
     #[starlark(speculative_exec_safe)]
-    fn len(#[starlark(require = pos)] a: Value) -> starlark::Result<i32> {
-        a.length()
+    #[starlark(bounded_function)]
+    fn len<'v>(#[starlark(require = pos)] a: Value<'v>, heap: Heap<'v>) -> starlark::Result<i32> {
+        a.length_on_heap(heap)
     }
 
     /// [reversed](
@@ -343,13 +404,33 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// ```
     // This function is not spec-safe, because it may call `key` function
     // which might be not spec-safe.
+    #[starlark(bounded_function)]
     fn sorted<'v>(
         #[starlark(require = pos)] x: ValueOfUnchecked<'v, StarlarkIter<Value<'v>>>,
         #[starlark(require = named)] key: Option<Value<'v>>,
-        #[starlark(require = named, default = false)] reverse: bool,
+        #[starlark(require = named, default = ValueOfUnchecked::new(Value::new_bool(false)))]
+        reverse: ValueOfUnchecked<'v, bool>,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> starlark::Result<AllocList<impl IntoIterator<Item = Value<'v>> + use<'v>>> {
-        let it = x.get().iterate(eval.heap())?;
+    ) -> starlark::Result<ValueOfUnchecked<'v, Vec<Value<'v>>>> {
+        let heap = eval.heap();
+        if let Some(budget) = heap.execution_budget() {
+            budget.charge(1, 0)?;
+            let reverse = reverse.get();
+            let reverse = reverse.unpack_bool().ok_or_else(|| {
+                let typ = reverse.get_type();
+                ValueError::bounded_message(
+                    budget,
+                    format_args!(
+                        "Type of parameter `reverse` doesn't match, expected `bool`, actual `{typ}`"
+                    ),
+                )
+            })?;
+            return sorted_budget::sorted(x.get(), key, reverse, eval, budget)
+                .map(ValueOfUnchecked::new);
+        }
+
+        let reverse = bool::unpack_named_param(reverse.get(), "reverse")?;
+        let it = x.get().iterate(heap)?;
         let mut it = match key {
             None => it.map(|x| (x, x)).collect(),
             Some(key) => {
@@ -380,7 +461,9 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
 
         compare_ok?;
 
-        Ok(AllocList(it.into_iter().map(|x| x.0)))
+        Ok(ValueOfUnchecked::new(
+            heap.alloc(AllocList(it.into_iter().map(|x| x.0))),
+        ))
     }
 
     /// [type](

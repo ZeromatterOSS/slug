@@ -8,13 +8,16 @@
  * above-listed licenses.
  */
 
+use std::alloc::Layout;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::fmt;
 use std::hash::Hash;
+use std::mem::size_of;
 #[cfg(test)]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use crate::bzl_module::semantic_evaluation::budget::Budget;
 use crate::source_table::CertifiedSourceTable;
@@ -27,6 +30,7 @@ use compact_str::CompactString;
 use dupe::Dupe;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
+use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetBuild;
 use slug_build_api_v2::DepsetBuildError;
@@ -35,6 +39,7 @@ use slug_build_api_v2::DepsetSuccessor;
 use slug_build_api_v2::DepsetView;
 use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::build_depset;
 use slug_build_api_v2::traverse_depset;
 use slug_identity_v2::CanonicalLabel;
@@ -44,6 +49,8 @@ use starlark::environment::MethodsBuilder;
 use starlark::environment::MethodsStatic;
 use starlark::eval::Arguments;
 use starlark::eval::Evaluator;
+use starlark::eval::ExecutionBudget;
+use starlark::eval::ExecutionLimit;
 use starlark::starlark_module;
 use starlark::values::AllocValue;
 use starlark::values::Demand;
@@ -51,6 +58,7 @@ use starlark::values::Freeze;
 use starlark::values::FreezeError;
 use starlark::values::FreezeResult;
 use starlark::values::Freezer;
+use starlark::values::FrozenHeap;
 use starlark::values::FrozenValue;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
@@ -78,21 +86,27 @@ use crate::bzl_module::BzlModuleSourceProvenance;
 use crate::bzl_module::manifest_starlark_sources;
 use crate::bzl_visibility::BzlLoadVisibility;
 use crate::starlark_label::StarlarkLabel;
+pub use crate::starlark_label::alloc_budgeted_frozen_starlark_label;
 
+mod depset_budget;
+pub use depset_budget::alloc_budgeted_analysis_dict;
 mod depset_freeze;
 mod feature_flag_info;
 mod output_group;
 mod run_environment_info;
 mod template_variable_info;
 pub(crate) use feature_flag_info::FeatureFlagInfoConstructor;
+pub use feature_flag_info::alloc_budgeted_frozen_feature_flag_info;
 pub use feature_flag_info::alloc_frozen_feature_flag_info;
 pub use feature_flag_info::feature_flag_info;
 pub use output_group::StarlarkOutputGroupInfo;
 pub(crate) use run_environment_info::RunEnvironmentInfo;
+pub use run_environment_info::alloc_budgeted_frozen_run_environment_info;
 pub use run_environment_info::alloc_frozen_run_environment_info;
 pub use run_environment_info::run_environment_info;
 pub use run_environment_info::run_environment_info_ref;
 pub(crate) use template_variable_info::TemplateVariableInfoConstructor;
+pub use template_variable_info::alloc_budgeted_frozen_template_variable_info;
 pub use template_variable_info::alloc_frozen_template_variable_info;
 pub use template_variable_info::template_variable_info;
 pub use template_variable_info::template_variable_info_ref;
@@ -1057,6 +1071,109 @@ pub fn alloc_starlark_user_provider(
         }),
     })
 }
+
+/// Rebuild a native user provider from its borrowed canonical field order.
+/// The caller admits each projected value and attaches any foreign frozen
+/// owners. An occurrence with an original must use that original instead.
+pub fn alloc_budgeted_starlark_user_provider<E: From<ExecutionLimit>>(
+    heap: &FrozenHeap,
+    budget: &ExecutionBudget,
+    occurrence: &ProviderOccurrence,
+    materialize: impl FnMut(&AnalysisValue) -> Result<FrozenValue, E>,
+) -> Result<FrozenValue, E> {
+    budget.charge(1, 0)?;
+    let Some(id) = occurrence
+        .identity()
+        .user_id()
+        .filter(|_| occurrence.original_origin().is_none())
+    else {
+        return Err(budget
+            .refuse(ExecutionLimit::UnsupportedOperation {
+                operation: "provider materialization",
+                value_type: occurrence.value_type().as_str(),
+            })
+            .into());
+    };
+
+    let (names, values) = budgeted_native_fields(budget, occurrence.fields().iter(), materialize)?;
+    Ok(
+        heap.alloc_budgeted_simple(budget, || LoadingStarlarkUserProviderGen {
+            id: id.dupe(),
+            fields: LoadingProviderFieldsGen::Schemaless(SchemalessLoadingFieldsGen {
+                names: names.into(),
+                values,
+                has_schema: occurrence.has_schema(),
+            }),
+        })?,
+    )
+}
+
+fn budgeted_native_fields<'a, T: 'a, E: From<ExecutionLimit>>(
+    budget: &ExecutionBudget,
+    fields: impl ExactSizeIterator<Item = (&'a CompactString, &'a T)>,
+    mut materialize: impl FnMut(&'a T) -> Result<FrozenValue, E>,
+) -> Result<(Vec<CompactString>, Vec<FrozenValue>), E> {
+    let count = fields.len();
+    let overflow = || budget.refuse(ExecutionLimit::AllocationBytes);
+    let names_layout = Layout::array::<CompactString>(count).map_err(|_| overflow())?;
+    // The existing Arc slice backing uses two atomic counters before its data.
+    let names_arc_bytes = Layout::new::<[AtomicUsize; 2]>()
+        .extend(names_layout)
+        .map_err(|_| overflow())?
+        .0
+        .pad_to_align()
+        .size();
+    let work = count
+        .checked_mul(2)
+        .ok_or_else(|| budget.refuse(ExecutionLimit::Work))?;
+    // One pass over the source and one move from the name vector into its Arc.
+    budget.charge(work, names_arc_bytes)?;
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    budget.reserve_vec(&mut names, count)?;
+    budget.reserve_vec(&mut values, count)?;
+    for (name, value) in fields {
+        names.push(copy_budgeted_compact_str(budget, name.as_str())?);
+        values.push(materialize(value)?);
+    }
+    Ok((names, values))
+}
+
+/// Copy a borrowed spelling into compact storage after admitting fresh bytes
+/// and copy work. The retained source's spare capacity is irrelevant.
+pub fn copy_budgeted_compact_str(
+    budget: &ExecutionBudget,
+    text: &str,
+) -> Result<CompactString, ExecutionLimit> {
+    let bytes = compact_str_copy_bytes(text.len())
+        .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))?;
+    budget.charge(1, bytes)?;
+    budget.charge_text_work(text.len())?;
+    CompactString::try_new(text).map_err(|_| budget.refuse(ExecutionLimit::AllocationFailed))
+}
+
+fn compact_str_copy_bytes(len: usize) -> Option<usize> {
+    // CompactString 0.8.2 keeps short strings inline. A fresh long string
+    // uses at least one word more than that size and can store capacity in
+    // a heap header on 32-bit targets.
+    let inline = size_of::<CompactString>();
+    if len <= inline {
+        return Some(0);
+    }
+    let capacity = len.max(inline + size_of::<usize>());
+    let max_encoded_capacity = (usize::MAX >> 8) - 1;
+    if capacity <= max_encoded_capacity {
+        Some(capacity)
+    } else if usize::BITS == 32 {
+        Layout::new::<usize>()
+            .extend(Layout::array::<u8>(capacity).ok()?)
+            .ok()
+            .map(|(layout, _)| layout.pad_to_align().size())
+    } else {
+        None
+    }
+}
+
 impl<V> fmt::Display for LoadingStarlarkUserProviderGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}(...)", self.id.exported_name())
@@ -1086,6 +1203,11 @@ where
             }
         }
         Ok(true)
+    }
+
+    fn equals_none_bounded(&self) -> Option<bool> {
+        // Ordinary equality rejects a non-provider before inspecting fields.
+        Some(false)
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
@@ -1118,6 +1240,41 @@ where
                 Some(values.values[index].to_value())
             }
         }
+    }
+
+    fn get_attr_bounded(
+        &self,
+        attribute: &str,
+        _heap: Heap<'v>,
+        budget: &ExecutionBudget,
+    ) -> starlark::Result<Option<Value<'v>>> {
+        let matches = |name: &str| -> Result<bool, ExecutionLimit> {
+            if name.len() != attribute.len() {
+                return Ok(false);
+            }
+            budget.charge_text_work(name.len())?;
+            Ok(name == attribute)
+        };
+        match &self.fields {
+            LoadingProviderFieldsGen::Schemaful { schema, values } => {
+                // Walk retained values so unset declarations do not require a map probe.
+                for (index, value) in values.iter() {
+                    budget.charge(1, 0)?;
+                    if matches(schema[*index as usize].as_str())? {
+                        return Ok(Some(value.to_value()));
+                    }
+                }
+            }
+            LoadingProviderFieldsGen::Schemaless(fields) => {
+                for (name, value) in fields.names.iter().zip(&fields.values) {
+                    budget.charge(1, 0)?;
+                    if matches(name.as_str())? {
+                        return Ok(Some(value.to_value()));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn dir_attr(&self) -> Vec<String> {
@@ -1344,6 +1501,13 @@ impl<'v> StarlarkDepset<'v> {
         }
     }
 
+    fn occurrence_from_value(value: Value<'v>) -> Option<&'v AnalysisDepsetOccurrence> {
+        match Self::from_value(value)? {
+            starlark::__macro_refs::Either::Left(value) => Some(&value.occurrence),
+            starlark::__macro_refs::Either::Right(value) => Some(&value.occurrence),
+        }
+    }
+
     pub fn parts_from_value(
         value: Value<'v>,
     ) -> Option<(
@@ -1524,6 +1688,50 @@ pub fn alloc_starlark_depset_parts(
     })
 }
 
+/// Consume the caller-admitted successor vector and admit the frozen wrapper.
+pub fn alloc_budgeted_starlark_depset(
+    heap: &FrozenHeap,
+    budget: &ExecutionBudget,
+    retained: AnalysisDepset,
+    successors: Vec<StarlarkDepsetSuccessorGen<FrozenValue>>,
+) -> Result<FrozenValue, ExecutionLimit> {
+    let element_type = retained.element_type();
+    let depth = retained.depth();
+    alloc_budgeted_starlark_depset_parts(
+        heap,
+        budget,
+        retained.order(),
+        (element_type != AnalysisValueType::Empty).then(|| element_type.as_str()),
+        retained.occurrence(),
+        Some(retained),
+        depth,
+        successors,
+    )
+}
+
+/// Consume already-admitted, ordered successors. The only new allocation is
+/// the frozen wrapper. The element-type spelling has static backing.
+#[allow(clippy::too_many_arguments)]
+pub fn alloc_budgeted_starlark_depset_parts(
+    heap: &FrozenHeap,
+    budget: &ExecutionBudget,
+    order: DepsetOrder,
+    element_type: Option<&'static str>,
+    occurrence: AnalysisDepsetOccurrence,
+    retained: Option<AnalysisDepset>,
+    depth: usize,
+    successors: Vec<StarlarkDepsetSuccessorGen<FrozenValue>>,
+) -> Result<FrozenValue, ExecutionLimit> {
+    heap.alloc_budgeted_simple(budget, || StarlarkDepsetGen {
+        order,
+        element_type: element_type.map(CompactString::const_new),
+        occurrence,
+        retained,
+        depth,
+        successors,
+    })
+}
+
 impl<V> fmt::Display for StarlarkDepsetGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("depset(...)")
@@ -1542,8 +1750,8 @@ where
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
-        Ok(StarlarkDepset::parts_from_value(other)
-            .is_some_and(|(_, _, occurrence, _, _, _)| self.occurrence == occurrence))
+        Ok(StarlarkDepset::occurrence_from_value(other)
+            .is_some_and(|occurrence| self.occurrence == *occurrence))
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
@@ -1556,8 +1764,11 @@ where
     }
 
     fn get_methods() -> Option<&'static Methods> {
-        static METHODS: MethodsStatic = MethodsStatic::new();
-        METHODS.methods(starlark_depset_methods)
+        DEPSET_METHODS.methods(starlark_depset_methods)
+    }
+
+    fn get_methods_bounded() -> Option<&'static Methods> {
+        DEPSET_METHODS.get()
     }
 }
 
@@ -1572,13 +1783,26 @@ impl<'v, V: ValueLike<'v>> StarlarkStructuralValue for StarlarkDepsetGen<V> {
     }
 }
 
+static DEPSET_METHODS: MethodsStatic = MethodsStatic::new();
+
+/// Initialize the fixed depset method table before bounded formatter execution.
+pub fn prepare_bounded_depset_methods() {
+    let _ = DEPSET_METHODS.methods(starlark_depset_methods);
+}
+
 #[starlark_module]
 fn starlark_depset_methods(builder: &mut MethodsBuilder) {
+    #[starlark(bounded_method)]
     fn to_list<'v>(
         this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        Ok(eval.heap().alloc(StarlarkDepset::flatten(this)?))
+        let heap = eval.heap();
+        if let Some(budget) = heap.execution_budget() {
+            let values = depset_budget::flatten(this, budget)?;
+            return Ok(heap.alloc_budgeted_list(values.into_iter())?);
+        }
+        Ok(heap.alloc(StarlarkDepset::flatten(this)?))
     }
 }
 
@@ -1741,6 +1965,35 @@ impl<'v> StarlarkToolchainInfo<'v> {
             names: names.into(),
             values,
         })
+    }
+
+    /// Materialize an original-free ToolchainInfo in its canonical field order.
+    /// The caller admits the child projections and any foreign frozen owners.
+    pub fn alloc_budgeted<E: From<ExecutionLimit>>(
+        heap: &FrozenHeap,
+        budget: &ExecutionBudget,
+        occurrence: &ProviderOccurrence,
+        materialize: impl FnMut(&AnalysisValue) -> Result<FrozenValue, E>,
+    ) -> Result<FrozenValue, E> {
+        budget.charge(1, 0)?;
+        if !occurrence.identity().is_builtin("ToolchainInfo")
+            || occurrence.original_origin().is_some()
+        {
+            return Err(budget
+                .refuse(ExecutionLimit::UnsupportedOperation {
+                    operation: "ToolchainInfo materialization",
+                    value_type: occurrence.value_type().as_str(),
+                })
+                .into());
+        }
+        let (names, values) =
+            budgeted_native_fields(budget, occurrence.fields().iter(), materialize)?;
+        Ok(
+            heap.alloc_budgeted_simple(budget, || StarlarkToolchainInfoGen {
+                names: names.into(),
+                values,
+            })?,
+        )
     }
 }
 
@@ -2417,6 +2670,9 @@ mod provider_fields_visit_tests;
 
 #[cfg(test)]
 mod analysis_builtin_certificate_tests;
+
+#[cfg(test)]
+mod bounded_frozen_view_tests;
 
 /// Complete fixed native provider-token class state, obtained by typed inspection.
 /// This is a certificate for retaining the original, never replacement execution.

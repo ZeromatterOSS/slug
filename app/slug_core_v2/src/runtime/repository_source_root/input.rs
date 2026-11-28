@@ -213,6 +213,20 @@ fn same_metadata(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
         && a.ctime_nsec() == b.ctime_nsec()
 }
 impl SourceRootInput {
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(in crate::runtime::repository_physical_root) fn backing_bytes_for_probe(&self) -> u64 {
+        let Input::Archive(archive) = &self.input else {
+            return 0;
+        };
+        [&archive.archive, &archive.module]
+            .into_iter()
+            .chain(&archive.overlays)
+            .chain(&archive.patches)
+            .filter_map(|capture| capture.storage.as_ref())
+            .map(ResourceCredit::backing_bytes_for_probe)
+            .sum()
+    }
+
     pub(in crate::runtime) fn capture(
         request: Arc<Request>,
         resources: &Arc<RepositoryRootResources>,
@@ -534,6 +548,13 @@ impl SourceRootInput {
                 builder.capture(scope, active)
             }
             Input::Archive(archive) => {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let probe = crate::runtime::probe_observer::capture();
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let populate_span = probe.as_ref().and_then(|probe| {
+                    use crate::runtime::probe_observer::workspace_progress::Stage;
+                    probe.workspace_progress_span(Stage::SourceArchivePopulate)
+                });
                 archive.archive.verify(128 * 1024 * 1024, scope, active)?;
                 crate::runtime::repository_archive_realize::extract_selected_bcr_at(
                     archive.archive.file(),
@@ -567,6 +588,10 @@ impl SourceRootInput {
                     .map_err(PhysicalRootError::Mutation)?;
                 }
                 place_capture(&archive.module, &io, "MODULE.bazel", 0o644, scope, active)?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(span) = populate_span {
+                    span.finish();
+                }
                 builder.capture(scope, active)
             }
         }?;

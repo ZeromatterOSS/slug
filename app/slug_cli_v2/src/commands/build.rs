@@ -12,10 +12,11 @@ use slug_commands_v2::CommandParseError;
 use slug_commands_v2::build::BuildRequest;
 use slug_commands_v2::normalize_bzlmod_environment_value;
 use slug_core_v2::error::json_escape;
+use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::ProcessHostOwner;
 use slug_core_v2::runtime::TerminalOutput;
 use slug_core_v2::runtime::WorkspaceRuntime;
-use slug_core_v2::runtime::evaluate_workspace_build_command_with_repository_environment;
+use slug_core_v2::runtime::evaluate_workspace_build_command_with_repository_environment_and_distdirs;
 use slug_reapi_v2::ActionChainReapiTransport;
 use slug_reapi_v2::RemoteConfig;
 use slug_reapi_v2::RemoteMode;
@@ -34,6 +35,18 @@ pub fn run(argv: Vec<String>) -> i32 {
     let request = match BuildRequest::parse_at_workspace(&argv, &workspace) {
         Ok(request) => request,
         Err(error) => return emit_parse_error(&argv, error),
+    };
+    let archive_distdirs = match ArchiveDistdirPolicy::from_request(&workspace, &request.distdirs) {
+        Ok(policy) => policy,
+        Err(message) => {
+            return emit_parse_error(
+                &argv,
+                CommandParseError::InvalidFlagValue {
+                    flag: "--distdir".to_owned(),
+                    message,
+                },
+            );
+        }
     };
     let repository_environment = match super::repository_environment::capture_repository_environment(
         &workspace,
@@ -112,7 +125,7 @@ pub fn run(argv: Vec<String>) -> i32 {
             .map_err(|error| error.to_string())
             .and_then(|runtime| {
                 runtime
-                    .execute_and_publish_requested_actions_with_repository_environment(
+                    .execute_and_publish_requested_actions_with_repository_environment_and_distdirs(
                         &request.targets,
                         request.bzlmod_policy,
                         environment_policy,
@@ -120,6 +133,7 @@ pub fn run(argv: Vec<String>) -> i32 {
                         &request.registry_urls,
                         repository_environment,
                         request.configuration_overlay,
+                        archive_distdirs,
                         &transport,
                     )
                     .map_err(|error| error.to_string())
@@ -136,14 +150,9 @@ pub fn run(argv: Vec<String>) -> i32 {
         };
         let published = accepted
             .project(|result| match result {
-                Err(error) => {
-                    let (kind, code) = error.terminal_error();
-                    TerminalOutput::new(
-                        code,
-                        String::new(),
-                        build_error_json(kind, &error.to_string(), "one-shot"),
-                    )
-                }
+                Err(error) => error.project_build_error(|kind, message| {
+                    build_error_json(kind, message, "one-shot")
+                }),
                 Ok(result) => {
                     match slug_reapi_v2::requested_build_success_json(result, "one-shot", None) {
                         Ok(json) => TerminalOutput::new(0, String::new(), json),
@@ -160,7 +169,7 @@ pub fn run(argv: Vec<String>) -> i32 {
         return emit_output(code, stdout, stderr);
     }
 
-    let accepted = match evaluate_workspace_build_command_with_repository_environment(
+    let accepted = match evaluate_workspace_build_command_with_repository_environment_and_distdirs(
         &workspace,
         &request.targets,
         request.bzlmod_policy.clone(),
@@ -169,6 +178,7 @@ pub fn run(argv: Vec<String>) -> i32 {
         &request.registry_urls,
         repository_environment,
         request.configuration_overlay.clone(),
+        archive_distdirs,
     ) {
         Ok(accepted) => accepted,
         Err(error) => {
@@ -181,14 +191,9 @@ pub fn run(argv: Vec<String>) -> i32 {
     };
     let published = accepted
         .project(|terminal| match terminal.as_ref() {
-            Err(error) => {
-                let (kind, exit_code) = error.terminal_error();
-                TerminalOutput::new(
-                    exit_code,
-                    String::new(),
-                    build_error_json(kind, &error.to_string(), "one-shot"),
-                )
-            }
+            Err(error) => error.project_build_error(|kind, message| {
+                build_error_json(kind, message, "one-shot")
+            }),
             Ok(evaluation) => {
             if evaluation.is_observed_exported_source() {
                 return TerminalOutput::new(
@@ -344,6 +349,7 @@ fn run_daemon_build(
 
     let daemon_request = slug_server_v2::BuildRequest {
         targets: request.targets.iter().map(|t| t.to_string()).collect(),
+        distdirs: request.distdirs,
         configuration_overlay: request.configuration_overlay,
         remote: remote.into(),
         bzlmod,
@@ -394,7 +400,6 @@ pub(super) fn start_daemon(output_base: &std::path::Path) -> anyhow::Result<()> 
         .map_err(|e| anyhow::anyhow!("getting current dir for daemon: {e}"))?;
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("getting current exe for daemon: {e}"))?;
-    let _ = std::fs::remove_file(&socket);
     let mut child = std::process::Command::new(&exe)
         .arg("--serve")
         .arg("--socket")
@@ -481,6 +486,27 @@ mod daemon_readiness_tests {
     use std::os::unix::process::ExitStatusExt;
 
     use super::*;
+
+    #[test]
+    fn failed_daemon_start_preserves_the_socket_path() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let output_base =
+            std::env::temp_dir().join(format!("slug-daemon-start-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&output_base).unwrap();
+        let socket = slug_server_v2::socket_path(&output_base);
+        std::fs::write(&socket, b"existing socket path").unwrap();
+
+        // The libtest image exits on the daemon arguments before binding.
+        let result = start_daemon(&output_base);
+        let socket_bytes = std::fs::read(&socket);
+        std::fs::remove_dir_all(output_base).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("exited before becoming ready"));
+        assert_eq!(socket_bytes.unwrap(), b"existing socket path");
+    }
 
     #[test]
     fn controlled_child_exit_is_reported_before_the_deadline() {

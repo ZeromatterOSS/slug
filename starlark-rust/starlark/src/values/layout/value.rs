@@ -30,6 +30,7 @@
 // somewhere. The solution is to have a separate value storage vs vtable.
 
 use std::any;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::fmt::Debug;
@@ -47,6 +48,7 @@ use num_bigint::BigInt;
 use serde::Serialize;
 use serde::Serializer;
 use starlark_map::Equivalent;
+use starlark_syntax::fast_string;
 use starlark_syntax::value_error;
 
 use crate as starlark;
@@ -61,9 +63,12 @@ use crate::collections::StarlarkHasher;
 use crate::docs::DocItem;
 use crate::eval::Arguments;
 use crate::eval::Evaluator;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::eval::ParametersSpec;
 use crate::eval::compiler::def::Def;
 use crate::eval::compiler::def::FrozenDef;
+use crate::eval::is_starlark_def;
 use crate::eval::runtime::arguments::ArgumentsFull;
 use crate::eval::runtime::frame_span::FrameSpan;
 use crate::sealed::Sealed;
@@ -72,6 +77,7 @@ use crate::typing::ParamSpec;
 use crate::typing::Ty;
 use crate::typing::TyCallable;
 use crate::util::ArcStr;
+use crate::values::BoundedText;
 use crate::values::FreezeResult;
 use crate::values::Freezer;
 use crate::values::FrozenRef;
@@ -84,15 +90,19 @@ use crate::values::Trace;
 use crate::values::UnpackValue;
 use crate::values::ValueError;
 use crate::values::ValueIdentity;
+use crate::values::ValueTextMode;
 use crate::values::bool::value::VALUE_FALSE_TRUE;
 use crate::values::demand::request_value_impl;
+use crate::values::dict::DictRef;
 use crate::values::dict::FrozenDictRef;
 use crate::values::dict::value::VALUE_EMPTY_FROZEN_DICT;
 use crate::values::enumeration::EnumType;
 use crate::values::enumeration::FrozenEnumValue;
+use crate::values::function::BoundMethod;
 use crate::values::function::FUNCTION_TYPE;
 use crate::values::function::FrozenBoundMethod;
 use crate::values::function::NativeFunction;
+use crate::values::index::read_sequence_index_bounded;
 use crate::values::int::pointer_i32::PointerI32;
 use crate::values::iter::StarlarkIterator;
 use crate::values::layout::avalue::AValue;
@@ -109,6 +119,7 @@ use crate::values::layout::value_lifetimeless::ValueLifetimeless;
 use crate::values::layout::vtable::AValueDyn;
 use crate::values::layout::vtable::AValueDynFull;
 use crate::values::layout::vtable::AValueVTable;
+use crate::values::list::ListRef;
 use crate::values::list::value::VALUE_EMPTY_FROZEN_LIST;
 use crate::values::none::none_type::VALUE_NONE;
 use crate::values::range::Range;
@@ -120,6 +131,7 @@ use crate::values::stack_guard;
 use crate::values::starlark_type_id::StarlarkTypeId;
 use crate::values::string::str_type::StarlarkStr;
 use crate::values::structs::value::FrozenStruct;
+use crate::values::tuple::TupleRef;
 use crate::values::tuple::value::VALUE_EMPTY_TUPLE;
 use crate::values::type_repr::StarlarkTypeRepr;
 use crate::values::types::int::inline_int::InlineInt;
@@ -128,6 +140,9 @@ use crate::values::types::list::value::FrozenListData;
 use crate::values::types::num::value::NumRef;
 use crate::values::types::tuple::value::FrozenTuple;
 use crate::values::types::tuple::value::Tuple;
+use crate::values::types::unbound::MemberOrValue;
+
+mod predicates;
 
 // We already import another `ValueError`, hence the odd name.
 #[derive(Debug, thiserror::Error)]
@@ -568,6 +583,24 @@ impl<'v> Value<'v> {
 
     /// `x[index]`.
     pub fn at(self, index: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            budget.charge(1, 0)?;
+            if let Some(list) = ListRef::from_value(self) {
+                return read_sequence_index_bounded(list.content(), index, budget);
+            }
+            if let Some(tuple) = TupleRef::from_value(self) {
+                return read_sequence_index_bounded(tuple.content(), index, budget);
+            }
+            if let Some(dict) = DictRef::from_value(self) {
+                return dict.at_bounded(index, budget);
+            }
+            return Err(budget
+                .refuse(ExecutionLimit::UnsupportedOperation {
+                    operation: "indexing",
+                    value_type: self.get_type(),
+                })
+                .into());
+        }
         self.get_ref().at(index, heap)
     }
 
@@ -585,6 +618,37 @@ impl<'v> Value<'v> {
     /// `len(x)`.
     pub fn length(self) -> crate::Result<i32> {
         self.get_ref().length()
+    }
+
+    /// Evaluate Starlark `len(x)` with the active heap's admission policy.
+    #[inline]
+    pub(crate) fn length_on_heap(self, heap: Heap<'v>) -> crate::Result<i32> {
+        let Some(budget) = heap.bounded_operation_budget() else {
+            return self.length();
+        };
+        budget.charge(1, 0)?;
+        if let Some(list) = ListRef::from_value(self) {
+            return Ok(list.len() as i32);
+        }
+        if let Some(tuple) = TupleRef::from_value(self) {
+            return Ok(tuple.len() as i32);
+        }
+        if let Some(dict) = DictRef::from_value(self) {
+            return Ok(dict.len() as i32);
+        }
+        if let Some(range) = self.downcast_ref::<Range>() {
+            return range.length();
+        }
+        if let Some(text) = self.unpack_str() {
+            budget.charge_text_work(text.len())?;
+            return Ok(fast_string::len(text).0 as i32);
+        }
+        Err(budget
+            .refuse(ExecutionLimit::UnsupportedOperation {
+                operation: "len()",
+                value_type: self.get_type(),
+            })
+            .into())
     }
 
     /// `other in x`.
@@ -620,6 +684,16 @@ impl<'v> Value<'v> {
 
     /// `x % other`.
     pub fn percent(self, other: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            budget.charge(1, 0)?;
+            let format = self.unpack_starlark_str().ok_or_else(|| {
+                budget.refuse(ExecutionLimit::UnsupportedOperation {
+                    operation: "percent operator",
+                    value_type: self.get_type(),
+                })
+            })?;
+            return StarlarkValue::percent(format, other, heap);
+        }
         self.get_ref().percent(other, heap)
     }
 
@@ -669,6 +743,21 @@ impl<'v> Value<'v> {
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
+        if let Some(budget) = eval.heap().bounded_operation_budget() {
+            budget.check()?;
+            // Native wrappers still enforce their own descriptor admission.
+            if !is_starlark_def(self)
+                && self.downcast_ref::<NativeFunction>().is_none()
+                && BoundMethod::from_value(self).is_none()
+            {
+                return Err(budget
+                    .refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "callable invocation",
+                        value_type: self.get_type(),
+                    })
+                    .into());
+            }
+        }
         eval.with_call_stack(self, location, |eval| {
             self.get_ref_full().invoke(args, eval)
         })
@@ -818,6 +907,25 @@ impl<'v> Value<'v> {
     /// Add two [`Value`]s together. Will first try using [`add`](StarlarkValue::add),
     /// before falling back to [`radd`](StarlarkValue::radd).
     pub fn add(self, other: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            budget.charge(1, 0)?;
+            let (Some(left), Some(right)) = (self.unpack_str(), other.unpack_str()) else {
+                let unsupported = if self.is_str() { other } else { self };
+                return Err(budget
+                    .refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "addition",
+                        value_type: unsupported.get_type(),
+                    })
+                    .into());
+            };
+            if left.is_empty() {
+                return Ok(other);
+            }
+            if right.is_empty() {
+                return Ok(self);
+            }
+            return Ok(heap.alloc_budgeted_str_parts(&[left, right])?.to_value());
+        }
         // Fast special case for ints.
         if let Some(ls) = self.unpack_inline_int() {
             if let Some(rs) = other.unpack_inline_int() {
@@ -960,11 +1068,30 @@ impl<'v> Value<'v> {
         variable_name: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<()> {
+        if let Some(budget) = eval.heap().bounded_operation_budget() {
+            budget.check()?;
+            if self.vtable().starlark_value.HAS_export_as {
+                return Err(budget
+                    .refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "module export",
+                        value_type: self.get_type(),
+                    })
+                    .into());
+            }
+            // The default export hook is a no-op.
+            return Ok(());
+        }
         self.get_ref().export_as(variable_name, eval)
     }
 
     /// Return the attribute with the given name.
     pub fn get_attr(self, attribute: &str, heap: Heap<'v>) -> crate::Result<Option<Value<'v>>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            return self
+                .get_member_bounded(attribute, heap, budget)?
+                .map(|member| member.bind(self, heap))
+                .transpose();
+        }
         let aref = self.get_ref();
         if let Some(methods) = aref.vtable().methods() {
             let attribute = Hashed::new(attribute);
@@ -977,24 +1104,101 @@ impl<'v> Value<'v> {
         }
     }
 
+    pub(crate) fn get_member_bounded(
+        self,
+        attribute: &str,
+        heap: Heap<'v>,
+        budget: &ExecutionBudget,
+    ) -> crate::Result<Option<MemberOrValue<'v>>> {
+        budget.charge(1 + ExecutionBudget::text_work(attribute.len()), 0)?;
+        let aref = self.get_ref();
+        let vtable = &aref.vtable().starlark_value;
+        let unsupported = || {
+            budget.refuse(ExecutionLimit::UnsupportedOperation {
+                operation: "attribute access",
+                value_type: self.get_type(),
+            })
+        };
+
+        // Native members take precedence over dynamic fields. Use only the
+        // preinitialized registry explicitly admitted by this receiver type.
+        if vtable.HAS_get_methods {
+            if !vtable.HAS_get_methods_bounded {
+                return Err(unsupported().into());
+            }
+            let Some(methods) = (vtable.get_methods_bounded)() else {
+                return Err(unsupported().into());
+            };
+            if let Some(member) = methods.get_bounded(attribute, budget)? {
+                return if member.is_bounded_method() {
+                    Ok(Some(MemberOrValue::Member(member)))
+                } else {
+                    Err(unsupported().into())
+                };
+            }
+        }
+        if vtable.HAS_get_attr_bounded {
+            return Ok(aref
+                .get_attr_bounded(attribute, heap, budget)?
+                .map(MemberOrValue::Value));
+        }
+        if vtable.HAS_get_attr || vtable.HAS_get_attr_hashed {
+            return Err(unsupported().into());
+        }
+        Ok(None)
+    }
+
     /// Like `get_attr` but return an error if the attribute is not available.
     pub fn get_attr_error(self, attribute: &str, heap: Heap<'v>) -> crate::Result<Value<'v>> {
         match self.get_attr(attribute, heap)? {
-            None => ValueError::unsupported_owned(self.get_type(), &format!(".{attribute}"), None),
+            None => Err(self.attribute_not_supported(attribute, heap)),
             Some(x) => Ok(x),
+        }
+    }
+
+    pub(crate) fn attribute_not_supported(self, attribute: &str, heap: Heap<'v>) -> crate::Error {
+        let typ = self.get_type();
+        if let Some(budget) = heap.bounded_operation_budget() {
+            ValueError::bounded_message(
+                budget,
+                format_args!("Operation `.{attribute}` not supported on type `{typ}`"),
+            )
+        } else {
+            ValueError::OperationNotSupported {
+                op: format!(".{attribute}"),
+                typ: typ.to_owned(),
+            }
+            .into()
         }
     }
 
     /// Query whether an attribute exists on a type. Should be equivalent to whether
     /// [`get_attr`](Value::get_attr) succeeds, but potentially more efficient.
+    /// On a bounded heap a refusal is recorded in its budget and returns false.
     pub fn has_attr(self, attribute: &str, heap: Heap<'v>) -> bool {
+        self.try_has_attr(attribute, heap).unwrap_or(false)
+    }
+
+    pub(crate) fn try_has_attr(self, attribute: &str, heap: Heap<'v>) -> crate::Result<bool> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            let vtable = &self.vtable().starlark_value;
+            if vtable.HAS_has_attr && !vtable.HAS_get_attr_bounded {
+                return Err(budget
+                    .refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "attribute access",
+                        value_type: self.get_type(),
+                    })
+                    .into());
+            }
+            return Ok(self.get_member_bounded(attribute, heap, budget)?.is_some());
+        }
         let aref = self.get_ref();
         if let Some(methods) = aref.vtable().methods() {
             if methods.get(attribute).is_some() {
-                return true;
+                return Ok(true);
             }
         }
-        aref.has_attr(attribute, heap)
+        Ok(aref.has_attr(attribute, heap))
     }
 
     /// Get a list of all the attributes this function supports, used to implement the
@@ -1019,44 +1223,19 @@ impl<'v> Value<'v> {
 
     #[cold]
     fn display_for_type_error(self) -> impl Display + 'v {
-        fn split_at_safe(s: &str, index: usize) -> (&str, &str) {
-            for index in index..s.len() {
-                if s.is_char_boundary(index) {
-                    return s.split_at(index);
-                }
-            }
-            (s, "")
-        }
+        struct DisplayWithType<'v>(Value<'v>);
 
-        struct DisplayWithTypeImpl<'v>(Value<'v>);
-
-        impl<'v> Display for DisplayWithTypeImpl<'v> {
+        impl Display for DisplayWithType<'_> {
             fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                let mut repr = self.0.to_repr();
-
-                let max_len = 60usize;
-
-                if repr.len() > max_len && repr.chars().count() > max_len {
-                    let truncated = "<<...>>";
-
-                    // 1/3 from back, 2/3 from front, because front is usually more interesting.
-                    let take_from_back = max_len.saturating_sub(truncated.len()) / 3;
-                    let take_from_front = take_from_back * 2;
-
-                    // Resulting repr is approximately `max_len` long.
-                    repr = format!(
-                        "{}{}{}",
-                        split_at_safe(&repr, take_from_front).0,
-                        truncated,
-                        split_at_safe(&repr, repr.len().saturating_sub(take_from_back)).1
-                    );
+                TypeErrorRepr {
+                    value_type: self.0.get_type(),
+                    repr: &self.0.to_repr(),
                 }
-
-                write!(f, "{} (repr: {})", self.0.get_type(), repr)
+                .fmt(f)
             }
         }
 
-        DisplayWithTypeImpl(self)
+        DisplayWithType(self)
     }
 
     /// Return a string usable for error messages.
@@ -1065,6 +1244,66 @@ impl<'v> Value<'v> {
     #[cold]
     pub fn to_string_for_type_error(self) -> String {
         self.display_for_type_error().to_string()
+    }
+
+    /// Describe an invalid operand without rendering it in the closed profile.
+    pub(crate) fn bounded_type_description(
+        self,
+        budget: &ExecutionBudget,
+    ) -> Result<Cow<'static, str>, ExecutionLimit> {
+        if budget.bounds_formatter_bytecode() {
+            budget.charge(1, 0)?;
+            return Ok(Cow::Borrowed(self.get_type()));
+        }
+        let mut repr = BoundedText::new(budget, usize::MAX);
+        repr.write_value(self, ValueTextMode::Repr)?;
+        let description = TypeErrorRepr {
+            value_type: self.get_type(),
+            repr: repr.as_str(),
+        };
+        // The preview examines at most 61 UTF-8 scalars and two boundaries.
+        budget.charge_text_work(description.repr.len().min(4 * (TypeErrorRepr::PREVIEW + 3)))?;
+        let mut text = BoundedText::new(budget, usize::MAX);
+        fmt::write(&mut text, format_args!("{description}"))
+            .map_err(|_| budget.refuse(ExecutionLimit::TextFormatting))?;
+        text.finish().map(Cow::Owned)
+    }
+}
+
+struct TypeErrorRepr<'a> {
+    value_type: &'static str,
+    repr: &'a str,
+}
+
+impl TypeErrorRepr<'_> {
+    const PREVIEW: usize = 60;
+
+    fn ceil_boundary(text: &str, mut index: usize) -> usize {
+        while !text.is_char_boundary(index) {
+            index += 1;
+        }
+        index
+    }
+}
+
+impl Display for TypeErrorRepr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (repr: ", self.value_type)?;
+        if self.repr.len() > Self::PREVIEW && self.repr.chars().nth(Self::PREVIEW).is_some() {
+            const TRUNCATED: &str = "<<...>>";
+            let back = (Self::PREVIEW - TRUNCATED.len()) / 3;
+            let front_end = Self::ceil_boundary(self.repr, 2 * back);
+            let back_start = Self::ceil_boundary(self.repr, self.repr.len() - back);
+            write!(
+                f,
+                "{}{TRUNCATED}{}",
+                &self.repr[..front_end],
+                &self.repr[back_start..]
+            )?;
+        } else {
+            f.write_str(self.repr)?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -1499,6 +1738,13 @@ where
     FrozenValue: Send + Sync,
 {
 }
+
+#[cfg(test)]
+mod bounded_string_operator_tests;
+
+#[cfg(test)]
+#[path = "callable_admission_tests.rs"]
+mod callable_admission_tests;
 
 #[cfg(test)]
 mod tests {

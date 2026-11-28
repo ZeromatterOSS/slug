@@ -7,6 +7,7 @@ use super::super::super::readonly::ReadOnlyViewAttempt;
 use super::super::super::readonly::ReadOnlyViewInFlight;
 use super::super::super::readonly::ViewUseBinding;
 use super::*;
+use crate::runtime::repository_physical_root::mount_lease::readonly_quota::FrozenArchiveQuota;
 use crate::runtime::repository_process_wire as wire;
 
 enum Root {
@@ -461,7 +462,7 @@ fn fixture(large: bool) -> Fixture {
 a=pathlib.Path(sys.argv[1])
 assert (a/'data').stat().st_mode & 0o777 == 0o666
 if (a/'large').exists(): assert (a/'large').stat().st_size == 65*1024*1024
-assert os.statvfs(a).f_blocks*os.statvfs(a).f_frsize == (2147483648 if (a/'large').exists() else 67108864)
+assert os.statvfs(a).f_blocks*os.statvfs(a).f_frsize == (268435456 if (a/'large').exists() else 8388608)
 assert os.statvfs('.').f_blocks*os.statvfs('.').f_frsize == 67108864
 try: os.open(a/'data',os.O_WRONLY|os.O_APPEND)
 except OSError as e: assert e.errno == errno.EROFS
@@ -552,7 +553,10 @@ fn native_shared_domain_readonly_view_renews_while_same_executor_root_remains_wr
     );
     drop(renewed);
     assert!(retirement.wait_until(std::time::Instant::now() + Duration::from_secs(1)));
-    assert_eq!(bank.snapshot().backing_bytes, ARCHIVE_BYTES);
+    assert_eq!(
+        bank.snapshot().backing_bytes,
+        FrozenArchiveQuota::MEDIUM.bytes()
+    );
     assert_eq!(
         bank.snapshot().native_fds,
         1,
@@ -566,6 +570,12 @@ fn native_shared_domain_readonly_view_renews_while_same_executor_root_remains_wr
 #[test]
 #[ignore = "actual compiled CLI Process finalization/data-only lifetime proof; finite native supervisor required"]
 fn native_process_finalization_preserves_actual_record_and_data_after_setup_authority_drops() {
+    use std::future::Future;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::task::Context;
+    use std::task::Waker;
+
     let temporary = tempfile::tempdir().unwrap();
     let selected = reservation(
         &Path::new(wire::RESERVED_PREFIX).join(temporary.path().file_name().unwrap()),
@@ -591,13 +601,37 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
     assert_eq!(count, 1);
     let request = final_request(&command, &selected);
     let retirement = command.retirement_observer();
-    let finalized = runtime
+    let prior = runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), retirement.close_process_jobs()).await
+        })
+        .unwrap()
+        .unwrap();
+    drop(prior);
+    let delivered = Arc::new(AtomicBool::new(false));
+    let release_worker = Arc::new(());
+    let command = command.hold_finalization_delivery_for_test(delivered.clone(), &release_worker);
+    let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    let (send, receive) = tokio::sync::oneshot::channel();
-    assert!(send.send(finalized).is_ok());
-    assert!(!retirement.wait_until(std::time::Instant::now()));
-    let (command, sealed, view) = runtime.block_on(receive).unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !delivered.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("real finalization worker delivered its result");
+    });
+    let mut draining = Box::pin(retirement.close_process_jobs());
+    assert!(
+        draining
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "delivery must precede process job retirement"
+    );
+    assert!(retirement.begin_process_job().is_err());
     assert_eq!(
         command.epoch().transcripts().unwrap()[0].records().len(),
         count
@@ -611,7 +645,20 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         "standalone finalized view still owns setup descriptors/domain"
     );
     drop(view);
-    assert!(retirement.wait_until(std::time::Instant::now() + Duration::from_secs(1)));
+    assert_eq!(
+        retirement.owner_count_for_test(),
+        1,
+        "only the actual result-delivery worker still owns setup retirement"
+    );
+    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    drop(release_worker);
+    let drain = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(1), draining).await })
+        .unwrap()
+        .unwrap();
+    assert!(retirement.wait_until(std::time::Instant::now()));
+    assert!(retirement.begin_process_job().is_err());
+    drop(drain);
     drop(retirement);
     assert_eq!(
         bank.snapshot().backing_bytes,
@@ -657,7 +704,7 @@ fn native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_
                 }
             }
         }).await.unwrap();
-        assert_eq!(bank.snapshot().backing_bytes,PROCESS_BYTES+PROCESS_BYTES+process_owner::temporary_backing_for_test());
+        assert_eq!(bank.snapshot().backing_bytes,FrozenArchiveQuota::TINY.bytes()+PROCESS_BYTES+process_owner::temporary_backing_for_test());
         assert!(bank.snapshot().native_fds>0);
         drop(future);
         tokio::time::timeout(Duration::from_secs(6),async {

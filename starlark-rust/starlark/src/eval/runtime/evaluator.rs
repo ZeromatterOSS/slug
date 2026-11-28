@@ -37,6 +37,8 @@ use crate::environment::FrozenModuleData;
 use crate::environment::Module;
 use crate::environment::slots::ModuleSlotId;
 use crate::eval::CallStack;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::eval::FileLoader;
 use crate::eval::SoftErrorHandler;
 use crate::eval::bc::addr::BcPtrAddr;
@@ -101,6 +103,10 @@ enum EvaluatorError {
     CoverageNotEnabled,
     #[error("Local variable `{0}` referenced before assignment")]
     LocalVariableReferencedBeforeAssignment(String),
+    #[error("Local variable referenced before assignment")]
+    UnassignedLocalVariable,
+    #[error("Module variable referenced before assignment")]
+    UnassignedModuleVariable,
     #[error("Max callstack size is already set")]
     CallstackSizeAlreadySet,
     #[error("Max callstack size cannot be zero")]
@@ -292,7 +298,11 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             prepared_modules: None,
             next_gc_level: GC_THRESHOLD,
             disable_gc: false,
-            alloca: Alloca::new(),
+            alloca: if module.heap().execution_budget().is_some() {
+                Alloca::new_lazy()
+            } else {
+                Alloca::new()
+            },
             profile_or_instrumentation_mode: ProfileOrInstrumentationMode::None,
             heap_profile: HeapProfile::new(),
             stmt_profile: StmtProfile::new(),
@@ -311,6 +321,20 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             is_cancelled: Box::new(|| false),
             infrequent_instr_check_counter: 0,
         }
+    }
+
+    /// Isolate an operation's credits from reusable call storage in budget tests.
+    /// Separate evaluator tests cover first-use frame and call-stack admission.
+    #[cfg(test)]
+    pub(crate) fn new_with_reused_call_storage_for_test(module: &'v Module) -> Self {
+        let mut eval = Self::new(module);
+        if module.heap().execution_budget().is_some() {
+            eval.alloca = Alloca::new();
+            eval.call_stack
+                .alloc_if_needed(DEFAULT_STACK_SIZE, None)
+                .unwrap();
+        }
+        eval
     }
 
     /// Disables garbage collection from now onwards. Cannot be re-enabled.
@@ -701,8 +725,13 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         #[cold]
         #[inline(never)]
         fn add_diagnostics(mut e: crate::Error, me: &Evaluator) -> crate::Error {
-            // Make sure we capture the call_stack before popping things off it
-            e.set_call_stack(|| me.call_stack.to_diagnostic_frames(InlinedFrames::default()));
+            if let Some(limit) = me.execution_refusal(&e) {
+                return limit.into();
+            }
+            if !me.uses_closed_formatter_bytecode() {
+                // Capture diagnostics before popping the failing frame.
+                e.set_call_stack(|| me.call_stack.to_diagnostic_frames(InlinedFrames::default()));
+            }
             e
         }
 
@@ -714,6 +743,30 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         let res = within(self).map_err(|e| add_diagnostics(e, self));
         self.call_stack.pop();
         res
+    }
+
+    /// A refusal can cross an evaluation boundary after its module was restored.
+    /// Check the active ledger first, then recognize a refusal carried by the error.
+    pub(crate) fn execution_refusal(&self, error: &crate::Error) -> Option<ExecutionLimit> {
+        if let Some(limit) = self
+            .heap()
+            .execution_budget()
+            .and_then(|budget| budget.check().err())
+        {
+            return Some(limit);
+        }
+        match error.kind() {
+            crate::ErrorKind::Other(cause)
+            | crate::ErrorKind::Native(cause)
+            | crate::ErrorKind::Internal(cause) => cause.downcast_ref().copied(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn uses_closed_formatter_bytecode(&self) -> bool {
+        self.heap()
+            .execution_budget()
+            .is_some_and(ExecutionBudget::bounds_formatter_bytecode)
     }
 
     /// The active heap where [`Value`]s are allocated.
@@ -735,11 +788,22 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         self.module_env.frozen_heap()
     }
 
+    // Diagnose a closed-profile miss without resolving or copying a slot name.
+    fn closed_slot_error(&self, error: EvaluatorError) -> Option<crate::Error> {
+        self.heap()
+            .execution_budget()
+            .filter(|budget| budget.bounds_formatter_bytecode())
+            .map(|_| crate::Error::new_other(error))
+    }
+
     pub(crate) fn get_slot_module(&self, slot: ModuleSlotId) -> crate::Result<Value<'v>> {
         // Make sure the error-path doesn't get inlined into the normal-path execution
         #[cold]
         #[inline(never)]
         fn error<'v>(eval: &Evaluator<'v, '_, '_>, slot: ModuleSlotId) -> crate::Error {
+            if let Some(error) = eval.closed_slot_error(EvaluatorError::UnassignedModuleVariable) {
+                return error;
+            }
             let name = match eval.top_frame_def_frozen_module(false) {
                 Err(e) => Some(format!("<internal error: {e}>")),
                 Ok(None) => eval
@@ -766,6 +830,9 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     #[cold]
     #[inline(never)]
     pub(crate) fn local_var_referenced_before_assignment(&self, slot: LocalSlotId) -> crate::Error {
+        if let Some(error) = self.closed_slot_error(EvaluatorError::UnassignedLocalVariable) {
+            return error;
+        }
         let def_info = match self.top_frame_def_info() {
             Ok(def_info) => def_info,
             Err(e) => return e,
@@ -1036,14 +1103,22 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     /// Note that the `Drop` for the `T` will not be called. That's safe if there is no `Drop`,
     /// or you call it yourself.
     #[inline(always)]
-    pub(crate) fn alloca_uninit<T, R, F>(&mut self, len: usize, k: F) -> R
+    pub(crate) fn try_alloca_uninit<T, R, F>(
+        &mut self,
+        len: usize,
+        budget: Option<&ExecutionBudget>,
+        k: F,
+    ) -> Result<R, ExecutionLimit>
     where
         F: FnOnce(&mut [MaybeUninit<T>], &mut Self) -> R,
     {
         // We want to be able to access the evaluator underneath the alloca.
         // We know that the alloca will be used in a stacked way, so that's fine.
         let alloca = unsafe { cast::ptr_lifetime(&self.alloca) };
-        alloca.alloca_uninit(len, |xs| k(xs, self))
+        match budget {
+            Some(budget) => alloca.try_alloca_uninit(len, budget, |xs| k(xs, self)),
+            None => Ok(alloca.alloca_uninit(len, |xs| k(xs, self))),
+        }
     }
 
     /// Allocate `len` elements, initialize them with `init` function, and invoke
@@ -1055,6 +1130,26 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     {
         let alloca = unsafe { cast::ptr_lifetime(&self.alloca) };
         alloca.alloca_init(len, init, |xs| k(xs, self))
+    }
+
+    /// Allocate and initialize fixed-work slots using the active module's budget.
+    #[inline(always)]
+    pub(crate) fn try_alloca_init<T: Copy, R, F>(
+        &mut self,
+        len: usize,
+        init: impl Fn() -> T,
+        k: F,
+    ) -> Result<R, ExecutionLimit>
+    where
+        F: FnOnce(&mut [T], &mut Self) -> R,
+    {
+        match self.heap().execution_budget() {
+            Some(budget) => {
+                let alloca = unsafe { cast::ptr_lifetime(&self.alloca) };
+                alloca.try_alloca_init(len, budget, init, |xs| k(xs, self))
+            }
+            None => Ok(self.alloca_init(len, init, k)),
+        }
     }
 
     /// Concat two slices and invoke the callback with the result.
@@ -1250,6 +1345,24 @@ pub(crate) fn before_stmt(
     );
     result
 }
+
+#[cfg(test)]
+mod bounded_attributes_tests;
+
+#[cfg(test)]
+mod bounded_method_dispatch_tests;
+
+#[cfg(test)]
+mod bounded_predicates_tests;
+
+#[cfg(test)]
+mod bounded_module_runtime_tests;
+
+#[cfg(test)]
+mod closed_slot_diagnostic_tests;
+
+#[cfg(test)]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {

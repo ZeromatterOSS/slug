@@ -1,10 +1,13 @@
 //! Existing artifact owners and scratch borrowing; no path-admission changes.
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::WorkspaceStatusArtifacts;
+use slug_identity_v2::ApparentLabel;
+use slug_identity_v2::RepositoryMapping;
+use slug_identity_v2::RepositoryMappingId;
 use slug_workspace_v2::NormalizedAbsolutePath;
+use starlark::environment::Globals;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
-use starlark::values::FrozenHeap;
 
 use super::*;
 
@@ -48,6 +51,52 @@ fn artifacts() -> Vec<AnalysisArtifact> {
             .map(|status| AnalysisArtifact::WorkspaceStatus(status.clone())),
     );
     result
+}
+
+#[test]
+fn frozen_file_admits_source_clones_and_reuses_shared_owners() {
+    let heap = FrozenHeap::new();
+    let baseline = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:source").unwrap());
+    let object_bytes = (0..8)
+        .find_map(|_| {
+            let (reserved, available) = (heap.allocated_bytes(), heap.available_bytes());
+            heap.alloc(AnalysisArtifactValue::new(baseline.clone()));
+            (heap.allocated_bytes() == reserved).then(|| available - heap.available_bytes())
+        })
+        .expect("a File allocation in an open chunk");
+    let mapping = RepositoryMapping::new(RepositoryMappingId::new("active-map").unwrap());
+    let source = ApparentLabel::parse("@external//pkg/sub:source.雪").unwrap();
+    let mut values = artifacts();
+    values.push(AnalysisArtifact::Source(source.resolve(&mapping)));
+    for artifact in values {
+        let bytes = object_bytes
+            + match &artifact {
+                AnalysisArtifact::Source(label) => label.cloned_text_lengths().iter().sum(),
+                AnalysisArtifact::Derived { .. } | AnalysisArtifact::WorkspaceStatus(_) => 0,
+            };
+        let heap = FrozenHeap::new();
+        let short = ExecutionBudget::new(20_000, bytes - 1, 8);
+        assert_eq!(
+            AnalysisArtifactValue::alloc_frozen_budgeted(&heap, &short, &artifact).unwrap_err(),
+            ExecutionLimit::AllocationBytes
+        );
+        assert_eq!(heap.allocated_bytes(), 0);
+
+        let exact = ExecutionBudget::new(20_000, bytes, 8);
+        let value = AnalysisArtifactValue::alloc_frozen_budgeted(&heap, &exact, &artifact).unwrap();
+        let restored = AnalysisArtifactValue::from_starlark(value.to_value()).unwrap();
+        assert_eq!(restored.artifact(), &artifact);
+        assert_eq!(exact.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
+        if let (
+            AnalysisArtifact::Derived { output, .. },
+            AnalysisArtifact::Derived {
+                output: original, ..
+            },
+        ) = (restored.artifact(), &artifact)
+        {
+            assert_eq!(output.path().as_ptr(), original.path().as_ptr());
+        }
+    }
 }
 
 #[test]
@@ -168,4 +217,74 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
         errors.push(error);
     }
     println!("FILE_PATH_ERRORS={errors:?}");
+}
+
+#[test]
+fn bounded_file_short_path_matches_ordinary_dot_getattr_and_host_access() {
+    for artifact in artifacts() {
+        let expected = artifact.short_path();
+        let ordinary = Module::new();
+        let budget = Arc::new(ExecutionBudget::new(4096, 1 << 20, 16).with_bounded_operations());
+        let bounded = Module::new_with_execution_budget(budget.clone());
+        for module in [&ordinary, &bounded] {
+            let heap = module.heap();
+            let file = heap.alloc_simple(AnalysisArtifactValue::new(artifact.clone()));
+            let host = file.get_attr("short_path", heap).unwrap().unwrap();
+            assert_eq!(host.unpack_str(), Some(expected.as_ref()));
+            assert!(file.get_attr("unknown", heap).unwrap().is_none());
+
+            module.set("file", file);
+            let ast = AstModule::parse(
+                "file.bzl",
+                "(file.short_path, getattr(file, 'short_path'), getattr(file, 'unknown', 'fallback'))"
+                    .to_owned(),
+                &Dialect::Bazel,
+            )
+            .unwrap();
+            let value = Evaluator::new(module)
+                .eval_module(ast, &Globals::standard())
+                .unwrap();
+            let result = TupleRef::from_value(value).unwrap();
+            assert!(result.iter().map(|value| value.unpack_str()).eq([
+                Some(expected.as_ref()),
+                Some(expected.as_ref()),
+                Some("fallback"),
+            ]));
+        }
+        assert_eq!(budget.check(), Ok(()));
+    }
+}
+
+#[test]
+fn bounded_file_refuses_known_unadmitted_attribute_through_every_read_route() {
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file").unwrap());
+    let refused = ExecutionLimit::UnsupportedOperation {
+        operation: "attribute access",
+        value_type: "File",
+    };
+    for source in [None, Some("file.path"), Some("getattr(file, 'path', None)")] {
+        let budget = Arc::new(ExecutionBudget::new(4096, 1 << 20, 16).with_bounded_operations());
+        let module = Module::new_with_execution_budget(budget.clone());
+        let heap = module.heap();
+        let file = heap.alloc_simple(AnalysisArtifactValue::new(artifact.clone()));
+        let error = match source {
+            Some(source) => {
+                module.set("file", file);
+                Evaluator::new(&module)
+                    .eval_module(
+                        AstModule::parse("file.bzl", source.to_owned(), &Dialect::Bazel).unwrap(),
+                        &Globals::standard(),
+                    )
+                    .unwrap_err()
+            }
+            None => file.get_attr("path", heap).unwrap_err(),
+        };
+        match error.kind() {
+            starlark::ErrorKind::Native(error) | starlark::ErrorKind::Other(error) => {
+                assert_eq!(error.downcast_ref::<ExecutionLimit>(), Some(&refused));
+            }
+            error => panic!("unexpected error: {error:?}"),
+        }
+        assert_eq!(budget.check(), Err(refused));
+    }
 }

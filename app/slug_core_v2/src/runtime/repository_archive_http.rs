@@ -233,6 +233,10 @@ impl Environment for NativeEnvironment {
         let port = url
             .port_or_known_default()
             .ok_or("BCR archive URL has no port")?;
+        #[cfg(feature = "native-probe-observer")]
+        crate::runtime::probe_observer::record_source_admission(
+            crate::runtime::probe_observer::SourceAdmission::ArchiveRemote,
+        );
         let addresses = (host, port)
             .to_socket_addrs()
             .map_err(|error| format!("resolving {host}: {error}"))?

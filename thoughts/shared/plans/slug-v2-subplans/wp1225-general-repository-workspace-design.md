@@ -306,6 +306,29 @@ inode bounds remain separate. A deleted64MiB+1 history is refused before Execute
 while its Archive-only tree can still seal. These are bounded mechanism tests,
 not full Archive-envelope exhaustion or equivalent-command memory evidence.
 
+The [native Archive decode test](../../../../app/slug_core_v2/src/runtime/repository_process_launch/archive_envelope_tests.rs)
+used the fixed bank and 27+3 clock. Verified gzip streams reached exactly
+512 MiB/call and 1 GiB cumulative. One extra byte in either case gave the
+corresponding materialization refusal and released the unpublished root. The
+original FD measured 1/1/2 pages for 4095/4096/4097-byte files and increased inode
+use for an admitted literal link. Four trusted File operations also sealed
+exactly 4 MiB of complete paths over 2,305 entries. A matched leaf spelling
+with one extra byte refused during capture. Both lanes retired to baseline.
+Three verified directory archives sealed 81,921 entries with 89,761 charged
+inodes and 15,166,862 bytes of history. Reordering those same archives reached
+the history refusal after full decoding, then returned the bank to baseline.
+At most 32,768 entries can be added per Archive record. A 131,072-entry command
+would retain at least 327,680 entry occurrences across four states, exceeding
+16 MiB in entry and path storage alone. Two verified dense archives and a File
+filled 1 GiB in both the complete tree and history, with a 24,982,778-byte peak
+retained charge. A new byte in the complete tree and a distinct retained byte
+in a smaller tree each gave its owning refusal and refunded the bank. The same
+launcher supplied a standalone sampler root. It accepted 131,072 entries at
+143,616 charged inodes and refused 131,073 after the extra directory succeeded.
+Separate mounts filled 2 GiB of pages and all 262,144 charged inode units.
+One more page or inode gave repeated `ENOSPC` with stable facts. All three
+roots closed their FDs and refunded the bank without transcript publication.
+
 Process snapshot bounds: **8192 entries INCLUDING root**, depth<=64 below root,
 each logical absolute demand/path<=4096 bytes (including display prefix), and
 aggregate root-relative path bytes plus literal link-target bytes<=1 MiB per
@@ -617,6 +640,10 @@ Implementation splits pure protocol/provenance in Bzlmod, SourceRoot/sealing and
 rooted archive/Local kernels in Core private leaves, and route/Need/replay plus
 catalog projection in existing source owners. Reuse Arc/Allocative, compact
 strings/maps and RootIo hashing, with no global cache/interner or donor import.
+Each Source entry owns its checked relative path and mode. A framed file or
+link capture fills its node while preserving those fields. Tree admission
+checks the display path and all structural, node and quota bounds. Closed
+immutable states recount allocation capacities for each owner.
 Proof must cover actual original arbitrary argv using all source families,
 fresh A/B ownership, Local mutation/link refusals, complete-set rejection,
 cleanup/credits and a greater-than64 MiB source beside the64 MiB writable root.
@@ -744,10 +771,10 @@ That accepted General-only component preserved Source quotas; the Source
 contract below extends physical finalization separately. Process finalization
 is unchanged.
 The eligibility decision uses actual quiescent tmpfs allocated block bytes and
-used inode units: if they fit64MiB and8192 inodes, the trusted owner may lower
-the SAME superblock to that sealed quota class; otherwise it keeps the full2GiB
-Archive class. Apply by actual owner/lifecycle facts, never caller or repository
-names. No performance or completed-command memory claim follows.
+used inode units. Select the smallest fitting byte quota from 8, 16, 64, 256,
+1,024 and 2,048 MiB, independently of the 8,192 or 262,144 inode ceiling. The helper
+remounts the same superblock if either quota changes. Apply by physical owner
+and lifecycle facts. This is a Slug-native resource policy.
 
 The private native frozen-quota class is distinct from semantic mutable mode.
 Before contraction, authenticate the consuming full finalization request,
@@ -782,7 +809,7 @@ proof and debit commit, a later view-control allocation or validation failure
 disposes the actual compacted owner under its new matching debit. Neither path
 publishes a partial owner. Cancellation and deadlines retain their
 original clocks. Verify actual quota/identity contraction and shared debit,
-non-Execute Archive history preservation, large/over-inode fallback, forged or
+non-Execute Archive history preservation, exact/+one byte and inode boundaries, forged or
 foreign facts/owners/scopes, failure/cancel/last-drop behavior and an actual
 read-only child. Reuse the existing Process transition and finalized-view
 fixtures. The final original `cc_autoconf` and linked-artifact gates must then
@@ -804,11 +831,9 @@ Slug-native physical-resource operation supporting the same general repository
 capability and eventual authentic Rust cquery. Derived Source Path APIs do not
 resolve this ledger; no caller identity may choose the quota class.
 
-Every Source still bootstraps and copies under the full2GiB/262144 capacity.
-Consuming Source finalization, with no payload writer remaining, may use the
-existing same-superblock compaction leaf: actual allocated block bytes<=64MiB
-and charged inode units<=8192 select the smaller read-only Archive class;
-otherwise retain the full class. Source's existing256MiB logical manifest envelope,
+Every Source still bootstraps and copies under the full 2 GiB/262,144 capacity.
+Consuming Source finalization reuses the General same-superblock byte and inode
+classes. Source's existing 256 MiB logical manifest envelope,
 64MiB/file and all path/entry bounds, complete manifest, semantic Eq/content identity,
 source observations and original clocks stay unchanged. Never fabricate a
 General reservation/history or an Execute result. Default General remains
@@ -893,8 +918,29 @@ retirement/refund evidence. A finite supervised run chooses the next generic
 API/archive implementation from its actual outcome, not inferred cap arithmetic.
 General's exact-body state/history must not be replaced with digest-only Source
 state to make extraction fit. Fixture preparation, input corrections and that
-API work stay in this capability. Full Archive, authentic Rust completion and
+API work stay in this capability. Full Archive, public Rust completion and
 equivalent-command RSS remain unproved until their own evidence is complete.
+
+The inactive original completed with one configured result in 1,025 attempts.
+The terminal handler completed and native credits returned to baseline. The
+pinned edition-2024 Bazel comparison verified the target, ordered actions,
+owners, Rustc host platform and selected tool arguments. Full action identity
+comparison, the public command and matched latency/RSS remain open.
+
+The same-runtime fixture passed initial CrateInfo and typed action checks.
+Fresh trusted snapshots may compare one prior accepted final file at the same
+stable workspace key, bank, relative path and length. Prefer the current
+predecessor. Charge at most 1 GiB of extra comparison per command and verify
+the full fresh bytes, EOF and name/FD frames before sharing the existing body
+allocation. Exact replay bypasses selection. Canonical completion keeps only
+the body lease. Prior roots and readers remain valid through atomic replacement.
+
+The 8 MiB sealed class uses measured allocation and preserves the 16 MiB
+fallback and independent inode ceilings. Native Source checked 8 MiB exact
+and one allocated page over. This cleared the 65 MiB warm backing deficit at
+Source bootstrap 574 without changing writable quotas. One runtime completed
+the four edition cases with exact crate/action comparisons and final refunds.
+Public action graph and matched latency/RSS evidence remain open.
 
 The [frontier receipt](wp1225-rust-frontier-acceptance-2026-11-08.json) establishes
 a genuine admission conflict:43 initial states plus85 completed records fill
@@ -1081,6 +1127,21 @@ Arc-header or live-bank coverage. This preserves an existing component accountin
 class, not a global live-memory or completed Bazel/Slug RSS guarantee. No full body is replaced by a digest, no semantic
 history is removed, and no FD/scope/credit/native setup authority enters DICE.
 
+Revision checks can reuse a direct General Archive FileDigest after the original
+backing has become read-only at the kernel level. A credited receipt retains the
+first verified raw digest and full file frame for the exact sealed owner and
+scope. Each repeat checks the current selection, rooted descriptor and name.
+Ordinary observations, missing receipts and mismatched digests use the full
+charged read. A sealed Source snapshot can also reuse a selected FileDigest
+or FileBytes result after matching its raw SHA and size to the post-reap
+manifest and checking a freshly rooted descriptor and name against the credited
+file frame. An absent or mismatched certificate uses the charged read.
+An Archive receipt can replace redundant packed body decoding for a selected
+direct native reader. Require the exact digest and rooted file frame on
+committed read-only backing. Reads still check the scope, backing and name
+and stream the actual file through EOF. REAPI uploads still verify SHA-256.
+The [active packet](current-packet.md) tracks the real Build gate.
+
 Implementation scope is Core's physical-root observation seam plus a small
 borrowed carrier leaf, the shared rooted observer and a bounded owned-file
 verification leaf. Tests use the existing rooted FD fixtures and real claimed
@@ -1241,6 +1302,31 @@ and preservation of existing mapped counters. The existing ignored original
 frontier supplies bounded attribution under unchanged inputs/caps/clocks; a
 stopped probe remains no public-command or memory-ratio proof.
 
+The native workspace observer shares the same ceiling. Its 7 KiB plus 512
+bytes come from the event allowance. Keep fixed synchronous wall intervals for
+Archive acquisition, closed-FD verification, rooted extraction, and snapshot completion.
+Start filesystem operation and snapshot spans after exact replay. Separate
+completed and aborted snapshots for both owners, with prior comparison and
+builder append nested in capture and record completion measured separately.
+Requested bytes describe the work presented to each owner, including refusals.
+Source intervals distinguish capture, bootstrap, archive population, first
+manifest, state construction, finalization and adoption. The post-reap worker
+interval overlaps the caller's finalization wait. Opaque native Source and
+rooted Archive errors recover an already recorded typed scope cause without
+evaluating the clock again.
+For backing admission refusals on the observer thread, keep a count and the
+last live, requested and limit bytes. Copy the live value under the bank lock
+and record after release. This evidence belongs to the native backing bank.
+On Source bootstrap resource refusal, measure held capture credits and classify
+live command slots by mutable or sealed ownership. Sample at most four full
+sealed Archive FDs after releasing bank and backing locks. Mark the inventory
+incomplete on unassigned debit, missing owners or failed physical attestation.
+Keep fixed counts by exact byte and inode pair at successful finalization for
+General and Source separately. A closure count precedes repository adoption.
+Off-boundary actual comparison callbacks share those outcome buckets.
+The runner measures polls after all three streams close, separately for
+bootstrap and Execute.
+
 The [result-cutoff receipt](wp1225-materialization-cutoff-acceptance-2026-11-08.json)
 joins attribution, the selected causal regression and the semantic cutoff below.
 Use observed reachability plus a causal regression before subsequent graph
@@ -1400,11 +1486,23 @@ Preserve eager comparison of EVERY delivered chunk even after first mismatch:
 retain bitwise `&=` with one private inline comparison forwarder, never short-
 circuit `&&` or early false. Preserve all reads/callbacks/checks/error positions,
 exact offset/frame/EOF and late error precedence over false or original Resource.
-Only full true permits same-path old-body reuse or exact claimed same-origin
-lease retention. Recovery still has128rows TOTAL/fixed endpoints,4comparisons/
-512MiB full-length predebit before IO, exact payload-ResourceLimit-only entry,
+The comparator permits same-path body reuse or exact claimed same-origin lease
+retention only on full equality. Recovery keeps 128 rows, fixed endpoints and
+4 comparisons/512 MiB full-length predebit before IO, exact payload-ResourceLimit-only entry,
 control/origin/bank/association/lock/cancel/sticky-scope/retirement discipline.
 No lookup, allocation, decoder cache, identity, semantic selection or cap changes.
+
+An Archive writer receipt binds the checked, unused initial mount and exact
+live predecessor to actual rooted regular-file opens. Its bounded bitmap uses
+the idle replay allowance and retires before record completion. Untouched prior
+packed files still stream through EOF with the full FD and name checks. The
+receipt supplies byte continuity for same-path reuse. Opened paths, captures
+without proof, Process snapshots and the final seal retain full comparison.
+The same checked origin covers successful trusted filesystem operations. File,
+Template and Symlink exclude their exact destination. A successful Delete
+excludes its component-bounded subtree. Read, Exists and a missing Delete
+affect no body. The footprint borrows the request through capture. Routed reads,
+the full framed reread, history protection and final sealing keep their checks.
 
 RED leaves the old hashed caller in place. New real-helper Raw/Packed equal and
 first-byte mismatch cases must finish bool/full reads/frames/old-body lifetime/
@@ -1550,12 +1648,13 @@ B/A semantic checks. Keep causal tests unchanged for GREEN; test multi-chunk/
 empty/correct/wrong `Some` behavior and reuse mismatch/mirror/frame/EOF/cancel
 controls. A private `cfg(test)` TLS Copy witness retains no input or Scope.
 
-There is no existing successful local scoped-TLS fixture. Shared helper proof,
-actual file/closed capture, real Hyper-duplex and legacy scripted transport
-guards compose the arithmetic boundary; do not call scripted plain transport
-successful General HTTPS-None proof. No global trust override, TLS permission
-bypass or new CA seam is selected. Independent review accepts that composed arithmetic evidence scope; successful
-General HTTPS-None end-to-end proof remains separate.
+The [loopback TLS fixture](../../../../scripts/v2_optional_archive_https.py)
+runs the exact native Core test with a compiled `SLUG_V2_BIN` under a finite
+process-tree supervisor. A temporary CA is trusted only in the test process
+environment through the ordinary verifier. One URL served A/warm-A/B/restored-A
+to actual `download_and_extract`, with exactly one GET per command through
+Starlark replay. Actual SHA/SRI and bytes matched, leases stayed distinct and
+the bank returned to baseline. File freshness and native digest replay passed.
 
 A temporary fixed Core observer must show positive actual-original `None`
 payload, zero acquisition hashing for it, and positive mandatory captured-FD
@@ -1601,6 +1700,11 @@ keep RIGHT borrowed and clone only selected additions. Preserve sorted merge,
 complete left duplicate custody and existing conversion guards, then install
 the complete map into the same unique controller. Shared/Weak maps use the old
 clone-growth fallback without duplicate validation or a discarded allocation.
+
+Both growth loops use the existing SmallMap unique insertion. Private epoch
+construction supplies sorted, unique inputs. The merge emits one entry per
+key and keeps the complete left entry on equality. The destination uses the
+existing sorted-map guard and exact capacity after full conflict validation.
 
 Returned errors must leave all original facts, owners and map identity unchanged.
 The new assigning API proposes basic unwind safety after rows move, not strong
@@ -1821,21 +1925,33 @@ fold; three macro-return sites bind the existing outcome once before marking
 and preserve the original return. No child evaluation, Need iteration or union
 is introduced. Abandoned futures are not recorded as returned Needs.
 
-The existing feature-only Core report samples seventeen fixed Analysis counters
-and one overflow mask, totaling 144 bytes. The first fourteen are resolver entry
+The feature-only Core report samples seventeen fixed Analysis counters,
+one overflow mask and one row counter, totaling 152 bytes. The first fourteen are resolver entry
 and the thirteen selected Need stages. Three appended cells record caller-side
 candidate preparation entry and its full/execution-only registration Need exits.
 That caller-side stage follows the joined resolver outcome fold in the inspected
 node block; it is not a universal pre-resolver stage. Its later platform loop
-may also return Need and is outside the three-cell extension.
+may also return Need and is outside the three-cell extension. Both consumers
+of full registrations keep all four reads and outer/Need/semantic precedence.
+Candidate preparation merges only execution-platform labels and scans the host
+last. The resolver merges both families. Loading shares the original label
+slice when one input is empty. The row counter records the validated toolchain
+inputs to the candidate path after execution-platform label projection.
 No keys, labels, paths, Need values, clocks or callbacks are retained. Counts are
-process-wide, non-atomic and not request-isolated; nested resolvers count
+process-wide and sampled without an atomic snapshot; nested resolvers count
 independently. Entry minus Need counts is neither success nor cancellation.
 Keep null deltas on overflow, MAX or reversal and preserve the 16 KiB report
 reservation and 512 KiB combined ceiling. Actual owner tests must distinguish
 stages before the original Rust workload chooses the next causal discriminator.
 A reached stage establishes provenance, not cost or an optimization decision.
 Instrumentation remains coupled to the subsequently selected semantic proof.
+The observed Loading module-toolchain driver folds a fixed delta for each
+returned Need, tracking whether and how many complete rows preceded the first
+gap. Later speculative successes do not extend that contiguous prefix.
+Loading builds each attempt in one insertion-ordered label set. Duplicate
+insertion keeps its first position. Signed removal preserves survivor order,
+and reinsertion appends. Conflict diagnostics copy the original spelling on
+emission. Complete child reuse retains its existing DICE owners.
 
 A separate 48-byte feature-only package BUILD-child collector counts entries
 and the actual returned whole singleton-Lstat, singleton-FileBytes or other
@@ -2220,6 +2336,12 @@ The [component receipt](wp1225-shared-path-order-acceptance-2026-11-09.json)
 records the accepted work boundary, preservation audits and native evidence;
 it does not close the unreproduced Registration cause or whole-command gates.
 
+For distinct Unix paths, scan the shared byte prefix in little-endian words.
+An ordinary first differing byte has the same position in a normal component
+on both sides. Compare those bytes directly. Delegate dots, separators, short
+paths and proper prefixes to `Path::cmp`. Raw equality also proves path equality.
+This keeps admitted raw aliases and the generic sorted-map invariant checks.
+
 ### Operational configuration-key hashing
 
 The fresh post-path IP-only profile directly samples `SlugConfiguration::hash`
@@ -2270,6 +2392,12 @@ records both causal RED/GREEN owners, full identity/collision and direct-depende
 proof. All414 ordinary checks, five native guards and four warm originals pass.
 Both bounded candidate captures reach a reproducible opaque Analysis Message
 error at970 cycles; neither is a successful Rust cquery or proof of its cause.
+
+Configuration construction writes nested fields into one buffer. Record each
+length slot by byte offset and fill its big-endian payload length after the
+append-only writer returns. The complete baseline and candidate encodings and
+projections agree across target, environment, overlay restoration and Exec
+values. The hand-framed control covers nested, empty and sibling fields.
 
 ### Optional expected checksum for General archive acquisition
 
@@ -3184,12 +3312,13 @@ before ambient IO and is not used by these action/runfiles consumers.
 Proof must discriminate None-to-Some invalidation, full natural conflicts,
 forged Host/anchor/digest/scope metadata and source/reader last-drop custody,
 plus actual original-to-Analysis-to-NativeLink transport for Workspace, Local,
-selected BCR and Builtin captures. Workspace capture still covers the complete
-tree and may refuse subsequent publication trees containing unadmitted links;
-no output/.git/target filter or test policy may conceal that boundary. A first
-admitted Workspace publication and fresh A/B for the other producers establish
-this bounded join; repeated Workspace publication, automatic capture, public
-activation, authentic Rust and matched-command memory remain separate gates.
+selected BCR and Builtin captures. First Workspace publication and fresh A/B
+for the other producers passed. The shared contained-link projection in
+[Stage 7](07-reapi-native-execution.md) resolved the second-publication refusal.
+NativeLink completed A/warm-A/B/restored-A with full Workspace capture and fresh
+Source instances. The readonly child verified prior runfiles, a produced alias
+and an authored sentinel. An A reader survived runtime drop, with exact bank
+refund on last release. An authored absolute link refused before transport.
 
 Ordinary selected BCR archive acquisition keeps its existing producer and bytes.
 Its successful realizer establishes a resource-free GenerationRoot path policy
@@ -3260,6 +3389,9 @@ v1 derives from full workspace/selected-owner/repository/ordinal structural
 identity; full-key equality guards candidate collisions in the native selection
 domain. Claims survive through the actual shared backing, including cancelled
 bootstrap, and weak claim control blocks remain credited until pruning.
+Native retirement drops provisional tickets after worker quiescence. Acceptance
+and discard release retired owners outside the actor mutex before pruning dead
+claim rows. Live readers and actual table capacity keep their exact credits.
 Reservation tickets bind the expected RepoSpec independently of spelling.
 Only a closed command seal matching the full current native transcript and epoch
 can adopt the same actual root; generic metadata-only success refuses General.
@@ -3392,12 +3524,16 @@ caller cannot drop native authority. Thread creation failure precedes launch.
 The helper is actual PID1 (`bwrap --as-pid-1`), checks single-thread entry, and
 sends its own pidfd over an anonymous Unix seqpacket channel. Parent stores that
 exact kernel handle and ACKs HELLO before any root creation/transfer is allowed.
-No numeric PID reopening is used. Before this ACK, no selected repository root
-authority may reach the helper;
-trusted Host/image/plan/control/status descriptors and setup-userns authority may
-already be inherited. Their credits survive until exact helper death or trusted
-terminal monitor status plus owned monitor reap. Monitor termination alone never
-proves namespace death.
+The PID1 witness always originates inside the helper. Selected repository root
+authority waits for this ACK. Trusted Host/image/plan/control/status descriptors
+and setup-userns authority may already be inherited. Their credits survive until
+exact helper death or trusted terminal monitor status plus owned monitor reap.
+Monitor termination alone never proves namespace death.
+
+After authenticated Done and all three EOFs, a pending proof may open one
+pidfd for the runner's still-unreaped launcher within the existing FD credit.
+The descriptor wakes the unchanged proof loop and retires on readiness or
+before cleanup. Preserve the 10 ms poll cadence when the FD is unavailable.
 
 New general roots occupy component-bounded descendants of the declared virtual
 `/__slug_repositories__` prefix, reserved before Starlark sees path text. The

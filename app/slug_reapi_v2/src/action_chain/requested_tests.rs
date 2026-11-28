@@ -74,6 +74,7 @@ pub(super) fn disconnected_session(
     let transport = transport();
     let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     ActionChainReapiSession {
+        readback_probe: None,
         templates: Template::prepare(
             &inputs,
             &Default::default(),

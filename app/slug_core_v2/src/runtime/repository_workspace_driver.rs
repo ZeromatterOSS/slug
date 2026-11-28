@@ -4,6 +4,17 @@ use slug_bzlmod_v2::RepositoryMaterializationResult;
 
 use super::*;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) struct GeneralJobDrain<'a> {
+    _processes: crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'a>,
+    _registry: Option<crate::runtime::registry_io::LocalRegistryDrain<'a>>,
+    _dns: source_service::ScopedDnsDrain<'a>,
+}
+
 fn refusal(message: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::anyhow!(message))
 }
@@ -145,9 +156,91 @@ impl NativeDemandCommand<'_> {
             .runtime
             .block_on(command_source_cleanup(self.command_scope.as_ref(), async {
                 self.runtime.dice.wait_for_idle().await;
+                // Join detached I/O after DICE retires its cancelled computations.
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                if self.workspace_progress.is_some() {
+                    let scope = self
+                        .command_source_scope()
+                        .expect("native workspace admission requires the original Source scope");
+                    let _registry = self.close_local_registry_jobs().await?;
+                    let _dns = scope
+                        .close_dns_jobs()
+                        .await
+                        .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+                }
                 Ok(())
             }))
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) async fn close_general_jobs(
+        &self,
+    ) -> Result<Option<GeneralJobDrain<'_>>, NativeDemandSessionError> {
+        let Some(progress) = &self.workspace_progress else {
+            return Ok(None);
+        };
+        let scope = self
+            .command_source_scope()
+            .expect("native workspace admission requires the original Source scope");
+        let active = || {
+            self.runtime
+                .repository_materializer
+                .session_is_active(self.repository_session)
+        };
+        command_source_work(Some(scope), async {
+            use crate::runtime::repository_physical_root::PhysicalRootError;
+
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            let registry = self.close_local_registry_jobs().await?;
+            let dns = scope
+                .close_dns_jobs()
+                .await
+                .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+            let processes = progress.close_process_jobs().await?;
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            Ok(Some(GeneralJobDrain {
+                _processes: processes,
+                _registry: registry,
+                _dns: dns,
+            }))
+        })
+        .await
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    async fn close_local_registry_jobs(
+        &self,
+    ) -> Result<Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>, NativeDemandSessionError>
+    {
+        let Some(jobs) = &self.runtime.local_registry_jobs else {
+            return Ok(None);
+        };
+        jobs.close()
+            .await
+            .map(Some)
+            .map_err(|error| NativeDemandSessionError::Computation(error.into()))
+    }
+
     pub(super) fn repository_requests_equal(
         &self,
         left: &RepositoryMaterializationRequest,
@@ -371,6 +464,7 @@ mod native {
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_physical_root::PhysicalRootError;
+    use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResources;
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
     use crate::runtime::repository_physical_root::ResourceCredit;
@@ -412,6 +506,15 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
     impl NativeWorkspaceProgress {
+        pub(super) async fn close_process_jobs(
+            &self,
+        ) -> Result<RepositoryProcessJobDrain<'_>, NativeDemandSessionError> {
+            self.retirement
+                .close_process_jobs()
+                .await
+                .map_err(|error| physical(PhysicalRootError::Io(error)))
+        }
+
         pub(in crate::runtime::dice) fn new(
             runtime: &WorkspaceRuntime,
             token: super::super::super::repository_io::RepositorySessionToken,
@@ -500,6 +603,8 @@ mod native {
                     source_service::SourceServiceError::CleanupDeadline,
                 ));
             }
+            // Drop provisional claims before the materializer retires its rows.
+            drop(std::mem::take(&mut self.tickets));
             Ok(())
         }
         pub(super) fn request_equal(
@@ -656,6 +761,17 @@ mod native {
             environment: &slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
             distdirs: &crate::runtime::ArchiveDistdirPolicy,
         ) -> Result<(), NativeDemandSessionError> {
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            use crate::runtime::probe_observer::workspace_progress::Stage;
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let span = |stage| {
+                runtime
+                    .probe_observer
+                    .as_ref()
+                    .and_then(|observer| observer.workspace_progress_span(stage))
+            };
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let preflight = span(Stage::Preflight);
             #[cfg(test)]
             runtime
                 .native_demand_sessions
@@ -727,6 +843,10 @@ mod native {
                     })?;
             }
             drop(comparison);
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if let Some(preflight) = preflight {
+                preflight.finish();
+            }
             let mut advanced = false;
             for demand in needs.workspace_reservations().values() {
                 if self.tickets.contains_key(demand.key()) {
@@ -735,6 +855,8 @@ mod native {
                 if self.tickets.len() >= self.max_roots {
                     return Err(refusal("workspace reservation count exceeds policy"));
                 }
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let reservation = span(Stage::ReserveAndInitialize);
                 #[cfg(test)]
                 runtime
                     .native_demand_sessions
@@ -770,6 +892,10 @@ mod native {
                 );
                 self.tickets.insert(demand.key().clone(), ticket);
                 advanced = true;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(reservation) = reservation {
+                    reservation.finish();
+                }
             }
             for request in needs.source_snapshots().values() {
                 if self
@@ -780,10 +906,18 @@ mod native {
                 {
                     continue;
                 }
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let snapshot = span(Stage::SourceSnapshot);
                 let ticket = runtime
                     .repository_materializer
                     .reserve_source_snapshot(token, request.clone(), &self.scope)
                     .map_err(NativeDemandSessionError::Repository)?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let capture = span(Stage::SourceInputCapture);
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("source_capture");
                 let input =
                     crate::runtime::repository_physical_root::source::SourceRootInput::capture(
                         request.clone(),
@@ -793,11 +927,19 @@ mod native {
                         &self.scope,
                         &active,
                     )
-                    .map_err(physical)?;
+                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(capture) = capture {
+                    capture.finish();
+                }
                 let command = self
                     .command
                     .take()
                     .ok_or_else(|| refusal("workspace command was consumed"))?;
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("source_bootstrap");
                 let (command, sealed) = runtime
                     .runtime
                     .block_on(command.initialize_source_snapshot(
@@ -807,8 +949,10 @@ mod native {
                         &self.scope,
                         &active,
                     ))
-                    .map_err(physical)?;
+                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
                 self.command = Some(command);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let adoption = span(Stage::SourceAdoption);
                 let state = runtime
                     .repository_materializer
                     .adopt_source_snapshot(token, &ticket, sealed, &self.scope)
@@ -818,9 +962,19 @@ mod native {
                     .with_snapshot(state)
                     .map_err(|_| refusal("source snapshot epoch publication refused"))?;
                 self.source_epoch = Arc::new(epoch);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(adoption) = adoption {
+                    adoption.finish();
+                }
                 advanced = true;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(snapshot) = snapshot {
+                    snapshot.finish();
+                }
             }
             for demand in needs.workspace_operations().values() {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let operation = span(Stage::operation(demand.request().operation()));
                 let before = self
                     .command
                     .as_ref()
@@ -906,6 +1060,10 @@ mod native {
                     .records()
                     .len()
                     > before;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(operation) = operation {
+                    operation.finish();
+                }
             }
             if !advanced {
                 return Err(refusal("workspace frontier made no progress"));

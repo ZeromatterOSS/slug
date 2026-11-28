@@ -6,31 +6,89 @@ use super::quota::QuotaFacts;
 use super::quota::facts_for_quota;
 use super::readonly::ReadOnlyMountClone;
 use super::readonly::check_readonly;
+use super::readonly::check_writable;
 use super::*;
 
+const TINY_BYTES: u64 = 8 * 1024 * 1024;
+const SMALL_BYTES: u64 = 16 * 1024 * 1024;
+const MEDIUM_BYTES: u64 = 256 * 1024 * 1024;
+const LARGE_BYTES: u64 = 1024 * 1024 * 1024;
+const COMPACT_INODES: u64 = 8192;
+const FULL_INODES: u64 = 262_144;
+// A non-bind remount changes the superblock as well as this mount.
+const ARCHIVE_REMOUNT_FLAGS: libc::c_ulong =
+    libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::runtime::repository_physical_root) enum FrozenArchiveQuota {
-    FullArchive,
-    CompactArchive,
+enum FrozenArchiveSize {
+    Tiny,
+    Small,
+    Standard,
+    Medium,
+    Large,
+    Full,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime::repository_physical_root) struct FrozenArchiveQuota {
+    size: FrozenArchiveSize,
+    wide_inodes: bool,
+}
+
 impl FrozenArchiveQuota {
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) const TINY: Self = Self {
+        size: FrozenArchiveSize::Tiny,
+        wide_inodes: false,
+    };
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) const TINY_WIDE_INODES: Self = Self {
+        size: FrozenArchiveSize::Tiny,
+        wide_inodes: true,
+    };
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) const SMALL: Self = Self {
+        size: FrozenArchiveSize::Small,
+        wide_inodes: false,
+    };
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) const MEDIUM: Self = Self {
+        size: FrozenArchiveSize::Medium,
+        wide_inodes: false,
+    };
+
     pub(in crate::runtime::repository_physical_root) fn bytes(self) -> u64 {
-        self.quota().0
-    }
-    pub(in crate::runtime::repository_physical_root) fn inodes(self) -> u64 {
-        self.quota().1
-    }
-    pub(in crate::runtime::repository_physical_root) fn quota(self) -> (u64, u64) {
-        match self {
-            Self::FullArchive => (ARCHIVE_BYTES, 262_144),
-            Self::CompactArchive => (PROCESS_BYTES, 8192),
+        match self.size {
+            FrozenArchiveSize::Tiny => TINY_BYTES,
+            FrozenArchiveSize::Small => SMALL_BYTES,
+            FrozenArchiveSize::Standard => PROCESS_BYTES,
+            FrozenArchiveSize::Medium => MEDIUM_BYTES,
+            FrozenArchiveSize::Large => LARGE_BYTES,
+            FrozenArchiveSize::Full => ARCHIVE_BYTES,
         }
     }
-    pub(in crate::runtime::repository_physical_root) fn select(facts: QuotaFacts) -> Self {
-        if facts.allocated <= PROCESS_BYTES && facts.used_inodes <= 8192 {
-            Self::CompactArchive
+    pub(in crate::runtime::repository_physical_root) fn inodes(self) -> u64 {
+        if self.wide_inodes {
+            FULL_INODES
         } else {
-            Self::FullArchive
+            COMPACT_INODES
+        }
+    }
+    pub(in crate::runtime::repository_physical_root) fn quota(self) -> (u64, u64) {
+        (self.bytes(), self.inodes())
+    }
+    pub(in crate::runtime::repository_physical_root) fn select(facts: QuotaFacts) -> Self {
+        let size = match facts.allocated {
+            0..=TINY_BYTES => FrozenArchiveSize::Tiny,
+            ..=SMALL_BYTES => FrozenArchiveSize::Small,
+            ..=PROCESS_BYTES => FrozenArchiveSize::Standard,
+            ..=MEDIUM_BYTES => FrozenArchiveSize::Medium,
+            ..=LARGE_BYTES => FrozenArchiveSize::Large,
+            _ => FrozenArchiveSize::Full,
+        };
+        Self {
+            size,
+            wide_inodes: facts.used_inodes > COMPACT_INODES,
         }
     }
 }
@@ -49,23 +107,26 @@ pub(super) fn compact_attached(
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;
+    check_writable(&root.file)?;
     let before = facts_for_quota(&root.file, quota(RepositoryWorkspaceMode::Archive))?;
     let class = FrozenArchiveQuota::select(before);
-    if class == FrozenArchiveQuota::CompactArchive {
-        let path = std::ffi::CString::new(display.as_os_str().as_bytes())
-            .map_err(|_| MountLeaseError::AttachedRoot)?;
-        if unsafe {
-            libc::mount(
-                std::ptr::null(),
-                path.as_ptr(),
-                c"tmpfs".as_ptr(),
-                libc::MS_REMOUNT | libc::MS_NOSUID | libc::MS_NODEV,
-                c"size=67108864,nr_inodes=8192".as_ptr().cast(),
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error().into());
-        }
+    let (bytes, inodes) = class.quota();
+    // Even a full-size class must freeze the backing.
+    let path = std::ffi::CString::new(display.as_os_str().as_bytes())
+        .map_err(|_| MountLeaseError::AttachedRoot)?;
+    let options = std::ffi::CString::new(format!("size={bytes},nr_inodes={inodes}"))
+        .map_err(|_| MountLeaseError::AttachedRoot)?;
+    if unsafe {
+        libc::mount(
+            std::ptr::null(),
+            path.as_ptr(),
+            c"tmpfs".as_ptr(),
+            ARCHIVE_REMOUNT_FLAGS,
+            options.as_ptr().cast(),
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error().into());
     }
     let after = facts_for_quota(&root.file, class.quota())?;
     if identity(&root.file)? != before_id
@@ -75,8 +136,71 @@ pub(super) fn compact_attached(
         return Err(MountLeaseError::AttachedRoot);
     }
     path_identity(display, before_id)?;
+    check_readonly(&root.file)?;
     check(scope, active)?;
     Ok((before, after))
+}
+
+/// The parent's original mount was writable before launching the finalizer.
+/// The helper can remount only its distinct attached alias of this backing.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) struct WritableArchiveParent {
+    original: RootIdentity,
+    helper: RootIdentity,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl WritableArchiveParent {
+    pub(super) fn before_launch(
+        file: &File,
+        original: RootIdentity,
+        incoming: &AttachedMountClone,
+    ) -> Result<Self, PhysicalRootError> {
+        let proof = Self {
+            original,
+            helper: incoming.detached,
+        };
+        if !same_backing(proof.original, proof.helper) || proof.original.mount == proof.helper.mount
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        proof.check_before_transfer(file, original)?;
+        Ok(proof)
+    }
+
+    pub(super) fn check_before_transfer(
+        &self,
+        file: &File,
+        original: RootIdentity,
+    ) -> Result<(), PhysicalRootError> {
+        if original != self.original
+            || identity(file).map_err(PhysicalRootError::mount)? != self.original
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        check_writable(file).map_err(PhysicalRootError::mount)
+    }
+
+    pub(super) fn check_remounted(
+        &self,
+        file: &File,
+        original: RootIdentity,
+        successor: &AttachedMountClone,
+        attached: &File,
+    ) -> Result<(), PhysicalRootError> {
+        if self.original != original
+            || self.helper != successor.attached
+            || self.original.mount == successor.detached.mount
+            || self.helper.mount == successor.detached.mount
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        // Only the helper's distinct alias was remounted. The original FD's
+        // transition establishes that the backing itself became read-only.
+        check_readonly(file).map_err(PhysicalRootError::mount)?;
+        check_readonly(attached).map_err(PhysicalRootError::mount)?;
+        Ok(())
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -97,6 +221,7 @@ pub(in crate::runtime::repository_physical_root) struct PendingReadOnlyCompactio
 impl PendingReadOnlyCompaction {
     pub(super) fn receive(
         builder: &RepositoryPhysicalRootBuilder,
+        parent: &WritableArchiveParent,
         successor: &AttachedMountClone,
         attached: &File,
         words: [u64; 8],
@@ -137,6 +262,7 @@ impl PendingReadOnlyCompaction {
         {
             return Err(PhysicalRootError::Backing);
         }
+        parent.check_remounted(&builder.file, builder.identity, successor, attached)?;
         let credit = builder.resources.reserve(
             add(
                 std::mem::size_of::<Self>(),
@@ -183,6 +309,7 @@ impl PendingReadOnlyCompaction {
         {
             return Err(PhysicalRootError::Backing);
         }
+        check_readonly(&builder.file).map_err(PhysicalRootError::mount)?;
         builder.frozen_archive_quota = Some(self.class);
         Ok(())
     }
@@ -218,6 +345,7 @@ impl PendingReadOnlyCompaction {
         {
             return Err(PhysicalRootError::Backing);
         }
+        check_readonly(&root.file).map_err(PhysicalRootError::mount)?;
         check_readonly(&mount.clone.token).map_err(PhysicalRootError::mount)?;
         if namespace_identity(&mount.clone.owner).map_err(PhysicalRootError::mount)?
             != self.namespace
@@ -260,6 +388,16 @@ impl VerifiedReadOnlyCompaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_remount_freezes_the_superblock() {
+        assert_eq!(
+            ARCHIVE_REMOUNT_FLAGS,
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+        );
+        assert_eq!(ARCHIVE_REMOUNT_FLAGS & libc::MS_BIND, 0);
+    }
+
     #[test]
     fn immutable_compaction_uses_actual_allocated_bytes_and_charged_inode_units() {
         let facts = |allocated, used_inodes| QuotaFacts {
@@ -268,25 +406,27 @@ mod tests {
             allocated,
             used_inodes,
         };
-        for (allocated, used) in [(0, 1), (PROCESS_BYTES, 8192)] {
-            assert_eq!(
-                FrozenArchiveQuota::select(facts(allocated, used)),
-                FrozenArchiveQuota::CompactArchive
-            );
+        for (allocated_mib, overshoot, capacity_mib) in [
+            (0, 0, 8),
+            (8, 0, 8),
+            (8, 4096, 16),
+            (16, 0, 16),
+            (16, 4096, 64),
+            (64, 0, 64),
+            (64, 4096, 256),
+            (256, 0, 256),
+            (256, 4096, 1024),
+            (1024, 0, 1024),
+            (1024, 4096, 2048),
+            (2048, 0, 2048),
+        ] {
+            let allocated = allocated_mib * 1024 * 1024 + overshoot;
+            for (used, inodes) in [(1, 8192), (8192, 8192), (8193, 262_144), (262_144, 262_144)] {
+                assert_eq!(
+                    FrozenArchiveQuota::select(facts(allocated, used)).quota(),
+                    (capacity_mib * 1024 * 1024, inodes),
+                );
+            }
         }
-        for (allocated, used) in [(PROCESS_BYTES + 4096, 1), (0, 8193)] {
-            assert_eq!(
-                FrozenArchiveQuota::select(facts(allocated, used)),
-                FrozenArchiveQuota::FullArchive
-            );
-        }
-        assert_eq!(
-            FrozenArchiveQuota::CompactArchive.quota(),
-            (64 * 1024 * 1024, 8192)
-        );
-        assert_eq!(
-            FrozenArchiveQuota::FullArchive.quota(),
-            (2 * 1024 * 1024 * 1024, 262_144)
-        );
     }
 }

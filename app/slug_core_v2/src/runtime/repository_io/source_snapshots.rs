@@ -58,6 +58,21 @@ pub(super) struct SourceClaims {
     rows: Vec<ClaimRow>,
     capacity_credit: Option<ResourceCredit>,
 }
+impl SourceClaims {
+    pub(super) fn prune_retired(&mut self) {
+        self.rows.retain(|row| row.claim.strong_count() != 0);
+    }
+    #[cfg(test)]
+    pub(super) fn inventory_for_test(&self) -> reservations::ClaimTableInventory {
+        reservations::ClaimTableInventory::from_credits(
+            self.rows.capacity(),
+            self.capacity_credit.as_ref(),
+            self.rows
+                .iter()
+                .map(|row| (row.claim.strong_count() != 0, &row._credit)),
+        )
+    }
+}
 impl NativeSelectionDomain {
     fn reserve_source(
         self: &Arc<Self>,
@@ -77,7 +92,7 @@ impl NativeSelectionDomain {
         }
         let candidate: [u8; 32] = hash.finalize().into();
         let mut claims = self.source_claims.lock().map_err(|_| refusal())?;
-        claims.rows.retain(|row| row.claim.strong_count() != 0);
+        claims.prune_retired();
         for row in &claims.rows {
             if row.candidate == candidate {
                 if let Some(live) = row.claim.upgrade() {
@@ -287,7 +302,7 @@ impl RepositoryMaterializer {
         self.check_command_scope(token, scope)?;
         row.root
             .check_origin(scope, &|| self.session_is_active(token))
-            .map_err(|_| refusal())?;
+            .map_err(|error| native_root_observation_error(error, refusal))?;
         let state = self.state.lock().map_err(|_| refusal())?;
         let active = matching_validated_active(&state, token)?;
         if active.workspace_lease != row.root.reservation().lease()
@@ -396,6 +411,7 @@ impl SourceObservationBatch {
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
         previous: PathObservationEpoch,
+        certificate: Option<&PathObservationEpoch>,
     ) -> Result<PathObservationEpoch, RepositorySessionError> {
         if self.rows.is_empty() {
             return Ok(previous);
@@ -409,8 +425,13 @@ impl SourceObservationBatch {
         for (row, batch) in &self.rows {
             epochs.push(
                 row.root
-                    .observe(batch, scope, &|| actor.session_is_active(token))
-                    .map_err(|_| refusal())?,
+                    .observe_with_certificate(
+                        batch,
+                        scope,
+                        &|| actor.session_is_active(token),
+                        certificate,
+                    )
+                    .map_err(|error| native_root_observation_error(error, refusal))?,
             );
         }
         let result = PathObservationEpoch::from_shared(epochs.iter().flat_map(|epoch| {

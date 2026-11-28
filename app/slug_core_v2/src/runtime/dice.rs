@@ -64,6 +64,7 @@ use dice::ActivationTracker;
 use dice::DetectCycles;
 use dice::Dice;
 use dice::DiceComputations;
+use dice::DiceLiveContextId;
 use dice::DiceTransactionUpdater;
 #[cfg(test)]
 use dice::DynKey;
@@ -236,6 +237,7 @@ use super::events::ProvisionalEventEpoch;
 use super::events::SealedCommandAttempt;
 use super::events::SelectedCommandSidecars;
 use super::events::SelectedTerminalToken;
+use super::events::TerminalOutput;
 use super::request_revision::NativeFinalization;
 use super::request_revision::RequestRevisionError;
 use super::request_revision::RequestRevisionKey;
@@ -548,6 +550,12 @@ pub struct WorkspaceRuntime {
     // Native streaming work never enters prepared DICE values. One workspace-
     // shared finite bank survives every in-flight reader/job that retains it.
     source_readers: Arc<super::native_source_access::NativeReaderResources>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    local_registry_jobs: Option<Arc<super::registry_io::LocalRegistryJobs>>,
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -1434,25 +1442,22 @@ impl NativeCommandCompletionContext<'_, '_> {
                 certificate,
                 &self.command.path_observations,
                 |demands| {
+                    let materializer = &self.command.runtime.repository_materializer;
                     #[cfg(all(test, target_os = "linux"))]
-                    {
-                        let materializer = &self.command.runtime.repository_materializer;
-                        let context = super::source_attempt_context::SourceAttemptContext::certificate_precheck(
-                            materializer.workspace(), Some(self.selected_repository_results),
-                        );
-                        materializer.observe_native_with_charge_census(
-                            self.command.repository_session, demands, &mut |demand| context.report(demand),
+                    let context = super::source_attempt_context::SourceAttemptContext::certificate_precheck(
+                        materializer.workspace(), Some(self.selected_repository_results),
+                    );
+                    materializer
+                        .observe_native_certificate(
+                            self.command.repository_session,
+                            demands,
+                            certificate.observations(),
+                            #[cfg(all(test, target_os = "linux"))]
+                            &mut |demand| context.report(demand),
+                            #[cfg(all(test, target_os = "linux"))]
                             &mut |scope, demand, record| context.report_charge(scope, demand, record),
-                        ).map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))
-                    }
-                    #[cfg(not(all(test, target_os = "linux")))]
-                    {
-                    self.command
-                        .runtime
-                        .repository_materializer
-                        .observe_native(self.command.repository_session, demands)
+                        )
                         .map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))
-                    }
                 },
             )
             .await
@@ -1547,6 +1552,10 @@ trait NativeCommandRoot: Clone {
     }
 
     fn allows_unavailable_terminal_roots(&self, _terminal: &Self::Terminal) -> bool {
+        false
+    }
+
+    fn requires_completed_transient_root(&self, _terminal: &Self::Terminal) -> bool {
         false
     }
 
@@ -1943,6 +1952,14 @@ impl NativeCommandRoot for RootQueryCommandObservationKey {
 
     fn observed_selection_association(&self) -> ObservedSelectionAssociation {
         ObservedSelectionAssociation::ClosureRepositories
+    }
+
+    fn requires_completed_transient_root(&self, terminal: &Self::Terminal) -> bool {
+        terminal
+            .result()
+            .as_ref()
+            .as_ref()
+            .is_err_and(QueryError::is_host_bzl_load_cycle)
     }
 
     async fn compute(
@@ -3467,9 +3484,12 @@ pub use action_chain_staging::PreparedArtifactSymlink;
 pub use action_chain_staging::PreparedRunfilesAction;
 #[path = "action_chain_execution.rs"]
 mod action_chain_execution;
+pub use action_chain_execution::ActionChainCacheProbe;
 pub use action_chain_execution::ActionChainOutputTransport;
 pub use action_chain_execution::ActionChainResult;
+pub use action_chain_execution::ActionChainStage;
 pub use action_chain_execution::ActionChainTransport;
+pub use action_chain_execution::CompletedActionFailure;
 pub use action_chain_execution::RequestedActionResult;
 
 #[path = "source_staging.rs"]
@@ -3584,7 +3604,7 @@ enum BuildCommandErrorKind {
     RootAnchor(RootModuleLoadingAnchorError),
     Package(RootPackageLoadError),
     RepositoryRoute(HostRootRepositoryLoadRouteError),
-    CanonicalRepositoryRoute(slug_loading_v2::HostCanonicalRepositoryLoadRouteError),
+    CanonicalRepositoryRoute(CanonicalBuildRouteError),
     CanonicalRepositoryRouteObservation(
         slug_loading_v2::HostCanonicalRepositoryLoadRouteObservationError,
     ),
@@ -3627,6 +3647,17 @@ enum BuildCommandErrorKind {
     },
     Infrastructure(Arc<str>),
     ActionClosure(ConfiguredActionClosureError),
+    ActionFailed {
+        owner: CanonicalLabel,
+        index: usize,
+        failure: Arc<CompletedActionFailure>,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Allocative)]
+enum CanonicalBuildRouteError {
+    Route(slug_loading_v2::HostCanonicalRepositoryLoadRouteError),
+    DirectLocalIncludeCycle(slug_bzlmod_v2::DirectLocalUnsupportedCycle),
 }
 
 type BuildCommandOutcome = slug_bzlmod_v2::SourcePreparationOutcome<
@@ -4143,6 +4174,12 @@ impl CqueryCommandEvaluation {
     pub fn analyses(&self) -> impl Iterator<Item = &ConfiguredNodeResult> {
         self.targets.iter().map(|target| target.analysis.as_ref())
     }
+
+    pub(super) fn formatter_rows(&self) -> impl Iterator<Item = (&ConfiguredNodeResult, &str)> {
+        self.targets
+            .iter()
+            .map(|target| (target.analysis.as_ref(), target.display_label.as_ref()))
+    }
 }
 
 fn cquery_target_kind(
@@ -4353,9 +4390,35 @@ impl BuildCommandError {
         }
     }
 
+    fn explicit_fail_prefix(&self) -> Option<&EventBatch> {
+        match &self.kind {
+            BuildCommandErrorKind::Analysis(error) => match error.kind() {
+                AnalysisErrorKind::StarlarkFail { prefix, .. } => Some(prefix),
+                _ => None,
+            },
+            BuildCommandErrorKind::SourceCertified { error, .. } => error.explicit_fail_prefix(),
+            _ => None,
+        }
+    }
+
     pub(super) fn infrastructure(error: impl fmt::Display) -> Self {
         Self {
             kind: BuildCommandErrorKind::Infrastructure(Arc::from(error.to_string())),
+        }
+    }
+
+    fn action_failed(owner: CanonicalLabel, index: usize, failure: CompletedActionFailure) -> Self {
+        Self::new(BuildCommandErrorKind::ActionFailed {
+            owner,
+            index,
+            failure: Arc::new(failure),
+        })
+    }
+
+    fn action_failure_stderr(&self) -> Option<&[u8]> {
+        match &self.kind {
+            BuildCommandErrorKind::ActionFailed { failure, .. } => Some(failure.stderr()),
+            _ => None,
         }
     }
 
@@ -4364,12 +4427,33 @@ impl BuildCommandError {
             BuildCommandErrorKind::RepositoryPackage(error) if error.is_unsupported_feature() => {
                 ("unsupported_feature", 7)
             }
+            BuildCommandErrorKind::CanonicalRepositoryRoute(
+                CanonicalBuildRouteError::DirectLocalIncludeCycle(_),
+            ) => ("unsupported_feature", 7),
             BuildCommandErrorKind::ActionClosure(
                 ConfiguredActionClosureError::UnsupportedEquivalence { .. },
             ) => ("unsupported_action_equivalence", 2),
             BuildCommandErrorKind::ActionClosure(_) => ("configured_action_conflict", 2),
+            BuildCommandErrorKind::ActionFailed { .. } => ("action_failed", 1),
             _ => ("build_runtime_error", 2),
         }
+    }
+
+    /// Project an accepted Build failure in the caller's terminal format.
+    pub fn project_build_error(&self, render: impl FnOnce(&str, &str) -> String) -> TerminalOutput {
+        let prefix = self.explicit_fail_prefix();
+        let (kind, code) = if prefix.is_some() {
+            ("build_analysis_failure", 1)
+        } else {
+            self.terminal_error()
+        };
+        let diagnostic = render(kind, &self.to_string());
+        if let Some(process_stderr) = self.action_failure_stderr() {
+            let mut stderr = diagnostic.into_bytes();
+            stderr.extend_from_slice(process_stderr);
+            return TerminalOutput::from_bytes(code, String::new(), stderr);
+        }
+        TerminalOutput::new(code, String::new(), diagnostic).with_event_prefix(prefix)
     }
 }
 
@@ -4379,7 +4463,10 @@ impl fmt::Display for BuildCommandError {
             BuildCommandErrorKind::RootAnchor(error) => error.fmt(f),
             BuildCommandErrorKind::Package(error) => error.fmt(f),
             BuildCommandErrorKind::RepositoryRoute(error) => error.fmt(f),
-            BuildCommandErrorKind::CanonicalRepositoryRoute(error) => error.fmt(f),
+            BuildCommandErrorKind::CanonicalRepositoryRoute(error) => match error {
+                CanonicalBuildRouteError::Route(error) => error.fmt(f),
+                CanonicalBuildRouteError::DirectLocalIncludeCycle(error) => error.fmt(f),
+            },
             BuildCommandErrorKind::CanonicalRepositoryRouteObservation(error) => write!(
                 f,
                 "canonical repository package route observation failed: {error:?}"
@@ -4468,6 +4555,16 @@ impl fmt::Display for BuildCommandError {
                 }
             },
             BuildCommandErrorKind::Infrastructure(error) => f.write_str(error),
+            BuildCommandErrorKind::ActionFailed {
+                owner,
+                index,
+                failure,
+            } => write!(
+                f,
+                "Action {} for {owner} failed (exit code {})",
+                index + 1,
+                failure.exit_code(),
+            ),
         }
     }
 }
@@ -4496,7 +4593,10 @@ impl std::error::Error for BuildCommandError {
             BuildCommandErrorKind::RootAnchor(error) => Some(error),
             BuildCommandErrorKind::Package(error) => Some(error),
             BuildCommandErrorKind::RepositoryRoute(error) => Some(error),
-            BuildCommandErrorKind::CanonicalRepositoryRoute(error) => Some(error),
+            BuildCommandErrorKind::CanonicalRepositoryRoute(error) => match error {
+                CanonicalBuildRouteError::Route(error) => Some(error),
+                CanonicalBuildRouteError::DirectLocalIncludeCycle(error) => Some(error),
+            },
             BuildCommandErrorKind::GeneratedRouteObservation { error, .. } => Some(error),
             BuildCommandErrorKind::RepositoryPackage(error) => Some(error),
             BuildCommandErrorKind::RepositorySourceObservation(error, _) => Some(error),
@@ -6434,12 +6534,40 @@ impl WorkspaceRuntime {
         let runtime = runtime_builder
             .build()
             .context("creating workspace DICE runtime")?;
+        let source_readers = super::native_source_access::new_reader_resources()
+            .context("creating native source reader work bank")?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let local_registry_jobs = if source_scope.is_none() {
+            Some(
+                super::registry_io::LocalRegistryJobs::new(&source_readers)
+                    .context("creating native local registry job owner")?,
+            )
+        } else {
+            None
+        };
         let mut dice_builder = Dice::builder();
         match &source_scope {
             Some(scope) => super::registry_io::install_scoped(&mut dice_builder, scope.clone()),
-            None => super::registry_io::install(&mut dice_builder),
+            None => super::registry_io::install(
+                &mut dice_builder,
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                local_registry_jobs.clone(),
+            ),
         }
         super::repository_io::install(&mut dice_builder);
+        #[cfg(target_os = "linux")]
+        if source_scope.is_none() {
+            // Historical diagnostic fixtures authorize exact recorded Lstat rows.
+            dice_builder.set(slug_workspace_v2::DirectoryTraversalCapability::new());
+        }
         let dice = dice_builder.build(DetectCycles::Enabled);
         let native_demand_sessions = NativeDemandSessionOwner::new(normalized_workspace.clone());
         let demand_owner = WorkspaceDemandOwner::new(&dice, normalized_workspace);
@@ -6463,8 +6591,13 @@ impl WorkspaceRuntime {
         Ok(Self {
             source_scope,
             image_resources,
-            source_readers: super::native_source_access::new_reader_resources()
-                .context("creating native source reader work bank")?,
+            source_readers,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            local_registry_jobs,
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -6848,6 +6981,10 @@ impl WorkspaceRuntime {
                     }
                     slug_bzlmod_v2::SourcePreparationOutcome::Complete(terminal) => {
                         let mut terminal = terminal.clone();
+                        // Bind any transient receipt to the transaction that returned this terminal.
+                        let transient_root_context = attempt_root
+                            .requires_completed_transient_root(&terminal)
+                            .then(|| transaction.live_context_id());
                         let source_certificate =
                             attempt_root.source_certificate(&terminal).cloned();
                         let terminal_demands = matches!(
@@ -6874,7 +7011,9 @@ impl WorkspaceRuntime {
                         };
                         let terminal_root_count = sealed.root_count();
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
-                        let selected = sealed.select(&transaction).await?;
+                        let selected = sealed
+                            .select_with_transient_root(&transaction, transient_root_context)
+                            .await?;
                         finish_probe_phase!(selection_phase);
                         begin_probe_phase!(preparation_phase, self, AcceptancePreparation);
                         let mut prepared = match guard
@@ -6943,25 +7082,24 @@ impl WorkspaceRuntime {
                                     &full_epoch,
                                     |demands| {
                                         #[cfg(all(test, target_os = "linux"))]
-                                        {
-                                            let context = super::source_attempt_context::SourceAttemptContext::certificate_finalize(
-                                                self.repository_materializer.workspace(), Some(&prepared.snapshot.repository_results),
-                                            );
-                                            self.repository_materializer.observe_native_with_charge_census(
-                                                repository_session, demands, &mut |demand| context.report(demand),
-                            &mut |scope, demand, record| context.report_charge(scope, demand, record),
-                                            ).map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))
-                                        }
-                                        #[cfg(not(all(test, target_os = "linux")))]
-                                        {
+                                        let context = super::source_attempt_context::SourceAttemptContext::certificate_finalize(
+                                            self.repository_materializer.workspace(), Some(&prepared.snapshot.repository_results),
+                                        );
                                         self.repository_materializer
-                                            .observe_native(repository_session, demands)
+                                            .observe_native_certificate(
+                                                repository_session,
+                                                demands,
+                                                source_certificate.observations(),
+                                                #[cfg(all(test, target_os = "linux"))]
+                                                &mut |demand| context.report(demand),
+                                                #[cfg(all(test, target_os = "linux"))]
+                                                &mut |scope, demand, record| context.report_charge(scope, demand, record),
+                                            )
                                             .map_err(|error| {
                                                 RequestRevisionError::Observation(format!(
                                                     "{error:?}"
                                                 ))
                                             })
-                                        }
                                     },
                                     || attempt_root.publish(&mut terminal),
                                 )
@@ -7208,6 +7346,33 @@ impl WorkspaceRuntime {
         AcceptedCommand<Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
         BuildCommandError,
     > {
+        self.build_command_with_repository_environment_and_distdirs(
+            targets,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            crate::runtime::ArchiveDistdirPolicy::default(),
+        )
+    }
+
+    /// Evaluate the same analysis terminal with ordered archive acquisition hints.
+    pub fn build_command_with_repository_environment_and_distdirs(
+        &self,
+        targets: &[TargetPattern],
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+    ) -> Result<
+        AcceptedCommand<Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
+        BuildCommandError,
+    > {
         begin_probe_phase!(request_phase, self, RequestConfiguration);
         let (root, request) = self.prepare_build_request(
             targets,
@@ -7218,6 +7383,10 @@ impl WorkspaceRuntime {
             repository_environment,
             configuration_overlay,
         )?;
+        let request = NativeDemandRequestInputBundle {
+            archive_distdirs,
+            ..request
+        };
         finish_probe_phase!(request_phase);
         let accepted = if let Some(observed) = BuildCommandRootObservationKey::new(root.clone()) {
             self.drive_command(request, observed)
@@ -8432,18 +8601,8 @@ impl NativeDemandCommand<'_> {
             if !new_demands.is_empty() {
                 let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
                 self.check_source_scope()?;
-                let merged = self
-                    .path_observations
-                    .observations()
-                    .iter()
-                    .map(|(demand, result)| (demand.clone(), result.dupe()))
-                    .chain(
-                        observed
-                            .observations()
-                            .iter()
-                            .map(|(demand, result)| (demand.clone(), result.dupe())),
-                    );
-                self.path_observations = PathObservationEpoch::from_shared(merged)
+                self.path_observations
+                    .try_union_assign(&observed)
                     .map_err(NativeDemandSessionError::PathEpoch)?;
                 finish_probe_phase!(need_phase);
                 return Ok(NativeDemandProgress::Paths);
@@ -9394,9 +9553,17 @@ impl NativeDemandSealedAttempt {
         self,
         transaction: &dice::DiceTransaction,
     ) -> Result<NativeDemandTerminalSelection, NativeDemandSessionError> {
+        self.select_with_transient_root(transaction, None).await
+    }
+
+    async fn select_with_transient_root(
+        self,
+        transaction: &dice::DiceTransaction,
+        expected_live_context: Option<DiceLiveContextId>,
+    ) -> Result<NativeDemandTerminalSelection, NativeDemandSessionError> {
         let sidecars = self
             .sealed
-            .select(transaction)
+            .select_with_transient_root(transaction, expected_live_context)
             .await
             .map_err(NativeDemandSessionError::Effect)?;
         Ok(NativeDemandTerminalSelection {
@@ -9908,6 +10075,11 @@ mod tests {
         WorkspaceRuntime::new(workspace, ProcessHostOwner::native())
     }
 
+    const FIXTURE_PLATFORM_BUILD: &str =
+        "exports_files([\"constraints.bzl\"])\nplatform(name = \"host\")\n";
+    const FIXTURE_PLATFORM_CONSTRAINTS: &str = "HOST_CONSTRAINTS = []\n";
+    const FIXTURE_HOST_BUILD: &str = "platform(name = \"host\")\n";
+
     pub(in crate::runtime::dice) fn configured_test_command_policy(
         workspace: &Path,
     ) -> BzlmodCommandPolicyKey {
@@ -9918,14 +10090,10 @@ mod tests {
             "module(name = \"platforms\", version = \"1.0.0\")\n",
         )
         .unwrap();
-        fs::write(
-            platforms.join("host/BUILD.bazel"),
-            "exports_files([\"constraints.bzl\"])\nplatform(name = \"host\")\n",
-        )
-        .unwrap();
+        fs::write(platforms.join("host/BUILD.bazel"), FIXTURE_PLATFORM_BUILD).unwrap();
         fs::write(
             platforms.join("host/constraints.bzl"),
-            "HOST_CONSTRAINTS = []\n",
+            FIXTURE_PLATFORM_CONSTRAINTS,
         )
         .unwrap();
         BzlmodCommandPolicyKey::from_flags(None, false).unwrap()
@@ -13970,6 +14138,8 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
     }
 
     impl BuildRootEpoch {
+        const ROOT_MODULE: &str = "/workspace/MODULE.bazel";
+
         fn demand(path: &str, operation: PathObservationOperation) -> PathObservationDemand {
             PathObservationDemand::new(
                 PathObservationNamespace::Host,
@@ -14008,26 +14178,11 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             let mut epoch = Self::default();
             epoch.node("/", PathNodeKind::Directory, variant);
             epoch.node("/workspace", PathNodeKind::Directory, variant);
-            epoch.file("/workspace/MODULE.bazel", "", variant);
+            epoch.file(Self::ROOT_MODULE, "", variant);
             epoch.missing("/workspace/MODULE.bazel.lock");
             epoch.missing("/workspace/REPO.bazel");
             epoch.missing("/workspace/.bazelignore");
-            epoch.node(
-                "/workspace/.slug_test_builtin",
-                PathNodeKind::Directory,
-                variant,
-            );
-            epoch.node(
-                "/workspace/.slug_test_builtin/bazel_tools",
-                PathNodeKind::Directory,
-                variant,
-            );
-            epoch.file(
-                "/workspace/.slug_test_builtin/bazel_tools/MODULE.bazel",
-                "module(name = \"bazel_tools\")\n",
-                variant,
-            );
-            epoch.package(".slug_test_host", "platform(name = \"host\")\n", variant);
+            epoch.package(".slug_test_host", FIXTURE_HOST_BUILD, variant);
             epoch
         }
 
@@ -14045,7 +14200,125 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         }
 
         fn build(self) -> PathObservationEpoch {
+            self.build_with_supplied_builtin_modules(&[])
+        }
+
+        fn build_with_supplied_builtin_modules(
+            mut self,
+            supplied: &[&str],
+        ) -> PathObservationEpoch {
+            let metadata = Self::demand(Self::ROOT_MODULE, PathObservationOperation::Lstat);
+            let source = Self::demand(Self::ROOT_MODULE, PathObservationOperation::FileBytes);
+            if matches!(
+                self.entries.get(&metadata),
+                Some(PathObservationResult::Lstat(PathOperationResult::Present(stat)))
+                    if stat.kind() == PathNodeKind::RegularFile
+            ) && let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
+                self.entries.get(&source)
+            {
+                let mut module = std::str::from_utf8(bytes).unwrap().to_owned();
+                module.push('\n');
+                self.node("/workspace/.slug_test_builtin", PathNodeKind::Directory, 1);
+                for (name, version) in build_root_builtin_prerequisites() {
+                    if supplied.contains(&name) {
+                        continue;
+                    }
+                    let relative = build_root_builtin_module_path(name);
+                    let root = format!("/workspace/{relative}");
+                    self.node(&root, PathNodeKind::Directory, 1);
+                    self.file(
+                        &format!("{root}/MODULE.bazel"),
+                        &format!("module(name='{name}',version='{version}')\n"),
+                        1,
+                    );
+                    if name == "platforms" {
+                        self.package(&format!("{relative}/host"), FIXTURE_PLATFORM_BUILD, 1);
+                        self.file(
+                            &format!("{root}/host/constraints.bzl"),
+                            FIXTURE_PLATFORM_CONSTRAINTS,
+                            1,
+                        );
+                        self.missing(&format!("{root}/REPO.bazel"));
+                        self.missing(&format!("{root}/.bazelignore"));
+                    }
+                    module.push_str(&format!(
+                        "local_path_override(module_name='{name}',path='{relative}')\n"
+                    ));
+                    // The pinned builtin has four version-only dependencies. Explicit root
+                    // edges admit their local fixtures through the ordinary module resolver.
+                    if matches!(
+                        name,
+                        "platforms"
+                            | "bazel_features"
+                            | "rules_apple"
+                            | "rules_swift"
+                            | "abseil-cpp"
+                    ) {
+                        module.push_str(&format!("bazel_dep(name='{name}',version='{version}')\n"));
+                    }
+                }
+                self.entries.insert(
+                    source,
+                    PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
+                        module.into_bytes(),
+                    ))),
+                );
+            }
+            self.build_from_authored_module_inputs()
+        }
+
+        fn build_from_authored_module_inputs(self) -> PathObservationEpoch {
             PathObservationEpoch::new(self.entries).unwrap()
+        }
+    }
+
+    fn build_root_builtin_prerequisites() -> impl Iterator<Item = (&'static str, &'static str)> {
+        std::iter::once(("platforms", "1.0.0")).chain(
+            general_repository_archive_tests::BUILTIN_MODULE_PREREQUISITES
+                .iter()
+                .copied(),
+        )
+    }
+
+    fn build_root_builtin_module_path(name: &str) -> String {
+        format!(".slug_test_builtin/{name}")
+    }
+
+    fn build_root_local_materialization(
+        workspace: &NormalizedAbsolutePath,
+        canonical_repo: &str,
+        relative: &str,
+    ) -> slug_bzlmod_v2::RepositoryMaterializationEpochEntry {
+        let mut attributes = SmallMap::new();
+        attributes.insert(
+            "path".into(),
+            slug_bzlmod_v2::OverrideAttributeValue::String(relative.into()),
+        );
+        slug_bzlmod_v2::RepositoryMaterializationEpochEntry {
+            request: Arc::new(RepositoryMaterializationRequest {
+                id: RepositoryMaterializationRequestId {
+                    workspace: workspace.dupe(),
+                    canonical_repo: slug_identity_v2::CanonicalRepoName::new(canonical_repo)
+                        .unwrap(),
+                },
+                repo_spec: slug_bzlmod_v2::RepoSpec {
+                    rule_id: slug_bzlmod_v2::RepoRuleId {
+                        bzl_file: CanonicalLabel::parse(
+                            "@@bazel_tools//tools/build_defs/repo:local.bzl",
+                        )
+                        .unwrap(),
+                        rule_name: "local_repository".into(),
+                    },
+                    attributes: Arc::new(attributes),
+                },
+                kind: slug_bzlmod_v2::RepositoryMaterializationKind::Local {
+                    logical_root: NormalizedAbsolutePath::new(workspace.as_path().join(relative))
+                        .unwrap(),
+                },
+            }),
+            result: slug_bzlmod_v2::RepositoryMaterializationResult::Success(
+                slug_bzlmod_v2::RepositoryMaterializationSuccess::Local,
+            ),
         }
     }
 
@@ -14053,17 +14326,36 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         dice: &Arc<Dice>,
         epoch: PathObservationEpoch,
     ) -> dice::DiceTransaction {
-        let user_data = UserComputationData {
-            cycle_detector: Some(analysis_cycle_detector()),
-            ..Default::default()
-        };
-        build_root_transaction_with_data(dice, epoch, user_data).await
+        build_root_transaction_with_local_modules(dice, epoch, &[]).await
+    }
+
+    async fn build_root_transaction_with_local_modules(
+        dice: &Arc<Dice>,
+        epoch: PathObservationEpoch,
+        local_modules: &[(&str, &str)],
+    ) -> dice::DiceTransaction {
+        build_root_transaction_with_inputs(
+            dice,
+            epoch,
+            UserComputationData::default(),
+            local_modules,
+        )
+        .await
     }
 
     async fn build_root_transaction_with_data(
         dice: &Arc<Dice>,
         epoch: PathObservationEpoch,
+        user_data: UserComputationData,
+    ) -> dice::DiceTransaction {
+        build_root_transaction_with_inputs(dice, epoch, user_data, &[]).await
+    }
+
+    async fn build_root_transaction_with_inputs(
+        dice: &Arc<Dice>,
+        epoch: PathObservationEpoch,
         mut user_data: UserComputationData,
+        local_modules: &[(&str, &str)],
     ) -> dice::DiceTransaction {
         let mut text_files = Vec::new();
         let mut raw_files = Vec::new();
@@ -14119,54 +14411,46 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         updater
             .changed_to(slug_workspace_v2::path_observation_shards(&epoch))
             .unwrap();
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let stub_modules = build_root_builtin_prerequisites()
+            .filter_map(|(name, _)| {
+                let relative = build_root_builtin_module_path(name);
+                let module = BuildRootEpoch::demand(
+                    &format!("/workspace/{relative}/MODULE.bazel"),
+                    PathObservationOperation::FileBytes,
+                );
+                epoch.get(&module).map(|_| (name, relative))
+            })
+            .flat_map(|(name, relative)| {
+                let legacy = build_root_local_materialization(
+                    &workspace,
+                    &slug_bzlmod_v2::bazel_canonical_module_repo_name(name),
+                    &relative,
+                );
+                // These fixtures exercise both the legacy route and selected
+                // toolchain resolution, which reserves the bare platforms spelling.
+                let selected = (name == "platforms")
+                    .then(|| build_root_local_materialization(&workspace, name, &relative));
+                std::iter::once(legacy).chain(selected)
+            });
+        let materializations = RepositoryMaterializationResultEpoch::new(
+            workspace.dupe(),
+            stub_modules.chain(local_modules.iter().map(|&(name, relative)| {
+                build_root_local_materialization(
+                    &workspace,
+                    &slug_bzlmod_v2::bazel_canonical_module_repo_name(name),
+                    relative,
+                )
+            })),
+        )
+        .unwrap();
         updater
             .changed_to(vec![(PathObservationEpochKey, epoch)])
             .unwrap();
-        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
-        let mut attributes = SmallMap::new();
-        attributes.insert(
-            "path".into(),
-            slug_bzlmod_v2::OverrideAttributeValue::String(
-                "/workspace/.slug_test_builtin/bazel_tools".into(),
-            ),
-        );
-        let request = Arc::new(RepositoryMaterializationRequest {
-            id: RepositoryMaterializationRequestId {
-                workspace: workspace.clone(),
-                canonical_repo: slug_identity_v2::CanonicalRepoName::new("bazel_tools+").unwrap(),
-            },
-            repo_spec: slug_bzlmod_v2::RepoSpec {
-                rule_id: slug_bzlmod_v2::RepoRuleId {
-                    bzl_file: CanonicalLabel::parse(
-                        "@@bazel_tools//tools/build_defs/repo:local.bzl",
-                    )
-                    .unwrap(),
-                    rule_name: "local_repository".into(),
-                },
-                attributes: Arc::new(attributes),
-            },
-            kind: slug_bzlmod_v2::RepositoryMaterializationKind::Local {
-                logical_root: NormalizedAbsolutePath::new(
-                    "/workspace/.slug_test_builtin/bazel_tools",
-                )
-                .unwrap(),
-            },
-        });
         updater
             .changed_to(vec![(
-                RepositoryMaterializationResultEpochKey {
-                    workspace: workspace.clone(),
-                },
-                RepositoryMaterializationResultEpoch::new(
-                    workspace,
-                    [slug_bzlmod_v2::RepositoryMaterializationEpochEntry {
-                        request,
-                        result: slug_bzlmod_v2::RepositoryMaterializationResult::Success(
-                            slug_bzlmod_v2::RepositoryMaterializationSuccess::Local,
-                        ),
-                    }],
-                )
-                .unwrap(),
+                RepositoryMaterializationResultEpochKey { workspace },
+                materializations,
             )])
             .unwrap();
         slug_bzlmod_v2::inject_root_package_policy_inputs(
@@ -14184,13 +14468,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         inject_root_module_request_inputs(
             &mut updater,
             Path::new("/workspace"),
-            BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-                None,
-                false,
-                Path::new("/workspace"),
-                ["bazel_tools=/workspace/.slug_test_builtin/bazel_tools"],
-            )
-            .unwrap(),
+            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
         )
@@ -14323,7 +14601,9 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 activation.kind(),
                 activation
                     .evaluation_data()
-                    .and_then(|data| data.downcast_ref::<EventBatch>())
+                    .and_then(
+                        slug_loading_v2::bzl_module::LoadingEventBatch::batch_from_evaluation_data,
+                    )
                     .map(Dupe::dupe),
             ));
         }
@@ -14487,13 +14767,14 @@ def _empty_write(ctx): return [DefaultInfo()]
 empty_write = rule(implementation = _empty_write, toolchains = ["//:type"])
 "#;
 
-    fn resolved_write_epoch(
-        variant: i64,
+    fn resolved_write_sources(
+        module: &str,
         setting: &str,
         replacements: &[(&str, &str)],
-    ) -> PathObservationEpoch {
-        let mut epoch = BuildRootEpoch::base(variant);
-        let mut module = "module(name = \"root\")\nregister_execution_platforms(\"//:platform\")\nregister_toolchains(\"//:toolchain\")\n".to_owned();
+    ) -> (String, String, String) {
+        let mut module = format!(
+            "{module}register_execution_platforms(\"//:platform\")\nregister_toolchains(\"//:toolchain\")\n"
+        );
         let mut defs = RESOLVED_WRITE_DEFS.to_owned();
         let mut build = format!(
             "load(\":defs.bzl\", \"empty_write\", \"ordered_write\", \"toolchain_impl\", \"write\")\nconstraint_setting(name = \"setting_a\")\nconstraint_setting(name = \"setting_b\")\nconstraint_value(name = \"value\", constraint_setting = \":{setting}\")\nplatform(name = \"platform\", constraint_values = [\":value\"], exec_properties = {{\"z\": \"last\", \"a\": \"first\"}})\nplatform(name = \"platform_alt\", constraint_values = [\":value\"], exec_properties = {{\"z\": \"last\", \"a\": \"first\"}})\ntoolchain_type(name = \"type\")\ntoolchain_impl(name = \"implementation\", marker = \"toolchain\")\ntoolchain(name = \"toolchain\", toolchain_type = \":type\", toolchain = \":implementation\")\nwrite(name = \"write\")\nwrite(name = \"other\")\nordered_write(name = \"ordered\", deps = [\":other\"])\nempty_write(name = \"empty\")\n"
@@ -14503,6 +14784,17 @@ empty_write = rule(implementation = _empty_write, toolchains = ["//:type"])
             defs = defs.replace(from, to);
             build = build.replace(from, to);
         }
+        (module, defs, build)
+    }
+
+    fn resolved_write_epoch(
+        variant: i64,
+        setting: &str,
+        replacements: &[(&str, &str)],
+    ) -> PathObservationEpoch {
+        let mut epoch = BuildRootEpoch::base(variant);
+        let (module, defs, build) =
+            resolved_write_sources("module(name = \"root\")\n", setting, replacements);
         epoch.file("/workspace/MODULE.bazel", &module, variant);
         epoch.file("/workspace/defs.bzl", &defs, variant);
         epoch.package("", &build, variant);
@@ -14598,7 +14890,7 @@ ordinary_rule(
 
     fn complete_build_evaluation(outcome: &BuildCommandOutcome) -> &BuildCommandEvaluation {
         let slug_bzlmod_v2::SourcePreparationOutcome::Complete(value) = outcome else {
-            panic!("build command retained Needs")
+            panic!("build command retained Needs: {outcome:?}")
         };
         value.as_ref().as_ref().unwrap()
     }
@@ -14777,6 +15069,15 @@ root(name = "root", deps = [":parent_a", ":parent_b"])
 
     mod source_input_tests {
         include!("tests/source_input_tests.rs");
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    mod local_registry_retirement_tests {
+        include!("tests/local_registry_retirement_tests.rs");
     }
 
     mod configured_action_conflicts_tests {

@@ -11,6 +11,8 @@
  */
 
 use std::fmt;
+use std::io;
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
@@ -19,6 +21,7 @@ use allocative::Allocative;
 use dice::ActivationClosure;
 use dice::ActivationClosureError;
 use dice::ActivationKind;
+use dice::DiceLiveContextId;
 use dice::DiceNodeId;
 use dice::DiceTransaction;
 use dice::RichActivation;
@@ -28,6 +31,7 @@ use dupe::Dupe;
 use slug_events_v2::EvaluationDiagnosticLevel;
 use slug_events_v2::EvaluationEvent;
 use slug_events_v2::EventBatch;
+use slug_loading_v2::bzl_module::LoadingEventBatch;
 use starlark_map::small_map::SmallMap;
 
 use super::demands::DemandProvenanceError;
@@ -47,16 +51,38 @@ struct ActiveCommandAttempt {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AttemptRoot {
-    ordinal: u64,
-    node: DiceNodeId,
-    version: VersionNumber,
+    activation: RootActivation,
     completed_transient: bool,
 }
 
 #[derive(Debug)]
 struct EventBatchTransition {
     version: VersionNumber,
-    batch: Option<EventBatch>,
+    batch: Option<TrackedEventBatch>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Allocative, Dupe)]
+pub(super) enum TrackedEventBatch {
+    Plain(EventBatch),
+    Loading(Arc<LoadingEventBatch>),
+}
+
+impl TrackedEventBatch {
+    fn batch(&self) -> &EventBatch {
+        match self {
+            Self::Plain(batch) => batch,
+            Self::Loading(batch) => batch.batch(),
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+
+    #[cfg(test)]
+    pub(super) fn events(&self) -> &[EvaluationEvent] {
+        self.batch().events()
+    }
 }
 
 #[derive(Debug)]
@@ -95,6 +121,7 @@ pub(super) struct SealedCommandAttempt {
     version: Option<VersionNumber>,
     roots: Arc<[DiceNodeId]>,
     transient_roots: Vec<DiceNodeId>,
+    single_transient_root: Option<RootActivation>,
     allow_unavailable_roots: bool,
     armed: bool,
 }
@@ -109,7 +136,7 @@ pub(super) struct SelectedTerminalToken {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SelectedEventTransition {
     NoTransition,
-    Known(Option<EventBatch>),
+    Known(Option<TrackedEventBatch>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,13 +156,13 @@ pub(super) struct SelectedEventState {
 #[derive(Clone, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub(super) struct AcceptedEventEpoch {
     roots: Arc<[DiceNodeId]>,
-    pub(super) entries: Arc<[(DiceNodeId, EventBatch)]>,
+    pub(super) entries: Arc<[(DiceNodeId, TrackedEventBatch)]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub(super) struct ProvisionalEventEpoch {
     roots: Arc<[DiceNodeId]>,
-    entries: Arc<[(DiceNodeId, Option<EventBatch>)]>,
+    entries: Arc<[(DiceNodeId, Option<TrackedEventBatch>)]>,
 }
 
 /// Ordered event batches selected for publication by the current command.
@@ -321,8 +348,8 @@ impl SelectedEventState {
             }
         }
         let mut final_by_node = SmallMap::new();
-        for (node, transition) in self.nodes.iter() {
-            final_by_node.insert(*node, transition.clone());
+        for (index, (node, transition)) in self.nodes.iter().enumerate() {
+            final_by_node.insert(*node, (index, transition));
             if ordered.insert(*node, ()).is_none() {
                 order.push(*node);
             }
@@ -346,19 +373,22 @@ impl SelectedEventState {
         let mut batches = Vec::new();
         let mut accepted = Vec::new();
         let mut provisional = Vec::new();
+        let mut publishes_loading = false;
         for node in order {
             let fallback = || match carried {
                 Some(_) => carried_by_node.get(&node).cloned(),
                 None => prior_by_node.get(&node).map(|batch| Some(batch.dupe())),
             };
-            let effective = if source_association {
-                match final_by_node.get(&node) {
+            let final_entry = final_by_node.get(&node).copied();
+            let transition = final_entry.map(|(_, transition)| transition);
+            let mut effective = if source_association {
+                match transition {
                     Some(Known(Some(batch))) => Some(Some(batch.dupe())),
                     Some(Known(None) | NoTransition) => fallback(),
                     None => Some(None),
                 }
             } else {
-                match final_by_node.get(&node) {
+                match transition {
                     Some(Known(Some(batch))) => Some(Some(batch.dupe())),
                     Some(Known(None)) => (carried_by_node.contains_key(&node)
                         || prior_by_node.contains_key(&node))
@@ -370,20 +400,42 @@ impl SelectedEventState {
                     None => carried_by_node.get(&node).cloned(),
                 }
             };
+            let selected_batch = effective.as_ref().and_then(Option::as_ref);
+            if transition.is_none() && selected_batch.is_some_and(TrackedEventBatch::is_loading) {
+                // A provisional Loading capture needs a node in the final closure.
+                effective = Some(None);
+            } else if source_association && matches!(transition, Some(Known(None))) {
+                let prior_loading = prior_by_node.get(&node).filter(|batch| batch.is_loading());
+                if selected_batch.is_some_and(TrackedEventBatch::is_loading)
+                    || (selected_batch.is_none() && prior_loading.is_some())
+                {
+                    // An unavailable activation shadows a provisional capture. Retain
+                    // the accepted comparison so it cannot replay on the next command.
+                    effective = Some(prior_loading.map(Dupe::dupe));
+                }
+            }
             let Some(effective) = effective else {
                 continue;
             };
             if let Some(batch) = &effective {
-                if prior_by_node.get(&node) != Some(batch) && !batch.events().is_empty() {
-                    batches.push(batch.dupe());
+                if prior_by_node.get(&node) != Some(batch) && !batch.batch().events().is_empty() {
+                    publishes_loading |= batch.is_loading();
+                    let rank =
+                        final_entry.map_or((false, batches.len()), |(index, _)| (true, index));
+                    batches.push((rank, batch.batch().dupe()));
                 }
                 accepted.push((node, batch.dupe()));
             }
             provisional.push((node, effective));
         }
+        if publishes_loading && carried.is_some() && !source_association {
+            // Plain provisional-only output retains its prefix. Current output follows
+            // dependency order even if a parent was already captured in an earlier attempt.
+            batches.sort_unstable_by_key(|(rank, _)| *rank);
+        }
         (
             SelectedEventBatches {
-                batches: batches.into(),
+                batches: batches.into_iter().map(|(_, batch)| batch).collect(),
             },
             AcceptedEventEpoch {
                 roots: self.roots.dupe(),
@@ -414,25 +466,27 @@ impl CommandOutputBuffer {
         &self.batches
     }
 
-    fn render_stderr(self) -> Vec<u8> {
+    fn write_stderr(&self, stderr: &mut impl Write) -> io::Result<()> {
+        Self::write_batches(self.batches(), stderr)
+    }
+
+    fn write_batches(batches: &[EventBatch], stderr: &mut impl Write) -> io::Result<()> {
         #[cfg(windows)]
         const LINE_SEPARATOR: &[u8] = b"\r\n";
         #[cfg(not(windows))]
         const LINE_SEPARATOR: &[u8] = b"\n";
-        let mut stderr = Vec::new();
-        for batch in self.batches.iter() {
+        for batch in batches {
             for event in batch.events() {
                 let text = match event {
                     EvaluationEvent::StarlarkPrint { location, text } => {
-                        std::io::Write::write_fmt(&mut stderr, format_args!("DEBUG: {location}: "))
-                            .expect("writing into a Vec is infallible");
+                        write!(stderr, "DEBUG: {location}: ")?;
                         text
                     }
                     EvaluationEvent::Diagnostic { level, text } => {
-                        stderr.extend_from_slice(match level {
+                        stderr.write_all(match level {
                             EvaluationDiagnosticLevel::Warning => b"WARNING: ",
                             EvaluationDiagnosticLevel::Error => b"ERROR: ",
-                        });
+                        })?;
                         text
                     }
                     EvaluationEvent::RepositoryExecuteOutput {
@@ -440,18 +494,68 @@ impl CommandOutputBuffer {
                         stderr: bytes,
                         ..
                     } => {
-                        stderr.extend_from_slice(stdout);
-                        stderr.extend_from_slice(bytes);
+                        stderr.write_all(stdout)?;
+                        stderr.write_all(bytes)?;
                         continue;
                     }
                 };
-                stderr.extend_from_slice(text.as_bytes());
+                stderr.write_all(text.as_bytes())?;
                 if !text.ends_with('\n') {
-                    stderr.extend_from_slice(LINE_SEPARATOR);
+                    stderr.write_all(LINE_SEPARATOR)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    fn prepend_bounded_stderr(
+        &self,
+        terminal_stderr: Vec<u8>,
+        max_stderr_bytes: usize,
+    ) -> io::Result<Vec<u8>> {
+        let event_limit = max_stderr_bytes
+            .checked_sub(terminal_stderr.len())
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        let mut count = StderrCounter {
+            bytes: 0,
+            limit: event_limit,
+        };
+        self.write_stderr(&mut count)?;
+        if count.bytes == 0 {
+            return Ok(terminal_stderr);
+        }
+
+        // Both passes replay the same immutable events. The first pass
+        // admits all event bytes and the terminal suffix without copying.
+        let total = count.bytes + terminal_stderr.len();
+        let mut stderr = Vec::new();
         stderr
+            .try_reserve_exact(total)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.write_stderr(&mut stderr)?;
+        stderr.extend_from_slice(&terminal_stderr);
+        debug_assert_eq!(stderr.len(), total);
+        Ok(stderr)
+    }
+}
+
+struct StderrCounter {
+    bytes: usize,
+    limit: usize,
+}
+
+impl Write for StderrCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes.len())
+            .filter(|&total| total <= self.limit)
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -508,6 +612,17 @@ impl TerminalOutput {
             stderr,
         }
     }
+
+    pub(super) fn with_event_prefix(mut self, prefix: Option<&EventBatch>) -> Self {
+        if let Some(prefix) = prefix.filter(|prefix| !prefix.events().is_empty()) {
+            let mut stderr = Vec::new();
+            CommandOutputBuffer::write_batches(std::slice::from_ref(prefix), &mut stderr)
+                .expect("writing into a Vec is infallible");
+            stderr.append(&mut self.stderr);
+            self.stderr = stderr;
+        }
+        self
+    }
 }
 
 impl<T> fmt::Debug for CommandOutput<T> {
@@ -528,8 +643,52 @@ impl<T> CommandOutput<T> {
                     stderr: terminal_stderr,
                 },
         } = self;
-        let mut stderr = events.render_stderr();
+        let mut stderr = Vec::new();
+        events
+            .write_stderr(&mut stderr)
+            .expect("writing into a Vec is infallible");
         stderr.extend_from_slice(&terminal_stderr);
+        PublishedCommand {
+            terminal,
+            exit_code,
+            stdout,
+            stderr,
+        }
+    }
+
+    /// Publish the accepted result with a byte limit on combined stderr.
+    /// An admitted publication preserves the projected stdout and exit code.
+    /// Refusal returns exit code 2 with a fixed diagnostic if it fits, and
+    /// discards both projected streams without emitting partial events.
+    pub fn publish_with_stderr_limit(self, max_stderr_bytes: usize) -> PublishedCommand<T> {
+        let Self {
+            terminal,
+            events,
+            output:
+                TerminalOutput {
+                    exit_code,
+                    stdout,
+                    stderr: terminal_stderr,
+                },
+        } = self;
+        let (exit_code, stdout, stderr) =
+            match events.prepend_bounded_stderr(terminal_stderr, max_stderr_bytes) {
+                Ok(stderr) => (exit_code, stdout, stderr),
+                Err(error) => {
+                    let message: &[u8] = if error.kind() == io::ErrorKind::FileTooLarge {
+                        b"ERROR: command stderr byte limit exceeded\n"
+                    } else {
+                        b"ERROR: command stderr publication failed\n"
+                    };
+                    let mut stderr = Vec::new();
+                    if message.len() <= max_stderr_bytes
+                        && stderr.try_reserve_exact(message.len()).is_ok()
+                    {
+                        stderr.extend_from_slice(message);
+                    }
+                    (2, String::new(), stderr)
+                }
+            };
         PublishedCommand {
             terminal,
             exit_code,
@@ -578,6 +737,7 @@ pub(super) enum CommandEffectError {
     DemandOwnerNotInstalled,
     DemandOwnerExpired,
     NoTerminalRoots,
+    NoCompletedTransientRoot,
     RootOrdinal {
         expected: u64,
         actual: u64,
@@ -615,6 +775,9 @@ impl fmt::Display for CommandEffectError {
                 f.write_str("the installed workspace demand owner has expired")
             }
             Self::NoTerminalRoots => f.write_str("the terminal attempt has no DICE roots"),
+            Self::NoCompletedTransientRoot => {
+                f.write_str("the terminal attempt lacks one completed transient DICE root")
+            }
             Self::RootOrdinal { expected, actual } => {
                 write!(
                     f,
@@ -718,10 +881,14 @@ impl CommandEffectOwner {
         if activation.kind() != ActivationKind::Evaluated {
             return;
         }
-        let batch = activation
-            .evaluation_data()
-            .and_then(|data| data.downcast_ref::<EventBatch>())
-            .map(Dupe::dupe);
+        let batch = activation.evaluation_data().and_then(|data| {
+            if let Some(batch) = data.downcast_ref::<Arc<LoadingEventBatch>>() {
+                Some(TrackedEventBatch::Loading(batch.dupe()))
+            } else {
+                data.downcast_ref::<EventBatch>()
+                    .map(|batch| TrackedEventBatch::Plain(batch.dupe()))
+            }
+        });
         if !state.lineage.contains_key(&activation.node()) {
             state.lineage.insert(activation.node(), Vec::new());
         }
@@ -753,9 +920,7 @@ impl CommandEffectOwner {
             return;
         }
         active.roots.push(AttemptRoot {
-            ordinal: activation.ordinal(),
-            node: activation.node(),
-            version: activation.version(),
+            activation,
             completed_transient: false,
         });
     }
@@ -776,11 +941,11 @@ impl CommandEffectOwner {
         if active.id != id {
             return;
         }
-        if let Some(root) = active.roots.iter_mut().find(|root| {
-            root.ordinal == activation.ordinal()
-                && root.node == activation.node()
-                && root.version == activation.version()
-        }) {
+        if let Some(root) = active
+            .roots
+            .iter_mut()
+            .find(|root| root.activation == activation)
+        {
             root.completed_transient = is_transient;
         }
     }
@@ -816,32 +981,41 @@ impl CommandEffectOwner {
             return Err(CommandEffectError::StaleAttempt);
         }
         let mut roots = active.roots.clone();
-        roots.sort_by_key(|root| root.ordinal);
+        roots.sort_by_key(|root| root.activation.ordinal());
         if roots.is_empty() && !allow_empty_roots {
             return Err(CommandEffectError::NoTerminalRoots);
         }
         for (expected, root) in roots.iter().enumerate() {
             let expected =
                 u64::try_from(expected).map_err(|_| CommandEffectError::AttemptIdExhausted)?;
-            if root.ordinal != expected {
+            if root.activation.ordinal() != expected {
                 return Err(CommandEffectError::RootOrdinal {
                     expected,
-                    actual: root.ordinal,
+                    actual: root.activation.ordinal(),
                 });
             }
         }
-        let version = roots.first().map(|root| root.version);
+        let version = roots.first().map(|root| root.activation.version());
         if let Some(version) = version
-            && roots.iter().any(|root| root.version != version)
+            && roots
+                .iter()
+                .any(|root| root.activation.version() != version)
         {
             return Err(CommandEffectError::MixedRootVersions);
         }
+        let single_transient_root = match roots.as_slice() {
+            [root] if root.completed_transient => Some(root.activation),
+            _ => None,
+        };
         let transient_roots = roots
             .iter()
             .filter(|root| root.completed_transient)
-            .map(|root| root.node)
+            .map(|root| root.activation.node())
             .collect();
-        let nodes = roots.into_iter().map(|root| root.node).collect();
+        let nodes = roots
+            .into_iter()
+            .map(|root| root.activation.node())
+            .collect();
         let demands = active
             .demands
             .clone()
@@ -857,6 +1031,7 @@ impl CommandEffectOwner {
             version,
             roots: nodes,
             transient_roots,
+            single_transient_root,
             allow_unavailable_roots,
             armed: true,
         })
@@ -944,7 +1119,7 @@ impl CommandEffectOwner {
             if let SelectedEventTransition::Known(Some(batch)) = &transition
                 && !batch.events().is_empty()
             {
-                batches.push(batch.dupe());
+                batches.push(batch.batch().dupe());
             }
             nodes.push((node.node(), transition));
         }
@@ -1009,19 +1184,61 @@ impl SealedCommandAttempt {
     }
 
     pub(super) async fn select(
+        self,
+        transaction: &DiceTransaction,
+    ) -> Result<SelectedCommandSidecars, CommandEffectError> {
+        self.select_with_transient_root(transaction, None).await
+    }
+
+    pub(super) async fn select_with_transient_root(
         mut self,
         transaction: &DiceTransaction,
+        expected_live_context: Option<DiceLiveContextId>,
     ) -> Result<SelectedCommandSidecars, CommandEffectError> {
         let demands = self
             .demands
             .upgrade()
             .ok_or(CommandEffectError::DemandOwnerExpired)?;
-        let closure = loop {
+        let closure = if let Some(expected_live_context) = expected_live_context {
+            let completion = self
+                .single_transient_root
+                .ok_or(CommandEffectError::NoCompletedTransientRoot)?;
+            if completion.version() != transaction.version() {
+                return Err(CommandEffectError::ClosureVersion {
+                    expected: completion.version(),
+                    actual: transaction.version(),
+                });
+            }
+            transaction
+                .activation_closure_with_transient_root(completion, expected_live_context)
+                .await
+                .map_err(CommandEffectError::Closure)?
+        } else {
+            self.select_persistent_closure(transaction).await?
+        };
+        let events = self.owner.select(&self, &closure)?;
+        let selected_demands = demands
+            .select(&closure)
+            .map_err(CommandEffectError::Demand)?;
+        let terminal = SelectedTerminalToken::new(self.owner.clone(), self.id);
+        self.armed = false;
+        Ok(SelectedCommandSidecars {
+            events,
+            terminal,
+            demands: selected_demands,
+        })
+    }
+
+    async fn select_persistent_closure(
+        &mut self,
+        transaction: &DiceTransaction,
+    ) -> Result<ActivationClosure, CommandEffectError> {
+        loop {
             match transaction
                 .activation_closure(self.roots.iter().copied())
                 .await
             {
-                Ok(closure) => break closure,
+                Ok(closure) => return Ok(closure),
                 Err(ActivationClosureError::Dirty { node, version })
                     if self.allow_unavailable_roots
                         && self.version == Some(version)
@@ -1058,18 +1275,7 @@ impl SealedCommandAttempt {
                 }
                 Err(error) => return Err(CommandEffectError::Closure(error)),
             }
-        };
-        let events = self.owner.select(&self, &closure)?;
-        let selected_demands = demands
-            .select(&closure)
-            .map_err(CommandEffectError::Demand)?;
-        let terminal = SelectedTerminalToken::new(self.owner.clone(), self.id);
-        self.armed = false;
-        Ok(SelectedCommandSidecars {
-            events,
-            terminal,
-            demands: selected_demands,
-        })
+        }
     }
 }
 
@@ -1081,6 +1287,9 @@ impl Drop for SealedCommandAttempt {
         }
     }
 }
+#[cfg(test)]
+pub(super) use tests::assert_loading_carry_selection;
+
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -1121,6 +1330,7 @@ mod tests {
     use super::SelectedEventTransition;
     use super::SelectedTerminalToken;
     use super::TerminalOutput;
+    use super::TrackedEventBatch;
     use crate::runtime::demands::WorkspaceDemandOwner;
 
     fn terminal_owner(id: u64) -> (Arc<CommandEffectOwner>, CommandAttemptId) {
@@ -1170,6 +1380,7 @@ mod tests {
             version: None,
             roots: Arc::from([]),
             transient_roots: Vec::new(),
+            single_transient_root: None,
             allow_unavailable_roots: true,
             armed: true,
         });
@@ -1642,6 +1853,68 @@ ERROR: /workspace/REPO.bazel: error{separator}terminal stderr\n"
             .collect()
     }
 
+    pub(in crate::runtime) fn assert_loading_carry_selection(observed: &AcceptedEventEpoch) {
+        let captured_print = |marker| {
+            observed.entries.iter().find(|(_, batch)| {
+                batch.events().iter().any(|event| {
+                    matches!(event, EvaluationEvent::StarlarkPrint { text, .. } if text.as_str() == marker)
+                })
+            }).unwrap()
+        };
+        let (plain_node, plain) = captured_print("MODULE_EVENT");
+        let (child_node, child) = captured_print("ENTRY_ONE");
+        let (parent_node, parent) = captured_print("BZL_EVENT");
+        assert!(matches!(plain, TrackedEventBatch::Plain(_)));
+        assert!(child.is_loading() && parent.is_loading());
+
+        let state = |nodes: Vec<_>| SelectedEventState {
+            roots: observed.roots.clone(),
+            nodes: nodes.into(),
+            batches: Arc::from([]),
+        };
+        let captured =
+            |batch: &TrackedEventBatch| SelectedEventTransition::Known(Some(batch.clone()));
+        let reused = SelectedEventTransition::NoTransition;
+        let empty = AcceptedEventEpoch::empty();
+        let strict = EventReconciliationPolicy::Strict;
+        let (_, _, carried) = state(vec![
+            (*plain_node, captured(plain)),
+            (*parent_node, captured(parent)),
+        ])
+        .reconcile_revision(&empty, None, strict);
+
+        let (ordered, _, _) = state(vec![
+            (*child_node, captured(child)),
+            (*parent_node, reused.clone()),
+        ])
+        .reconcile_revision(&empty, Some(&carried), strict);
+        assert_eq!(
+            selected_text(&ordered),
+            ["MODULE_EVENT", "ENTRY_ONE", "BZL_EVENT"]
+        );
+        let (unselected, accepted, _) = state(vec![(*child_node, captured(child))])
+            .reconcile_revision(&empty, Some(&carried), strict);
+        assert_eq!(selected_text(&unselected), ["MODULE_EVENT", "ENTRY_ONE"]);
+        assert!(accepted.entries.iter().all(|(node, _)| node != parent_node));
+
+        let certified = EventReconciliationPolicy::SourceCertifiedCurrentClosure;
+        let (_, _, stale) = state(vec![(*parent_node, captured(child))])
+            .reconcile_revision(observed, None, certified);
+        let (shadowed, accepted, carried) = state(vec![(
+            *parent_node,
+            SelectedEventTransition::Known(None),
+        )])
+        .reconcile_revision(observed, Some(&stale), certified);
+        assert!(selected_text(&shadowed).is_empty());
+        assert_eq!(accepted.entries.as_ref(), &[(*parent_node, parent.clone())]);
+        let (reused, _, _) = state(vec![(*parent_node, reused)]).reconcile_revision(
+            observed,
+            Some(&carried),
+            certified,
+        );
+        assert!(selected_text(&reused).is_empty());
+    }
+
     #[tokio::test]
     async fn accepted_epoch_distinguishes_reuse_none_and_empty() -> anyhow::Result<()> {
         let dice = Dice::builder().build(DetectCycles::Enabled);
@@ -1752,7 +2025,7 @@ ERROR: /workspace/REPO.bazel: error{separator}terminal stderr\n"
             .entries
             .iter()
             .cloned()
-            .chain([(*removed, batch("removed"))])
+            .chain([(*removed, TrackedEventBatch::Plain(batch("removed")))])
             .collect();
         let leaf = prior.entries[0].0;
         let parent = prior.entries[1].0;
@@ -1789,14 +2062,21 @@ ERROR: /workspace/REPO.bazel: error{separator}terminal stderr\n"
                 (leaf, SelectedEventTransition::NoTransition),
                 (
                     parent,
-                    SelectedEventTransition::Known(Some(batch("changed"))),
+                    SelectedEventTransition::Known(Some(TrackedEventBatch::Plain(batch(
+                        "changed",
+                    )))),
                 ),
                 (*removed, SelectedEventTransition::NoTransition),
                 (
                     *empty,
-                    SelectedEventTransition::Known(Some(EventBatch::empty())),
+                    SelectedEventTransition::Known(Some(TrackedEventBatch::Plain(
+                        EventBatch::empty(),
+                    ))),
                 ),
-                (*new, SelectedEventTransition::Known(Some(batch("new")))),
+                (
+                    *new,
+                    SelectedEventTransition::Known(Some(TrackedEventBatch::Plain(batch("new")))),
+                ),
             ]),
             batches: Arc::from([]),
         };
@@ -2116,6 +2396,9 @@ ERROR: /workspace/REPO.bazel: error{separator}terminal stderr\n"
     }
 }
 
+#[cfg(test)]
+#[path = "events/bounded_publication_tests.rs"]
+mod bounded_publication_tests;
 #[cfg(test)]
 #[path = "events/transient_root_tests.rs"]
 mod transient_root_tests;

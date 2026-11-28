@@ -1,10 +1,85 @@
 use std::alloc::Layout;
 use std::mem;
 
+use hashbrown::raw::RawTable;
+
 use super::Index;
 use crate::StarlarkHashValue;
+use crate::small_map::BoundedMapError;
 use crate::small_map::SmallMap;
 use crate::small_set::SmallSet;
+
+#[test]
+fn fresh_index_forecast_covers_the_pinned_requested_capacity_layout() {
+    for count in [1, 3, 7, 8, 17, 29, 56, 57, 65, 128] {
+        let actual = RawTable::<usize>::try_with_capacity(count).unwrap();
+        let (_, layout) = actual.allocation_info();
+        let (_, forecast) = Index::fresh_allocation(count).unwrap();
+        assert!(
+            forecast >= layout.size() + mem::size_of::<Index>(),
+            "{count}"
+        );
+    }
+}
+
+#[test]
+fn collision_probe_refusal_precedes_inserting_the_fresh_slot() {
+    let count = 29;
+    let mut index = Index::try_with_capacity::<()>(count).unwrap();
+    for i in 0..count - 1 {
+        index
+            .insert_fresh(0, i, &mut |_, _| Ok::<_, ()>(()))
+            .unwrap();
+    }
+
+    let charge = (count - 1) / 4 + 2;
+    assert_eq!(
+        index.insert_fresh(0, count - 1, &mut |work, bytes| {
+            assert_eq!((work, bytes), (charge, 0));
+            Err(())
+        }),
+        Err(BoundedMapError::Operation(())),
+    );
+    assert_eq!(index.len(), count - 1);
+    assert_eq!(index.find(0, |value| *value == count - 1), None);
+    index
+        .insert_fresh(0, count - 1, &mut |work, bytes| {
+            assert_eq!((work, bytes), (charge, 0));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(
+        index.find(0, |value| *value == count - 1),
+        Some(&(count - 1))
+    );
+}
+
+#[test]
+fn sparse_reserved_insert_uses_the_occupied_control_group_bound() {
+    let mut index = Index::with_capacity(65);
+    let mut remaining = 1usize;
+    let mut charge = |work, bytes| {
+        assert_eq!(bytes, 0);
+        remaining = remaining.checked_sub(work).ok_or("work")?;
+        Ok(())
+    };
+    assert_eq!(
+        index.insert_reserved_bounded(7, 12, &mut charge),
+        Err(BoundedMapError::Operation("work"))
+    );
+    assert_eq!(index.len(), 0);
+
+    let mut remaining = 2usize;
+    index
+        .insert_reserved_bounded(7, 12, &mut |work, bytes| -> Result<(), &'static str> {
+            assert_eq!(bytes, 0);
+            remaining = remaining.checked_sub(work).ok_or("work")?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(index.find(7, |value| *value == 12), Some(&12));
+}
 
 #[test]
 fn empty_reserved_clone_keeps_hidden_index_storage_certificate() {
@@ -42,6 +117,12 @@ fn tombstones_growth_clear_and_rebuild_preserve_index_certificate() {
         index.insert_unique(0, value, |_| 0);
     }
     let initial_bound = index.retained_storage_bytes_upper_bound().unwrap();
+    index
+        .charge_lookup_probe(&mut |work, bytes| {
+            assert_eq!((work, bytes), (index.len() / 4 + 2, 0));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
     // A long collision run forces deleted control bytes rather than releasing
     // backing storage, so the current capacity ceases to certify that storage.
     for value in 0..initial_capacity / 2 {
@@ -52,6 +133,12 @@ fn tombstones_growth_clear_and_rebuild_preserve_index_certificate() {
     }
     assert!(index.table.capacity() < initial_capacity);
     assert_eq!(index.full_capacity_high_water, initial_capacity);
+    index
+        .charge_lookup_probe(&mut |work, bytes| {
+            assert_eq!((work, bytes), (2 * (initial_capacity + 1) / 4 + 2, 0));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
     assert_eq!(
         index.retained_storage_bytes_upper_bound(),
         Some(initial_bound)

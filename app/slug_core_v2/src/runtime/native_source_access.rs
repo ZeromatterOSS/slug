@@ -76,6 +76,10 @@ pub(in crate::runtime) fn new_reader_resources() -> io::Result<Arc<NativeReaderR
     }
 }
 
+#[path = "native_source_access/activity.rs"]
+mod activity;
+use activity::ReadActivity;
+use activity::ReadPermit;
 #[path = "native_source_access/async_reader.rs"]
 mod async_reader;
 #[path = "native_source_access/reader.rs"]
@@ -156,12 +160,17 @@ impl NativeSourceAccess {
             }
         }
     }
-    fn open(&self, source: &SourceArtifactInput) -> io::Result<NativeSourceReader> {
+    fn open(
+        &self,
+        source: &SourceArtifactInput,
+        activity: Option<ReadPermit>,
+    ) -> io::Result<NativeSourceReader> {
         reader::open(
             source,
             &self.0.roots,
             self.0.scope.clone(),
             self.0.readers.clone(),
+            activity,
         )
     }
 }
@@ -205,7 +214,7 @@ impl NativeSourceActionInputs {
         let source = self.prepared.sources().nth(index).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "unknown selected source")
         })?;
-        self.access.open(source)
+        self.access.open(source, None)
     }
 }
 impl Deref for NativeSourceActionInputs {
@@ -226,6 +235,7 @@ impl std::fmt::Debug for NativeSourceActionInputs {
 pub struct NativeActionChainInputs {
     prepared: Arc<PreparedActionChainInputs>,
     access: NativeSourceAccess,
+    reader_activity: Arc<ReadActivity>,
 }
 impl NativeActionChainInputs {
     pub(in crate::runtime) fn new(
@@ -235,7 +245,12 @@ impl NativeActionChainInputs {
         readers: Arc<NativeReaderResources>,
     ) -> Result<Self, NativeDemandSessionError> {
         let access = NativeSourceAccess::new(prepared.observed_sources(), roots, scope, readers)?;
-        Ok(Self { prepared, access })
+        let reader_activity = ReadActivity::new(&access.0.readers)?;
+        Ok(Self {
+            prepared,
+            access,
+            reader_activity,
+        })
     }
     pub fn check_active(&self) -> io::Result<()> {
         self.access.check_active()
@@ -249,6 +264,17 @@ impl NativeActionChainInputs {
     ) -> io::Result<F::Output> {
         self.access.run_while_active(future).await
     }
+    /// Run an effect only with no admitted or in-progress source readers.
+    /// Opens remain closed for the effect's lifetime, including cancellation.
+    /// The original source scope must be active when this guard is acquired.
+    pub async fn with_drained_source_readers<F: std::future::Future>(
+        &self,
+        future: F,
+    ) -> io::Result<F::Output> {
+        self.reader_activity
+            .with_drained(&self.access, future)
+            .await
+    }
     pub fn metadata(&self) -> &PreparedActionChainInputs {
         &self.prepared
     }
@@ -256,7 +282,8 @@ impl NativeActionChainInputs {
         let source = self.prepared.sources().nth(index).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "unknown selected source")
         })?;
-        self.access.open(source)
+        let permit = self.reader_activity.begin()?;
+        self.access.open(source, Some(permit))
     }
 }
 impl Deref for NativeActionChainInputs {
@@ -272,6 +299,22 @@ impl std::fmt::Debug for NativeActionChainInputs {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "native_source_access/scope_probe.rs"]
+mod scope_probe;
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use scope_probe::NativeSourceScopeIntegrationTestProbe;
 
 #[cfg(test)]
 #[path = "native_source_access/tests.rs"]

@@ -22,11 +22,16 @@ use starlark::environment::Methods;
 use starlark::environment::MethodsBuilder;
 use starlark::environment::MethodsStatic;
 use starlark::eval::Evaluator;
+use starlark::eval::ExecutionBudget;
+use starlark::eval::ExecutionLimit;
 use starlark::starlark_module;
+use starlark::values::FrozenHeap;
+use starlark::values::FrozenValue;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
 use starlark::values::StarlarkValue;
 use starlark::values::Value;
+use starlark::values::ValueTextMode;
 use starlark::values::starlark_value;
 use starlark_map::StarlarkHasher;
 
@@ -56,6 +61,21 @@ impl StarlarkLabel {
     pub(crate) fn canonical(&self) -> &CanonicalLabel {
         &self.0
     }
+
+    fn write_repr(&self, output: &mut (impl fmt::Write + ?Sized)) -> fmt::Result {
+        let package = self.0.package();
+        if package.repo().is_root() {
+            // Bazel's Label.repr uses the default canonical form for the main repo.
+            write!(
+                output,
+                "Label(\"//{}:{}\")",
+                package.package(),
+                self.0.target()
+            )
+        } else {
+            write!(output, "Label(\"{}\")", self.0)
+        }
+    }
 }
 
 impl fmt::Display for StarlarkLabel {
@@ -66,6 +86,27 @@ impl fmt::Display for StarlarkLabel {
 
 starlark::starlark_simple_value!(StarlarkLabel);
 
+/// Project an owned Starlark label after admitting every cloned string and its heap object.
+pub fn alloc_budgeted_starlark_label<'v>(
+    heap: Heap<'v>,
+    label: &CanonicalLabel,
+) -> Result<Value<'v>, ExecutionLimit> {
+    heap.alloc_budgeted_simple_with_cloned_text(label.cloned_text_lengths(), || {
+        StarlarkLabel::new(label.clone())
+    })
+}
+
+/// Project the same native Label into a frozen heap using the request budget.
+pub fn alloc_budgeted_frozen_starlark_label(
+    heap: &FrozenHeap,
+    budget: &ExecutionBudget,
+    label: &CanonicalLabel,
+) -> Result<FrozenValue, ExecutionLimit> {
+    heap.alloc_budgeted_simple_with_cloned_text(budget, &label.cloned_text_lengths(), || {
+        StarlarkLabel::new(label.clone())
+    })
+}
+
 #[starlark_value(type = "Label")]
 impl<'v> StarlarkValue<'v> for StarlarkLabel {
     fn collect_str(&self, collector: &mut String) {
@@ -73,9 +114,19 @@ impl<'v> StarlarkValue<'v> for StarlarkLabel {
     }
 
     fn collect_repr(&self, collector: &mut String) {
-        collector.push_str("Label(\"");
-        write!(collector, "{}", self.0).unwrap();
-        collector.push_str("\")");
+        self.write_repr(collector).unwrap();
+    }
+
+    fn write_bounded_text(
+        &self,
+        mode: ValueTextMode,
+        output: &mut dyn fmt::Write,
+    ) -> Option<fmt::Result> {
+        Some(if mode == ValueTextMode::Repr {
+            self.write_repr(output)
+        } else {
+            write!(output, "{}", self.0)
+        })
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {

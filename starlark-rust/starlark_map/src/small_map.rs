@@ -20,7 +20,6 @@
 //! * no index is created for small maps
 //! * short hashes are stored next to keys
 
-use std::alloc::Layout;
 use std::fmt;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -29,6 +28,7 @@ use std::marker::PhantomData;
 use std::mem;
 
 use allocative::Allocative;
+use dupe::Dupe;
 use equivalent::Equivalent;
 #[cfg(feature = "pagable")]
 use pagable::Pagable;
@@ -53,6 +53,7 @@ pub use crate::small_map::iter::Keys;
 pub use crate::small_map::iter::Values;
 pub use crate::small_map::iter::ValuesMut;
 use crate::vec_map::VecMap;
+use crate::vec2::Vec2AllocationError;
 
 mod index;
 mod iter;
@@ -66,6 +67,19 @@ use index::Index;
 const NO_INDEX_THRESHOLD: usize = 32;
 #[cfg(not(rust_nightly))]
 const NO_INDEX_THRESHOLD: usize = 16;
+
+/// A bounded construction failure. No partial map is returned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundedMapError<E> {
+    /// The caller's row production, comparison or admission failed.
+    Operation(E),
+    /// The requested layout or cumulative allocation size overflowed.
+    SizeOverflow,
+    /// A fallible host allocation failed.
+    AllocationFailed,
+    /// The input produced a different number of rows than declared.
+    RowCountMismatch,
+}
 
 /// A map with deterministic iteration order.
 ///
@@ -119,6 +133,219 @@ impl<K, V> SmallMap<K, V> {
                 index: Some(Box::new(Index::with_capacity(n))),
             }
         }
+    }
+
+    /// Build an ordinary insertion-ordered map from validated unique rows.
+    ///
+    /// Each key must be unique and carry its existing canonical hash. Row
+    /// production and payloads must already be admitted by the caller.
+    /// `charge` receives work units and requested host allocation bytes
+    /// before either is used. A failure drops all local entries and storage.
+    pub fn try_from_unique_hashed_rows<E>(
+        count: usize,
+        rows: impl IntoIterator<Item = (Hashed<K>, V)>,
+        charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, BoundedMapError<E>> {
+        Self::try_from_unique_hashed_fallible_rows(count, rows.into_iter().map(Ok), charge)
+    }
+
+    /// Admit the ordered map before requesting fallible, prehashed unique rows.
+    /// Stop on the first failed row. Row construction owns its work and payloads.
+    pub fn try_from_unique_hashed_fallible_rows<E>(
+        count: usize,
+        rows: impl IntoIterator<Item = Result<(Hashed<K>, V), E>>,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, BoundedMapError<E>> {
+        let mut map = Self::try_with_capacity_bounded(count, &mut charge)?;
+        let mut rows = rows.into_iter();
+        for _ in 0..count {
+            charge(1, 0).map_err(BoundedMapError::Operation)?;
+            let (key, value) = rows
+                .next()
+                .ok_or(BoundedMapError::RowCountMismatch)?
+                .map_err(BoundedMapError::Operation)?;
+            map.push_fresh_hashed_row(key, value, &mut charge)?;
+        }
+        charge(1, 0).map_err(BoundedMapError::Operation)?;
+        if rows.next().is_some() {
+            return Err(BoundedMapError::RowCountMismatch);
+        }
+        Ok(map)
+    }
+
+    /// Append an absent key with its canonical hash after admitting storage and
+    /// probe work. Failed admission leaves existing entries and storage intact.
+    /// The caller must establish absence and admit production of the new row.
+    pub fn try_insert_unique_hashed_bounded<E>(
+        &mut self,
+        key: Hashed<K>,
+        value: V,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>>
+    where
+        K: Dupe,
+        V: Dupe,
+    {
+        let len = self.len();
+        let next_len = len.checked_add(1).ok_or(BoundedMapError::SizeOverflow)?;
+        let capacity = self.entries.capacity();
+        let index_has_room = self
+            .index
+            .as_ref()
+            .map_or(next_len <= NO_INDEX_THRESHOLD, |index| {
+                index.has_spare_capacity()
+            });
+        charge(1, 0).map_err(BoundedMapError::Operation)?;
+        if next_len <= capacity && index_has_room {
+            if let Some(index) = &mut self.index {
+                index.insert_reserved_bounded(key.hash().promote(), len, &mut charge)?;
+            }
+            self.entries.insert_hashed_unique_unchecked(key, value);
+            return Ok(());
+        }
+
+        let capacity = if next_len > capacity {
+            capacity
+                .checked_mul(2)
+                .ok_or(BoundedMapError::SizeOverflow)?
+                .max(next_len)
+        } else {
+            capacity
+        };
+        // Walk, copy and retire guard handles using their existing canonical hashes.
+        charge(len, 0).map_err(BoundedMapError::Operation)?;
+        let mut grown = Self::try_with_capacity_bounded(capacity, &mut charge)?;
+        for (existing, value) in self.iter_hashed() {
+            grown.push_fresh_hashed_row(existing.cloned(), value.dupe(), &mut charge)?;
+        }
+        grown.push_fresh_hashed_row(key, value, &mut charge)?;
+        *self = grown;
+        Ok(())
+    }
+
+    /// Build an insertion-ordered map from fallible rows with canonical hashes.
+    /// An equal key keeps its original slot and key and receives the last value.
+    ///
+    /// `charge` admits storage, row advances and lookup work. `keys_equal` must
+    /// agree with the canonical hashes. Admit row production and input-dependent
+    /// work in `keys_equal` separately.
+    /// The iterator must yield exactly `count` successful rows on success.
+    pub fn try_from_hashed_rows<E>(
+        count: usize,
+        rows: impl IntoIterator<Item = Result<(Hashed<K>, V), E>>,
+        mut keys_equal: impl FnMut(&K, &K) -> Result<bool, E>,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, BoundedMapError<E>> {
+        let mut map = Self::try_with_capacity_bounded(count, &mut charge)?;
+        let mut rows = rows.into_iter();
+        for _ in 0..count {
+            charge(1, 0).map_err(BoundedMapError::Operation)?;
+            let (key, value) = rows
+                .next()
+                .ok_or(BoundedMapError::RowCountMismatch)?
+                .map_err(BoundedMapError::Operation)?;
+            let existing = map.find_hashed_bounded(
+                key.hash(),
+                |existing| keys_equal(existing, key.key()),
+                &mut charge,
+            )?;
+            if let Some(i) = existing {
+                // SAFETY: The lookup returned a live row of this map.
+                *unsafe { map.entries.get_unchecked_mut(i).1 } = value;
+            } else {
+                map.push_fresh_hashed_row(key, value, &mut charge)?;
+            }
+        }
+        charge(1, 0).map_err(BoundedMapError::Operation)?;
+        if rows
+            .next()
+            .transpose()
+            .map_err(BoundedMapError::Operation)?
+            .is_some()
+        {
+            return Err(BoundedMapError::RowCountMismatch);
+        }
+        Ok(map)
+    }
+
+    fn try_with_capacity_bounded<E>(
+        count: usize,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, BoundedMapError<E>> {
+        let indexed = count > NO_INDEX_THRESHOLD;
+        let (index_work, index_bytes) = if indexed {
+            Index::fresh_allocation(count).ok_or(BoundedMapError::SizeOverflow)?
+        } else {
+            (0, 0)
+        };
+        let bytes = VecMap::<K, V>::checked_backing_bytes(count)
+            .and_then(|entry_bytes| entry_bytes.checked_add(index_bytes))
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        charge(index_work, bytes).map_err(BoundedMapError::Operation)?;
+
+        let entries = VecMap::try_with_capacity(count).map_err(|error| match error {
+            Vec2AllocationError::SizeOverflow => BoundedMapError::SizeOverflow,
+            Vec2AllocationError::AllocationFailed => BoundedMapError::AllocationFailed,
+        })?;
+        let index = indexed
+            .then(|| Index::try_with_capacity::<E>(count))
+            .transpose()?;
+        Ok(Self { entries, index })
+    }
+
+    fn push_fresh_hashed_row<E>(
+        &mut self,
+        key: Hashed<K>,
+        value: V,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        if let Some(index) = &mut self.index {
+            index.insert_fresh(key.hash().promote(), self.entries.len(), charge)?;
+        }
+        self.entries.insert_hashed_unique_unchecked(key, value);
+        Ok(())
+    }
+
+    fn find_hashed_bounded<E>(
+        &self,
+        hash: StarlarkHashValue,
+        mut keys_equal: impl FnMut(&K) -> Result<bool, E>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Option<usize>, BoundedMapError<E>> {
+        if let Some(index) = &self.index {
+            index.charge_lookup_probe(charge)?;
+        } else {
+            charge(self.entries.len(), 0).map_err(BoundedMapError::Operation)?;
+        }
+        let mut failure = None;
+        let slot = self.get_index_of_hashed_raw(hash, |existing| {
+            match charge(1, 0).and_then(|()| keys_equal(existing)) {
+                Ok(equal) => equal,
+                Err(error) => {
+                    // Stop the underlying bool-only lookup immediately and
+                    // return the refusal before using the lookup result.
+                    failure = Some(error);
+                    true
+                }
+            }
+        });
+        match failure {
+            Some(error) => Err(BoundedMapError::Operation(error)),
+            None => Ok(slot),
+        }
+    }
+
+    /// Find a prehashed key after admitting control scans and candidate checks.
+    /// Key hashing and any input-dependent equality work are caller-owned.
+    pub fn get_hashed_bounded<E>(
+        &self,
+        hash: StarlarkHashValue,
+        keys_equal: impl FnMut(&K) -> Result<bool, E>,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Option<&V>, BoundedMapError<E>> {
+        let slot = self.find_hashed_bounded(hash, keys_equal, &mut charge)?;
+        // SAFETY: The lookup returned a live row of this map.
+        Ok(slot.map(|index| unsafe { self.entries.get_unchecked(index).1 }))
     }
 
     /// Verify that the map is internally consistent.
@@ -427,14 +654,7 @@ impl<K, V> SmallMap<K, V> {
     /// This borrowed query allocates nothing; arithmetic/layout overflow is
     /// reported as `None`.
     pub fn retained_storage_bytes_upper_bound(&self) -> Option<usize> {
-        let capacity = self.entries.capacity();
-        let entries = if capacity == 0 {
-            0
-        } else {
-            let values = Layout::array::<(K, V)>(capacity).ok()?;
-            let hashes = Layout::array::<StarlarkHashValue>(capacity).ok()?;
-            values.extend(hashes).ok()?.0.size()
-        };
+        let entries = VecMap::<K, V>::checked_backing_bytes(self.entries.capacity())?;
         entries.checked_add(match &self.index {
             Some(index) => index.retained_storage_bytes_upper_bound()?,
             None => 0,
@@ -1148,6 +1368,10 @@ where
         deserializer.deserialize_map(visitor)
     }
 }
+
+#[cfg(test)]
+#[path = "small_map/bounded_construction_tests.rs"]
+mod bounded_construction_tests;
 
 #[cfg(test)]
 mod tests {

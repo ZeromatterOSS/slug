@@ -22,10 +22,13 @@ use fxhash::FxHashSet;
 use fxhash::hash64;
 
 mod bounded_storage;
+mod bounded_traversal;
 pub use bounded_storage::DepsetStorageCharge;
 pub use bounded_storage::DepsetStorageEvent;
 pub use bounded_storage::DepsetStorageVisitError;
 pub use bounded_storage::DepsetStorageVisitSet;
+pub use bounded_traversal::DepsetTraversalError;
+pub use bounded_traversal::traverse_depset_bounded;
 
 pub const MAX_DEPTH: usize = 3500;
 
@@ -553,6 +556,15 @@ impl<'a, T, M> Iterator for DepsetSuccessors<'a, T, M> {
                 DepsetSuccessor::Transitive(self.owner.external_depsets[index as usize].dupe())
             }
         })
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.len() {
+            self.next = self.end;
+            return None;
+        }
+        self.next += n as u32;
+        self.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

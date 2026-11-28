@@ -37,6 +37,7 @@ use crate::docs::DocItem;
 use crate::environment::Methods;
 use crate::eval::Arguments;
 use crate::eval::Evaluator;
+use crate::eval::ExecutionBudget;
 use crate::private::Private;
 use crate::typing::Ty;
 use crate::values::FreezeResult;
@@ -47,6 +48,7 @@ use crate::values::Heap;
 use crate::values::StarlarkValue;
 use crate::values::Tracer;
 use crate::values::Value;
+use crate::values::ValueTextMode;
 use crate::values::demand::Demand;
 use crate::values::int::pointer_i32::PointerI32;
 use crate::values::layout::avalue::AValue;
@@ -370,6 +372,15 @@ impl<'v> AValueDyn<'v> {
         (self.vtable.starlark_value.get_attr_hashed)(self.value, name, heap)
     }
 
+    pub(crate) fn get_attr_bounded(
+        self,
+        name: &str,
+        heap: Heap<'v>,
+        budget: &ExecutionBudget,
+    ) -> crate::Result<Option<Value<'v>>> {
+        (self.vtable.starlark_value.get_attr_bounded)(self.value, name, heap, budget)
+    }
+
     #[inline]
     pub(crate) fn has_attr(self, name: &str, heap: Heap<'v>) -> bool {
         (self.vtable.starlark_value.has_attr)(self.value, name, heap)
@@ -505,6 +516,14 @@ impl<'v> AValueDyn<'v> {
         (self.vtable.starlark_value.collect_str)(self.value, collector)
     }
 
+    pub(crate) fn write_bounded_text(
+        self,
+        mode: ValueTextMode,
+        output: &mut dyn fmt::Write,
+    ) -> Option<fmt::Result> {
+        (self.vtable.starlark_value.write_bounded_text)(self.value, mode, output)
+    }
+
     #[inline]
     pub(crate) fn collect_repr_cycle(self, collector: &mut String) {
         (self.vtable.starlark_value.collect_repr_cycle)(self.value, collector)
@@ -523,6 +542,15 @@ impl<'v> AValueDyn<'v> {
     #[inline]
     pub(crate) fn equals(self, other: Value<'v>) -> crate::Result<bool> {
         (self.vtable.starlark_value.equals)(self.value, other)
+    }
+
+    pub(crate) fn equals_none_bounded(self) -> Option<bool> {
+        let vtable = &self.vtable.starlark_value;
+        if vtable.HAS_equals_none_bounded {
+            (vtable.equals_none_bounded)(self.value)
+        } else {
+            None
+        }
     }
 
     #[inline]

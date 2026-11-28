@@ -123,10 +123,19 @@ impl RepositoryRootResources {
         fds: usize,
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
-        let bytes = self
-            .bytes
-            .try_reserve(bytes)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        let bytes = self.bytes.try_reserve(bytes).map_err(|_error| {
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if _error == slug_workspace_v2::ImageDescriptorBudgetError::ResourceLimit {
+                if let Some(observer) = crate::runtime::probe_observer::capture() {
+                    observer.record_retained_refusal(
+                        self.bytes.used_bytes(),
+                        bytes,
+                        self.limits.retained_bytes,
+                    );
+                }
+            }
+            PhysicalRootError::Resource
+        })?;
         {
             let mut usage = self.usage.lock().map_err(|_| PhysicalRootError::Resource)?;
             let next_fds = usage
@@ -134,11 +143,20 @@ impl RepositoryRootResources {
                 .checked_add(fds)
                 .filter(|v| *v <= self.limits.native_fds)
                 .ok_or(PhysicalRootError::Resource)?;
-            let next_backing = usage
+            let Some(next_backing) = usage
                 .backing
                 .checked_add(backing)
                 .filter(|v| *v <= self.limits.backing_bytes)
-                .ok_or(PhysicalRootError::Resource)?;
+            else {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let live = usage.backing;
+                drop(usage);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(observer) = crate::runtime::probe_observer::capture() {
+                    observer.record_backing_refusal(live, backing, self.limits.backing_bytes);
+                }
+                return Err(PhysicalRootError::Resource);
+            };
             usage.fds = next_fds;
             usage.backing = next_backing;
             usage.peak_fds = usage.peak_fds.max(next_fds);
@@ -177,6 +195,20 @@ impl Drop for SlotCredit {
 pub(in crate::runtime) struct ResourceCredit {
     pub(super) bytes: ImageDescriptorReservation,
     slots: SlotCredit,
+}
+
+#[cfg(test)]
+impl ResourceCredit {
+    pub(in crate::runtime) fn retained_bytes_for_test(&self) -> usize {
+        self.bytes.charged_bytes()
+    }
+}
+
+#[cfg(all(test, feature = "native-probe-observer"))]
+impl ResourceCredit {
+    pub(super) fn backing_bytes_for_probe(&self) -> u64 {
+        self.slots.backing
+    }
 }
 
 /// Shared lifetime credit for ONE selected backing. Contains no descriptor,

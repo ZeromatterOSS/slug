@@ -6,6 +6,7 @@ use std::io::Read as _;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
+use slug_analysis_v2::ConfiguredAction;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
@@ -17,9 +18,13 @@ use slug_workspace_v2::PathObservationOperation;
 
 use super::*;
 
+#[path = "rust_toolchain_tests/edition_comparison.rs"]
+mod edition_comparison;
 #[cfg(feature = "native-probe-observer")]
 #[path = "rust_toolchain_tests/phase_profile.rs"]
 mod phase_profile;
+#[cfg(feature = "native-probe-observer")]
+use crate::runtime::probe_observer::workspace_progress;
 
 const EVENT_LIMIT: usize = 128;
 const TRACE_BYTES: usize = 512 * 1024;
@@ -29,20 +34,25 @@ const CENSUS_BYTES: usize = 64 * 1024;
 const PHASE_BYTES: usize = phase_profile::REPORT_BYTES;
 #[cfg(not(feature = "native-probe-observer"))]
 const PHASE_BYTES: usize = 0;
-const EVENT_TRACE_BYTES: usize = TRACE_BYTES - CENSUS_BYTES - 4096 - PHASE_BYTES;
+#[cfg(feature = "native-probe-observer")]
+const WORKSPACE_BYTES: usize = workspace_progress::REPORT_BYTES;
+#[cfg(not(feature = "native-probe-observer"))]
+const WORKSPACE_BYTES: usize = 0;
+const EVENT_TRACE_BYTES: usize = TRACE_BYTES - CENSUS_BYTES - 4096 - PHASE_BYTES - WORKSPACE_BYTES;
 const CONTENT_IDENTITIES: usize = 65;
 const CONTENT_PATH_BYTES: usize = CONTENT_IDENTITIES * 4096;
 const EVENT_BYTES: usize = EVENT_TRACE_BYTES / (PREFIX_EVENTS + 1);
 const CONFIG_BYTES: usize = 128 * 1024;
 const REASON_BYTES: usize = 16 * 1024;
 const ROW_LIMIT: usize = 8;
+const FORMATTER_FILE: &str = "cquery_format.bzl";
 const OWNER_FILES: [&str; 6] = [
     "MODULE.bazel",
     "pkg/BUILD.bazel",
     "pkg/main.rs",
     "pkg/lib.rs",
     "pkg/data.txt",
-    "cquery_format.bzl",
+    FORMATTER_FILE,
 ];
 
 #[derive(Default)]
@@ -251,6 +261,7 @@ struct PendingProgress {
     scope_id: Option<usize>,
     before: ChargeTotals,
     family: usize,
+    singleton_path: Option<(&'static str, &'static str, bool)>,
     indices: [usize; CONTENT_IDENTITIES],
     count: usize,
 }
@@ -265,7 +276,7 @@ fn family_name(family: usize) -> &'static str {
         "non_path_or_refused",
     ][family]
 }
-fn content_family(command: &NativeDemandCommand<'_>, demand: &PathObservationDemand) -> usize {
+fn path_family(command: &NativeDemandCommand<'_>, demand: &PathObservationDemand) -> usize {
     let PathObservationNamespace::Materialization(id) = demand.namespace() else {
         return 3;
     };
@@ -288,6 +299,19 @@ fn content_family(command: &NativeDemandCommand<'_>, demand: &PathObservationDem
         return 2;
     }
     4
+}
+fn path_operation_name(operation: PathObservationOperation) -> &'static str {
+    match operation {
+        PathObservationOperation::InputImage(_) => "input_image",
+        PathObservationOperation::Lstat => "lstat",
+        PathObservationOperation::DirectoryTraversal => "directory_traversal",
+        PathObservationOperation::ReadLink => "read_link",
+        PathObservationOperation::FileBytes => "file_bytes",
+        PathObservationOperation::FileDigest => "file_digest",
+        PathObservationOperation::DirectoryEntries => "directory_entries",
+        PathObservationOperation::WindowsLongPath => "windows_long_path",
+        PathObservationOperation::WindowsOptionPathLongName => "windows_option_long_name",
+    }
 }
 fn progress_kind(result: &Result<NativeDemandProgress, NativeDemandSessionError>) -> usize {
     match result {
@@ -555,6 +579,7 @@ fn analysis_terminal_leaf(kind: &AnalysisErrorKind) -> &'static str {
     match kind {
         AnalysisErrorKind::TargetNotFound { .. } => "analysis_target_not_found",
         AnalysisErrorKind::ExecutableRuleMissingExecutable { .. } => "analysis_executable_missing",
+        AnalysisErrorKind::StarlarkFail { .. } => "analysis_starlark_fail",
         AnalysisErrorKind::Message(_) => "analysis_message_opaque",
         AnalysisErrorKind::Registration(error) => {
             #[cfg(feature = "native-probe-observer")]
@@ -606,6 +631,63 @@ fn terminal_capture_mode(value: Option<&std::ffi::OsStr>) -> Result<bool, &'stat
 fn reduced_profile_report() -> Value {
     json!({"enabled":false,"purpose":"typed_terminal_capture"})
 }
+
+fn rust_probe_actions(analysis: &ConfiguredNodeResult) -> impl Iterator<Item = &ConfiguredAction> {
+    // A fourth selected action is sufficient to disprove the three-row oracle.
+    analysis
+        .actions()
+        .iter()
+        .filter(|action| matches!(action.mnemonic(), "Rustc" | "SymlinkTree" | "RunfilesTree"))
+        .take(4)
+}
+
+fn rust_probe_projection(evaluation: &CqueryCommandEvaluation, edition: &str) -> Option<Value> {
+    let mut analyses = evaluation.analyses();
+    let analysis = analyses.next()?;
+    if analyses.next().is_some() {
+        return None;
+    }
+
+    let probe = CanonicalLabel::parse("@@//pkg:probe").unwrap();
+    let host = CanonicalLabel::parse("@@platforms//host:host").unwrap();
+    let selected = rust_probe_actions(analysis).collect::<Vec<_>>();
+    let rustc = selected.iter().find(|action| action.mnemonic() == "Rustc");
+    let argv = rustc.and_then(|action| action.spawn_spec()?.render_argv().ok());
+    Some(json!({
+        "target": analysis.key().label().bazel_natural_cmp(&probe).is_eq(),
+        "actions": selected.iter().map(|action| action.mnemonic()).collect::<Vec<_>>(),
+        "owners": selected.iter().all(|action| {
+            Some(action.context().owner()) == analysis.configured_target_key()
+        }),
+        "host_platforms": selected.iter().all(|action| action.context().execution_platform()
+            .is_some_and(|platform| platform.label().bazel_natural_cmp(&host).is_eq())),
+        "rustc_edition": argv.as_ref().is_some_and(|argv| {
+            argv.iter().filter_map(|arg| arg.strip_prefix("--edition=")).eq([edition])
+        }),
+        "rustc_process_wrapper": argv.as_ref().and_then(|argv| argv.first()).is_some_and(|arg| {
+            arg.ends_with("external/rules_rust+/util/process_wrapper/process_wrapper")
+        }),
+        "rustc_generated_tool": argv.as_ref().is_some_and(|argv| argv.iter().any(|arg| {
+            arg.ends_with(concat!(
+                "external/rules_rust++rust+rust_linux_x86_64__",
+                "x86_64-unknown-linux-gnu__nightly_tools/rust_toolchain/bin/rustc"
+            ))
+        })),
+    }))
+}
+
+fn expected_rust_probe_projection() -> Value {
+    json!({
+        "target": true,
+        "actions": ["Rustc", "SymlinkTree", "RunfilesTree"],
+        "owners": true,
+        "host_platforms": true,
+        "rustc_edition": true,
+        "rustc_process_wrapper": true,
+        "rustc_generated_tool": true,
+    })
+}
+
 #[derive(Clone)]
 struct ObservedCquery {
     inner: CqueryCommandRoot,
@@ -647,7 +729,10 @@ impl NativeCommandRoot for ObservedCquery {
                         .census
                         .completed_paths(&pending.indices[..pending.count]);
                 }
-                trace.record(json!({"event":"progress_observed","attempt":attempt,"kind":progress_name(kind),"family":family_name(family),"before":pending.before.value(),"after":after.value(),"delta":delta.value()}));
+                let singleton_path = pending.singleton_path.map(|(operation, selected_owner, was_new)| {
+                    json!({"operation":operation,"selected_owner":selected_owner,"was_new":was_new})
+                });
+                trace.record(json!({"event":"progress_observed","attempt":attempt,"kind":progress_name(kind),"family":family_name(family),"singleton_path":singleton_path,"before":pending.before.value(),"after":after.value(),"delta":delta.value()}));
             } else {
                 trace.invalid_counter_delta = true;
             }
@@ -659,6 +744,16 @@ impl NativeCommandRoot for ObservedCquery {
                 scope_id,
                 before,
                 family: 0,
+                singleton_path: needs.only_path_observations().and_then(|paths| {
+                    let [demand] = paths.demands() else {
+                        return None;
+                    };
+                    Some((
+                        path_operation_name(demand.operation()),
+                        family_name(path_family(command, demand)),
+                        command.path_observations.get(demand).is_none(),
+                    ))
+                }),
                 indices: [0; CONTENT_IDENTITIES],
                 count: 0,
             };
@@ -675,7 +770,7 @@ impl NativeCommandRoot for ObservedCquery {
                         continue;
                     }
                     let new = command.path_observations.get(demand).is_none();
-                    let family = content_family(command, demand);
+                    let family = path_family(command, demand);
                     if new {
                         pending.family = if pending.family == 0 || pending.family == family {
                             family
@@ -845,6 +940,65 @@ fn verify_inputs(config: &Value, workspace: &Path) {
         );
     }
 }
+
+fn rust_cquery_request(
+    runtime: &WorkspaceRuntime,
+    config: &Value,
+) -> (CqueryCommandRoot, NativeDemandRequestInputBundle) {
+    let host = runtime.process_host.default_configuration_inputs().unwrap();
+    let root = CqueryCommandRoot {
+        expression: QueryExpression::parse("//pkg:probe").unwrap(),
+        workspace: NormalizedAbsolutePath::new(runtime.workspace.clone()).unwrap(),
+        base_configuration: ConfigurationKey::from_slug(
+            SlugConfiguration::default_target(&host).unwrap(),
+        ),
+        configuration_overlay: CommandConfigurationOverlay::from(vec![
+            CommandConfigurationOccurrence::starlark(
+                "@rules_rust//rust/toolchain/channel",
+                Some("nightly"),
+                false,
+            ),
+        ]),
+        roots: Arc::from([CqueryRootTarget {
+            requested: Arc::from("//pkg:probe"),
+            canonical: CanonicalLabel::parse("@@//pkg:probe").unwrap(),
+        }]),
+        literal_roots: Arc::from([(Arc::from("//pkg:probe"), 0)]),
+        include_implicit: true,
+        include_tool: true,
+    };
+    let distdirs = config["distdirs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let inputs = NativeDemandRequestInputBundle {
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy::from_request(
+            &runtime.workspace,
+            &distdirs,
+        )
+        .unwrap(),
+        runtime_sources: None,
+        guest_namespace: None,
+        command_policy: BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+        environment_policy: BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
+            .unwrap(),
+        lockfile_mode: LockfileMode::Off,
+        registry_urls: RegistryUrls::from_request(
+            &runtime.workspace,
+            &[config["registry_uri"].as_str().unwrap().to_owned()],
+        )
+        .unwrap(),
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot::from_canonical([
+            RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),
+            RepositoryEnvironmentEntry::new("PATH", "/usr/bin:/bin"),
+        ])
+        .unwrap(),
+    };
+    (root, inputs)
+}
+
 #[test]
 #[ignore = "one genuine original Rust cquery diagnostic; source-only staged input JSON and finite native supervisor required"]
 fn native_original_rust_toolchain_cquery_frontier() {
@@ -878,56 +1032,10 @@ fn native_original_rust_toolchain_cquery_frontier() {
         .enable_general_repository_workspaces_for_test(resources.clone(), limits())
         .unwrap();
     let trace = Arc::new(Mutex::new(Trace::default()));
-    let host = runtime.process_host.default_configuration_inputs().unwrap();
+    let (inner, inputs) = rust_cquery_request(&runtime, &config);
     let root = ObservedCquery {
-        inner: CqueryCommandRoot {
-            expression: QueryExpression::parse("//pkg:probe").unwrap(),
-            workspace: NormalizedAbsolutePath::new(runtime.workspace.clone()).unwrap(),
-            base_configuration: ConfigurationKey::from_slug(
-                SlugConfiguration::default_target(&host).unwrap(),
-            ),
-            configuration_overlay: CommandConfigurationOverlay::from(vec![
-                CommandConfigurationOccurrence::starlark(
-                    "@rules_rust//rust/toolchain/channel",
-                    Some("nightly"),
-                    false,
-                ),
-            ]),
-            roots: Arc::from([CqueryRootTarget {
-                requested: Arc::from("//pkg:probe"),
-                canonical: CanonicalLabel::parse("@@//pkg:probe").unwrap(),
-            }]),
-            literal_roots: Arc::from([(Arc::from("//pkg:probe"), 0)]),
-            include_implicit: true,
-            include_tool: true,
-        },
+        inner,
         trace: trace.clone(),
-    };
-    let distdirs = config["distdirs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    let inputs = NativeDemandRequestInputBundle {
-        archive_distdirs: crate::runtime::ArchiveDistdirPolicy::from_request(workspace, &distdirs)
-            .unwrap(),
-        runtime_sources: None,
-        guest_namespace: None,
-        command_policy: BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
-        environment_policy: BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
-            .unwrap(),
-        lockfile_mode: LockfileMode::Off,
-        registry_urls: RegistryUrls::from_request(
-            workspace,
-            &[config["registry_uri"].as_str().unwrap().to_owned()],
-        )
-        .unwrap(),
-        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot::from_canonical([
-            RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),
-            RepositoryEnvironmentEntry::new("PATH", "/usr/bin:/bin"),
-        ])
-        .unwrap(),
     };
     let outcome = runtime.drive_command(inputs, root);
     let status = match &outcome {
@@ -937,7 +1045,7 @@ fn native_original_rust_toolchain_cquery_frontier() {
                 json!({"status":"accepted_terminal_error","kind":terminal_error(error),"terminal_leaf":terminal_leaf(error),"reason":reason(error),"attempts":driven.attempts})
             }
             Ok(evaluation) => {
-                json!({"status":"accepted_success","analyses":evaluation.analyses().count(),"attempts":driven.attempts})
+                json!({"status":"accepted_success","analyses":evaluation.analyses().count(),"attempts":driven.attempts,"probe":rust_probe_projection(evaluation, "2024")})
             }
         },
     };
@@ -959,7 +1067,12 @@ fn native_original_rust_toolchain_cquery_frontier() {
             slug_loading_v2::file_bytes_lookahead_extended(),
         );
         if let Some(phase_profile) = phase_profile {
-            report["phase_profile"] = phase_profile.finish();
+            let (phase, workspace) = phase_profile.finish();
+            assert!(
+                workspace.to_string().len() + "\"workspace_progress\":".len() < WORKSPACE_BYTES
+            );
+            report["phase_profile"] = phase;
+            report["workspace_progress"] = workspace;
             report["progress_wall"] = trace.lock().unwrap().progress_wall.summary();
         } else {
             report["phase_profile"] = reduced_profile_report();
@@ -983,6 +1096,9 @@ fn native_original_rust_toolchain_cquery_frontier() {
     assert!(encoded.len() + overhead <= TRACE_BYTES);
     println!("WP425_RUST_FRONTIER {encoded}");
     println!("WP425_RUST_CLEANUP {cleanup}");
+    if report["result"]["status"] == "accepted_success" {
+        assert_eq!(report["result"]["probe"], expected_rust_probe_projection());
+    }
 }
 
 #[test]

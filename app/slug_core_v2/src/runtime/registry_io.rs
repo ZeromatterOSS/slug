@@ -30,26 +30,71 @@ use slug_bzlmod_v2::install_registry_io;
 
 type HyperClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
-enum HyperRegistryIo {
-    Ready(HyperClient),
-    InitializationFailed(Arc<str>),
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod local_jobs;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use local_jobs::LocalRegistryDrain;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use local_jobs::LocalRegistryJobs;
+
+struct HyperRegistryIo {
+    client: Result<HyperClient, Arc<str>>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    local_jobs: Option<Arc<LocalRegistryJobs>>,
 }
 
 impl HyperRegistryIo {
     fn new() -> Self {
-        let connector = match HttpsConnectorBuilder::new().with_native_roots() {
-            Ok(builder) => builder
-                .https_or_http()
-                .enable_http1()
-                .enable_http2()
-                .build(),
-            Err(error) => {
-                return Self::InitializationFailed(Arc::from(format!(
+        let client = HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .map(|builder| {
+                let connector = builder
+                    .https_or_http()
+                    .enable_http1()
+                    .enable_http2()
+                    .build();
+                Client::builder(TokioExecutor::new()).build(connector)
+            })
+            .map_err(|error| {
+                Arc::from(format!(
                     "loading native TLS roots for registry HTTP client: {error}"
-                )));
-            }
-        };
-        Self::Ready(Client::builder(TokioExecutor::new()).build(connector))
+                ))
+            });
+        Self {
+            client,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            local_jobs: None,
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn with_local_jobs(mut self, jobs: Option<Arc<LocalRegistryJobs>>) -> Self {
+        self.local_jobs = jobs;
+        self
     }
 }
 
@@ -60,11 +105,11 @@ impl RegistryIo for HyperRegistryIo {
         url: &RegistryFileUrl,
     ) -> Result<RegistryIoOutcome, RegistryTransportError> {
         if url.as_str().starts_with("file:") {
-            return read_local_file(url).await;
+            return self.read_local_file(url).await;
         }
-        let client = match self {
-            Self::Ready(client) => client,
-            Self::InitializationFailed(message) => {
+        let client = match &self.client {
+            Ok(client) => client,
+            Err(message) => {
                 return Err(RegistryTransportError {
                     cause: None,
                     message: message.as_ref().into(),
@@ -78,6 +123,10 @@ impl RegistryIo for HyperRegistryIo {
                 cause: None,
                 message: format!("invalid registry URL {}: {error}", url.as_str()).into(),
             })?;
+        #[cfg(feature = "native-probe-observer")]
+        crate::runtime::probe_observer::record_source_admission(
+            crate::runtime::probe_observer::SourceAdmission::RegistryRemote,
+        );
         let response = client
             .get(uri)
             .await
@@ -116,46 +165,86 @@ impl RegistryIo for HyperRegistryIo {
         url: &RegistryFileUrl,
         path: &Path,
     ) -> Result<RegistryIoOutcome, RegistryTransportError> {
-        read_local_path(url, path).await
+        self.read_local_path(url, path).await
     }
 }
 
-async fn read_local_file(
-    url: &RegistryFileUrl,
-) -> Result<RegistryIoOutcome, RegistryTransportError> {
-    let Some(path) = url.as_str().strip_prefix("file://") else {
-        return Err(RegistryTransportError {
-            cause: None,
-            message: format!("invalid local registry URL {}", url.as_str()).into(),
-        });
-    };
-    if !path.starts_with('/') {
-        return Err(RegistryTransportError {
-            cause: None,
-            message: format!("invalid local registry URL {}", url.as_str()).into(),
-        });
-    }
-    read_local_path(url, Path::new(path)).await
-}
-
-async fn read_local_path(
-    url: &RegistryFileUrl,
-    path: &Path,
-) -> Result<RegistryIoOutcome, RegistryTransportError> {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => Ok(RegistryIoOutcome::Found(Arc::from(bytes))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(RegistryIoOutcome::NotFound)
+impl HyperRegistryIo {
+    async fn read_local_file(
+        &self,
+        url: &RegistryFileUrl,
+    ) -> Result<RegistryIoOutcome, RegistryTransportError> {
+        let Some(path) = url.as_str().strip_prefix("file://") else {
+            return Err(RegistryTransportError {
+                cause: None,
+                message: format!("invalid local registry URL {}", url.as_str()).into(),
+            });
+        };
+        if !path.starts_with('/') {
+            return Err(RegistryTransportError {
+                cause: None,
+                message: format!("invalid local registry URL {}", url.as_str()).into(),
+            });
         }
-        Err(error) => Err(RegistryTransportError {
-            cause: None,
-            message: format!("reading local registry file {}: {error}", url.as_str()).into(),
-        }),
+        self.read_local_path(url, Path::new(path)).await
+    }
+
+    async fn read_local_path(
+        &self,
+        url: &RegistryFileUrl,
+        path: &Path,
+    ) -> Result<RegistryIoOutcome, RegistryTransportError> {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let read = match &self.local_jobs {
+            Some(jobs) => jobs.read(path).await,
+            None => tokio::fs::read(path).await,
+        };
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let read = tokio::fs::read(path).await;
+        match read {
+            Ok(bytes) => {
+                #[cfg(feature = "native-probe-observer")]
+                crate::runtime::probe_observer::record_source_admission(
+                    crate::runtime::probe_observer::SourceAdmission::RegistryFile,
+                );
+                Ok(RegistryIoOutcome::Found(Arc::from(bytes)))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(RegistryIoOutcome::NotFound)
+            }
+            Err(error) => Err(RegistryTransportError {
+                cause: None,
+                message: format!("reading local registry file {}: {error}", url.as_str()).into(),
+            }),
+        }
     }
 }
 
-pub(crate) fn install(builder: &mut DiceDataBuilder) {
-    install_registry_io(builder, Arc::new(HyperRegistryIo::new()));
+pub(in crate::runtime) fn install(
+    builder: &mut DiceDataBuilder,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    jobs: Option<Arc<LocalRegistryJobs>>,
+) {
+    let io = HyperRegistryIo::new();
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    let io = io.with_local_jobs(jobs);
+    install_registry_io(builder, Arc::new(io));
 }
 
 pub(in crate::runtime) fn install_scoped(
@@ -175,6 +264,22 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    fn local_io_for_test() -> HyperRegistryIo {
+        let io = HyperRegistryIo::new();
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let io = io.with_local_jobs(Some(
+            LocalRegistryJobs::new(
+                &crate::runtime::native_source_access::new_reader_resources().unwrap(),
+            )
+            .unwrap(),
+        ));
+        io
+    }
 
     async fn serve_once(
         response: &'static [u8],
@@ -198,6 +303,8 @@ mod tests {
     #[tokio::test]
     async fn exact_http_adapter_distinguishes_success_not_found_and_other_statuses() {
         let io = HyperRegistryIo::new();
+        #[cfg(feature = "native-probe-observer")]
+        let before = super::super::probe_observer::source_admissions().registry_remote;
 
         let (url, request) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody").await;
         assert_eq!(
@@ -228,11 +335,15 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("registry GET"));
+        #[cfg(feature = "native-probe-observer")]
+        assert!(super::super::probe_observer::source_admissions().registry_remote >= before + 4);
     }
 
     #[tokio::test]
     async fn exact_adapter_reads_local_file_success_not_found_and_error() {
-        let io = HyperRegistryIo::new();
+        let io = local_io_for_test();
+        #[cfg(feature = "native-probe-observer")]
+        let before = super::super::probe_observer::source_admissions().registry_file;
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("MODULE.bazel");
         tokio::fs::write(&file, b"module(name = 'local')")
@@ -247,6 +358,8 @@ mod tests {
             found,
             RegistryIoOutcome::Found(Arc::from(&b"module(name = 'local')"[..]))
         );
+        #[cfg(feature = "native-probe-observer")]
+        assert!(super::super::probe_observer::source_admissions().registry_file > before);
 
         let absent = directory.path().join("absent.MODULE.bazel");
         assert_eq!(
@@ -267,11 +380,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message.contains("reading local registry file"));
+
+        let malformed = io
+            .read_exact(&RegistryFileUrl::new("file://relative-name"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            malformed.message.as_str(),
+            "invalid local registry URL file://relative-name"
+        );
     }
 
     #[tokio::test]
     async fn native_local_adapter_reads_supplied_path_and_preserves_url_diagnostics() {
-        let io = HyperRegistryIo::new();
+        let io = local_io_for_test();
         let directory = tempfile::tempdir().unwrap();
         let selected = directory.path().join("selected.MODULE.bazel");
         tokio::fs::write(&selected, b"module(name = 'selected')")
@@ -303,8 +425,9 @@ mod tests {
     async fn native_local_adapter_reads_non_utf8_path_without_reformatting() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::symlink;
 
-        let io = HyperRegistryIo::new();
+        let io = local_io_for_test();
         let directory = tempfile::tempdir().unwrap();
         let selected = directory
             .path()
@@ -317,6 +440,17 @@ mod tests {
         assert_eq!(
             io.read_local_exact(&decoy, &selected).await.unwrap(),
             RegistryIoOutcome::Found(Arc::from(&b"module(name = 'non_utf8')"[..]))
+        );
+        let linked = directory.path().join("linked");
+        symlink(&selected, &linked).unwrap();
+        assert_eq!(
+            io.read_local_exact(&decoy, &linked).await.unwrap(),
+            RegistryIoOutcome::Found(Arc::from(&b"module(name = 'non_utf8')"[..]))
+        );
+        std::fs::remove_file(selected).unwrap();
+        assert_eq!(
+            io.read_local_exact(&decoy, &linked).await.unwrap(),
+            RegistryIoOutcome::NotFound
         );
     }
 }

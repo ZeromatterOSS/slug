@@ -244,6 +244,8 @@ fn runtime() -> tokio::runtime::Runtime {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_local_file_payload_is_verified() {
+    #[cfg(feature = "native-probe-observer")]
+    let before = crate::runtime::probe_observer::source_admissions().archive_file;
     let mut source = tempfile::NamedTempFile::new().unwrap();
     source.write_all(b"verified local payload").unwrap();
     let url = url::Url::from_file_path(source.path()).unwrap().to_string();
@@ -253,6 +255,23 @@ fn native_local_file_payload_is_verified() {
     let mut bytes = String::new();
     captured.read_to_string(&mut bytes).unwrap();
     assert_eq!(bytes, "verified local payload");
+    #[cfg(feature = "native-probe-observer")]
+    assert!(crate::runtime::probe_observer::source_admissions().archive_file > before);
+}
+
+#[cfg(feature = "native-probe-observer")]
+#[test]
+fn native_archive_resolver_records_a_literal_admission() {
+    use crate::runtime::probe_observer::source_admissions;
+
+    let before = source_admissions().archive_remote;
+    let url = url::Url::parse("https://127.0.0.1:12345/").unwrap();
+    let addresses = NativeEnvironment::new().resolve(&url).unwrap();
+    assert_eq!(
+        addresses,
+        ["127.0.0.1:12345".parse::<SocketAddr>().unwrap()]
+    );
+    assert!(source_admissions().archive_remote > before);
 }
 
 #[cfg(target_os = "linux")]

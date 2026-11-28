@@ -107,6 +107,7 @@ pub(crate) enum StmtCompiled {
 pub(crate) struct StmtCompileContext {
     /// Current function has return type.
     pub(crate) has_return_type: bool,
+    pub(crate) defer_script_operations: bool,
 }
 
 pub(crate) struct OptimizeOnFreezeContext<'v, 'a> {
@@ -549,6 +550,11 @@ impl Compiler<'_, '_, '_, '_> {
 // We also require that `extra_v` is None, since otherwise the user might have
 // additional values stashed somewhere.
 pub(crate) fn possible_gc(eval: &mut Evaluator) -> crate::Result<()> {
+    if let Some(budget) = eval.heap().bounded_operation_budget() {
+        // Strict bytecode keeps its admitted heap until retirement. Moving it
+        // here would call native tracing hooks on the module's live values.
+        return budget.check().map_err(Into::into);
+    }
     if !eval.disable_gc && eval.heap().allocated_bytes() >= eval.next_gc_level {
         // When we are at a module scope (as checked above) the eval contains
         // references to all values, so walking covers everything and the unsafe
@@ -643,7 +649,10 @@ pub(crate) fn add_assign<'v>(
 
 impl Compiler<'_, '_, '_, '_> {
     pub(crate) fn compile_context(&self, has_return_type: bool) -> StmtCompileContext {
-        StmtCompileContext { has_return_type }
+        StmtCompileContext {
+            has_return_type,
+            defer_script_operations: self.eval.module_env.defer_script_operations,
+        }
     }
 
     pub(crate) fn stmt(

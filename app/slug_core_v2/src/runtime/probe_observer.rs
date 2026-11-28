@@ -9,6 +9,13 @@ compile_error!("native-probe-observer requires little-endian Linux x86_64 with 6
 #[cfg(test)]
 pub(crate) mod family_counts;
 pub(crate) mod mapping;
+#[cfg(test)]
+pub(crate) mod snapshot_work;
+mod source_admission;
+#[cfg(test)]
+pub(crate) mod workspace_progress;
+#[cfg(test)]
+pub(crate) mod xz_calls;
 
 use std::cell::RefCell;
 use std::io;
@@ -25,6 +32,10 @@ use dice::DiceEvent;
 use dice::DiceEventListener;
 
 use self::mapping::*;
+pub(crate) use self::source_admission::SourceAdmission;
+pub use self::source_admission::SourceAdmissionSnapshot;
+pub(crate) use self::source_admission::record_source_admission;
+pub use self::source_admission::source_admissions;
 
 const SAMPLE_INTERVAL: u64 = 1024;
 
@@ -86,6 +97,8 @@ impl ProbeGuard {
             mapping,
             #[cfg(test)]
             family_counts: family_counts::FamilyCounts::default(),
+            #[cfg(test)]
+            workspace_progress: Default::default(),
         });
         observer.words()[0].store(MAGIC, Ordering::Relaxed);
         observer.words()[1].store(VERSION, Ordering::Relaxed);
@@ -135,6 +148,8 @@ pub struct Observer {
     mapping: Mapping,
     #[cfg(test)]
     family_counts: family_counts::FamilyCounts,
+    #[cfg(test)]
+    workspace_progress: std::sync::Mutex<workspace_progress::Totals>,
 }
 
 impl Observer {
@@ -350,6 +365,69 @@ impl Observer {
     #[cfg(test)]
     pub(crate) fn family_counts_for_test(&self) -> family_counts::Snapshot {
         self.family_counts.snapshot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_progress_span(
+        &self,
+        stage: workspace_progress::Stage,
+    ) -> Option<workspace_progress::Span<'_>> {
+        (self.words()[DISABLED].load(Ordering::Acquire) == 0)
+            .then(|| workspace_progress::Span::start(&self.workspace_progress, stage))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_progress_interval(
+        &self,
+        stage: workspace_progress::Stage,
+    ) -> Option<workspace_progress::Interval<'_>> {
+        (self.words()[DISABLED].load(Ordering::Acquire) == 0)
+            .then(|| workspace_progress::Interval::start(&self.workspace_progress, stage))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_progress_report(&self) -> serde_json::Value {
+        self.workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .report()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_backing_refusal(&self, live: u64, requested: u64, limit: u64) {
+        self.workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_backing_refusal(live, requested, limit);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_retained_refusal(
+        &self,
+        sampled_live: usize,
+        requested: usize,
+        limit: usize,
+    ) {
+        self.workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_retained_refusal(sampled_live, requested, limit);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_backing_inventory(&self, inventory: workspace_progress::BackingInventory) {
+        self.workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_backing_inventory(inventory);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_closed_archive_quota(&self, quota: (u64, u64), source: bool) {
+        self.workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_closed_archive_quota(quota, source);
     }
 
     #[cfg(test)]

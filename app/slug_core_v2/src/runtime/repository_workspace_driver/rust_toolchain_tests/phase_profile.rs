@@ -10,6 +10,7 @@ use std::time::Instant;
 use serde_json::Value;
 use serde_json::json;
 use slug_analysis_v2::ToolchainResolutionProbeSnapshot;
+use slug_loading_v2::ModuleToolchainNeedPrefixSnapshot;
 use slug_loading_v2::PathLookaheadProbeSnapshot;
 use slug_loading_v2::RepositoryPackageChildProbeSnapshot;
 use slug_loading_v2::observation_union_probe;
@@ -33,6 +34,7 @@ pub(super) struct InstalledProfile {
     path_before: PathLookaheadProbeSnapshot,
     toolchain_before: ToolchainResolutionProbeSnapshot,
     package_children_before: RepositoryPackageChildProbeSnapshot,
+    module_toolchain_prefix_before: ModuleToolchainNeedPrefixSnapshot,
 }
 impl InstalledProfile {
     pub(super) fn attach(runtime: &mut WorkspaceRuntime) -> io::Result<Self> {
@@ -40,6 +42,8 @@ impl InstalledProfile {
         let path_before = slug_loading_v2::path_lookahead_probe_snapshot();
         let toolchain_before = slug_analysis_v2::toolchain_resolution_probe_snapshot();
         let package_children_before = slug_loading_v2::repository_package_child_probe_snapshot();
+        let module_toolchain_prefix_before =
+            slug_loading_v2::module_toolchain_need_prefix_snapshot();
         let raw = unsafe {
             libc::memfd_create(
                 c"slug-rust-phase-profile".as_ptr(),
@@ -69,11 +73,12 @@ impl InstalledProfile {
             path_before,
             toolchain_before,
             package_children_before,
+            module_toolchain_prefix_before,
         })
     }
     /// Called only after the outcome and runtime have dropped and native owners
     /// have refunded. Disable first, then sample the still-owned atomic mapping.
-    pub(super) fn finish(self) -> Value {
+    pub(super) fn finish(self) -> (Value, Value) {
         let observer = self.guard.observer();
         drop(self.guard);
         let words = std::array::from_fn(|i| observer.words_for_test()[i].load(Ordering::Acquire));
@@ -87,15 +92,22 @@ impl InstalledProfile {
             self.path_before,
             slug_loading_v2::path_lookahead_probe_snapshot(),
         );
-        profile["toolchain_resolution_returns"] = toolchain_counts(
-            self.toolchain_before,
-            slug_analysis_v2::toolchain_resolution_probe_snapshot(),
+        let toolchain_after = slug_analysis_v2::toolchain_resolution_probe_snapshot();
+        profile["toolchain_resolution_returns"] =
+            toolchain_counts(self.toolchain_before, toolchain_after);
+        profile["candidate_toolchain_rows"] = candidate_toolchain_rows(
+            self.toolchain_before.candidate_toolchain_rows,
+            toolchain_after.candidate_toolchain_rows,
         );
         profile["repository_package_child_needs"] = package_child_counts(
             self.package_children_before,
             slug_loading_v2::repository_package_child_probe_snapshot(),
         );
-        profile
+        profile["observed_module_toolchain_need_prefix"] = module_toolchain_need_prefix(
+            self.module_toolchain_prefix_before,
+            slug_loading_v2::module_toolchain_need_prefix_snapshot(),
+        );
+        (profile, observer.workspace_progress_report())
     }
 }
 
@@ -175,6 +187,26 @@ fn scalar_deltas<const N: usize>(
         }
     });
     (delta, saturated, reversed, overflow)
+}
+
+// Uses scalar_counter_scope. The three deltas are Need returns, Need returns
+// following a complete prefix, and complete prefix rows discarded on Need.
+fn module_toolchain_need_prefix(
+    before: ModuleToolchainNeedPrefixSnapshot,
+    after: ModuleToolchainNeedPrefixSnapshot,
+) -> Value {
+    let (delta, _, _, _) = scalar_deltas(
+        before.counts,
+        after.counts,
+        before.overflow_mask,
+        after.overflow_mask,
+    );
+    json!(delta)
+}
+
+fn candidate_toolchain_rows(before: u64, after: u64) -> Value {
+    let (delta, _, _, _) = scalar_deltas([before], [after], 0, 0);
+    json!(delta[0])
 }
 
 fn lookahead_counts(
@@ -500,10 +532,12 @@ fn phase_profile_family_report_is_static_and_bounded_at_maximum_counts() {
         ToolchainResolutionProbeSnapshot {
             counts: [10_000_000_000_000_000_000; 17],
             overflow_mask: 0,
+            candidate_toolchain_rows: 0,
         },
         ToolchainResolutionProbeSnapshot {
             counts: [u64::MAX - 1; 17],
             overflow_mask: 0,
+            candidate_toolchain_rows: 0,
         },
     );
     profile["repository_package_child_needs"] = package_child_counts(
@@ -516,6 +550,23 @@ fn phase_profile_family_report_is_static_and_bounded_at_maximum_counts() {
             overflow_mask: 0,
         },
     );
+    let prefix_before = ModuleToolchainNeedPrefixSnapshot {
+        counts: [0; 3],
+        overflow_mask: 0,
+    };
+    profile["observed_module_toolchain_need_prefix"] = module_toolchain_need_prefix(
+        prefix_before,
+        ModuleToolchainNeedPrefixSnapshot {
+            counts: [u64::MAX - 1; 3],
+            overflow_mask: 0,
+        },
+    );
+    assert_eq!(
+        profile["observed_module_toolchain_need_prefix"],
+        json!([u64::MAX - 1, u64::MAX - 1, u64::MAX - 1]),
+    );
+    profile["candidate_toolchain_rows"] = candidate_toolchain_rows(0, u64::MAX - 1);
+    assert_eq!(profile["candidate_toolchain_rows"], json!(u64::MAX - 1));
     for name in [
         "observation_union_helpers",
         "metadata_path_lookahead",
@@ -589,10 +640,12 @@ fn phase_profile_family_report_is_static_and_bounded_at_maximum_counts() {
         ToolchainResolutionProbeSnapshot {
             counts: [u64::MAX; 17],
             overflow_mask: u64::MAX,
+            candidate_toolchain_rows: 0,
         },
         ToolchainResolutionProbeSnapshot {
             counts: [u64::MAX; 17],
             overflow_mask: u64::MAX,
+            candidate_toolchain_rows: 0,
         },
     );
     masked_profile["repository_package_child_needs"] = package_child_counts(
@@ -605,6 +658,23 @@ fn phase_profile_family_report_is_static_and_bounded_at_maximum_counts() {
             overflow_mask: u64::MAX,
         },
     );
+    masked_profile["observed_module_toolchain_need_prefix"] = module_toolchain_need_prefix(
+        ModuleToolchainNeedPrefixSnapshot {
+            counts: [100, 0, 0],
+            overflow_mask: 0,
+        },
+        ModuleToolchainNeedPrefixSnapshot {
+            counts: [99, 200, u64::MAX],
+            overflow_mask: 0b010,
+        },
+    );
+    assert_eq!(
+        masked_profile["observed_module_toolchain_need_prefix"],
+        json!([null, null, null]),
+    );
+    assert_eq!(candidate_toolchain_rows(1, 0), Value::Null);
+    masked_profile["candidate_toolchain_rows"] = candidate_toolchain_rows(0, u64::MAX);
+    assert_eq!(masked_profile["candidate_toolchain_rows"], Value::Null);
     let masked = json!({"phase_profile":masked_profile,"progress_wall":timing.summary()});
     assert!(
         masked.to_string().len() + 1024 < REPORT_BYTES,
@@ -722,10 +792,12 @@ fn toolchain_stage_probe_preserves_masks_and_return_only_qualifications() {
     let mut before = ToolchainResolutionProbeSnapshot {
         counts: [10; 17],
         overflow_mask: 8,
+        candidate_toolchain_rows: 0,
     };
     let mut after = ToolchainResolutionProbeSnapshot {
         counts: [15; 17],
         overflow_mask: 1 << 63,
+        candidate_toolchain_rows: 0,
     };
     after.counts[1] = 9;
     before.counts[2] = u64::MAX;
@@ -758,10 +830,12 @@ fn toolchain_stage_probe_preserves_masks_and_return_only_qualifications() {
         ToolchainResolutionProbeSnapshot {
             counts: [0; 17],
             overflow_mask: 0,
+            candidate_toolchain_rows: 0,
         },
         ToolchainResolutionProbeSnapshot {
             counts: [1; 17],
             overflow_mask: 0,
+            candidate_toolchain_rows: 0,
         },
     );
     assert_eq!(

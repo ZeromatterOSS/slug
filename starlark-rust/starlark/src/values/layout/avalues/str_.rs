@@ -20,6 +20,8 @@ use std::ptr::copy_nonoverlapping;
 use starlark_map::Hashed;
 
 use crate::collections::StarlarkHashValue;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::values::FreezeResult;
 use crate::values::Freezer;
 use crate::values::FrozenHeap;
@@ -119,6 +121,31 @@ impl FrozenHeap {
         self.alloc_str_intern(x)
     }
 
+    /// Admit one direct frozen string copy before allocation. This path uses
+    /// the static short strings and avoids an interner probe or allocation.
+    pub fn alloc_budgeted_str(
+        &self,
+        budget: &ExecutionBudget,
+        text: &str,
+    ) -> Result<FrozenStringValue, ExecutionLimit> {
+        budget.charge(1, 0)?;
+        if let Some(value) = constant_string(text) {
+            return Ok(value);
+        }
+        let payload = StarlarkStr::payload_len_for_len(text.len());
+        let bytes = Self::checked_chunk_value_size::<StarlarkStrAValue>(payload)
+            .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))?
+            .bytes() as usize;
+        budget.charge(ExecutionBudget::text_work(text.len()), bytes)?;
+        Ok(
+            self.alloc_str_init(text.len(), StarlarkStr::UNINIT_HASH, |dest| {
+                // SAFETY: The fresh allocation has space for exactly this UTF-8
+                // slice and cannot overlap it.
+                unsafe { copy_nonoverlapping(text.as_ptr(), dest, text.len()) }
+            }),
+        )
+    }
+
     /// Intern string.
     pub(crate) fn alloc_str_intern(&self, s: &str) -> FrozenStringValue {
         self.alloc_str_hashed(Hashed::new(s))
@@ -138,7 +165,84 @@ impl FrozenHeap {
     }
 }
 
+fn checked_string_allocation(
+    len: usize,
+    budget: &ExecutionBudget,
+) -> Result<usize, ExecutionLimit> {
+    let payload = StarlarkStr::payload_len_for_len(len);
+    StarlarkStrAValue::checked_alloc_size_for_extra_len(payload)
+        .map(|size| size.bytes() as usize)
+        .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))
+}
+
 impl<'v> Heap<'v> {
+    /// Charge the work and aligned object bytes for a native result string
+    /// before copying it to this heap.
+    pub fn alloc_budgeted_str(self, text: &str) -> Result<StringValue<'v>, ExecutionLimit> {
+        let Some(budget) = self.execution_budget() else {
+            return Ok(self.alloc_str(text));
+        };
+        budget.check()?;
+        if let Some(value) = constant_string(text) {
+            return Ok(value.to_string_value());
+        }
+        let bytes = checked_string_allocation(text.len(), budget)?;
+        budget.charge(1 + ExecutionBudget::text_work(text.len()), bytes)?;
+        Ok(self.alloc_str(text))
+    }
+
+    /// Allocate the concatenated result directly in the heap, charging for each
+    /// pass over the parts and the aligned result before touching either.
+    pub fn alloc_budgeted_str_parts(
+        self,
+        parts: &[&str],
+    ) -> Result<StringValue<'v>, ExecutionLimit> {
+        let budget = self.execution_budget();
+        if let Some(budget) = budget {
+            budget.charge(parts.len(), 0)?;
+        }
+        let overflow = || {
+            budget.map_or(ExecutionLimit::AllocationBytes, |budget| {
+                budget.refuse(ExecutionLimit::AllocationBytes)
+            })
+        };
+        let mut len = 0usize;
+        let mut last_nonempty = "";
+        for &part in parts {
+            len = len.checked_add(part.len()).ok_or_else(overflow)?;
+            if !part.is_empty() {
+                last_nonempty = part;
+            }
+        }
+        if len <= 1 {
+            return Ok(self.alloc_str(last_nonempty));
+        }
+
+        let payload = StarlarkStr::payload_len_for_len(len);
+        let bytes = StarlarkStrAValue::checked_alloc_size_for_extra_len(payload)
+            .ok_or_else(overflow)?
+            .bytes() as usize;
+        if let Some(budget) = budget {
+            let work = parts
+                .len()
+                .checked_add(1 + ExecutionBudget::text_work(len))
+                .ok_or_else(|| budget.refuse(ExecutionLimit::Work))?;
+            budget.charge(work, bytes)?;
+        }
+        Ok(
+            self.alloc_str_init(len, StarlarkStr::UNINIT_HASH, |mut dest| {
+                for part in parts {
+                    // SAFETY: The checked length is the sum of the UTF-8 parts.
+                    // The fresh allocation is disjoint from all input slices.
+                    unsafe {
+                        copy_nonoverlapping(part.as_ptr(), dest, part.len());
+                        dest = dest.add(part.len());
+                    }
+                }
+            }),
+        )
+    }
+
     /// Allocate a string on the heap.
     pub fn alloc_str(self, x: &str) -> StringValue<'v> {
         if let Some(x) = constant_string(x) {
@@ -205,5 +309,97 @@ impl<'v> Heap<'v> {
         let mut dst = [0; 4];
         let res = x.encode_utf8(&mut dst);
         self.alloc_str(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::environment::Module;
+
+    #[test]
+    fn string_parts_precharge_both_passes_and_aligned_bytes() {
+        let prefix = "a".repeat(254);
+        let parts = ["", prefix.as_str(), "é", "", "雪/"];
+        let expected = format!("{prefix}é雪/");
+        let payload = StarlarkStr::payload_len_for_len(expected.len());
+        let bytes = StarlarkStrAValue::checked_alloc_size_for_extra_len(payload)
+            .unwrap()
+            .bytes() as usize;
+        let work = 2 * parts.len() + 1 + 2;
+        for (work, bytes, refused) in [
+            (work - 1, bytes, Some(ExecutionLimit::Work)),
+            (work, bytes - 1, Some(ExecutionLimit::AllocationBytes)),
+            (work, bytes, None),
+        ] {
+            let budget = Arc::new(ExecutionBudget::new(work, bytes, 1));
+            let module = Module::new_with_execution_budget(budget.clone());
+            let actual = module.heap().alloc_budgeted_str_parts(&parts);
+            if let Some(refused) = refused {
+                assert_eq!(actual.err(), Some(refused));
+                assert_eq!(budget.check(), Err(refused));
+            } else {
+                assert_eq!(actual.unwrap().as_str(), expected);
+                assert_eq!(budget.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_one_byte_parts_use_static_strings() {
+        let budget = Arc::new(ExecutionBudget::new(5, 0, 1));
+        let module = Module::new_with_execution_budget(budget.clone());
+        let heap = module.heap();
+        for (parts, expected) in [(&["", ""][..], ""), (&["", "x", ""][..], "x")] {
+            let actual = heap.alloc_budgeted_str_parts(parts).unwrap();
+            assert_eq!(actual.as_str(), expected);
+            assert_eq!(
+                actual.as_str().as_ptr(),
+                heap.alloc_str(expected).as_str().as_ptr()
+            );
+        }
+        assert_eq!(budget.charge(1, 0), Err(ExecutionLimit::Work));
+    }
+
+    #[test]
+    fn budgeted_frozen_string_admits_copy_and_uses_static_short_strings() {
+        let text = "雪\0".repeat(65);
+        let work = 1 + ExecutionBudget::text_work(text.len());
+        let bytes = StarlarkStrAValue::alloc_size_for_extra_len(StarlarkStr::payload_len_for_len(
+            text.len(),
+        ))
+        .bytes() as usize;
+        for (work, bytes, expected) in [
+            (work, bytes, Ok(())),
+            (work, bytes - 1, Err(ExecutionLimit::AllocationBytes)),
+            (work - 1, bytes, Err(ExecutionLimit::Work)),
+        ] {
+            let heap = FrozenHeap::new();
+            let budget = ExecutionBudget::new(work, bytes, 8);
+            let result = heap.alloc_budgeted_str(&budget, &text);
+            assert_eq!(budget.check(), expected);
+            match result {
+                Ok(value) => {
+                    assert_eq!(value.as_str(), text);
+                    assert_eq!(budget.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
+                }
+                Err(error) => {
+                    assert_eq!(Err(error), expected);
+                    assert_eq!(heap.allocated_bytes(), 0);
+                }
+            }
+        }
+        let heap = FrozenHeap::new();
+        let budget = ExecutionBudget::new(2, 0, 8);
+        for text in ["", "\0"] {
+            let value = heap.alloc_budgeted_str(&budget, text).unwrap();
+            assert!(std::ptr::eq(
+                value.as_str(),
+                constant_string(text).unwrap().as_str()
+            ));
+        }
+        assert_eq!(heap.allocated_bytes(), 0);
     }
 }

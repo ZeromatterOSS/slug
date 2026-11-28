@@ -3,10 +3,177 @@ use slug_bzlmod_v2::RepositoryWorkspaceNode;
 
 use super::*;
 use crate::runtime::dice::source_service::SourceCounter;
+use crate::runtime::repository_root_io::read_work_for_test;
+use crate::runtime::repository_workspace_comparison_work_for_test as comparison_work;
 
 #[test]
 #[ignore = "actual compiled CLI claimed General root; finite native supervisor and SLUG_V2_BIN required"]
 fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_after_root_drop() {
+    verify_native_owned_observation(false);
+}
+
+#[test]
+#[ignore = "actual compiled CLI archive finalization and rooted certification"]
+fn native_only_frozen_archive_certification_reuses_the_actual_digest() {
+    verify_native_owned_observation(true);
+}
+
+#[test]
+#[ignore = "actual compiled CLI Archive finalization and selected native source reader"]
+fn native_selected_direct_archive_reader_reuses_packed_frame_and_probes_real_eof() {
+    const BLOCK: usize = slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
+    let mut expected = vec![b'a'; 2 * BLOCK + 37];
+    expected[BLOCK..2 * BLOCK].fill(b'b');
+    expected[2 * BLOCK..].fill(b'c');
+    let wanted = digest(&expected);
+    let wrong = FileContentDigest::new([0; 32], wanted.size_bytes()).unwrap();
+
+    for finalized in [true, false] {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = NormalizedAbsolutePath::new(temporary.path()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(26);
+        let scope = SourceServiceScope::new_for_test(
+            workspace.clone(),
+            deadline,
+            deadline + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+        )
+        .unwrap();
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, 2 * ARCHIVE_BYTES).unwrap(),
+        )
+        .unwrap();
+        let before = resources.snapshot();
+        let readers = new_reader_resources().unwrap();
+        let reader_baseline = readers.snapshot();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let key = Arc::new(
+            RepositoryWorkspaceStableKey::new(
+                workspace.clone(),
+                crate::runtime::dice::physical_root_owner_for_test(),
+                CanonicalRepoName::new("archive_direct_reader").unwrap(),
+                0,
+            )
+            .unwrap(),
+        );
+        let actor = RepositoryMaterializer::new_scoped(workspace, scope.clone()).unwrap();
+        let (token, generation) = generation_with_adoption_spec(
+            &actor,
+            &key,
+            &resources,
+            &readers,
+            &scope,
+            &runtime,
+            FixtureBody::Packed(&expected),
+            false,
+            finalized,
+        )
+        .unwrap();
+        let lease = generation
+            .roots
+            .lease_for(&generation.source)
+            .unwrap()
+            .unwrap();
+        let root = lease.physical().unwrap();
+        let (index, body, _) = root.canonical_file("input").unwrap();
+        assert!(body.raw_arc().is_none());
+        assert_eq!(generation.source.digest(), wanted);
+        assert_eq!(
+            root.archive_digest_receipt(index)
+                .map(|receipt| receipt.digest()),
+            finalized.then_some(wanted)
+        );
+        let open_selected = || {
+            NativeSourceReader::open_selected_for_test(
+                &generation.source,
+                &generation.roots,
+                Some(scope.clone()),
+                readers.clone(),
+            )
+            .unwrap()
+        };
+        assert_reader_work(
+            open_selected(),
+            &expected,
+            if finalized { 0 } else { wanted.size_bytes() },
+        );
+        assert_reader_work(
+            root.open_member("input", &scope, &|| true).unwrap(),
+            &expected,
+            wanted.size_bytes(),
+        );
+        assert_reader_work(
+            root.open_selected_direct_member("input", wrong, &scope, &|| true)
+                .unwrap(),
+            &expected,
+            wanted.size_bytes(),
+        );
+        let foreign = source(
+            &generation,
+            generation.source.namespace(),
+            generation.source.anchor().cloned(),
+            wrong,
+        );
+        assert!(
+            NativeSourceReader::open_selected_for_test(
+                &foreign,
+                &generation.roots,
+                Some(scope.clone()),
+                readers.clone(),
+            )
+            .is_err()
+        );
+
+        let mut selected = open_selected();
+        actor
+            .accept(token, std::slice::from_ref(&generation.request), vec![])
+            .unwrap();
+        scope.cancel();
+        {
+            let reads = read_work_for_test::begin();
+            let comparisons = comparison_work::begin();
+            let error = selected.read(&mut [0; 1]).unwrap_err();
+            assert!(error.to_string().contains("Cancelled"));
+            assert_eq!(reads.reader_payload_bytes(), 0);
+            assert_eq!(reads.reader_eof_probes(), 0);
+            assert_eq!(comparisons.snapshot().comparison_calls, 0);
+        }
+        drop(selected);
+        drop(lease);
+        drop(generation);
+        drop(actor);
+        let after = resources.snapshot();
+        assert_eq!(after.retained_bytes, before.retained_bytes);
+        assert_eq!(after.backing_bytes, 0);
+        assert_eq!(after.native_fds, 0);
+        assert_eq!(
+            readers.snapshot().retained_bytes,
+            reader_baseline.retained_bytes
+        );
+        assert_eq!(readers.snapshot().native_fds, 0);
+    }
+}
+
+fn assert_reader_work(mut reader: impl Read, expected: &[u8], compared_bytes: u64) {
+    let reads = read_work_for_test::begin();
+    let comparisons = comparison_work::begin();
+    let mut bytes = vec![0; expected.len()];
+    reader.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, expected);
+    assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(reads.reader_payload_bytes(), expected.len() as u64);
+    assert_eq!(reads.reader_eof_probes(), 1);
+    assert_eq!(comparisons.snapshot().comparison_bytes, compared_bytes);
+    assert_eq!(
+        comparisons.snapshot().comparison_calls == 0,
+        compared_bytes == 0
+    );
+}
+
+fn verify_native_owned_observation(finalize_archive: bool) {
     const BODY: &[u8] = b"owned observation\0\xff";
     let temporary = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(temporary.path()).unwrap();
@@ -39,8 +206,18 @@ fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_aft
         RepositoryWorkspaceStableKey::new(workspace.clone(), owner, repository, 0).unwrap(),
     );
     let actor = RepositoryMaterializer::new_scoped(workspace, scope.clone()).unwrap();
-    let (token, generation) =
-        generation(&actor, &key, &resources, &readers, &scope, &runtime, BODY);
+    let (token, generation) = generation_with_adoption_spec(
+        &actor,
+        &key,
+        &resources,
+        &readers,
+        &scope,
+        &runtime,
+        FixtureBody::Raw(BODY),
+        false,
+        finalize_archive,
+    )
+    .unwrap();
     let lease = generation
         .roots
         .lease_for(&generation.source)
@@ -97,9 +274,12 @@ fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_aft
         admission.peak_native_fds
     );
     let before = scope.snapshot();
+    let work = read_work_for_test::begin();
     let first = actor
         .observe_native(token, [bytes.clone(), hash.clone()])
         .unwrap();
+    assert_eq!(work.snapshot().digest_sha, BODY.len() as u64);
+    drop(work);
     let after_first = scope.snapshot();
     let PathObservationResult::FileBytes(PathOperationResult::Present(body)) =
         first.get(&bytes).unwrap().as_ref()
@@ -112,10 +292,78 @@ fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_aft
     assert!(
         matches!(first.get(&hash).unwrap().as_ref(),PathObservationResult::FileDigest(PathOperationResult::Present(value)) if *value==digest(BODY))
     );
-    let repeated = actor.observe_native(token, [bytes.clone(), hash]).unwrap();
+    {
+        let remaining = 512 * 1024 * 1024 - resources.snapshot().retained_bytes;
+        let _guard = resources.reserve(remaining, 0, 0).unwrap();
+        let direct = root.verify_direct_body_digest("input", digest(BODY));
+        if finalize_archive {
+            direct.unwrap();
+            assert!(matches!(
+                root.verify_direct_body_digest("input", digest(&[0; BODY.len()])),
+                Err(PhysicalRootError::Snapshot)
+            ));
+        } else {
+            assert!(matches!(direct, Err(PhysicalRootError::Resource)));
+        }
+    }
+    let ordinary = actor
+        .observe_native(token, [bytes.clone(), hash.clone()])
+        .unwrap();
+    let after_ordinary = scope.snapshot();
+    assert_eq!(ordinary, first);
+
+    let work = read_work_for_test::begin();
+    let repeated = actor
+        .observe_native_certificate(
+            token,
+            vec![bytes.clone(), hash.clone()],
+            &first,
+            &mut |_| {},
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    let digest_bytes = if finalize_archive {
+        0
+    } else {
+        BODY.len() as u64
+    };
+    assert_eq!(work.snapshot().digest_payload, digest_bytes);
+    assert_eq!(work.snapshot().digest_sha, digest_bytes);
+    assert_eq!(work.snapshot().contents_payload, BODY.len() as u64);
+    let after_certified = scope.snapshot();
+    assert_eq!(
+        after_certified.decoded_bytes - after_ordinary.decoded_bytes,
+        BODY.len() as u64 + digest_bytes
+    );
+    assert_eq!(repeated, first);
+    drop(work);
+
+    let wrong = PathObservationEpoch::new([(
+        hash.clone(),
+        PathObservationResult::FileDigest(PathOperationResult::Present(digest(b"wrong"))),
+    )])
+    .unwrap();
+    let work = read_work_for_test::begin();
+    let fallback = actor
+        .observe_native_certificate(
+            token,
+            vec![hash.clone()],
+            &wrong,
+            &mut |_| {},
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert_eq!(fallback.get(&hash), first.get(&hash));
+    assert_eq!(work.snapshot().digest_sha, BODY.len() as u64);
+    drop(work);
     let after_repeat = scope.snapshot();
+    assert_eq!(
+        after_repeat.decoded_bytes - after_certified.decoded_bytes,
+        BODY.len() as u64
+    );
     let same_repeat = repeated.observations().values().any(|value| matches!(value.as_ref(),PathObservationResult::FileBytes(PathOperationResult::Present(body)) if Arc::ptr_eq(body,canonical.raw_arc().unwrap())));
     drop(first);
+    drop(ordinary);
     drop(repeated);
     let weak_body = Arc::downgrade(&kept);
     actor
@@ -186,7 +434,7 @@ fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_aft
         2 * BODY.len() as u64
     );
     assert_eq!(
-        after_repeat.decoded_bytes - after_first.decoded_bytes,
+        after_ordinary.decoded_bytes - after_first.decoded_bytes,
         2 * BODY.len() as u64
     );
     assert_eq!(

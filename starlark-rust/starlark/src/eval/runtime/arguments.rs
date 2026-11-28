@@ -33,6 +33,8 @@ use crate::collections::Hashed;
 use crate::collections::SmallMap;
 use crate::collections::StarlarkHashValue;
 use crate::collections::symbol::symbol::Symbol;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::eval::ParametersSpec;
 use crate::hint::unlikely;
 use crate::values::Heap;
@@ -42,6 +44,10 @@ use crate::values::ValueLike;
 use crate::values::dict::Dict;
 use crate::values::dict::DictRef;
 use crate::values::iter::StarlarkIterator;
+
+mod bounded;
+
+pub(crate) use self::bounded::bounded_name_matches;
 
 #[derive(Debug, Clone, Error)]
 pub(crate) enum FunctionError {
@@ -78,6 +84,15 @@ pub(crate) trait ArgSymbol: Debug + Coerce<Self> + 'static {
         ps: &ParametersSpec<V>,
     ) -> Option<usize>;
 
+    fn bounded_index_from_param_spec(
+        &self,
+        ps: &ParametersSpec<Value<'_>>,
+        name: &str,
+        budget: &ExecutionBudget,
+    ) -> Result<Option<usize>, ExecutionLimit> {
+        ps.bounded_named_index(name, budget)
+    }
+
     fn small_hash(&self) -> StarlarkHashValue;
 }
 
@@ -109,6 +124,15 @@ impl ArgSymbol for ResolvedArgName {
         _ps: &ParametersSpec<V>,
     ) -> Option<usize> {
         self.param_index.map(|i| i as usize)
+    }
+
+    fn bounded_index_from_param_spec(
+        &self,
+        _ps: &ParametersSpec<Value<'_>>,
+        _name: &str,
+        _budget: &ExecutionBudget,
+    ) -> Result<Option<usize>, ExecutionLimit> {
+        Ok(self.param_index.map(|i| i as usize))
     }
 
     fn small_hash(&self) -> StarlarkHashValue {
@@ -350,9 +374,16 @@ impl<'v, 'a> Arguments<'v, 'a> {
         &'b self,
         heap: Heap<'v>,
     ) -> crate::Result<impl Iterator<Item = Value<'v>> + 'b> {
+        self.positions_with(move |args| args.iterate(heap))
+    }
+
+    fn positions_with<'b>(
+        &'b self,
+        start: impl FnOnce(Value<'v>) -> crate::Result<StarlarkIterator<'v>>,
+    ) -> crate::Result<impl Iterator<Item = Value<'v>> + 'b> {
         let tail = match self.0.args {
             None => Either::Left(iter::empty()),
-            Some(args) => Either::Right(args.iterate(heap)?),
+            Some(args) => Either::Right(start(args)?),
         };
         Ok(self.0.pos.iter().copied().chain(tail))
     }
@@ -445,6 +476,10 @@ impl<'v, 'a> Arguments<'v, 'a> {
         &self,
         heap: Heap<'v>,
     ) -> crate::Result<([Value<'v>; REQUIRED], [Option<Value<'v>>; OPTIONAL])> {
+        if let Some(budget) = heap.execution_budget() {
+            return self.bounded_optional(heap, budget);
+        }
+
         #[cold]
         #[inline(never)]
         fn rare<'v, const REQUIRED: usize, const OPTIONAL: usize>(

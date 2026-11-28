@@ -200,12 +200,58 @@ impl Ord for NormalizedAbsolutePath {
         if Arc::ptr_eq(path, other_path) {
             return Ordering::Equal;
         }
-        // Pinned alloc/src/sync.rs Arc::cmp dereferences both owners; retain
-        // that exact PathBuf order rather than ordering allocation addresses.
         #[cfg(test)]
         record_path_order_fallback_for_test();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+
+            if let Some(order) = compare_unix_path_bytes(
+                path.as_os_str().as_bytes(),
+                other_path.as_os_str().as_bytes(),
+            ) {
+                return order;
+            }
+        }
         path.as_ref().cmp(other_path.as_ref())
     }
+}
+
+#[cfg(unix)]
+#[inline]
+fn compare_unix_path_bytes(left: &[u8], right: &[u8]) -> Option<Ordering> {
+    const WORD_BYTES: usize = std::mem::size_of::<u64>();
+    let shared_len = left.len().min(right.len());
+    if shared_len < WORD_BYTES {
+        return None;
+    }
+    let (left_words, left_tail) = left[..shared_len].as_chunks::<WORD_BYTES>();
+    let (right_words, right_tail) = right[..shared_len].as_chunks::<WORD_BYTES>();
+    for (left_word, right_word) in left_words.iter().zip(right_words) {
+        let differing_bits = u64::from_le_bytes(*left_word) ^ u64::from_le_bytes(*right_word);
+        if differing_bits != 0 {
+            let byte_index = (differing_bits.trailing_zeros() / u8::BITS) as usize;
+            return compare_distinct_path_bytes(left_word[byte_index], right_word[byte_index]);
+        }
+    }
+    for (&left_byte, &right_byte) in left_tail.iter().zip(right_tail) {
+        if left_byte != right_byte {
+            return compare_distinct_path_bytes(left_byte, right_byte);
+        }
+    }
+    (left.len() == right.len()).then_some(Ordering::Equal)
+}
+
+#[cfg(unix)]
+#[inline]
+fn compare_distinct_path_bytes(left: u8, right: u8) -> Option<Ordering> {
+    // The shared prefix ends in the same component on both sides. Ordinary
+    // differing bytes make both components normal, with Unix OsStr byte order.
+    // A dot or separator can instead affect component parsing.
+    if matches!(left, b'/' | b'.') || matches!(right, b'/' | b'.') {
+        return None;
+    }
+    Some(left.cmp(&right))
 }
 
 impl PartialOrd for NormalizedAbsolutePath {
@@ -365,6 +411,7 @@ pub enum PathObservationOperation {
     DirectoryEntries,
     WindowsLongPath,
     WindowsOptionPathLongName,
+    DirectoryTraversal,
 }
 
 /// One exact operation requested from the outside-DICE observer.
@@ -510,7 +557,8 @@ impl PathObservationDemand {
             | PathObservationOperation::FileDigest
             | PathObservationOperation::DirectoryEntries
             | PathObservationOperation::WindowsLongPath
-            | PathObservationOperation::WindowsOptionPathLongName => operation == other_operation,
+            | PathObservationOperation::WindowsOptionPathLongName
+            | PathObservationOperation::DirectoryTraversal => operation == other_operation,
         };
         namespace == other_namespace
             && Arc::ptr_eq(path, other_path)
@@ -596,6 +644,11 @@ impl PathObservationDemand {
                 && operation != PathObservationOperation::WindowsOptionPathLongName
                 && !matches!(operation, PathObservationOperation::InputImage(_)),
             "Windows UTF-16 operations require their dedicated Host demand constructors"
+        );
+        assert!(
+            operation != PathObservationOperation::DirectoryTraversal
+                || namespace == PathObservationNamespace::Host,
+            "directory traversal observations require the Host namespace"
         );
         Self::from_fields(namespace, path, operation, None, None)
     }
@@ -829,6 +882,59 @@ impl PathLstat {
     }
 }
 
+/// Immutable engine capability for Host descriptor-backed directory traversal.
+#[derive(Debug, Default, Clone, Copy, Allocative, Dupe)]
+pub struct DirectoryTraversalCapability;
+
+impl DirectoryTraversalCapability {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+/// Descriptor identity and effective search access for a Host parent directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+pub struct DirectoryTraversalWitness {
+    device: u64,
+    inode: u64,
+    mount_id: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    searchable: bool,
+}
+
+const _: () = assert!(std::mem::size_of::<DirectoryTraversalWitness>() <= 40);
+
+impl DirectoryTraversalWitness {
+    pub const fn new(
+        device: u64,
+        inode: u64,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+        mount_id: u64,
+        searchable: bool,
+    ) -> Self {
+        Self {
+            device,
+            inode,
+            mount_id,
+            mode,
+            uid,
+            gid,
+            searchable,
+        }
+    }
+}
+
+/// The Host parent traversal fact, including exact no-follow fallback metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+pub enum DirectoryTraversalObservation {
+    Directory(DirectoryTraversalWitness),
+    ExactLstat(PathLstat),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
 pub enum PathObservationError {
     Io {
@@ -989,6 +1095,7 @@ pub enum PathObservationResult {
     DirectoryEntries(PathOperationResult<PathDirectoryEntries>),
     WindowsLongPath(Arc<[u16]>),
     WindowsOptionPathLongName(WindowsOptionPathLongNameOutcome),
+    DirectoryTraversal(PathOperationResult<DirectoryTraversalObservation>),
 }
 
 impl PathObservationResult {
@@ -1006,6 +1113,7 @@ impl PathObservationResult {
             Self::WindowsOptionPathLongName(_) => {
                 PathObservationOperation::WindowsOptionPathLongName
             }
+            Self::DirectoryTraversal(_) => PathObservationOperation::DirectoryTraversal,
         }
     }
 }
@@ -1258,7 +1366,7 @@ impl InjectedKey for PathObservationInputModeKey {
 // invalidates absent-mode fallback and equal publications need no forced compute.
 // Historical recomputation still reads the original versioned injected mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative, Dupe)]
-struct PathObservationInputModeProjectionKey;
+pub(crate) struct PathObservationInputModeProjectionKey;
 impl fmt::Display for PathObservationInputModeProjectionKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("path-observation-input-mode-projection")

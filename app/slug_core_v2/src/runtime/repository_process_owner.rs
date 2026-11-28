@@ -30,7 +30,14 @@ use wire::RunMode;
 use wire::RunPlan;
 
 use super::super::repository_process_wire as wire;
+use super::progress::command::RepositoryProcessJob;
+#[cfg(test)]
+use super::progress::command::RepositoryWorkspaceResultDeliveryProbe;
 use super::*;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::Observer;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::workspace_progress::Stage;
 #[path = "repository_process_owner/capture.rs"]
 mod capture;
 #[path = "repository_process_owner/lifecycle.rs"]
@@ -109,6 +116,8 @@ const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 10
 // Covers the monitor's additional mirror/image FD copies before its
 // close_extra_fds runs, held until actual monitor reap. Not a kernel-wide FD
 // or RSS claim; caller still supplies the finite native resource bank.
+// At terminal EOF the four host endpoints and two pidfds fit in the fixed
+// allowance after the spawn and received-rights temporaries have retired.
 const CONTROL_FDS: usize = 48 + wire::MAX_MIRRORS + 2;
 // Virtual allowances for plan/newroot/scaffold/tmp, minimal dev mount and
 // the bounded2048-entry Host-proc masking inventory. Not a kernel-RAM claim.
@@ -378,6 +387,55 @@ impl Drop for Cancel {
         self.0.store(true, Ordering::Release);
     }
 }
+
+struct ProcessWorker<L: ProcessLaunch> {
+    platform: ProcessPlatform,
+    stop: Arc<AtomicBool>,
+    credit: resources::ResourceCredit,
+    send: tokio::sync::oneshot::Sender<Result<L::Output, PhysicalRootError>>,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    probe: Option<Arc<Observer>>,
+    #[cfg(test)]
+    result_delivery: Option<RepositoryWorkspaceResultDeliveryProbe>,
+    // LAST, including when the OS refuses to start this thread. Drop the
+    // launch and control credits before retiring admission.
+    admitted: (L, Option<RepositoryProcessJob>),
+}
+
+impl<L: ProcessLaunch> ProcessWorker<L> {
+    fn run(self) {
+        let (launch, job) = self.admitted;
+        #[cfg(test)]
+        let cleanup_deadline = launch.scope().cleanup_deadline();
+        let result = drive(
+            launch,
+            self.platform,
+            self.stop,
+            self.credit,
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            self.probe.as_deref(),
+        );
+        #[cfg(test)]
+        let finished = result.is_ok();
+        let delivery = self.send.send(result);
+        #[cfg(test)]
+        let delivered = delivery.is_ok();
+        // A refused receiver drops the complete output before the job retires.
+        drop(delivery);
+        #[cfg(test)]
+        if finished
+            && delivered
+            && let Some(probe) = self.result_delivery
+        {
+            probe.delivered.store(true, Ordering::Release);
+            while probe.release_on_drop.strong_count() != 0 && Instant::now() < cleanup_deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        drop(job);
+    }
+}
+
 /// No native child exists if worker creation fails. A dropped future only sets
 /// cancellation; the existing worker retains every command/root/credit owner.
 pub(super) async fn run<L: ProcessLaunch>(
@@ -387,30 +445,45 @@ pub(super) async fn run<L: ProcessLaunch>(
 ) -> Result<L::Output, PhysicalRootError> {
     check(launch.scope(), active)?;
     #[cfg(test)]
-    let platform = match launch.process_probe() {
-        Some(probe) => platform.observe_for_test(probe.stage, probe.hold_before_hello),
-        None => platform,
+    let (platform, result_delivery) = match launch.process_probe() {
+        Some(probe) => (
+            platform.observe_for_test(probe.stage, probe.hold_before_hello),
+            probe
+                .result_delivery
+                .filter(|_| launch.mode().is_finalize()),
+        ),
+        None => (platform, None),
     };
-    let credit = launch
+    let job = launch
+        .retirement_observer()
+        .map(|observer| observer.begin_process_job())
+        .transpose()?;
+    // A later admission failure drops the launch before the job, too.
+    let admitted = (launch, job);
+    let credit = admitted
+        .0
         .resources()
         .reserve(CONTROL_BYTES, CONTROL_FDS, TEMP_BACKING)?;
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Cancel(stop.clone());
     let (send, mut receive) = tokio::sync::oneshot::channel();
-    let scope = launch.scope().clone();
+    let scope = admitted.0.scope().clone();
     let deadline = Instant::now() + TOTAL_TIME;
-    let worker_retirement = launch
-        .retirement_observer()
-        .map(|observer| observer.worker_guard());
+    let worker = ProcessWorker {
+        platform,
+        stop,
+        credit,
+        send,
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        probe: crate::runtime::probe_observer::capture(),
+        #[cfg(test)]
+        result_delivery,
+        admitted,
+    };
     std::thread::Builder::new()
         .name("slug-repository-owner".into())
         .stack_size(THREAD_STACK)
-        .spawn(move || {
-            let result = drive(launch, platform, stop, credit);
-            let _ = send.send(result);
-            // A refused receiver drops the complete output before this guard.
-            drop(worker_retirement);
-        })
+        .spawn(move || worker.run())
         .map_err(PhysicalRootError::Io)?;
     loop {
         tokio::select! {
@@ -496,7 +569,14 @@ fn drive<L: ProcessLaunch>(
     platform: ProcessPlatform,
     stop: Arc<AtomicBool>,
     credit: resources::ResourceCredit,
+    #[cfg(all(test, feature = "native-probe-observer"))] probe: Option<&Observer>,
 ) -> Result<L::Output, PhysicalRootError> {
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    let closed_stream_stage = match launch.mode() {
+        RunMode::InitializeArchive => Some(Stage::BootstrapClosedStreamPoll),
+        mode if mode.has_payload() => Some(Stage::ExecuteClosedStreamPoll),
+        _ => None,
+    };
     let mut driver = Driver {
         launch: Some(launch),
         child: None,
@@ -551,6 +631,10 @@ fn drive<L: ProcessLaunch>(
     let mut quota = None;
     let mut code = None;
     let mut control_closed = false;
+    // A readiness FD only wakes the same proof loop. Retire it before the
+    // driver releases its control credit, including cancellation and errors.
+    let mut monitor_wait = None;
+    let mut monitor_wait_attempted = false;
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(PhysicalRootError::Inactive);
@@ -707,6 +791,7 @@ fn drive<L: ProcessLaunch>(
             .unwrap()
             .proof(captures.out_eof && captures.err_eof && control_closed)?
         {
+            drop(monitor_wait);
             if phase != Phase::Done {
                 return Err(failure("unbound native completion"));
             }
@@ -726,10 +811,27 @@ fn drive<L: ProcessLaunch>(
                 root,
                 proof,
             );
-            return owner.finish_reaped(capture);
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let post_reap_span = probe.and_then(|probe| {
+                use crate::runtime::probe_observer::workspace_progress::Stage;
+                if owner.mode() == RunMode::FinalizeSourceArchive {
+                    probe.workspace_progress_span(Stage::SourcePostReap)
+                } else {
+                    None
+                }
+            });
+            let finished = owner.finish_reaped(capture);
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if finished.is_ok()
+                && let Some(span) = post_reap_span
+            {
+                span.finish();
+            }
+            return finished;
         }
         let child = driver.child.as_ref().unwrap();
         let captures = driver.captures.as_ref().unwrap();
+        let streams_closed = control_closed && captures.out_eof && captures.err_eof;
         let mut polls = [
             libc::pollfd {
                 fd: if control_closed {
@@ -759,11 +861,40 @@ fn drive<L: ProcessLaunch>(
                 revents: 0,
             },
         ];
-        if unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, 10) } < 0 {
+        if streams_closed {
+            if !monitor_wait_attempted {
+                monitor_wait_attempted = true;
+                monitor_wait = driver.life.as_ref().unwrap().open_monitor_readiness();
+            }
+            if let Some(wait) = &monitor_wait {
+                polls[0].fd = wait.as_raw_fd();
+            }
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let closed_stream_wait = if streams_closed {
+            probe
+                .zip(closed_stream_stage)
+                .and_then(|(probe, stage)| probe.workspace_progress_span(stage))
+        } else {
+            None
+        };
+        let polled = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, 10) };
+        if polled < 0 {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(e.into());
             }
+        }
+        if streams_closed && polls[0].revents != 0 {
+            // Readiness is level-triggered. Recheck proof instead of polling
+            // the same already-ready FD again if another witness is pending.
+            monitor_wait = None;
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(wait) = closed_stream_wait
+            && polled >= 0
+        {
+            wait.finish();
         }
     }
 }

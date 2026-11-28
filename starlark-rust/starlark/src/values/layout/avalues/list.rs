@@ -19,6 +19,8 @@ use std::convert::Infallible;
 use std::mem;
 
 use crate::collections::maybe_uninit_backport::maybe_uninit_write_slice;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::values::FreezeResult;
 use crate::values::Freezer;
 use crate::values::FrozenHeap;
@@ -31,6 +33,7 @@ use crate::values::ValueTyped;
 use crate::values::layout::avalue::AValue;
 use crate::values::layout::avalue::AValueImpl;
 use crate::values::layout::avalue::heap_copy_impl;
+use crate::values::layout::avalues::array::checked_array_allocation;
 use crate::values::layout::heap::maybe_uninit_slice_util::maybe_uninit_write_from_exact_size_iter;
 use crate::values::layout::heap::repr::AValueHeader;
 use crate::values::layout::heap::repr::AValueRepr;
@@ -138,6 +141,24 @@ impl<'v> AValue<'v> for AValueFrozenList {
 }
 
 impl FrozenHeap {
+    /// Admit the aligned frozen list and its element copies. Attach the
+    /// owners of any values from other heaps before calling this method.
+    pub fn alloc_budgeted_list(
+        &self,
+        budget: &ExecutionBudget,
+        elems: &[FrozenValue],
+    ) -> Result<FrozenValue, ExecutionLimit> {
+        let bytes = if elems.is_empty() {
+            0
+        } else {
+            Self::checked_chunk_value_size::<AValueFrozenList>(elems.len())
+                .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))?
+                .bytes() as usize
+        };
+        budget.charge(1 + elems.len(), bytes)?;
+        Ok(self.alloc_list(elems))
+    }
+
     /// Allocate a list with the given elements on this heap.
     pub(crate) fn alloc_list(&self, elems: &[FrozenValue]) -> FrozenValue {
         if elems.is_empty() {
@@ -180,6 +201,37 @@ impl FrozenHeap {
 }
 
 impl<'v> Heap<'v> {
+    /// Admit list and backing-array objects before copying exact-size elements.
+    /// Iterating must already be admitted by the caller.
+    pub fn alloc_budgeted_list(
+        self,
+        elems: impl ExactSizeIterator<Item = Value<'v>>,
+    ) -> Result<Value<'v>, ExecutionLimit> {
+        self.try_alloc_budgeted_list(elems.map(Ok))
+    }
+
+    /// The fallible variant also admits the list before drawing any elements.
+    /// Elements admitted before a refusal remain owned by the heap.
+    pub(crate) fn try_alloc_budgeted_list(
+        self,
+        elems: impl ExactSizeIterator<Item = Result<Value<'v>, ExecutionLimit>>,
+    ) -> Result<Value<'v>, ExecutionLimit> {
+        let Some(budget) = self.execution_budget() else {
+            return self.try_alloc_list_iter(elems);
+        };
+        let count = elems.len();
+        let list_bytes = AValueList::alloc_size_for_extra_len(0).bytes() as usize;
+        let bytes = checked_array_allocation(count)
+            .and_then(|bytes| bytes.checked_add(list_bytes))
+            .ok_or_else(|| budget.refuse(ExecutionLimit::AllocationBytes))?;
+        budget.charge(1 + count, bytes)?;
+        let array = self.alloc_array(count);
+        for value in elems {
+            array.push(value?);
+        }
+        Ok(self.alloc_raw(list_avalue(array)).to_value())
+    }
+
     /// Allocate a list with the given elements.
     pub(crate) fn alloc_list(self, elems: &[Value<'v>]) -> Value<'v> {
         let array = self.alloc_array(elems.len());
@@ -212,5 +264,30 @@ impl<'v> Heap<'v> {
         array.extend_from_slice(a);
         array.extend_from_slice(b);
         self.alloc_raw(list_avalue(array)).to_value()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::list::FrozenListRef;
+
+    #[test]
+    fn budgeted_frozen_list_admits_the_aligned_slice() {
+        let elems = [FrozenValue::new_bool(true), FrozenValue::new_none()];
+        let bytes = AValueFrozenList::alloc_size_for_extra_len(elems.len()).bytes() as usize;
+        let heap = FrozenHeap::new();
+        let short = ExecutionBudget::new(3, bytes - 1, 8);
+        assert_eq!(
+            heap.alloc_budgeted_list(&short, &elems).err(),
+            Some(ExecutionLimit::AllocationBytes)
+        );
+        assert_eq!(heap.allocated_bytes(), 0);
+        let exact = ExecutionBudget::new(3, bytes, 8);
+        let list = heap.alloc_budgeted_list(&exact, &elems).unwrap();
+        let list = FrozenListRef::from_frozen_value(list).unwrap();
+        assert!(list[0].to_value().ptr_eq(elems[0].to_value()));
+        assert!(list[1].to_value().ptr_eq(elems[1].to_value()));
+        assert_eq!(exact.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
     }
 }

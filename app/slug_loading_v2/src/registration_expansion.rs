@@ -59,6 +59,9 @@ use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
 mod path_lookahead;
+#[cfg(any(test, feature = "native-probe-observer"))]
+pub(crate) mod prefix_probe;
+mod semantic_projection;
 #[cfg(feature = "native-probe-observer")]
 pub use path_lookahead::PathLookaheadProbeSnapshot;
 #[cfg(feature = "native-probe-observer")]
@@ -220,6 +223,32 @@ impl ModuleRegistrationExpansion {
         &self,
     ) -> Result<&Arc<[CanonicalLabel]>, &Arc<ModuleRegistrationExpansionError>> {
         self.labels.as_ref()
+    }
+
+    /// Combine successful registrations in source precedence order, keeping
+    /// the first occurrence of each complete label identity.
+    pub fn merge_labels<'a>(
+        &'a self,
+        fallback: &'a Self,
+    ) -> Result<Arc<[CanonicalLabel]>, &'a Arc<ModuleRegistrationExpansionError>> {
+        let preferred = self.labels_with_shared_error()?;
+        let fallback = fallback.labels_with_shared_error()?;
+        // ExpansionScratch publishes each source's ordered and unique labels.
+        if preferred.is_empty() {
+            return Ok(fallback.dupe());
+        }
+        if fallback.is_empty() {
+            return Ok(preferred.dupe());
+        }
+        let capacity = preferred.len() + fallback.len();
+        let mut seen = SmallSet::with_capacity(capacity);
+        let mut labels = Vec::with_capacity(capacity);
+        for label in preferred.iter().chain(fallback.iter()) {
+            if seen.insert(label) {
+                labels.push(label.clone());
+            }
+        }
+        Ok(labels.into())
     }
 
     pub fn ambiguities(&self) -> &Arc<[ModuleRegistrationAmbiguity]> {
@@ -475,13 +504,14 @@ struct ExpansionScratch {
     workspace: NormalizedAbsolutePath,
     family: ModuleRegistrationFamily,
     mode: ObservationMode,
-    labels: Vec<CanonicalLabel>,
-    seen: SmallSet<CanonicalLabel>,
+    labels: SmallSet<CanonicalLabel>,
     ambiguities: Vec<ModuleRegistrationAmbiguity>,
     routes: SmallMap<CanonicalRepoName, HostCanonicalRepositorySourceInput>,
     packages: SmallMap<PackageIdentifier, PackageCarrier>,
     subtrees: SmallMap<PackageIdentifier, Arc<[CompactString]>>,
     observations: PathObservationEpoch,
+    #[cfg(any(test, feature = "native-probe-observer"))]
+    completed_prefix_rows: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -500,13 +530,14 @@ impl ExpansionScratch {
             workspace,
             family,
             mode,
-            labels: Vec::new(),
-            seen: SmallSet::new(),
+            labels: SmallSet::new(),
             ambiguities: Vec::new(),
             routes: SmallMap::new(),
             packages: SmallMap::new(),
             subtrees: SmallMap::new(),
             observations: PathObservationEpoch::empty(),
+            #[cfg(any(test, feature = "native-probe-observer"))]
+            completed_prefix_rows: 0,
         }
     }
 
@@ -532,14 +563,10 @@ impl ExpansionScratch {
     fn apply(&mut self, label: CanonicalLabel, sign: RegistrationSign) {
         match sign {
             RegistrationSign::Positive => {
-                if self.seen.insert(label.clone()) {
-                    self.labels.push(label);
-                }
+                self.labels.insert(label);
             }
             RegistrationSign::Negative => {
-                if self.seen.shift_remove(&label) {
-                    self.labels.retain(|candidate| candidate != &label);
-                }
+                self.labels.shift_remove(&label);
             }
         }
     }
@@ -547,7 +574,7 @@ impl ExpansionScratch {
     fn finish(self, error: Option<ModuleRegistrationExpansionError>) -> DriverOutcome {
         let labels = match error {
             Some(error) => Err(Arc::new(error)),
-            None => Ok(self.labels.into()),
+            None => Ok(self.labels.into_iter().collect()),
         };
         SourcePreparationOutcome::Complete(Ok((
             Arc::new(ModuleRegistrationExpansion {
@@ -996,7 +1023,7 @@ async fn expand_wildcard(
     scratch: &mut ExpansionScratch,
     package: PackageIdentifier,
     conflict: Option<CanonicalLabel>,
-    raw: &CompactString,
+    raw: &str,
     wildcard: TargetPatternWildcard,
     row: u32,
     sign: RegistrationSign,
@@ -1013,7 +1040,7 @@ async fn expand_wildcard(
             scratch.ambiguities.push(ModuleRegistrationAmbiguity {
                 family: scratch.family,
                 row,
-                raw_pattern: raw.clone(),
+                raw_pattern: CompactString::new(raw),
                 wildcard: CompactString::new(wildcard.as_str()),
                 conflict_target: conflict,
             });
@@ -1037,7 +1064,7 @@ async fn expand_pattern(
     ctx: &mut DiceComputations<'_>,
     scratch: &mut ExpansionScratch,
     pattern: CanonicalTargetPattern,
-    raw: &CompactString,
+    raw: &str,
     row: u32,
     sign: RegistrationSign,
 ) -> Step<()> {
@@ -1110,7 +1137,6 @@ async fn expand_contextual_row<'a>(
     row: u32,
     sign: RegistrationSign,
 ) -> Step<()> {
-    let raw = CompactString::new(display_text);
     let pattern = CanonicalTargetPattern::parse(parse_text, current_repo, mapping_target).map_err(
         |error| {
             scratch.error(
@@ -1119,7 +1145,7 @@ async fn expand_contextual_row<'a>(
             )
         },
     )?;
-    expand_pattern(ctx, scratch, pattern, &raw, row, sign).await
+    expand_pattern(ctx, scratch, pattern, display_text, row, sign).await
 }
 
 async fn expand_module_rows<'a>(
@@ -1149,6 +1175,12 @@ async fn expand_module_rows<'a>(
             .await
         }
         .await;
+        // A gap keeps later lookahead successes out of the completed prefix.
+        // A successful row already passed the u32 ordinal check above.
+        #[cfg(any(test, feature = "native-probe-observer"))]
+        if result.is_ok() && u64::try_from(ordinal).ok() == Some(scratch.completed_prefix_rows) {
+            scratch.completed_prefix_rows += 1;
+        }
         let observation = lookahead.observe(ctx, result);
         #[cfg(test)]
         crate::path_need_lookahead::assert_observer_layout(&observation);
@@ -1187,6 +1219,24 @@ async fn drive_module_registration_expansion(
         }
     }
     .await;
+    #[cfg(any(test, feature = "native-probe-observer"))]
+    if mode == ObservationMode::Observed
+        && key.family == ModuleRegistrationFamily::Toolchains
+        && matches!(&result, Err(DriverBreak::Need(_)))
+    {
+        let rows = scratch.completed_prefix_rows;
+        let counts = [1, u64::from(rows != 0), rows];
+        #[cfg(feature = "native-probe-observer")]
+        prefix_probe::record(counts);
+        #[cfg(test)]
+        if let Ok(witness) = ctx
+            .per_transaction_data()
+            .data
+            .get::<prefix_probe::TestWitness>()
+        {
+            witness.record(counts);
+        }
+    }
     finish_driver(scratch, result)
 }
 

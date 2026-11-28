@@ -15,16 +15,22 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use sha2::Digest;
+use sha2::Sha256;
 use slug_workspace_v2::MaterializationPathAnchor;
 
 use super::*;
+use crate::runtime::dice::source_service::HOST_FILE_OBJECT_BYTES;
 use crate::runtime::dice::source_service::SourceBufferReservation;
 use crate::runtime::dice::source_service::SourceCounter;
 use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
+use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
+use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::RootIo;
 
 mod owned;
+pub(in crate::runtime) use owned::ArchiveDigestReceipt;
 
 const MAX_DEMANDS: usize = 131_072;
 const MAX_PATH_STORAGE: usize = 4 * 1024 * 1024;
@@ -176,7 +182,7 @@ pub(in crate::runtime) fn observe_rooted(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
-    observe_batch(root, anchor, demands, scope, active, None)
+    observe_batch(root, anchor, demands, scope, active, None, None, None)
 }
 
 /// A separate closed entrypoint: generic RootIo callers cannot supply modeled
@@ -185,7 +191,20 @@ pub(in crate::runtime) fn observe_rooted(
 pub(in crate::runtime) fn observe_sealed_general(
     owner: &SealedGeneralObservation<'_>,
     demands: &[PathObservationDemand],
+    tracking: Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
+    if tracking
+        .as_ref()
+        .is_some_and(|(pending, _)| !owner.owns_digest_receipts(pending))
+    {
+        return Err(RootedObservationError::RootIo(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "foreign archive digest receipt owner",
+        )));
+    }
     observe_batch(
         owner.io(),
         owner.anchor(),
@@ -193,9 +212,28 @@ pub(in crate::runtime) fn observe_sealed_general(
         owner.scope(),
         owner.active(),
         Some(owner),
+        tracking,
+        None,
     )
 }
 
+pub(in crate::runtime) fn observe_sealed_source(
+    owner: &SealedSourceObservation<'_>,
+    demands: &[PathObservationDemand],
+) -> Result<PathObservationEpoch, RootedObservationError> {
+    observe_batch(
+        owner.io(),
+        owner.anchor(),
+        demands,
+        owner.scope(),
+        owner.active(),
+        None,
+        None,
+        Some(owner),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn observe_batch(
     root: &RootIo<'_>,
     anchor: &MaterializationPathAnchor,
@@ -203,6 +241,11 @@ fn observe_batch(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     owner: Option<&SealedGeneralObservation<'_>>,
+    mut tracking: Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
+    source: Option<&SealedSourceObservation<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     check(scope, active)?;
     let paths = validate_rooted_demands(anchor, demands)?;
@@ -264,8 +307,39 @@ fn observe_batch(
         let canonical = content
             .then(|| owner.and_then(|owner| owner.file(path)))
             .flatten();
-        let result = if let Some((body, mode)) = canonical {
-            owned::verify(root, path, body, mode, demand.operation(), scope, active)?
+        let result = if let Some((entry, body, mode)) = canonical {
+            let digests = tracking
+                .as_mut()
+                .filter(|_| demand.operation() == PathObservationOperation::FileDigest);
+            let matching = digests
+                .as_ref()
+                .and_then(|(pending, certificate)| pending.matching(entry, demand, *certificate));
+            if let Some(receipt) = matching {
+                // A selected receipt still authenticates a freshly rooted
+                // named open; a failed frame never becomes a successful hit.
+                owned::verify_prior_digest(root, path, receipt, scope, active)?
+            } else {
+                let (result, receipt) = owned::verify_with_frame(
+                    root,
+                    path,
+                    body,
+                    mode,
+                    demand.operation(),
+                    scope,
+                    active,
+                )?;
+                if let (Some((pending, _)), Some(receipt)) = (digests, receipt) {
+                    pending.record(entry, receipt);
+                }
+                result
+            }
+        } else if let Some(result) = source
+            .filter(|_| content)
+            .map(|owner| reobserve_source_certificate(owner, path, demand))
+            .transpose()?
+            .flatten()
+        {
+            result
         } else {
             if content {
                 scope.charge(SourceCounter::SourceAttempts, 1)?;
@@ -279,6 +353,50 @@ fn observe_batch(
     let epoch = PathObservationEpoch::new(observations).map_err(RootedObservationError::Epoch)?;
     check(scope, active)?;
     Ok(epoch)
+}
+
+fn reobserve_source_certificate(
+    owner: &SealedSourceObservation<'_>,
+    path: &Path,
+    demand: &PathObservationDemand,
+) -> Result<Option<PathObservationResult>, RootedObservationError> {
+    let Some(previous) = owner.certificate().get(demand) else {
+        return Ok(None);
+    };
+    let Some((digest, frame)) = owner.file(path) else {
+        return Ok(None);
+    };
+    if !certificate_content_matches(digest, previous, owner.scope(), owner.active())? {
+        return Ok(None);
+    }
+    owned::verify_prior_frame(owner.io(), path, frame, owner.scope(), owner.active())?;
+    Ok(Some(previous.as_ref().clone()))
+}
+
+fn certificate_content_matches(
+    manifest: FileContentDigest,
+    previous: &PathObservationResult,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<bool, RootedObservationError> {
+    Ok(match previous {
+        PathObservationResult::FileDigest(PathOperationResult::Present(digest)) => {
+            *digest == manifest
+        }
+        PathObservationResult::FileBytes(PathOperationResult::Present(bytes))
+            if bytes.len() <= HOST_FILE_OBJECT_BYTES
+                && bytes.len() as u64 == manifest.size_bytes() =>
+        {
+            let mut hash = Sha256::new();
+            for chunk in bytes.chunks(64 * 1024) {
+                check(scope, active)?;
+                hash.update(chunk);
+            }
+            let actual: [u8; 32] = hash.finalize().into();
+            actual == *manifest.sha256()
+        }
+        _ => false,
+    })
 }
 
 fn kind(stat: &libc::stat) -> PathNodeKind {

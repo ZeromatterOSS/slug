@@ -20,6 +20,9 @@ use slug_core_v2::runtime::evaluate_workspace_build_command_with_bzlmod_inputs;
 mod fixture_support;
 use fixture_support::FixtureWorkspace;
 
+#[path = "../../slug_core_v2/src/runtime/source_staging/test_workspace.rs"]
+mod source_staging_workspace;
+
 fn slug() -> Command {
     let executable = std::path::PathBuf::from(env!("CARGO_BIN_EXE_slug"));
     Command::new(if executable.is_absolute() {
@@ -67,21 +70,22 @@ fn assert_slug_cquery_label(stdout: &[u8], label: &str) -> String {
 // fixtures. The smoke's authored MODULE/BUILD files remain its semantic input.
 fn configured_cli_fixture(name: &str) -> std::path::PathBuf {
     let destination = scratch(name).join("fixture");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/v2_oracle/configured_cli_fixture.py");
-    let output = Command::new("python3")
-        .arg(script)
-        .arg("assemble")
-        .arg("--output")
-        .arg(&destination)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    fixture_support::assemble_configured_registry(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        &destination,
+    )
+    .unwrap();
     destination
 }
 
 fn configured_cli_registry_arg(assembly: &std::path::Path) -> String {
     format!("--registry=file://{}", assembly.join("registry").display())
+}
+
+fn offline_cquery_workspace(name: &str, module: &str) -> (std::path::PathBuf, String) {
+    let workspace = scratch(name);
+    let registry = source_staging_workspace::write_local_module(&workspace, module);
+    (workspace, format!("--registry={registry}"))
 }
 
 fn fixture_workspace(name: &str) -> FixtureWorkspace {
@@ -779,15 +783,32 @@ fn recursive_action_fixture_reports_all_three_actions_without_execution() {
     )
     .unwrap();
     let mut outputs = Vec::new();
+    let mut configuration_component = None;
     let projected = accepted.project(|terminal| {
         let evaluation = terminal.as_ref().as_ref().unwrap();
-        outputs.extend(
-            evaluation
-                .analyses()
-                .flat_map(|analysis| analysis.actions())
-                .flat_map(|action| action.outputs())
-                .map(|output| output.path().to_owned()),
-        );
+        for action in evaluation
+            .analyses()
+            .flat_map(|analysis| analysis.actions())
+        {
+            let configuration = action
+                .context()
+                .owner()
+                .configuration()
+                .slug_configuration()
+                .unwrap();
+            let component = configuration.projection().path_component();
+            assert_eq!(
+                configuration_component
+                    .get_or_insert_with(|| component.clone())
+                    .as_str(),
+                component.as_str()
+            );
+            for output in action.outputs() {
+                assert_eq!(output.root().configuration(), configuration);
+                assert_eq!(output.root().configuration_component(), component);
+                outputs.push(output.path().to_owned());
+            }
+        }
         TerminalOutput::new(0, String::new(), String::new())
     });
     let (_terminal, exit_code, stdout, stderr) = projected.publish().into_parts();
@@ -796,9 +817,18 @@ fn recursive_action_fixture_reports_all_three_actions_without_execution() {
     assert_eq!(exit_code, 0);
     assert!(stdout.is_empty());
     assert!(stderr.is_empty(), "{stderr}");
+    let component = configuration_component.unwrap();
+    let digest = component.strip_prefix("slugcfg-v2-").unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
     assert_eq!(
         outputs,
         ["parent/parent.txt", "leaf/second.txt", "leaf/first.txt"]
+            .map(|path| format!("bazel-out/{component}/bin/{path}"))
     );
 
     let output = slug()
@@ -939,7 +969,12 @@ fn requested_build_rejects_loading_only_native_filegroups() {
             "--remote_executor=grpc://127.0.0.1:1",
         ],
     ] {
-        let output = slug().current_dir(&workspace).args(args).output().unwrap();
+        let output = slug()
+            .current_dir(&workspace)
+            .args(args)
+            .args(cfg!(target_os = "linux").then_some("--distdir=./offline/archives"))
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -952,6 +987,42 @@ fn requested_build_rejects_loading_only_native_filegroups() {
         assert!(stderr.ends_with('\n'));
         assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
     }
+}
+
+#[test]
+fn invalid_build_distdir_stops_before_workspace_observation_or_daemon_startup() {
+    let workspace = scratch("invalid-build-distdir");
+    // No MODULE or BUILD file is needed for rejection.
+    let output_base = workspace.join("daemon");
+    let output_base_arg = format!("--output_base={}", output_base.display());
+
+    for startup_args in [&[][..], &[output_base_arg.as_str()][..]] {
+        let output = slug()
+            .current_dir(&workspace)
+            .args(startup_args)
+            .args([
+                "build",
+                "//pkg:probe",
+                "--distdir=",
+                "--remote_executor=grpc://127.0.0.1:1",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(
+            stderr.contains("\"error\":\"command_parse_error\""),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("--distdir requires a non-empty directory"),
+            "{stderr}"
+        );
+        assert!(!output_base.exists());
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+    }
+    std::fs::remove_dir(&workspace).unwrap();
 }
 
 #[test]
@@ -1042,8 +1113,10 @@ fn cquery_label_and_starlark_modes_match_success_and_missing_contracts() {
 
 #[test]
 fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
-    let workspace = scratch("cquery-set-expression-workspace");
-    write(&workspace.join("MODULE.bazel"), "module(name = \"sets\")\n");
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-set-expression-workspace",
+        "module(name = \"sets\")\n",
+    );
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -1056,6 +1129,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
     let one_shot = slug()
         .current_dir(&workspace)
         .args(["cquery", expression])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(one_shot.status.success(), "{one_shot:?}");
@@ -1076,6 +1150,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(starlark_one_shot.status.success(), "{starlark_one_shot:?}");
@@ -1089,6 +1164,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(empty_one_shot.status.success(), "{empty_one_shot:?}");
@@ -1101,6 +1177,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
     let daemon = slug()
         .current_dir(&workspace)
         .args([output_base.as_str(), "cquery", expression])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(daemon.status.success(), "{daemon:?}");
@@ -1115,6 +1192,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(starlark_daemon.status.success(), "{starlark_daemon:?}");
@@ -1129,6 +1207,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(empty_daemon.status.success(), "{empty_daemon:?}");
@@ -1144,6 +1223,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(some_one_shot.status.success(), "{some_one_shot:?}");
@@ -1158,6 +1238,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
             "--output=starlark",
             "--starlark:expr=str(target.label)",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(some_daemon.status.success(), "{some_daemon:?}");
@@ -1172,6 +1253,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
         }
         let empty = command
             .args(["cquery", "some(//pkg:bin, '-1')"])
+            .arg(&registry)
             .output()
             .unwrap();
         assert_eq!(empty.status.code(), Some(1), "{empty:?}");
@@ -1186,8 +1268,8 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
-    let workspace = scratch("cquery-deps-workspace");
-    write(&workspace.join("MODULE.bazel"), "module(name = \"deps\")\n");
+    let (workspace, registry) =
+        offline_cquery_workspace("cquery-deps-workspace", "module(name = \"deps\")\n");
     write(
         &workspace.join("defs.bzl"),
         "def _impl(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + \".sh\")\n    ctx.actions.write(out, \"#!/bin/sh\\n\")\n    return [DefaultInfo(executable = out)]\nnode = rule(implementation = _impl, executable = True, attrs = {\"deps\": attr.label_list()})\n",
@@ -1206,6 +1288,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
     let rejected = slug()
         .current_dir(&workspace)
         .args(["cquery", expression])
+        .arg(&registry)
         .output()
         .unwrap();
     assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
@@ -1226,6 +1309,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
             .args(["cquery", expression, "--noimplicit_deps"])
             .args(without_tools.then_some("--notool_deps"))
             .args(starlark)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1237,6 +1321,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
         .current_dir(&workspace)
         .args(["cquery", "deps(//pkg)", "--noimplicit_deps"])
         .args(starlark)
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(shorthand.status.success(), "{shorthand:?}");
@@ -1417,6 +1502,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
         }
         command
             .args(["cquery", wrapped_expression, "--noimplicit_deps"])
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1444,6 +1530,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
         command
             .args(["cquery", expression])
             .args(label_kind)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1503,8 +1590,8 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
-    let workspace = scratch("cquery-graph-workspace");
-    write(&workspace.join("MODULE.bazel"), "module(name = \"deps\")\n");
+    let (workspace, registry) =
+        offline_cquery_workspace("cquery-graph-workspace", "module(name = \"deps\")\n");
     write(
         &workspace.join("defs.bzl"),
         "def _impl(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + \".sh\")\n    ctx.actions.write(out, \"#!/bin/sh\\n\")\n    return [DefaultInfo(executable = out)]\nnode = rule(implementation = _impl, executable = True, attrs = {\"deps\": attr.label_list()})\n",
@@ -1524,6 +1611,7 @@ fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
             .arg("cquery")
             .arg(expression)
             .args(graph)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1653,9 +1741,8 @@ fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
-    let workspace = scratch("cquery-filter-expression-workspace");
-    write(
-        &workspace.join("MODULE.bazel"),
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-filter-expression-workspace",
         "module(name = \"filters\")\n",
     );
     write(
@@ -1680,6 +1767,7 @@ fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
             .arg("cquery")
             .arg(expression)
             .args(starlark)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1715,9 +1803,8 @@ fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
 
 #[test]
 fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
-    let workspace = scratch("cquery-siblings-post-analysis-terminal-workspace");
-    write(
-        &workspace.join("MODULE.bazel"),
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-siblings-post-analysis-terminal-workspace",
         "module(name = \"siblings_terminal\")\n",
     );
     write(
@@ -1741,6 +1828,7 @@ fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
             .arg("cquery")
             .arg(expression)
             .args(output)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1785,9 +1873,8 @@ fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
 
 #[test]
 fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
-    let workspace = scratch("cquery-visible-vacuous-post-analysis-workspace");
-    write(
-        &workspace.join("MODULE.bazel"),
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-visible-vacuous-post-analysis-workspace",
         "module(name = \"visible_terminal\")\n",
     );
     write(
@@ -1811,6 +1898,7 @@ fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
             .arg("cquery")
             .arg(expression)
             .args(output)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1858,9 +1946,8 @@ fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
 
 #[test]
 fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
-    let workspace = scratch("cquery-loading-files-post-analysis-terminal-workspace");
-    write(
-        &workspace.join("MODULE.bazel"),
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-loading-files-post-analysis-terminal-workspace",
         "module(name = \"loading_files_terminal\")\n",
     );
     write(
@@ -1884,6 +1971,7 @@ fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
             .arg("cquery")
             .arg(expression)
             .args(output)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1913,6 +2001,8 @@ fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
 
 #[test]
 fn cquery_starlark_label_daemon_recovers_after_missing() {
+    let inputs = configured_cli_fixture("cquery-starlark-label-recovery-registry");
+    let registry = configured_cli_registry_arg(&inputs);
     let workspace = fixture_workspace("recursive-custom-rule-providers-actions");
     let output_base = scratch("cquery-starlark-output-base");
     let _cleanup = DaemonCleanup(output_base.clone());
@@ -1927,6 +2017,7 @@ fn cquery_starlark_label_daemon_recovers_after_missing() {
                 "--output=starlark",
                 "--starlark:expr=str(target.label)",
             ])
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -1959,9 +2050,8 @@ fn cquery_starlark_label_daemon_recovers_after_missing() {
 
 #[test]
 fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
-    let workspace = scratch("cquery-label-configuration-workspace");
-    write(
-        workspace.join("MODULE.bazel"),
+    let (workspace, registry) = offline_cquery_workspace(
+        "cquery-label-configuration-workspace",
         "module(name = \"cquery_label\")\n",
     );
     write(
@@ -1984,6 +2074,7 @@ fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
     let one_shot = slug()
         .current_dir(&workspace)
         .args(["cquery", "//pkg:probe"])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(one_shot.status.success(), "{one_shot:?}");
@@ -2000,6 +2091,7 @@ fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
             .arg("cquery")
             .arg("//pkg:probe")
             .args(extra)
+            .arg(&registry)
             .output()
             .unwrap()
     };
@@ -4600,8 +4692,12 @@ fn equality_form_registry_reaches_one_shot_and_daemon_build_and_query() {
         workspace.join("pkg/BUILD.bazel"),
         "filegroup(name = \"probe\")\n",
     );
-    let registry_a = "--registry=https://registry-a.example/";
-    let registry_b = "--registry=https://registry-b.example";
+    let assembly = configured_cli_fixture("registry-command-transport-inputs");
+    let empty_registry = assembly.join("empty-registry");
+    std::fs::create_dir(&empty_registry).unwrap();
+    let registry_a = format!("--registry=file://{}/", empty_registry.display());
+    let registry_b = configured_cli_registry_arg(&assembly);
+    let (registry_a, registry_b) = (registry_a.as_str(), registry_b.as_str());
     let output_base_arg = format!("--output_base={}", output_base.display());
 
     for args in [
@@ -5282,6 +5378,37 @@ root_rule(name = "root", deps = [":left", ":right"])
     );
 }
 
+#[test]
+fn aquery_spawn_text_matches_one_shot_and_daemon() {
+    let workspace = scratch("aquery-spawn");
+    source_staging_workspace::write(&workspace);
+    let registry = format!("--registry=file://{}/empty-registry", workspace.display());
+    let output_base = scratch("aquery-spawn-daemon");
+    let _cleanup = DaemonCleanup(output_base.clone());
+    let output_base_arg = format!("--output_base={}", output_base.display());
+    let run = |base: Option<&str>| {
+        let output = slug()
+            .current_dir(&workspace)
+            .args(base)
+            .args(["aquery", "//:one", "--output=text"])
+            .arg(&registry)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = run(None);
+    assert_eq!(text, run(Some(&output_base_arg)));
+    assert!(text.starts_with("action 'Action shared.out'\n"), "{text}");
+    assert!(
+        text.contains("  Mnemonic: Action\n  Target: //:one\n"),
+        "{text}"
+    );
+    assert!(text.contains("  Command Line: (exec "), "{text}");
+    assert!(text.contains("parameter)\n"), "{text}");
+}
+
 mod configured_action_conflicts {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -5522,15 +5649,40 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
         let output = run(workspace, base, &["aquery", "deps(//:root)"]);
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
-        let text = String::from_utf8_lossy(&output.stdout);
-        for owner in ["root", "writer_a", "writer_b"] {
-            assert_eq!(
-                text.matches(&format!("  Target: //:{owner}\n")).count(),
-                1,
-                "{text}"
-            );
-        }
-        assert_eq!(text.matches("action '").count(), 3, "{text}");
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let mut rows = text
+            .split_terminator("\n\n")
+            .map(|record| {
+                let field = |prefix| {
+                    record
+                        .lines()
+                        .find_map(|line| line.strip_prefix(prefix))
+                        .unwrap_or_else(|| panic!("missing {prefix} in {record}"))
+                };
+                let output = field("  Outputs: [").strip_suffix(']').unwrap();
+                let (root, path) = output.rsplit_once("/bin/").unwrap();
+                assert!(root.starts_with("bazel-out/slugcfg-v2-"), "{record}");
+                (field("  Target: "), field("  Mnemonic: "), path)
+            })
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(
+            rows,
+            [
+                ("//:root", "FileWrite", "runner.sh"),
+                ("//:root", "RepoMappingManifest", "runner.sh.repo_mapping"),
+                ("//:root", "RunfilesTree", "runner.sh.runfiles"),
+                (
+                    "//:root",
+                    "SourceSymlinkManifest",
+                    "runner.sh.runfiles_manifest",
+                ),
+                ("//:root", "SymlinkTree", "runner.sh.runfiles/MANIFEST"),
+                ("//:writer_a", "FileWrite", "shared.txt"),
+                ("//:writer_b", "FileWrite", "shared.txt"),
+            ],
+            "{text}"
+        );
         output.stdout
     }
 
@@ -5574,7 +5726,11 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
     }
 
     fn cquery_control(workspace: &std::path::Path, base: Option<&str>) {
-        let cquery = run(workspace, base, &["cquery", "deps(//:root)"]);
+        let cquery = run(
+            workspace,
+            base,
+            &["cquery", "--noimplicit_deps", "deps(//:root)"],
+        );
         assert!(cquery.status.success(), "{cquery:?}");
         let labels = String::from_utf8_lossy(&cquery.stdout);
         assert!(
@@ -5632,7 +5788,8 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
     fn validated_shared_closure_keeps_semantic_owners_and_lowers_one_reapi_plan() {
         let workspace = workspace();
         let registry = registry_flag(&workspace);
-        let request = BuildRequest::parse(&[registry.as_str(), "//:root"]).unwrap();
+        let request =
+            BuildRequest::parse(&[registry.as_str(), "//:writer_a", "//:writer_b"]).unwrap();
         let accepted = evaluate_workspace_build_command_with_bzlmod_inputs(
             &workspace,
             &request.targets,
@@ -5650,7 +5807,7 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
                 .unwrap();
             let shared_semantic = semantic
                 .iter()
-                .filter(|view| view.action().output().path() == "shared.txt")
+                .filter(|view| view.action().output().root_relative_path() == "shared.txt")
                 .collect::<Vec<_>>();
             assert_eq!(shared_semantic.len(), 2);
             assert_ne!(
@@ -5663,7 +5820,7 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
                 .unwrap();
             let shared_execution = execution
                 .iter()
-                .filter(|view| view.action().output().path() == "shared.txt")
+                .filter(|view| view.action().output().root_relative_path() == "shared.txt")
                 .collect::<Vec<_>>();
             assert_eq!(shared_execution.len(), 1);
             let plan = slug_reapi_v2::FileWriteReapiPlan::from_resolved(
@@ -5671,7 +5828,10 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
                 &std::collections::BTreeMap::new(),
             )
             .unwrap();
-            assert_eq!(plan.command().output_files, ["shared.txt"]);
+            assert_eq!(
+                plan.command().output_files,
+                [shared_execution[0].action().output().path()]
+            );
             TerminalOutput::new(0, String::new(), String::new())
         });
         assert_eq!(projected.publish().into_parts().1, 0);
@@ -5736,16 +5896,34 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
 
 #[test]
 fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
-    let workspace = scratch("command-module-overrides");
-    write(
-        workspace.join("MODULE.bazel"),
-        r#"module(name = "command_overrides")"#,
+    let (workspace, registry) = offline_cquery_workspace(
+        "command-module-overrides",
+        "module(name = 'command_overrides')\nbazel_dep(name = 'dep', version = '1.0.0')\nlocal_path_override(module_name = 'dep', path = 'deps/original')\n",
     );
     write(
         workspace.join("pkg/BUILD.bazel"),
         r#"filegroup(name = "probe")"#,
     );
+    for (directory, source) in [("original", "original.txt"), ("dep", "override.txt")] {
+        let repository = workspace.join("deps").join(directory);
+        write(
+            repository.join("MODULE.bazel"),
+            "module(name = 'dep', version = '1.0.0')\n",
+        );
+        write(
+            repository.join("BUILD.bazel"),
+            &format!("filegroup(name = 'probe', srcs = ['{source}'])\n"),
+        );
+        write(repository.join(source), source);
+    }
     let workspace = workspace.canonicalize().unwrap();
+    let absolute_override = format!(
+        "--override_module=dep={}",
+        workspace.join("deps/dep").display()
+    );
+    let query = "deps(//pkg:probe + @dep//:probe)";
+    let original_labels = b"//pkg:probe\n@dep//:original.txt\n@dep//:probe\n";
+    let override_labels = b"//pkg:probe\n@dep//:override.txt\n@dep//:probe\n";
 
     let one_shot_build = slug()
         .current_dir(&workspace)
@@ -5754,6 +5932,7 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
             "--override_module=dep=deps/../deps/dep",
             "//pkg:probe",
         ])
+        .arg(&registry)
         .output()
         .unwrap();
     assert_eq!(one_shot_build.status.code(), Some(2), "{one_shot_build:?}");
@@ -5765,16 +5944,31 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
 
     let one_shot_query = slug()
         .current_dir(&workspace)
-        .args([
-            "query",
-            "--override_module=dep=%workspace%/deps/dep",
-            "//pkg:probe",
-        ])
+        .args(["query", "--override_module=dep=%workspace%/deps/dep", query])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(one_shot_query.status.success(), "{one_shot_query:?}");
-    assert_eq!(one_shot_query.stdout, b"//pkg:probe\n");
+    assert_eq!(one_shot_query.stdout, override_labels);
     assert!(one_shot_query.stderr.is_empty(), "{one_shot_query:?}");
+
+    let unused = slug()
+        .current_dir(&workspace)
+        .args(["build", "--override_module=unused=deps/dep", "//pkg:probe"])
+        .arg(&registry)
+        .output()
+        .unwrap();
+    assert_eq!(unused.status.code(), Some(2), "{unused:?}");
+    assert!(unused.stdout.is_empty(), "{unused:?}");
+    let unused_terminal: serde_json::Value = serde_json::from_slice(&unused.stderr).unwrap();
+    assert_eq!(unused_terminal["error"], "build_runtime_error");
+    assert!(
+        unused_terminal["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"UnusedOverride { module_name: "unused" }"#),
+        "{unused_terminal}"
+    );
 
     let run = slug()
         .current_dir(&workspace)
@@ -5799,16 +5993,9 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
             &["build", "--override_module=dep=deps/dep", "//pkg:probe"],
         ),
         ("a-build-restored", &["build", "//pkg:probe"]),
-        ("a-query", &["query", "//pkg:probe"]),
-        (
-            "b-query",
-            &[
-                "query",
-                "--override_module=dep=/absolute/deps/dep",
-                "//pkg:probe",
-            ],
-        ),
-        ("a-query-restored", &["query", "//pkg:probe"]),
+        ("a-query", &["query", query]),
+        ("b-query", &["query", absolute_override.as_str(), query]),
+        ("a-query-restored", &["query", query]),
     ];
     let mut pid = None;
     for (name, args) in cases {
@@ -5816,11 +6003,17 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
             .current_dir(&workspace)
             .arg(&output_base_arg)
             .args(*args)
+            .arg(&registry)
             .output()
             .unwrap();
         if args[0] == "query" {
             assert!(output.status.success(), "{name}: {output:?}");
-            assert_eq!(output.stdout, b"//pkg:probe\n", "{name}");
+            let expected = if *name == "b-query" {
+                override_labels.as_slice()
+            } else {
+                original_labels.as_slice()
+            };
+            assert_eq!(output.stdout, expected, "{name}");
             assert!(output.stderr.is_empty(), "{name}: {output:?}");
         } else {
             assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
@@ -5846,6 +6039,7 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
     let subdirectory = slug()
         .current_dir(workspace.join("pkg"))
         .args(["query", "--override_module=dep=relative/dep", "//pkg:probe"])
+        .arg(&registry)
         .output()
         .unwrap();
     assert!(!subdirectory.status.success(), "{subdirectory:?}");

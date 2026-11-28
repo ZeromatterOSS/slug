@@ -32,6 +32,7 @@ use crate::environment::slots::ModuleSlotId;
 use crate::eval::Arguments;
 use crate::eval::DefInfo;
 use crate::eval::Evaluator;
+use crate::eval::ExecutionLimit;
 use crate::eval::ParametersSpec;
 use crate::eval::bc::addr::BcAddrOffset;
 use crate::eval::bc::addr::BcAddrOffsetNeg;
@@ -80,10 +81,14 @@ use crate::values::StringValue;
 use crate::values::StringValueLike;
 use crate::values::Value;
 use crate::values::dict::Dict;
+use crate::values::function::NativeFunc;
 use crate::values::int::pointer_i32::PointerI32;
 use crate::values::layout::value_not_special::FrozenValueNotSpecial;
+use crate::values::list::ListRef;
 use crate::values::string::dot_format::format_one;
+use crate::values::string::dot_format::format_one_bounded;
 use crate::values::string::interpolation::percent_s_one;
+use crate::values::tuple::TupleRef;
 use crate::values::types::known_methods::KnownMethod;
 use crate::values::types::list::value::ListData;
 use crate::values::typing::type_compiled::compiled::TypeCompiled;
@@ -291,6 +296,31 @@ impl InstrNoFlowImpl for InstrUnpackImpl {
         (source, target): &(BcSlotIn, FrozenRef<'static, [BcSlotOut]>),
     ) -> crate::Result<()> {
         let v = frame.get_bc_slot(*source);
+        if let Some(budget) = eval.heap().bounded_operation_budget() {
+            budget.charge(1, 0)?;
+            let items = ListRef::from_value(v)
+                .map(ListRef::content)
+                .or_else(|| TupleRef::from_value(v).map(TupleRef::content))
+                .ok_or_else(|| {
+                    budget.refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "sequence unpacking",
+                        value_type: v.get_type(),
+                    })
+                })?;
+            if items.len() != target.len() {
+                return Err(crate::Error::new_other(
+                    AssignError::IncorrectNumberOfValueToUnpack(
+                        target.len() as i32,
+                        items.len() as i32,
+                    ),
+                ));
+            }
+            budget.charge(items.len(), 0)?;
+            for (&slot, &item) in target.iter().zip(items) {
+                frame.set_bc_slot(slot, item);
+            }
+            return Ok(());
+        }
         let nvl = v.length()?;
         if nvl != target.len() as i32 {
             return Err(crate::Error::new_other(
@@ -437,6 +467,14 @@ impl InstrNoFlowImpl for InstrArrayIndex2Impl {
         (array, index0, index1, target): &(BcSlotIn, BcSlotIn, BcSlotIn, BcSlotOut),
     ) -> crate::Result<()> {
         let array = frame.get_bc_slot(*array);
+        if let Some(budget) = eval.heap().bounded_operation_budget() {
+            return Err(budget
+                .refuse(ExecutionLimit::UnsupportedOperation {
+                    operation: "indexing",
+                    value_type: array.get_type(),
+                })
+                .into());
+        }
         let index0 = frame.get_bc_slot(*index0);
         let index1 = frame.get_bc_slot(*index1);
         let value = array.get_ref().at2(index0, index1, eval.heap())?;
@@ -459,8 +497,8 @@ pub(crate) type InstrEqInt = InstrNoFlow<InstrEqIntImpl>;
 
 impl InstrBinOpImpl for InstrEqImpl {
     #[inline(always)]
-    fn eval<'v>(v0: Value<'v>, v1: Value<'v>, _heap: Heap<'v>) -> crate::Result<Value<'v>> {
-        v0.equals(v1).map(Value::new_bool)
+    fn eval<'v>(v0: Value<'v>, v1: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        v0.equals_in_heap(v1, heap).map(Value::new_bool)
     }
 }
 
@@ -469,13 +507,17 @@ impl InstrNoFlowImpl for InstrEqConstImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _ip: BcPtrAddr,
         (a, b, target): &(BcSlotIn, FrozenValueNotSpecial, BcSlotOut),
     ) -> crate::Result<()> {
         let a = frame.get_bc_slot(*a);
-        let r = b.equals(a)?;
+        let r = if let Some(budget) = eval.heap().bounded_operation_budget() {
+            b.to_value().equals_bounded(a, budget)?
+        } else {
+            b.equals(a)?
+        };
         frame.set_bc_slot(*target, Value::new_bool(r));
         Ok(())
     }
@@ -503,13 +545,15 @@ impl InstrNoFlowImpl for InstrEqIntImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _ip: BcPtrAddr,
         (a, b, target): &(BcSlotIn, FrozenValueTyped<'static, PointerI32>, BcSlotOut),
     ) -> crate::Result<()> {
         let a = frame.get_bc_slot(*a);
-        let r = if let Some(a) = a.unpack_int_value() {
+        let r = if let Some(budget) = eval.heap().bounded_operation_budget() {
+            b.to_frozen_value().to_value().equals_bounded(a, budget)?
+        } else if let Some(a) = a.unpack_int_value() {
             a.as_ref() == b.as_ref()
         } else {
             b.equals(a)?
@@ -524,13 +568,15 @@ impl InstrNoFlowImpl for InstrEqStrImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _ip: BcPtrAddr,
         (a, b, target): &(BcSlotIn, FrozenStringValue, BcSlotOut),
     ) -> crate::Result<()> {
         let a = frame.get_bc_slot(*a);
-        let r = if let Some(a) = StringValue::new(a) {
+        let r = if let Some(budget) = eval.heap().bounded_operation_budget() {
+            b.to_frozen_value().to_value().equals_bounded(a, budget)?
+        } else if let Some(a) = StringValue::new(a) {
             a == b.to_string_value()
         } else {
             false
@@ -552,8 +598,8 @@ pub(crate) type InstrBitNot = InstrUnOp<InstrBitNotImpl>;
 
 impl InstrUnOpImpl for InstrNotImpl {
     #[inline(always)]
-    fn eval<'v>(v: Value<'v>, _heap: Heap<'v>) -> crate::Result<Value<'v>> {
-        Ok(Value::new_bool(!v.to_bool()))
+    fn eval<'v>(v: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        Ok(Value::new_bool(!v.truth_in_heap(heap)?))
     }
 }
 
@@ -787,7 +833,12 @@ impl InstrNoFlowImpl for InstrFormatOneImpl {
         (before, arg, after, target): &(FrozenStringValue, BcSlotIn, FrozenStringValue, BcSlotOut),
     ) -> crate::Result<()> {
         let arg = frame.get_bc_slot(*arg);
-        let r = format_one(before.as_str(), arg, after.as_str(), eval.heap());
+        let heap = eval.heap();
+        let r = if heap.execution_budget().is_some() {
+            format_one_bounded(before.as_str(), arg, after.as_str(), heap)?
+        } else {
+            format_one(before.as_str(), arg, after.as_str(), heap)
+        };
         frame.set_bc_slot(*target, r.to_value());
         Ok(())
     }
@@ -844,12 +895,15 @@ impl InstrCompareImpl for InstrGreaterOrEqualImpl {
     }
 }
 
+// Ordinary frozen functions can enter a bounded evaluator with these
+// specialized global calls already emitted, bypassing NativeFunc::invoke.
 pub(crate) struct InstrTypeImpl;
 pub(crate) type InstrType = InstrUnOp<InstrTypeImpl>;
 
 impl InstrUnOpImpl for InstrTypeImpl {
     #[inline(always)]
-    fn eval<'v>(v: Value<'v>, _heap: Heap<'v>) -> crate::Result<Value<'v>> {
+    fn eval<'v>(v: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        NativeFunc::check_admission(heap, false)?;
         Ok(v.get_type_value().to_frozen_value().to_value())
     }
 }
@@ -862,11 +916,12 @@ impl InstrNoFlowImpl for InstrTypeIsImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _: BcPtrAddr,
         (arg, t, target): &(BcSlotIn, FrozenStringValue, BcSlotOut),
     ) -> crate::Result<()> {
+        NativeFunc::check_admission(eval.heap(), false)?;
         let arg = frame.get_bc_slot(*arg);
         let r = arg.get_type_value() == *t;
         frame.set_bc_slot(*target, Value::new_bool(r));
@@ -882,11 +937,12 @@ impl InstrNoFlowImpl for InstrIsInstanceImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _: BcPtrAddr,
         (arg, t, target): &(BcSlotIn, TypeCompiled<FrozenValue>, BcSlotOut),
     ) -> crate::Result<()> {
+        NativeFunc::check_admission(eval.heap(), false)?;
         let arg = frame.get_bc_slot(*arg);
         let r = t.matches(arg);
         frame.set_bc_slot(*target, Value::new_bool(r));
@@ -900,7 +956,7 @@ pub(crate) type InstrLen = InstrUnOp<InstrLenImpl>;
 impl InstrUnOpImpl for InstrLenImpl {
     #[inline(always)]
     fn eval<'v>(v: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
-        Ok(heap.alloc(v.length()?))
+        Ok(heap.alloc(v.length_on_heap(heap)?))
     }
 }
 
@@ -933,7 +989,12 @@ impl InstrNoFlowImpl for InstrTupleNPopImpl {
         (values, target): &(BcSlotInRange, BcSlotOut),
     ) -> crate::Result<()> {
         let items = frame.get_bc_slot_range(*values);
-        let value = eval.heap().alloc_tuple(items);
+        let heap = eval.heap();
+        let value = if heap.bounded_operation_budget().is_some() {
+            heap.alloc_budgeted_tuple(items)?
+        } else {
+            heap.alloc_tuple(items)
+        };
         frame.set_bc_slot(*target, value);
         Ok(())
     }
@@ -1055,7 +1116,12 @@ impl InstrNoFlowImpl for InstrListNewImpl {
         _: BcPtrAddr,
         target: &BcSlotOut,
     ) -> crate::Result<()> {
-        let list = eval.heap().alloc_list(&[]);
+        let heap = eval.heap();
+        let list = if heap.bounded_operation_budget().is_some() {
+            heap.alloc_budgeted_list(std::iter::empty())?
+        } else {
+            heap.alloc_list(&[])
+        };
         frame.set_bc_slot(*target, list);
         Ok(())
     }
@@ -1094,7 +1160,14 @@ impl BcInstr for InstrComprListAppend {
         let item = frame.get_bc_slot(*item);
         // SAFETY: in generated bytecode this slot can be only occupied by a mutable list.
         let list = unsafe { ListData::from_value_unchecked_mut(list) };
-        list.push(item, eval.heap());
+        let heap = eval.heap();
+        if let Some(budget) = heap.bounded_operation_budget() {
+            if let Err(limit) = list.push_budgeted(item, heap, budget) {
+                return InstrControl::Err(limit.into());
+            }
+        } else {
+            list.push(item, heap);
+        }
         // TODO(nga): call continue routine here.
         InstrControl::Next(ip.add_instr::<Self>())
     }
@@ -1176,16 +1249,16 @@ impl BcInstr for InstrIfBr {
 
     #[inline(always)]
     fn run<'v, 'b>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         ip: BcPtrAddr<'b>,
         (cond, target): &(BcSlotIn, BcAddrOffset),
     ) -> InstrControl<'v, 'b> {
         let cond = frame.get_bc_slot(*cond);
-        if cond.to_bool() {
-            InstrControl::Next(ip.add_rel(*target))
-        } else {
-            InstrControl::Next(ip.add_instr::<Self>())
+        match cond.truth_in_heap(eval.heap()) {
+            Ok(true) => InstrControl::Next(ip.add_rel(*target)),
+            Ok(false) => InstrControl::Next(ip.add_instr::<Self>()),
+            Err(error) => InstrControl::Err(error),
         }
     }
 }
@@ -1195,16 +1268,16 @@ impl BcInstr for InstrIfNotBr {
 
     #[inline(always)]
     fn run<'v, 'b>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         ip: BcPtrAddr<'b>,
         (cond, target): &(BcSlotIn, BcAddrOffset),
     ) -> InstrControl<'v, 'b> {
         let cond = frame.get_bc_slot(*cond);
-        if !cond.to_bool() {
-            InstrControl::Next(ip.add_rel(*target))
-        } else {
-            InstrControl::Next(ip.add_instr::<Self>())
+        match cond.truth_in_heap(eval.heap()) {
+            Ok(false) => InstrControl::Next(ip.add_rel(*target)),
+            Ok(true) => InstrControl::Next(ip.add_instr::<Self>()),
+            Err(error) => InstrControl::Err(error),
         }
     }
 }
@@ -1399,6 +1472,19 @@ impl InstrNoFlowImpl for InstrDefImpl {
         (pops, def_data, target): &(BcSlotInRange, InstrDefData, BcSlotOut),
     ) -> crate::Result<()> {
         let pop = frame.get_bc_slot_range(*pops);
+        if let Some(budget) = eval.heap().bounded_operation_budget() {
+            let def = Def::new_bounded(
+                &def_data.function_name,
+                &def_data.params,
+                pop,
+                def_data.return_type,
+                def_data.info,
+                eval,
+                budget,
+            )?;
+            frame.set_bc_slot(*target, def);
+            return Ok(());
+        }
 
         let mut parameters = ParametersSpec::with_capacity(
             def_data.function_name.clone(),
@@ -1642,6 +1728,9 @@ fn call_maybe_known_method_common<'v>(
     span: FrozenRef<'static, FrameSpan>,
     target: BcSlotOut,
 ) -> crate::Result<()> {
+    if eval.heap().bounded_operation_budget().is_some() {
+        return call_method_common(eval, frame, this, symbol, arguments, span, target);
+    }
     if let Some(methods) = this.vtable().methods() {
         // Instead of method lookup by name, we compare `Methods` pointers.
         // If pointers are equal, getattr would return the same method

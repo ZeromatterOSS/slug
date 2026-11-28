@@ -25,6 +25,7 @@ mod build_info_aquery_text;
 mod configured_action_closure;
 mod configured_output;
 mod cpp_compile_aquery_text;
+mod cquery_starlark;
 mod demands;
 pub mod dice;
 mod events;
@@ -98,12 +99,22 @@ mod workspace_status_publication_file;
 
 pub use aquery_text::format_aquery_text_output_for_scope;
 pub use aquery_text::format_aquery_text_output_for_scope_with_context;
+pub use aquery_text::format_aquery_text_output_for_scope_with_mnemonic_filter;
 pub use configured_output::configured_output_root;
+pub use cquery_starlark::CQUERY_STARLARK_NAME_MAX_BYTES;
+pub use cquery_starlark::CQUERY_STARLARK_SOURCE_MAX_BYTES;
+pub use cquery_starlark::capture_cquery_starlark_file;
+pub use cquery_starlark::format_cquery_starlark_file;
+pub use cquery_starlark::publish_cquery_starlark_file;
+pub use cquery_starlark::validate_cquery_starlark_source;
+pub use dice::ActionChainCacheProbe;
 pub use dice::ActionChainOutputTransport;
 pub use dice::ActionChainResult;
+pub use dice::ActionChainStage;
 pub use dice::ActionChainTransport;
 pub use dice::BuildCommandError;
 pub use dice::BuildCommandEvaluation;
+pub use dice::CompletedActionFailure;
 pub use dice::CqueryCommandError;
 pub use dice::CqueryCommandEvaluation;
 pub use dice::PreparedActionChainInputs;
@@ -156,6 +167,13 @@ pub use file_write_aquery_text::format_file_write_aquery_text;
 pub use file_write_aquery_text::format_file_write_aquery_text_output;
 pub use file_write_aquery_text::format_file_write_aquery_text_output_for_scope;
 pub use file_write_identity::FileWriteSemanticIdentity;
+#[cfg(all(
+    feature = "repository-workspace-test-support",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use native_source_access::NativeSourceScopeIntegrationTestProbe;
 pub use process_host::ProcessHostOwner;
 pub use slug_analysis_v2::ConfiguredNodeKind;
 pub use slug_bzlmod_v2::BzlmodCommandPolicyKey;
@@ -261,9 +279,8 @@ pub fn evaluate_workspace_build_command_with_repository_environment(
     AcceptedCommand<std::sync::Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
     BuildCommandError,
 > {
-    let runtime = WorkspaceRuntime::new(workspace.to_path_buf(), ProcessHostOwner::native())
-        .map_err(BuildCommandError::infrastructure)?;
-    runtime.build_command_with_repository_environment(
+    evaluate_workspace_build_command_with_repository_environment_and_distdirs(
+        workspace,
         targets,
         command_policy,
         environment_policy,
@@ -271,6 +288,35 @@ pub fn evaluate_workspace_build_command_with_repository_environment(
         registry_urls,
         repository_environment,
         configuration_overlay,
+        ArchiveDistdirPolicy::default(),
+    )
+}
+
+pub fn evaluate_workspace_build_command_with_repository_environment_and_distdirs(
+    workspace: &std::path::Path,
+    targets: &[slug_identity_v2::TargetPattern],
+    command_policy: slug_bzlmod_v2::BzlmodCommandPolicyKey,
+    environment_policy: slug_bzlmod_v2::BzlmodEnvironmentPolicyKey,
+    lockfile_mode: slug_bzlmod_v2::LockfileMode,
+    registry_urls: &[String],
+    repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+    configuration_overlay: slug_configuration_v2::CommandConfigurationOverlay,
+    archive_distdirs: ArchiveDistdirPolicy,
+) -> Result<
+    AcceptedCommand<std::sync::Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
+    BuildCommandError,
+> {
+    let runtime = WorkspaceRuntime::new(workspace.to_path_buf(), ProcessHostOwner::native())
+        .map_err(BuildCommandError::infrastructure)?;
+    runtime.build_command_with_repository_environment_and_distdirs(
+        targets,
+        command_policy,
+        environment_policy,
+        lockfile_mode,
+        registry_urls,
+        repository_environment,
+        configuration_overlay,
+        archive_distdirs,
     )
 }
 

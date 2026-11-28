@@ -32,10 +32,17 @@ struct Workspace {
     owner: ConfiguredTargetKey,
 }
 impl Workspace {
-    fn new() -> Self {
+    fn fixture_dir() -> tempfile::TempDir {
         let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp737/fixtures");
         fs::create_dir_all(&parent).unwrap();
-        let root = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+        tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap()
+    }
+
+    fn new() -> Self {
+        Self::with_root(Self::fixture_dir())
+    }
+
+    fn with_root(root: tempfile::TempDir) -> Self {
         fixture::write(root.path());
         fs::write(root.path().join("defs.bzl"), DEFS).unwrap();
         let runtime =
@@ -162,9 +169,14 @@ enum Behavior {
     Normal,
     StageSource,
     StageModule,
+    CacheMissSource,
     RetrySource,
+    LocalBeforeRemoteSource,
+    AllLocalRetrySource,
     StageError,
     ExecuteError,
+    CompletedFailure,
+    RetryCompletedFailure,
     StagePanic,
     OutputSource,
     OutputError,
@@ -210,6 +222,7 @@ struct Fake {
     behavior: Behavior,
     starts: AtomicUsize,
     stages: AtomicUsize,
+    cache_probes: AtomicUsize,
     executions: AtomicUsize,
     output_stages: AtomicUsize,
     session_drops: Arc<AtomicUsize>,
@@ -222,6 +235,7 @@ impl Fake {
             behavior,
             starts: AtomicUsize::new(0),
             stages: AtomicUsize::new(0),
+            cache_probes: AtomicUsize::new(0),
             executions: AtomicUsize::new(0),
             output_stages: AtomicUsize::new(0),
             session_drops: Arc::new(AtomicUsize::new(0)),
@@ -265,13 +279,17 @@ impl ActionChainTransport for Fake {
         let attempt = self.starts.fetch_add(1, Ordering::SeqCst);
         if matches!(
             self.behavior,
-            Behavior::RetrySource | Behavior::OutputSource
+            Behavior::RetrySource | Behavior::OutputSource | Behavior::AllLocalRetrySource
         ) && attempt > 0
         {
             assert_eq!(self.session_drops.load(Ordering::SeqCst), attempt);
             assert_eq!(self.output_drops.load(Ordering::SeqCst), attempt);
         }
-        if matches!(self.behavior, Behavior::OutputSource) && attempt > 0 {
+        if matches!(
+            self.behavior,
+            Behavior::OutputSource | Behavior::AllLocalRetrySource
+        ) && attempt > 0
+        {
             let plan = inputs.plan().unwrap();
             let action = plan.actions().last().unwrap().action();
             let root = crate::runtime::configured_output_root(
@@ -331,6 +349,50 @@ impl ActionChainTransport for Fake {
         }
         Ok(index)
     }
+    async fn stage_for_execution(
+        &self,
+        session: &mut Session,
+        index: usize,
+    ) -> Result<ActionChainStage<Self::Staged>, Self::Error> {
+        let staged = self.stage(session, index).await?;
+        let mutate = match self.behavior {
+            Behavior::CacheMissSource if index == 0 => false,
+            Behavior::LocalBeforeRemoteSource if index == 0 => true,
+            Behavior::AllLocalRetrySource => {
+                session.attempt == 0 && index + 1 == session.inputs.plan().unwrap().actions().len()
+            }
+            _ => return Ok(ActionChainStage::RequiresExecute(staged)),
+        };
+        if mutate {
+            fs::write(self.root.join("input"), b"bbb")?;
+        }
+        session.executed.push(index);
+        Ok(ActionChainStage::CompletedLocally)
+    }
+    async fn probe_action_cache(
+        &self,
+        session: &mut Session,
+        index: usize,
+        staged: usize,
+    ) -> Result<ActionChainCacheProbe<usize>, Self::Error> {
+        self.cache_probes.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(staged, index);
+        if matches!(self.behavior, Behavior::CacheMissSource) {
+            assert_eq!(index, 1);
+            assert_eq!(session.executed, [0]);
+            assert!(
+                session.inputs.plan().unwrap().actions()[index]
+                    .action()
+                    .spawn_spec()
+                    .is_some()
+            );
+            assert_eq!(session.bytes, b"aaa");
+            fs::write(self.root.join("input"), b"bbb")?;
+            Ok(ActionChainCacheProbe::Miss(staged))
+        } else {
+            Ok(ActionChainCacheProbe::Deferred(staged))
+        }
+    }
     async fn execute(
         &self,
         session: &mut Session,
@@ -350,6 +412,31 @@ impl ActionChainTransport for Fake {
         }
         session.executed.push(index);
         Ok(())
+    }
+    async fn execute_requested(
+        &self,
+        session: &mut Session,
+        index: usize,
+        staged: usize,
+    ) -> Result<Option<CompletedActionFailure>, Self::Error> {
+        self.execute(session, index, staged).await?;
+        if index != 1 {
+            return Ok(None);
+        }
+        let stderr = match self.behavior {
+            Behavior::RetryCompletedFailure if session.attempt == 0 => {
+                fs::write(self.root.join("input"), b"bbb")?;
+                b"stale failure\n".to_vec()
+            }
+            Behavior::CompletedFailure | Behavior::RetryCompletedFailure => {
+                b"process stderr: \xff\n".to_vec()
+            }
+            _ => return Ok(None),
+        };
+        Ok(CompletedActionFailure::new(
+            NonZeroI32::new(23).unwrap(),
+            stderr,
+        ))
     }
     async fn finish(&self, mut session: Session) -> Result<Output, Self::Error> {
         assert_eq!(
@@ -429,6 +516,31 @@ fn output_download_source_change_retries_before_publication() {
     assert_eq!(published.root(), path.parent().unwrap());
     assert_eq!(published.outputs().len(), 1);
     assert_eq!(transport.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.output_stages.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.session_drops.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.output_drops.load(Ordering::SeqCst), 1);
+    workspace.assert_stage_cleanup();
+    drop(accepted);
+    assert_eq!(transport.output_drops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn last_local_completion_retries_before_publishing_any_output() {
+    let workspace = Workspace::new();
+    let path = workspace.output_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"old").unwrap();
+    let transport = Fake::new(workspace.root.path(), Behavior::AllLocalRetrySource);
+    let accepted = workspace.publish(&transport).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"bbb");
+    let terminal = accepted.terminal_for_test();
+    assert_eq!(terminal.output().bytes, b"bbb");
+    assert_eq!(terminal.output().executed, [0, 1, 2, 3, 4]);
+    assert_eq!(terminal.published_outputs().unwrap().outputs().len(), 1);
+    assert_eq!(transport.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.stages.load(Ordering::SeqCst), 10);
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
     assert_eq!(transport.output_stages.load(Ordering::SeqCst), 2);
     assert_eq!(transport.session_drops.load(Ordering::SeqCst), 2);
     assert_eq!(transport.output_drops.load(Ordering::SeqCst), 1);
@@ -576,6 +688,57 @@ fn downstream_staging_checks_producer_sources_and_entire_build_frontier() {
         fs::write(workspace.root.path().join("MODULE.bazel"), &module).unwrap();
     }
     drop(workspace.run(4, &normal).unwrap());
+}
+
+#[test]
+fn local_completion_cannot_bypass_the_next_remote_execution_frontier() {
+    let workspace = Workspace::new();
+    let before = workspace.snapshot();
+    let transport = Fake::new(workspace.root.path(), Behavior::LocalBeforeRemoteSource);
+    let error = workspace.run(4, &transport).unwrap_err();
+    assert!(
+        error.to_string().contains("changed before execution"),
+        "{error}"
+    );
+    assert_eq!(transport.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.stages.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.cache_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.output_stages.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.session_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.output_drops.load(Ordering::SeqCst), 0);
+    workspace.assert_restored(&before);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn action_cache_miss_revalidates_host_source_before_execute() {
+    let workspace = Workspace::new();
+    let path = workspace.output_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"old").unwrap();
+    let before = workspace.snapshot();
+    let transport = Fake::new(workspace.root.path(), Behavior::CacheMissSource);
+
+    let error = workspace.publish(&transport).unwrap_err();
+    assert!(
+        error.to_string().contains("changed before execution"),
+        "{error}"
+    );
+    assert_eq!(transport.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.stages.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.cache_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.output_stages.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.session_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.output_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(
+        fs::read(workspace.root.path().join("input")).unwrap(),
+        b"bbb"
+    );
+    workspace.assert_stage_cleanup();
+    workspace.assert_restored(&before);
 }
 
 #[test]

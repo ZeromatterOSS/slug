@@ -8,16 +8,23 @@ use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::ExpandedSpawnCommandLine;
+use slug_core_v2::runtime::ActionChainCacheProbe;
+use slug_core_v2::runtime::ActionChainStage;
 use slug_core_v2::runtime::ActionChainTransport;
+use slug_core_v2::runtime::CompletedActionFailure;
 use slug_core_v2::runtime::NativeActionChainInputs;
 use slug_core_v2::runtime::PreparedActionChainInputs;
 use slug_core_v2::runtime::PreparedRunfilesAction;
 use slug_reapi_cache_v2::CacheClient;
 use slug_reapi_cache_v2::TransferPolicy;
 
+use crate::executor::InlineActionCache;
+use crate::executor::MetadataExecution;
+use crate::executor::StagedExecution;
 use crate::executor::cache_error;
 use crate::executor::execute_staged_metadata;
 use crate::executor::tonic_endpoint;
+use crate::source_spawn::expand_spawn_command_line;
 use crate::source_spawn::spawn_command;
 use crate::*;
 
@@ -65,17 +72,123 @@ pub struct ActionChainReapiSession {
     cache: CacheClient,
     channel: tonic::transport::Channel,
     identity: Arc<()>,
+    #[cfg(test)]
+    readback_probe: Option<ReadbackProbe>,
+}
+
+#[cfg(test)]
+struct ReadbackProbe {
+    digest: ReapiDigest,
+    cache: CacheClient,
+    received_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    blocked_opens: Arc<std::sync::atomic::AtomicUsize>,
+    source_uploads: Arc<std::sync::atomic::AtomicUsize>,
+    client_retired: Arc<std::sync::Mutex<Option<ReadbackRetirement>>>,
+}
+
+#[cfg(test)]
+struct ReadbackRetirement {
+    at: std::time::Instant,
+    verified: bool,
+}
+
+#[cfg(test)]
+struct ObserveReadDrop<'a> {
+    receipt: &'a std::sync::Mutex<Option<ReadbackRetirement>>,
+    verified: bool,
+}
+
+#[cfg(test)]
+impl Drop for ObserveReadDrop<'_> {
+    fn drop(&mut self) {
+        let previous = self.receipt.lock().unwrap().replace(ReadbackRetirement {
+            at: std::time::Instant::now(),
+            verified: self.verified,
+        });
+        assert!(previous.is_none());
+    }
+}
+
+#[cfg(test)]
+impl ReadbackProbe {
+    async fn verify_required(
+        &self,
+        cache: &CacheClient,
+        inputs: &NativeActionChainInputs,
+        required: &BTreeSet<ReapiDigest>,
+    ) -> Result<(), RemoteExecutionError> {
+        let mut before = required.clone();
+        let mut after = before.split_off(&self.digest);
+        assert!(after.remove(&self.digest));
+        cache
+            .verify_required_blobs(&before, || inputs.check_active())
+            .await
+            .map_err(cache_error)?;
+        inputs.check_active().map_err(|e| protocol(e.to_string()))?;
+        // Tuple fields drop in order, including on cancellation.
+        let mut read = (
+            Box::pin(self.cache.read_blob_verified(&self.digest, |chunk| {
+                self.observe_chunk(inputs, chunk);
+                Ok(())
+            })),
+            ObserveReadDrop {
+                receipt: &self.client_retired,
+                verified: false,
+            },
+        );
+        let result = read.0.as_mut().await;
+        read.1.verified = result.is_ok();
+        drop(read);
+        result.map_err(cache_error)?;
+        cache
+            .verify_required_blobs(&after, || inputs.check_active())
+            .await
+            .map_err(cache_error)
+    }
+
+    fn observe_chunk(&self, inputs: &NativeActionChainInputs, chunk: &[u8]) {
+        use std::sync::atomic::Ordering;
+
+        if !chunk.is_empty() {
+            assert!(matches!(
+                inputs.open_source(0),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock,
+            ));
+            self.blocked_opens.fetch_add(1, Ordering::Relaxed);
+            self.received_bytes
+                .fetch_add(chunk.len(), Ordering::Release);
+        }
+    }
 }
 pub struct StagedChainAction {
     session: Arc<()>,
     index: usize,
     payload: StagedPayload,
 }
+impl StagedChainAction {
+    fn validate(
+        &self,
+        session: &ActionChainReapiSession,
+        index: usize,
+    ) -> Result<(), RemoteExecutionError> {
+        if index != session.results.len()
+            || index != self.index
+            || !Arc::ptr_eq(&session.identity, &self.session)
+        {
+            return Err(protocol(
+                "staged action belongs to another chain attempt or step",
+            ));
+        }
+        Ok(())
+    }
+}
+
 enum StagedPayload {
     Remote {
         command: ReapiCommand,
         identity: ReapiActionIdentity,
         uploaded: Vec<ReapiDigest>,
+        action_cache: InlineActionCache,
     },
     Local(ActionChainStepResult),
 }
@@ -125,9 +238,10 @@ impl Template {
             .actions()
             .iter()
             .map(|step| {
-                step.action()
+                let action = step.action();
+                action
                     .spawn_spec()
-                    .map(|spawn| spawn.expand_forced_param_files_with_context(args_context))
+                    .map(|_| expand_spawn_command_line(action, args_context))
                     .transpose()
                     .map_err(command_error)
             })
@@ -336,6 +450,8 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     cache,
                     channel,
                     identity: Arc::new(()),
+                    #[cfg(test)]
+                    readback_probe: None,
                 })
             })
             .await
@@ -454,6 +570,16 @@ impl ActionChainTransport for ActionChainReapiTransport {
                             .upload_reader_verified(digest, file.into_async())
                             .await
                             .map_err(cache_error)?;
+                        #[cfg(test)]
+                        if let Some(probe) = session
+                            .readback_probe
+                            .as_ref()
+                            .filter(|probe| &probe.digest == digest)
+                        {
+                            probe
+                                .source_uploads
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                     } else {
                         return Err(RemoteExecutionError::MissingBlobData {
                             digest: digest.clone(),
@@ -462,19 +588,21 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 }
                 session
                     .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                for digest in &required {
-                    session
-                        .inputs
-                        .check_active()
-                        .map_err(|e| protocol(e.to_string()))?;
-                    session
-                        .cache
-                        .read_blob_verified(digest, |_| Ok(()))
-                        .await
-                        .map_err(cache_error)?;
-                }
+                    .with_drained_source_readers(async {
+                        #[cfg(test)]
+                        if let Some(probe) = &session.readback_probe {
+                            return probe
+                                .verify_required(&session.cache, &session.inputs, &required)
+                                .await;
+                        }
+                        session
+                            .cache
+                            .verify_required_blobs(&required, || session.inputs.check_active())
+                            .await
+                            .map_err(cache_error)
+                    })
+                    .await
+                    .map_err(|e| protocol(e.to_string()))??;
                 session
                     .inputs
                     .check_active()
@@ -486,8 +614,63 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         command: bound.command,
                         identity,
                         uploaded: missing.into_iter().collect(),
+                        action_cache: InlineActionCache::Deferred,
                     },
                 })
+            })
+            .await
+            .map_err(|e| protocol(e.to_string()))?
+    }
+
+    async fn stage_for_execution(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+    ) -> Result<ActionChainStage<Self::Staged>, Self::Error> {
+        let staged = self.stage(session, index).await?;
+        if matches!(&staged.payload, StagedPayload::Local(_)) {
+            // Stage has already verified any CAS-backed alias input. Commit
+            // the local result through the existing ordinal/custody fence.
+            self.execute(session, index, staged).await?;
+            Ok(ActionChainStage::CompletedLocally)
+        } else {
+            Ok(ActionChainStage::RequiresExecute(staged))
+        }
+    }
+
+    async fn probe_action_cache(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+        mut staged: Self::Staged,
+    ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
+        let native_scope = session.inputs.clone();
+        native_scope
+            .run_while_active(async move {
+                staged.validate(session, index)?;
+                let StagedPayload::Remote {
+                    identity,
+                    action_cache,
+                    ..
+                } = &mut staged.payload
+                else {
+                    return Ok(ActionChainCacheProbe::Deferred(staged));
+                };
+                if !matches!(action_cache, InlineActionCache::Deferred) {
+                    return Err(protocol("staged action cache was already probed"));
+                }
+                let result = session
+                    .cache
+                    .get_action_result(&identity.action_digest, Vec::new())
+                    .await
+                    .map_err(cache_error)?;
+                if let Some(result) = result {
+                    *action_cache = InlineActionCache::Hit(Box::new(result));
+                    Ok(ActionChainCacheProbe::Hit(staged))
+                } else {
+                    *action_cache = InlineActionCache::Miss;
+                    Ok(ActionChainCacheProbe::Miss(staged))
+                }
             })
             .await
             .map_err(|e| protocol(e.to_string()))?
@@ -499,48 +682,22 @@ impl ActionChainTransport for ActionChainReapiTransport {
         index: usize,
         staged: Self::Staged,
     ) -> Result<(), Self::Error> {
-        let native_scope = session.inputs.clone();
-        native_scope
-            .run_while_active(async move {
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                if index != session.results.len()
-                    || index != staged.index
-                    || !Arc::ptr_eq(&session.identity, &staged.session)
-                {
-                    return Err(protocol(
-                        "staged action belongs to another chain attempt or step",
-                    ));
-                }
-                let result = match staged.payload {
-                    StagedPayload::Local(result) => result,
-                    StagedPayload::Remote {
-                        command,
-                        identity,
-                        uploaded,
-                    } => ActionChainStepResult::Remote(
-                        execute_staged_metadata(
-                            &session.config,
-                            &command,
-                            &identity,
-                            &session.cache,
-                            session.channel.clone(),
-                            uploaded,
-                        )
-                        .await?,
-                    ),
-                };
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                session.results.push(result);
-                Ok(())
-            })
-            .await
-            .map_err(|e| protocol(e.to_string()))?
+        if Self::execute_step(session, index, staged, false)
+            .await?
+            .is_some()
+        {
+            unreachable!("only requested builds accept completed action failures");
+        }
+        Ok(())
+    }
+
+    async fn execute_requested(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+        staged: Self::Staged,
+    ) -> Result<Option<CompletedActionFailure>, Self::Error> {
+        Self::execute_step(session, index, staged, true).await
     }
 
     async fn finish(&self, session: Self::Session) -> Result<Self::Output, Self::Error> {
@@ -563,6 +720,66 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         .map(|_| session.results.len() - 1),
                     results: session.results,
                 })
+            })
+            .await
+            .map_err(|e| protocol(e.to_string()))?
+    }
+}
+
+impl ActionChainReapiTransport {
+    async fn execute_step(
+        session: &mut ActionChainReapiSession,
+        index: usize,
+        staged: StagedChainAction,
+        requested: bool,
+    ) -> Result<Option<CompletedActionFailure>, RemoteExecutionError> {
+        let native_scope = session.inputs.clone();
+        native_scope
+            .run_while_active(async move {
+                session
+                    .inputs
+                    .check_active()
+                    .map_err(|e| protocol(e.to_string()))?;
+                staged.validate(session, index)?;
+                let result = match staged.payload {
+                    StagedPayload::Local(result) => result,
+                    StagedPayload::Remote {
+                        command,
+                        identity,
+                        uploaded,
+                        action_cache,
+                    } => {
+                        match execute_staged_metadata(
+                            &session.config,
+                            &command,
+                            &identity,
+                            &session.cache,
+                            session.channel.clone(),
+                            uploaded,
+                            MetadataExecution {
+                                requested,
+                                action_cache,
+                            },
+                        )
+                        .await?
+                        {
+                            StagedExecution::Succeeded(result) => {
+                                ActionChainStepResult::Remote(result)
+                            }
+                            StagedExecution::Failed(failure) => {
+                                // run_while_active rechecks the original
+                                // scope as this result crosses back to Core.
+                                return Ok(Some(failure));
+                            }
+                        }
+                    }
+                };
+                session
+                    .inputs
+                    .check_active()
+                    .map_err(|e| protocol(e.to_string()))?;
+                session.results.push(result);
+                Ok(None)
             })
             .await
             .map_err(|e| protocol(e.to_string()))?
@@ -594,6 +811,22 @@ mod artifact_symlink_tests;
     target_pointer_width = "64"
 ))]
 mod original_repository_tests;
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod readback_endpoint;
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod readback_retirement_tests;
 
 #[cfg(all(
     test,

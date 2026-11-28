@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "fixture": "rules-rust-073-toolchain-owner",
+  "variant": "pinned-sha",
+  "tool_paths": [
+    "2025-09-14/cargo-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "2025-09-14/clippy-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "2025-09-14/llvm-tools-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "2025-09-14/rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "2025-09-14/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz"
+  ],
+  "archive": {
+    "destination": "mirror/static.crates.io/crates/tinyjson/tinyjson-2.5.1.crate",
+    "source_url": "https://static.crates.io/crates/tinyjson/tinyjson-2.5.1.crate",
+    "sha256": "9ab95735ea2c8fd51154d01e39cf13912a78071c2d89abc49a7ef102a7dd725a",
+    "size": 13479,
+    "kind": "archive",
+    "provenance": "rules_rust 0.73.0 rust/private/repository_utils.bzl TINYJSON_KWARGS"
+  }
+}

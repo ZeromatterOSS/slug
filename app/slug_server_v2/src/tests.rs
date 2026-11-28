@@ -16,6 +16,10 @@ use std::time::SystemTime;
 #[path = "../../../tests/v2_fixture_support/src/lib.rs"]
 mod fixture_support;
 use fixture_support::FixtureWorkspace;
+
+#[path = "../../slug_core_v2/src/runtime/source_staging/test_workspace.rs"]
+#[allow(dead_code)] // These tests use the module-only portion of the staging fixture.
+mod source_staging_workspace;
 use slug_bzlmod_v2::BzlmodCommandPolicyKey;
 use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
 use slug_bzlmod_v2::LockfileMode;
@@ -65,6 +69,18 @@ fn write(path: &Path, content: &str) {
 }
 
 #[test]
+fn serve_keeps_socket_path_when_runtime_construction_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = crate::socket_path(root.path());
+    let sentinel = b"existing socket path";
+    fs::write(&socket, sentinel).unwrap();
+
+    let error = crate::serve(&socket, root.path().join("missing-workspace")).unwrap_err();
+    assert!(error.to_string().contains("canonicalizing workspace"));
+    assert_eq!(fs::read(&socket).unwrap(), sentinel);
+}
+
+#[test]
 fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
     let workspace = scratch("repository-environment-wire");
     write(&workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
@@ -78,6 +94,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
     let request = |entries: Vec<RepositoryEnvironmentWireEntry>| {
         DaemonRequest::Build(BuildRequest {
             targets: vec!["//:probe".to_owned()],
+            distdirs: Vec::new(),
             configuration_overlay: Default::default(),
             remote: Default::default(),
             bzlmod: Default::default(),
@@ -97,6 +114,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
     ];
     let build = BuildRequest {
         targets: vec!["//:probe".to_owned()],
+        distdirs: Vec::new(),
         configuration_overlay: Default::default(),
         remote: Default::default(),
         bzlmod: Default::default(),
@@ -125,6 +143,8 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
             "aquery",
             DaemonRequest::Aquery(AqueryRequest {
                 expression: "//:probe".to_owned(),
+                configuration_overlay: Default::default(),
+                distdirs: Vec::new(),
                 bzlmod: Default::default(),
                 repository_environment: RepositoryEnvironmentRequestInputs {
                     entries: entries.clone(),
@@ -258,15 +278,25 @@ fn daemon_new_retains_only_its_runtime_and_test_process_host_arcs() {
 #[test]
 fn daemon_bzlmod_inputs_are_request_local_default_override_default() {
     let workspace = scratch("bzlmod-request-local");
+    source_staging_workspace::write_local_module(
+        &workspace,
+        "module(name = \"demo\")\nbazel_dep(name = \"dev_dep\", version = \"1.0.0\", dev_dependency = True)\nlocal_path_override(module_name = \"dev_dep\", path = \"dev_dep\")\n",
+    );
     write(
-        &workspace.join("MODULE.bazel"),
-        "module(name = \"demo\")\nbazel_dep(name = \"dev_dep\", version = \"1.0\", dev_dependency = True)\n",
+        &workspace.join("dev_dep/MODULE.bazel"),
+        "module(name = \"dev_dep\", version = \"1.0.0\")\n",
     );
     write(&workspace.join("BUILD.bazel"), "");
     write(
         &workspace.join("pkg/BUILD.bazel"),
         "filegroup(name = \"probe\")\n",
     );
+    // Ignoring dev dependencies also ignores MODULE.bazel overrides. Give that
+    // request its own authenticated registry for the remaining dependencies.
+    let assembly = workspace.join("configured-registry");
+    fixture_support::assemble_configured_registry(Path::new(env!("CARGO_MANIFEST_DIR")), &assembly)
+        .unwrap();
+    let registry = format!("file://{}", assembly.join("registry").display());
     let mut daemon = Daemon::new(&workspace).unwrap();
     let defaults = || {
         (
@@ -281,7 +311,7 @@ fn daemon_bzlmod_inputs_are_request_local_default_override_default() {
             BzlmodCommandPolicyKey::from_flags(Some("all"), true).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(Some("all")).unwrap(),
             LockfileMode::Off,
-            vec!["https://registry.example/override/".to_owned()],
+            vec![registry.clone()],
         )
     };
     let expected = vec![
@@ -292,7 +322,7 @@ fn daemon_bzlmod_inputs_are_request_local_default_override_default() {
             command_module_overrides: Vec::new(),
             environment_allow_yanked_versions: Some("all".to_owned()),
             lockfile_mode: "off".to_owned(),
-            registry_urls: vec!["https://registry.example/override/".to_owned()],
+            registry_urls: vec![registry.clone()],
         },
         BzlmodRequestInputs::default(),
     ];
@@ -362,6 +392,8 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
     let request = |expression: &str| {
         serde_json::to_string(&DaemonRequest::Aquery(AqueryRequest {
             expression: expression.to_owned(),
+            configuration_overlay: Default::default(),
+            distdirs: Vec::new(),
             bzlmod: BzlmodRequestInputs::default(),
             repository_environment: Default::default(),
         }))
@@ -379,6 +411,154 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
         assert!(stderr_text(&valid.stderr).contains("aquery_runtime_error"));
         assert!(!stderr_text(&valid.stderr).contains("aquery_request_error"));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn aquery_wire_applies_request_local_setting_and_distdirs() {
+    let workspace = scratch("aquery-setting-distdirs").canonicalize().unwrap();
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = 'demo')\n");
+    write(
+        &workspace.join("defs.bzl"),
+        "\
+def _setting(ctx): return []
+setting = rule(implementation = _setting, build_setting = config.string(flag = True))
+def _writer(ctx):
+    out = ctx.actions.declare_file(ctx.attr.name_part + '.txt')
+    ctx.actions.write(out, ctx.attr.name_part)
+    return [DefaultInfo(files = depset([out]))]
+writer = rule(implementation = _writer, attrs = {'name_part': attr.string()})
+",
+    );
+    write(
+        &workspace.join("BUILD.bazel"),
+        "load(':defs.bzl', 'setting')\nsetting(name = 'setting', build_setting_default = 'original', visibility = ['//visibility:public'])\n",
+    );
+    write(
+        &workspace.join("pkg/BUILD.bazel"),
+        "\
+load('//:defs.bzl', 'writer')
+config_setting(name = 'selected', flag_values = {'//:setting': 'selected'})
+writer(name = 'probe', name_part = select({':selected': 'selected', '//conditions:default': 'original'}))
+",
+    );
+    let wire = |configuration_overlay, distdirs| {
+        serde_json::to_value(DaemonRequest::Aquery(AqueryRequest {
+            expression: "mnemonic(\"(FileWrite|Missing)\", //pkg:probe)".to_owned(),
+            configuration_overlay,
+            distdirs,
+            bzlmod: BzlmodRequestInputs {
+                registry_urls: vec![registry.clone()],
+                ..Default::default()
+            },
+            repository_environment: Default::default(),
+        }))
+        .unwrap()
+    };
+    let default = wire(Default::default(), Vec::new());
+    assert!(default["request"].get("configuration_overlay").is_none());
+    assert!(default["request"].get("distdirs").is_none());
+    let ordered = vec![
+        "./mirror/../archives".to_owned(),
+        "/absolute".to_owned(),
+        "./mirror/../archives".to_owned(),
+    ];
+    let changed = wire(root_setting_overlay(Some("selected")), ordered);
+    let mut daemon = Daemon::new(&workspace).unwrap();
+    let mut baseline = None;
+    for (request, output, paths) in [
+        (&default, "original", Vec::new()),
+        (
+            &changed,
+            "selected",
+            vec![
+                workspace.join("archives"),
+                PathBuf::from("/absolute"),
+                workspace.join("archives"),
+            ],
+        ),
+        (&default, "original", Vec::new()),
+    ] {
+        let response = handle_request(&mut daemon, &request.to_string());
+        assert_eq!(response.exit_code, 0, "{response:?}");
+        assert!(response.stderr.is_empty(), "{response:?}");
+        assert!(
+            response.stdout.contains(&format!("/bin/pkg/{output}.txt]")),
+            "{response:?}"
+        );
+        if output == "original" {
+            let baseline = baseline.get_or_insert_with(|| response.stdout.clone());
+            assert_eq!(response.stdout, *baseline);
+        }
+        let policies = daemon.take_forwarded_archive_distdirs_for_test();
+        assert_eq!(policies.len(), 1);
+        assert!(
+            policies[0]
+                .paths()
+                .iter()
+                .map(|path| path.as_path())
+                .eq(paths.iter().map(PathBuf::as_path))
+        );
+    }
+
+    let pkg_build = workspace.join("pkg/BUILD.bazel");
+    let original = fs::read_to_string(&pkg_build).unwrap();
+    write(
+        &pkg_build,
+        &format!("{original}\n# Changed before validation.\n"),
+    );
+    let malformed_paths = wire(Default::default(), vec!["bad\0path".to_owned()]);
+    let mut malformed_filter = default.clone();
+    malformed_filter["request"]["expression"] = serde_json::json!("mnemonic(\"(\", //pkg:probe)");
+    let scope = |occurrence| wire(vec![occurrence].into(), Vec::new());
+    for (request, diagnostic) in [
+        (malformed_paths, "--distdir"),
+        (malformed_filter, "invalid Slug regex"),
+        (
+            scope(CommandConfigurationOccurrence::extra_toolchains(
+                "//:setting",
+            )),
+            "only Starlark build-setting overrides",
+        ),
+        (
+            scope(CommandConfigurationOccurrence::starlark(
+                "@@//:setting",
+                Some("selected"),
+                false,
+            )),
+            "expected a direct root or apparent-external build-setting label",
+        ),
+        (
+            scope(CommandConfigurationOccurrence::starlark(
+                ":setting",
+                Some("selected"),
+                false,
+            )),
+            "expected a direct root or apparent-external build-setting label",
+        ),
+        (
+            scope(CommandConfigurationOccurrence::starlark(
+                "//:setting",
+                Some("selected"),
+                true,
+            )),
+            "Boolean no-form does not accept a joined value",
+        ),
+    ] {
+        let response = handle_request(&mut daemon, &request.to_string());
+        assert_eq!(response.exit_code, 2, "{response:?}");
+        assert!(response.stdout.is_empty(), "{response:?}");
+        assert!(
+            stderr_text(&response.stderr).contains(diagnostic),
+            "{response:?}"
+        );
+        assert_eq!(response.invalidated_files, 0, "{response:?}");
+        assert!(daemon.take_forwarded_archive_distdirs_for_test().is_empty());
+    }
+    let accepted = handle_request(&mut daemon, &default.to_string());
+    assert_eq!(accepted.exit_code, 0, "{accepted:?}");
+    assert_eq!(accepted.invalidated_files, 1, "{accepted:?}");
 }
 
 const DEFS_BZL: &str = "\
@@ -696,6 +876,8 @@ probe = subrule(
 )
 def _rule(ctx): fail("rule implementation ran")
 subject = rule(implementation = _rule, subrules = [probe])
+def _unprovided(ctx): return [DefaultInfo()]
+unprovided = rule(implementation = _unprovided)
 "#,
     );
     write(
@@ -704,15 +886,16 @@ subject = rule(implementation = _rule, subrules = [probe])
     );
     write(
         &workspace.join("profiles/BUILD.bazel"),
-        "exports_files(['profile'])\n",
+        "load('//pkg:defs.bzl', 'unprovided')\nunprovided(name='profile', visibility=['//visibility:public'])\nexports_files(['source'])\n",
     );
-    write(&workspace.join("profiles/profile"), "profile\n");
-    let changed: CommandConfigurationOverlay = vec![CommandConfigurationOccurrence::native(
-        NativeCommandOption::FdoProfile,
-        Some("//profiles:profile"),
-        false,
-    )]
-    .into();
+    write(&workspace.join("profiles/source"), "profile\n");
+    let profile = |label: &str| {
+        CommandConfigurationOverlay::from(vec![CommandConfigurationOccurrence::native(
+            NativeCommandOption::FdoProfile,
+            Some(label),
+            false,
+        )])
+    };
     let request = |configuration_overlay| {
         DaemonRequest::Cquery(CqueryRequest {
             expression: "//pkg:subject".to_owned(),
@@ -730,10 +913,11 @@ subject = rule(implementation = _rule, subrules = [probe])
     };
     let mut daemon = Daemon::new(&workspace).unwrap();
     let initial = run(&mut daemon, CommandConfigurationOverlay::default());
-    let selected = run(&mut daemon, changed);
+    let selected = run(&mut daemon, profile("//profiles:profile"));
     let restored = run(&mut daemon, CommandConfigurationOverlay::default());
+    let rejected_file = run(&mut daemon, profile("//profiles:source"));
 
-    for result in [&initial, &selected, &restored] {
+    for result in [&initial, &selected, &restored, &rejected_file] {
         assert_ne!(result.exit_code, 0, "{result:?}");
         assert_eq!(result.invalidated_files, 0, "{result:?}");
         assert!(result.stdout.is_empty(), "{result:?}");
@@ -749,6 +933,13 @@ subject = rule(implementation = _rule, subrules = [probe])
     );
     assert!(!stderr_text(&selected.stderr).contains("implementation ran"));
     assert_eq!(restored.stderr, initial.stderr);
+    assert!(
+        stderr_text(&rejected_file.stderr).contains(
+            "configured dependency `://pkg:defs.bzl%probe%_profile` source file @@//profiles:source does not match its admitted file types"
+        ),
+        "{rejected_file:?}"
+    );
+    assert!(!stderr_text(&rejected_file.stderr).contains("implementation ran"));
 }
 
 #[test]
@@ -1295,6 +1486,7 @@ fn label_kind_completes_cross_package_depth_boundaries_without_changing_standard
 fn tagged_build_protocol_preserves_existing_fields_and_common_response() {
     let request = DaemonRequest::Build(BuildRequest {
         targets: vec!["//pkg:one".to_owned(), "//pkg:two".to_owned()],
+        distdirs: Vec::new(),
         configuration_overlay: root_setting_overlay(Some("Gr\u{00fc}\u{00df}e")),
         remote: crate::RemoteRequest {
             executor: Some("grpc://executor".to_owned()),
@@ -1354,6 +1546,7 @@ fn run_wire_carries_only_build_inputs_and_bounded_launch_authorization() {
     ];
     let request = DaemonRequest::Run(BuildRequest {
         targets: vec!["//pkg:hello".to_owned()],
+        distdirs: Vec::new(),
         configuration_overlay: CommandConfigurationOverlay::default(),
         remote: crate::RemoteRequest {
             executor: Some("grpc://executor".to_owned()),
@@ -1483,7 +1676,8 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
     assert!(defaults.include_tool);
 
     let workspace = scratch("cquery-malformed-mode");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl)\n",
@@ -1518,7 +1712,12 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
     assert!(empty_starlark.stdout.is_empty());
     assert!(empty_starlark.stderr.is_empty());
     assert_eq!(empty_starlark.invalidated_files, 0);
-    let label_kind = handle_request(
+    let evaluate = |daemon: &mut Daemon, wire: &str| {
+        let mut request: serde_json::Value = serde_json::from_str(wire).unwrap();
+        request["request"]["bzlmod"] = serde_json::json!({ "registry_urls": [&registry] });
+        handle_request(daemon, &request.to_string())
+    };
+    let label_kind = evaluate(
         &mut daemon,
         r#"{"kind":"cquery","request":{"expression":"//pkg:probe","output":"label_kind"}}"#,
     );
@@ -1529,7 +1728,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
             .starts_with("probe rule //pkg:probe (slugcfg-v2:")
     );
     assert!(label_kind.stderr.is_empty());
-    let graph_non_deps = handle_request(
+    let graph_non_deps = evaluate(
         &mut daemon,
         r#"{"kind":"cquery","request":{"expression":"//pkg:probe","output":"graph"}}"#,
     );
@@ -1542,7 +1741,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         "{graph_non_deps:?}"
     );
     assert_eq!(graph_non_deps.invalidated_files, 0);
-    let graph_depth_zero = handle_request(
+    let graph_depth_zero = evaluate(
         &mut daemon,
         r#"{"kind":"cquery","request":{"expression":"deps(//pkg:probe, 0)","include_implicit":false,"output":"graph"}}"#,
     );
@@ -1559,7 +1758,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"deps(//pkg:probe, {depth})","include_implicit":false,"output":"graph"}}}}"#,
         );
-        let graph_depth = handle_request(&mut daemon, &request);
+        let graph_depth = evaluate(&mut daemon, &request);
         assert_eq!(graph_depth.exit_code, 0, "depth {depth}: {graph_depth:?}");
         assert!(
             graph_depth
@@ -1580,7 +1779,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"rdeps(deps(//pkg:probe), //pkg:probe)","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let reverse = handle_request(&mut daemon, &request);
+        let reverse = evaluate(&mut daemon, &request);
         assert_eq!(reverse.exit_code, 0, "{output}: {reverse:?}");
         assert!(reverse.stderr.is_empty(), "{output}: {reverse:?}");
         assert!(
@@ -1590,26 +1789,26 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let direct_request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"rdeps(//pkg:probe, //pkg:probe)","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let direct = handle_request(&mut daemon, &direct_request);
+        let direct = evaluate(&mut daemon, &direct_request);
         assert_eq!(direct.exit_code, 0, "{output}: {direct:?}");
         assert!(direct.stderr.is_empty(), "{output}: {direct:?}");
         assert_eq!(direct.stdout, reverse.stdout, "{output}");
         let filtered_request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"filter('.*', rdeps(//pkg:probe, //pkg:probe))","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let filtered = handle_request(&mut daemon, &filtered_request);
+        let filtered = evaluate(&mut daemon, &filtered_request);
         assert_eq!(filtered.exit_code, 0, "{output}: {filtered:?}");
         assert_eq!(filtered.stdout, direct.stdout, "{output}");
         let kind_request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"kind('^probe rule$', rdeps(//pkg:probe, //pkg:probe))","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let kind = handle_request(&mut daemon, &kind_request);
+        let kind = evaluate(&mut daemon, &kind_request);
         assert_eq!(kind.exit_code, 0, "{output}: {kind:?}");
         assert_eq!(kind.stdout, direct.stdout, "{output}");
         let executable_request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"executables(rdeps(//pkg:probe, //pkg:probe))","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let executable = handle_request(&mut daemon, &executable_request);
+        let executable = evaluate(&mut daemon, &executable_request);
         assert_eq!(executable.exit_code, 0, "{output}: {executable:?}");
         assert!(executable.stderr.is_empty(), "{output}: {executable:?}");
         if output == "graph" {
@@ -1627,7 +1826,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"{expression}","include_implicit":false,"output":"label"}}}}"#,
         );
-        let invalid = handle_request(&mut daemon, &request);
+        let invalid = evaluate(&mut daemon, &request);
         assert_eq!(invalid.exit_code, 2, "{invalid:?}");
         assert!(
             stderr_text(&invalid.stderr).contains("invalid Slug regex"),
@@ -1638,7 +1837,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"rdeps(deps(//pkg:probe), //pkg:probe, {depth})","include_implicit":false,"output":"label"}}}}"#,
         );
-        let reverse = handle_request(&mut daemon, &request);
+        let reverse = evaluate(&mut daemon, &request);
         assert_eq!(reverse.exit_code, 0, "{depth}: {reverse:?}");
         assert_eq!(reverse.stdout.contains("//pkg:probe"), present, "{depth}");
     }
@@ -1646,7 +1845,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"rdeps(deps(//pkg:probe, {inner}), //pkg:probe, 0)","include_implicit":false,"output":"graph"}}}}"#,
         );
-        let reverse = handle_request(&mut daemon, &request);
+        let reverse = evaluate(&mut daemon, &request);
         assert_eq!(reverse.exit_code, 0, "inner {inner}: {reverse:?}");
         assert!(reverse.stdout.contains("//pkg:probe"), "inner {inner}");
     }
@@ -1658,7 +1857,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
             let request = format!(
                 r#"{{"kind":"cquery","request":{{"expression":"{expression}","include_implicit":false,"output":"{output}"}}}}"#,
             );
-            let wrapped = handle_request(&mut daemon, &request);
+            let wrapped = evaluate(&mut daemon, &request);
             assert_eq!(wrapped.exit_code, 0, "{expression} {output}: {wrapped:?}");
             assert!(
                 wrapped.stderr.is_empty(),
@@ -1681,7 +1880,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
         let request = format!(
             r#"{{"kind":"cquery","request":{{"expression":"filter('probe$', deps(//pkg:probe))","include_implicit":false,"output":"{output}"}}}}"#,
         );
-        let filtered = handle_request(&mut daemon, &request);
+        let filtered = evaluate(&mut daemon, &request);
         assert_eq!(filtered.exit_code, 0, "{output}: {filtered:?}");
         assert!(filtered.stderr.is_empty(), "{output}: {filtered:?}");
         assert!(
@@ -1697,7 +1896,7 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
             let request = format!(
                 r#"{{"kind":"cquery","request":{{"expression":"{expression}","include_implicit":false,"output":"{output}"}}}}"#,
             );
-            let filtered = handle_request(&mut daemon, &request);
+            let filtered = evaluate(&mut daemon, &request);
             assert_eq!(filtered.exit_code, 0, "{expression} {output}: {filtered:?}");
             assert!(
                 filtered.stderr.is_empty(),
@@ -1714,7 +1913,8 @@ fn cquery_wire_requires_a_known_output_mode_before_dispatch() {
 #[test]
 fn retained_cquery_missing_recovers_without_new_invalidations() {
     let workspace = scratch("cquery-recovery");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -1733,7 +1933,7 @@ fn retained_cquery_missing_recovers_without_new_invalidations() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -1754,7 +1954,8 @@ fn retained_cquery_missing_recovers_without_new_invalidations() {
 #[test]
 fn retained_cquery_executables_observes_capability_edits_warm_and_restoration() {
     let workspace = scratch("cquery-executables-capability-lifecycle");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     let definitions = workspace.join("pkg/defs.bzl");
     let nonexec =
         "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl)\n";
@@ -1774,7 +1975,7 @@ fn retained_cquery_executables_observes_capability_edits_warm_and_restoration() 
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -1808,7 +2009,8 @@ fn retained_cquery_executables_observes_capability_edits_warm_and_restoration() 
 #[test]
 fn retained_cquery_kind_matches_exported_rule_classes_and_reuses_daemon_state() {
     let workspace = scratch("cquery-kind-rule-class-lifecycle");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     let definitions = workspace.join("pkg/defs.bzl");
     let definition = |probe_class: &str| {
         format!(
@@ -1830,7 +2032,7 @@ fn retained_cquery_kind_matches_exported_rule_classes_and_reuses_daemon_state() 
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -1899,14 +2101,14 @@ fn retained_cquery_kind_matches_exported_rule_classes_and_reuses_daemon_state() 
     assert!(malformed.stdout.is_empty());
     assert!(stderr_text(&malformed.stderr).contains("invalid Slug regex"));
 
-    let unsupported = run(
+    let native_rule = run(
         &mut daemon,
-        "kind('rule', //pkg:files)",
+        "kind('^filegroup rule$', //pkg:files)",
         CqueryOutput::StarlarkLabel,
     );
-    assert_eq!(unsupported.exit_code, 2, "{unsupported:?}");
-    assert!(unsupported.stdout.is_empty());
-    assert!(stderr_text(&unsupported.stderr).contains("not a Starlark rule"));
+    assert_eq!(native_rule.exit_code, 0, "{native_rule:?}");
+    assert_eq!(native_rule.stdout, "@@//pkg:files\n");
+    assert!(native_rule.stderr.is_empty());
 
     write(&definitions, &definition("beta_rule"));
     let changed = run(
@@ -1954,7 +2156,8 @@ fn retained_cquery_kind_matches_exported_rule_classes_and_reuses_daemon_state() 
 #[test]
 fn retained_cquery_siblings_is_an_exact_post_analysis_terminal() {
     let workspace = scratch("cquery-siblings-post-analysis-terminal");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     let definitions = workspace.join("pkg/defs.bzl");
     let nonexecutable =
         "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl)\n";
@@ -1974,7 +2177,7 @@ fn retained_cquery_siblings_is_an_exact_post_analysis_terminal() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -2056,7 +2259,8 @@ fn retained_cquery_siblings_is_an_exact_post_analysis_terminal() {
 #[test]
 fn retained_cquery_visible_is_vacuous_until_both_operands_are_nonempty() {
     let workspace = scratch("cquery-visible-vacuous-post-analysis");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     let definitions = workspace.join("pkg/defs.bzl");
     let nonexecutable = "def _impl(ctx):\n    return [DefaultInfo()]\ncaller = rule(implementation = _impl)\ntarget = rule(implementation = _impl)\n";
     let executable = "def _impl(ctx):\n    return [DefaultInfo()]\ndef _caller_impl(ctx):\n    out = ctx.actions.declare_file(ctx.label.name)\n    ctx.actions.write(out, \"tool\\n\")\n    return [DefaultInfo(executable = out)]\ncaller = rule(implementation = _caller_impl, executable = True)\ntarget = rule(implementation = _impl)\n";
@@ -2075,7 +2279,7 @@ fn retained_cquery_visible_is_vacuous_until_both_operands_are_nonempty() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -2168,14 +2372,14 @@ fn retained_cquery_visible_is_vacuous_until_both_operands_are_nonempty() {
 #[test]
 fn retained_cquery_loading_files_are_post_analysis_terminals() {
     let workspace = scratch("cquery-loading-files-post-analysis-terminal");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
-        "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl)\n",
+        "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl)\ndef _reject_impl(ctx):\n    fail('ANALYSIS_PRECEDES_LOADING_FILES')\nreject = rule(implementation = _reject_impl)\n",
     );
     let build = workspace.join("pkg/BUILD.bazel");
-    let build_contents =
-        "load(\":defs.bzl\", \"probe\")\nprobe(name = \"probe\")\nfilegroup(name = \"files\")\n";
+    let build_contents = "load(\":defs.bzl\", \"probe\", \"reject\")\nprobe(name = \"probe\")\nreject(name = \"reject\")\nfilegroup(name = \"files\")\n";
     write(&build, build_contents);
     let mut daemon = Daemon::new(&workspace).unwrap();
     let run = |daemon: &mut Daemon, expression: &str, output| {
@@ -2187,7 +2391,7 @@ fn retained_cquery_loading_files_are_post_analysis_terminals() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -2237,15 +2441,26 @@ fn retained_cquery_loading_files_are_post_analysis_terminals() {
     assert!(stderr_text(&missing.stderr).contains("//pkg:missing"));
     assert!(!stderr_text(&missing.stderr).contains(expected));
 
-    let analysis = run(
+    let native_rule = run(
         &mut daemon,
         "buildfiles(//pkg:files)",
         CqueryOutput::StarlarkLabel,
     );
+    assert_eq!(native_rule.exit_code, 1, "{native_rule:?}");
+    assert!(native_rule.stdout.is_empty());
+    assert!(stderr_text(&native_rule.stderr).contains(expected));
+    assert_eq!(native_rule.invalidated_files, 0);
+
+    let analysis = run(
+        &mut daemon,
+        "buildfiles(//pkg:reject)",
+        CqueryOutput::StarlarkLabel,
+    );
     assert_eq!(analysis.exit_code, 2, "{analysis:?}");
     assert!(analysis.stdout.is_empty());
-    assert!(stderr_text(&analysis.stderr).contains("not a Starlark rule"));
+    assert!(stderr_text(&analysis.stderr).contains("ANALYSIS_PRECEDES_LOADING_FILES"));
     assert!(!stderr_text(&analysis.stderr).contains(expected));
+    assert_eq!(analysis.invalidated_files, 0);
 
     fs::remove_file(&build).unwrap();
     let deleted = run(
@@ -2274,7 +2489,8 @@ fn retained_cquery_loading_files_are_post_analysis_terminals() {
 #[test]
 fn retained_cquery_missing_executable_recovers_after_rule_edit() {
     let workspace = scratch("cquery-missing-executable-recovery");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     let definitions = workspace.join("pkg/defs.bzl");
     write(
         &definitions,
@@ -2294,7 +2510,7 @@ fn retained_cquery_missing_executable_recovers_after_rule_edit() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -2369,7 +2585,10 @@ fn retained_cquery_starlark_formats_ordered_sets() {
 #[test]
 fn retained_cquery_selection_errors_use_evaluation_exit_and_preserve_invalidation() {
     let workspace = scratch("cquery-selection-evaluation-terminal");
-    write_configured_module(&workspace, "module(name = \"cquery_selection\")\n");
+    let registry = source_staging_workspace::write_local_module(
+        &workspace,
+        "module(name = \"cquery_selection\")\n",
+    );
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -2388,7 +2607,7 @@ fn retained_cquery_selection_errors_use_evaluation_exit_and_preserve_invalidatio
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(None),
         )
     };
@@ -2421,7 +2640,8 @@ fn retained_cquery_selection_errors_use_evaluation_exit_and_preserve_invalidatio
 #[test]
 fn retained_cquery_formats_modes_and_restores_root_setting_projection() {
     let workspace = scratch("cquery-configuration-c0-c1-c0");
-    write_configured_module(&workspace, "module(name = \"demo\")\n");
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = \"demo\")\n");
     write(
         &workspace.join("settings.bzl"),
         "def _setting(ctx): return []\nstring_setting = rule(implementation = _setting, build_setting = config.string(flag = True))\n",
@@ -2448,7 +2668,7 @@ fn retained_cquery_formats_modes_and_restores_root_setting_projection() {
             BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
-            Vec::new(),
+            vec![registry.clone()],
             root_setting_overlay(setting),
         )
     };
@@ -2892,7 +3112,22 @@ fn retained_daemon_build_observes_direct_external_exported_sources() {
     remote_execute.executor = Some("grpc://must-not-run".to_owned());
     let remote_source = daemon.build(&[target("@dep//:target.txt")], &remote_execute, &[]);
     assert_eq!(remote_source.exit_code, 0, "{remote_source:?}");
-    let evidence: serde_json::Value = serde_json::from_slice(&remote_source.stderr).unwrap();
+    assert!(remote_source.stdout.is_empty(), "{remote_source:?}");
+    let mut lines = stderr_text(&remote_source.stderr).lines();
+    let evidence: serde_json::Value = serde_json::from_str(lines.next_back().unwrap()).unwrap();
+    let prints = lines
+        .map(|line| {
+            assert!(line.starts_with("DEBUG: "), "{remote_source:?}");
+            line.rsplit_once(": ").unwrap().1
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(
+            prints.as_slice(),
+            [] | ["ROOT_EVENT"] | ["DEP_BUILD_EVENT"] | ["ROOT_EVENT", "DEP_BUILD_EVENT"]
+        ),
+        "{remote_source:?}"
+    );
     assert_eq!(evidence["completed_boundary"], "reapi_native_execution");
     assert_eq!(evidence["reapi_actions"], 0);
     assert_eq!(evidence["materialized_outputs"], serde_json::json!([]));
@@ -2934,6 +3169,10 @@ fn retained_daemon_external_module_cycle_recovers_without_stale_events() {
             slug_core_v2::error::json_escape(&message),
         )
     };
+    let build_terminal = format!(
+        "{{\"error\":\"unsupported_feature\",\"command\":\"build\",\"message\":\"{}\",\"runtime_mode\":\"daemon\",\"invalidated_files\":0}}\n",
+        slug_core_v2::error::json_escape(&message),
+    );
 
     let cold = daemon.query("@dep//:target.txt", QueryOrder::Auto);
     assert_eq!(cold.exit_code, 7, "{cold:?}");
@@ -2971,13 +3210,21 @@ fn retained_daemon_external_module_cycle_recovers_without_stale_events() {
     let build = daemon.build(&[target("@dep//:target.txt")], &remote_disabled(), &[]);
     assert_eq!(build.exit_code, 7, "{build:?}");
     assert!(build.stdout.is_empty(), "{build:?}");
-    assert_eq!(
-        stderr_text(&build.stderr),
-        format!(
-            "{{\"error\":\"unsupported_feature\",\"command\":\"build\",\"message\":\"{}\",\"runtime_mode\":\"daemon\",\"invalidated_files\":0}}\n",
-            slug_core_v2::error::json_escape(&message),
-        )
+    assert_eq!(stderr_text(&build.stderr), build_terminal);
+
+    let cold_build = Daemon::new(&workspace).unwrap().build(
+        &[target("@dep//:target.txt")],
+        &remote_disabled(),
+        &[],
     );
+    assert_eq!(cold_build.exit_code, 7, "{cold_build:?}");
+    assert!(cold_build.stdout.is_empty(), "{cold_build:?}");
+    let prefix = stderr_text(&cold_build.stderr)
+        .strip_suffix(build_terminal.as_str())
+        .unwrap_or_else(|| panic!("missing exact Build terminal: {cold_build:?}"));
+    assert_eq!(prefix.lines().count(), 1, "{cold_build:?}");
+    assert!(prefix.starts_with("DEBUG: "), "{cold_build:?}");
+    assert!(prefix.ends_with(": ROOT_EVENT\n"), "{cold_build:?}");
 
     let warm = daemon.query("buildfiles(@dep//:target.txt)", QueryOrder::Auto);
     assert_eq!(warm.exit_code, 7, "{warm:?}");

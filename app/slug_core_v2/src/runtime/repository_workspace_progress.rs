@@ -11,10 +11,15 @@ use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
+use super::body_coverage::AcceptedBodyComparison;
 use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::snapshot::CreditedWorkspaceTranscript;
 use super::*;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::capture;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::workspace_progress::Stage;
 use crate::runtime::repository_filesystem_progress::deletion::DeleteWork;
 use crate::runtime::repository_root_io::WriteMode;
 
@@ -28,6 +33,11 @@ impl IncomingOperation {
             self.candidates.retain(body, active).map(|_| ())
         })
     }
+}
+
+enum CompletedWrites<'working> {
+    Archive(archive::ArchiveWriteReceipt<'working>),
+    Filesystem(command::ArchiveWriteOrigin),
 }
 
 pub(super) struct RepositoryWorkspaceProgress {
@@ -134,7 +144,9 @@ impl RepositoryWorkspaceProgress {
         // Keep the raw request ahead of candidate destruction even if staging
         // refuses before capture or mutation.
         let candidates = self.body_ledger().candidates()?;
-        self.apply_archive_with_candidates(request, candidates, runtime, distdirs, scope, active)
+        self.apply_archive_with_candidates(
+            request, candidates, runtime, distdirs, scope, active, None, None,
+        )
     }
     pub(super) fn apply_archive_with_candidates(
         mut self,
@@ -144,6 +156,8 @@ impl RepositoryWorkspaceProgress {
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        write_origin: Option<command::ArchiveWriteOrigin>,
+        accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -164,7 +178,7 @@ impl RepositoryWorkspaceProgress {
         }
         // Admit after the existing scope/origin/declared-source checks, but
         // before replay can compare independent operation/Read-result bodies.
-        let _semantic_working = self.builder.resources.reserve(
+        let semantic_working = self.builder.resources.reserve(
             2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
             0,
             0,
@@ -177,6 +191,17 @@ impl RepositoryWorkspaceProgress {
         {
             return Ok(self);
         }
+        // The test installs its observer on the synchronous dispatch thread.
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let observer = capture();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let span = |stage| {
+            observer
+                .as_ref()
+                .and_then(|observer| observer.workspace_progress_span(stage))
+        };
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let capture_span = span(Stage::ArchiveCapture);
         let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
             &incoming.request,
             &self.builder.resources,
@@ -185,8 +210,42 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
         )?;
-        let result = capture.extract(&self.builder, &mut self.decoded, scope, active)?;
-        self.complete_snapshot(incoming, result, scope, active)
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(span) = capture_span {
+            span.finish();
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let extract_span = span(Stage::ArchiveExtract);
+        // Replay is complete. Extraction and capture carry their own scratch.
+        // The receipt borrows the idle allowance through capture and drops
+        // before transcript completion uses it again.
+        let (result, writes) = capture.extract(
+            &self.builder,
+            &mut self.decoded,
+            scope,
+            active,
+            write_origin,
+            &semantic_working,
+        )?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(span) = extract_span {
+            span.finish();
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let snapshot_span = span(Stage::ArchiveSnapshot);
+        let progress = self.complete_snapshot(
+            incoming,
+            result,
+            scope,
+            active,
+            writes.map(CompletedWrites::Archive),
+            accepted,
+        )?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(span) = snapshot_span {
+            span.finish();
+        }
+        Ok(progress)
     }
 
     fn complete_snapshot(
@@ -195,6 +254,8 @@ impl RepositoryWorkspaceProgress {
         result: RepositoryWorkspaceResult,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        writes: Option<CompletedWrites<'_>>,
+        accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         // Result (which can own a newly captured body) precedes incoming
         // candidates, including capture refusal before completion is entered.
@@ -208,6 +269,23 @@ impl RepositoryWorkspaceProgress {
             Some(sources) => sources.clone(),
             None => SourceLinkSet::empty(&self.builder.resources, scope, active)?,
         };
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        use crate::runtime::probe_observer::snapshot_work::Phase;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        use crate::runtime::probe_observer::snapshot_work::span;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let capture = span(Phase::Capture, 0);
+        let write_proof = match &writes {
+            Some(CompletedWrites::Archive(receipt)) => {
+                Some(snapshot::SnapshotWriteProof::archive(receipt))
+            }
+            Some(CompletedWrites::Filesystem(origin)) => snapshot::SnapshotWriteProof::filesystem(
+                origin,
+                &input.incoming.request,
+                &input.result,
+            ),
+            None => None,
+        };
         let snapshot = snapshot::capture_with_candidates(
             &self.builder,
             self.transcript().current(),
@@ -215,7 +293,14 @@ impl RepositoryWorkspaceProgress {
             &mut input.incoming.candidates,
             scope,
             active,
+            write_proof.as_ref(),
+            accepted,
         )?;
+        drop(writes);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        drop(capture);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let _record = span(Phase::Record, 0);
         let next = snapshot
             .with_body_candidates(input.incoming.candidates)
             .complete_active(
@@ -265,7 +350,7 @@ impl RepositoryWorkspaceProgress {
             incoming.candidates.absorb(bodies, active)?;
         }
         incoming.cover(active)?;
-        self.complete_snapshot(incoming, result, scope, active)
+        self.complete_snapshot(incoming, result, scope, active, None, None)
     }
     pub(super) fn admit_link_sources(
         &mut self,
@@ -298,7 +383,7 @@ impl RepositoryWorkspaceProgress {
         self.check_scope(scope)?;
         check(scope, active)?;
         let candidates = self.body_ledger().candidates()?;
-        self.apply_with_candidates(request, candidates, scope, active)
+        self.apply_with_candidates(request, candidates, scope, active, None, None)
     }
     pub(super) fn apply_with_candidates(
         mut self,
@@ -306,6 +391,8 @@ impl RepositoryWorkspaceProgress {
         candidates: NativeBodyCandidates,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        write_origin: Option<command::ArchiveWriteOrigin>,
+        accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -339,6 +426,16 @@ impl RepositoryWorkspaceProgress {
         {
             return Ok(self);
         }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let observer = capture();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let span = |stage| {
+            observer
+                .as_ref()
+                .and_then(|observer| observer.workspace_progress_span(stage))
+        };
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let operation = span(Stage::FilesystemOperation);
         let mut captured_read = None;
         let result = {
             let _scratch = self.builder.resources.reserve(IO_SCRATCH, 3, 0)?;
@@ -440,7 +537,26 @@ impl RepositoryWorkspaceProgress {
                 }
             }
         };
-        let completed = self.complete_snapshot(incoming, result, scope, active);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(operation) = operation {
+            operation.finish();
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let snapshot = span(Stage::FilesystemSnapshot);
+        let completed = self.complete_snapshot(
+            incoming,
+            result,
+            scope,
+            active,
+            write_origin.map(CompletedWrites::Filesystem),
+            accepted,
+        );
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(snapshot) = snapshot
+            && completed.is_ok()
+        {
+            snapshot.finish();
+        }
         drop(captured_read);
         completed
     }

@@ -37,7 +37,6 @@ use crate::codemap::Spanned;
 use crate::collections::symbol::symbol::Symbol;
 use crate::environment::slots::ModuleSlotId;
 use crate::errors::did_you_mean::did_you_mean;
-use crate::eval::Arguments;
 use crate::eval::Evaluator;
 use crate::eval::compiler::Compiler;
 use crate::eval::compiler::args::ArgsCompiledValue;
@@ -87,6 +86,7 @@ use crate::values::types::list::value::ListData;
 use crate::values::types::string::dot_format::format_one;
 use crate::values::types::string::interpolation::percent_s_one;
 use crate::values::types::tuple::value::Tuple;
+use crate::values::types::unbound::MemberOrValue;
 use crate::values::types::unbound::UnboundValue;
 
 /// `bool` operation.
@@ -235,6 +235,8 @@ pub(crate) enum ExprLogicalBinOp {
 #[derive(Clone, Debug, VisitSpanMut)]
 pub(crate) enum ExprCompiled {
     Value(FrozenValue),
+    /// A fixed runtime operand unavailable to compile-time folding.
+    DeferredValue(FrozenValue),
     /// Read local non-captured variable.
     Local(LocalSlotId),
     /// Read local captured variable.
@@ -492,6 +494,7 @@ impl IrSpanned<ExprCompiled> {
         let span = self.span;
         let expr = match &self.node {
             e @ (ExprCompiled::Value(..)
+            | ExprCompiled::DeferredValue(..)
             | ExprCompiled::Local(..)
             | ExprCompiled::LocalCaptured(..)) => e.clone(),
             ExprCompiled::Module(slot) => {
@@ -1132,25 +1135,21 @@ fn get_attr_no_attr_error<'v>(x: Value<'v>, attribute: &Symbol) -> crate::Error 
     }
 }
 
-pub(crate) enum MemberOrValue<'v, 'a> {
-    Member(&'a UnboundValue),
-    Value(Value<'v>),
-}
-
-impl<'v, 'a> MemberOrValue<'v, 'a> {
-    #[inline]
-    pub(crate) fn invoke(
-        &self,
-        this: Value<'v>,
-        span: FrozenRef<'static, FrameSpan>,
-        args: &Arguments<'v, '_>,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> crate::Result<Value<'v>> {
-        match self {
-            MemberOrValue::Member(member) => member.invoke_method(this, span, args, eval),
-            MemberOrValue::Value(value) => value.invoke_with_loc(Some(span), args, eval),
-        }
-    }
+#[cold]
+fn get_attr_bounded_member<'v>(
+    x: Value<'v>,
+    attribute: &str,
+    heap: Heap<'v>,
+    budget: &crate::eval::ExecutionBudget,
+) -> crate::Result<MemberOrValue<'v>> {
+    x.get_member_bounded(attribute, heap, budget)?
+        .ok_or_else(|| {
+            let typ = x.get_type();
+            ValueError::bounded_message(
+                budget,
+                format_args!("Object of type `{typ}` has no attribute `{attribute}`"),
+            )
+        })
 }
 
 #[inline(always)]
@@ -1158,7 +1157,10 @@ pub(crate) fn get_attr_hashed_raw<'v>(
     x: Value<'v>,
     attribute: &Symbol,
     heap: Heap<'v>,
-) -> crate::Result<MemberOrValue<'v, 'static>> {
+) -> crate::Result<MemberOrValue<'v>> {
+    if let Some(budget) = heap.bounded_operation_budget() {
+        return get_attr_bounded_member(x, attribute.as_str(), heap, budget);
+    }
     let aref = x.get_ref();
     if let Some(methods) = aref.vtable().methods() {
         if let Some(v) = methods.get_frozen_symbol(attribute) {
@@ -1176,6 +1178,9 @@ pub(crate) fn get_attr_hashed_bind<'v>(
     attribute: &Symbol,
     heap: Heap<'v>,
 ) -> crate::Result<Value<'v>> {
+    if let Some(budget) = heap.bounded_operation_budget() {
+        return get_attr_bounded_member(x, attribute.as_str(), heap, budget)?.bind(x, heap);
+    }
     let aref = x.get_ref();
     if let Some(methods) = aref.vtable().methods() {
         if let Some(v) = methods.get_frozen_symbol(attribute) {
@@ -1215,7 +1220,9 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
 
                 // We can only inline variables if they were assigned once
                 // otherwise we might inline the wrong value.
-                if binding.assign_count == AssignCount::AtMostOnce {
+                if !self.eval.module_env.defer_script_operations
+                    && binding.assign_count == AssignCount::AtMostOnce
+                {
                     if let Some(v) = self.eval.module_env.slots().get_slot(*slot) {
                         // We could inline non-frozen values, but these values
                         // can be garbage-collected, so it is somewhat harder to implement.
@@ -1227,7 +1234,15 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
 
                 ExprCompiled::Module(*slot)
             }
-            ResolvedIdent::Global(v) => ExprCompiled::Value(*v),
+            ResolvedIdent::Global(v) => self.fixed_value(*v),
+        }
+    }
+
+    fn fixed_value(&self, value: FrozenValue) -> ExprCompiled {
+        if self.eval.module_env.defer_script_operations {
+            ExprCompiled::DeferredValue(value)
+        } else {
+            ExprCompiled::Value(value)
         }
     }
 
@@ -1261,7 +1276,11 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
             }
             ExprP::Tuple(exprs) => {
                 let xs = self.exprs(exprs)?;
-                ExprCompiled::tuple(xs, self.eval.module_env.frozen_heap())
+                if self.eval.module_env.defer_script_operations {
+                    ExprCompiled::Tuple(xs)
+                } else {
+                    ExprCompiled::tuple(xs, self.eval.module_env.frozen_heap())
+                }
             }
             ExprP::List(exprs) => {
                 let xs = self.exprs(exprs)?;
@@ -1330,7 +1349,12 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 ExprCompiled::un_op(span, &Builtin1::BitNot, expr, &mut self.opt_ctx())
             }
             ExprP::Op(left, op, right) => {
-                if let Some(x) = ExprP::reduces_to_string(*op, left, right) {
+                let reduced_string = if self.eval.module_env.defer_script_operations {
+                    None
+                } else {
+                    ExprP::reduces_to_string(*op, left, right)
+                };
+                if let Some(x) = reduced_string {
                     // Note there's const propagation for `+` on compiled expressions,
                     // but special handling of `+` on AST might be slightly more efficient
                     // (no unnecessary allocations on the heap). So keep it.
@@ -1437,7 +1461,7 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
             }
             ExprP::Literal(x) => {
                 let val = x.compile(self.eval.module_env.frozen_heap());
-                ExprCompiled::Value(val)
+                self.fixed_value(val)
             }
             ExprP::FString(fstring) => {
                 let Spanned {
@@ -1455,7 +1479,7 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 let heap = self.eval.module_env.frozen_heap();
 
                 let format = IrSpanned {
-                    node: ExprCompiled::Value(heap.alloc(format.node.as_str())),
+                    node: self.fixed_value(heap.alloc(format.node.as_str())),
                     span: fstring_span,
                 };
                 let method = IrSpanned {

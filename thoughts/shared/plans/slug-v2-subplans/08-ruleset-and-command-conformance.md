@@ -144,6 +144,54 @@ Implement command slices in this order:
    target/runfiles and `test` with test results/exit semantics.
 5. BEP JSON for accepted build/test integrations.
 
+#### Public Rust cquery prerequisite
+
+The pinned Rust invocation's bare `--noshow_progress` is accepted without
+altering the configured request. For `--starlark:file`, the CLI captures a
+bounded UTF-8 regular file relative to the caller's working directory. The
+daemon receives typed captured source under the existing frame bound and
+checks the same decoded source cap before analysis. Use a bounded regular FD
+read with EOF verification each command. The captured name serves diagnostics.
+
+Share one formatter across the ordinary CLI and daemon terminal owners. Reuse
+Analysis's retained configured targets and native Starlark provider, label,
+depset and artifact values. Compile the formatter once per command, then call
+it over the ordered accepted analyses. Bazel 9.2 runs formatter setup after
+successful analysis. Setup failure emits earlier setup prints under the same
+diagnostic cap before the error and exits 1. A per-target error reports and
+skips that row while preserving exit 0. Successful rows use Starlark `str`.
+Publish through the existing accepted terminal outside the DICE graph.
+
+Public admission requires a closed evaluator with no loader and finite source,
+heap, work and output admission. Untyped modules defer script operations to
+runtime and preserve original bytecode after freeze. The parser bounds bytes,
+grammar tokens, and integer digits. Shared sticky runtime credits cover text,
+interpolation, stable sort, ordered depsets with structural provider identity,
+argument binding, evaluator frames, and bytecode dispatch with loop cleanup.
+Bounded reads cover File short paths, Target fields, and retained user
+provider fields. String `endswith` and `format` and depset `to_list` use
+admitted native methods. Collection reads, destructuring, string operators,
+predicates, and admitted container construction use checked work and storage.
+Calls check concrete callables. Setup meters definition storage, preserves
+checkpoints, and refuses native export hooks. Closed bytecode rejects
+unmodeled instructions and skips eager error frames. Bounded freeze preserves
+deferred definitions and captures. `print` and `fail` use bounded text and
+admitted locations. Native file and symlink depsets use iterative projection.
+Frozen allocation and owner attachment share the formatter request budget.
+Setup resource refusals use Slug's request-error exit.
+Bazel 9.2's `StarlarkOutputFormatterCallback` and `configured_query_test.sh`
+define setup and partial-output semantics.
+
+The isolated command routes passed setup failure, partial output, formatter
+edit and recovery on real providers. The inactive General driver matched
+pinned Rust formatter stdout for initial, warm, changed and restored editions.
+Daemon runtime construction precedes socket acquisition. Native setup opens
+and verifies the named inode and refuses set-ID modes and file capabilities.
+The protected launcher candidate passed confinement and matched all four pinned
+CrateInfo cases through both public routes. Retained requests used one daemon.
+One-shot and daemon aquery share the admitted text formatter.
+Production activation, public action comparison and Rust REAPI remain open.
+
 Initial modules:
 
 - `app/slug_commands_v2/src/{build.rs,run.rs,test.rs,query.rs,cquery.rs,aquery.rs}`

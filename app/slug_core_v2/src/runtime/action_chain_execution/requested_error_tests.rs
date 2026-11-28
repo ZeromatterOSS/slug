@@ -4,10 +4,7 @@ use crate::runtime::TerminalOutput;
 
 fn projection(error: Option<&BuildCommandError>) -> TerminalOutput {
     match error {
-        Some(error) => {
-            let (kind, code) = error.terminal_error();
-            TerminalOutput::new(code, String::new(), format!("{kind}: {error}\n"))
-        }
+        Some(error) => error.project_build_error(|kind, message| format!("{kind}: {message}\n")),
         None => TerminalOutput::new(0, String::new(), "repaired\n".into()),
     }
 }
@@ -155,7 +152,13 @@ fn error_repair_error(analysis_error: bool, publish: bool) {
                 )
             );
             if analysis_error {
-                assert!(matches!(actual.kind, BuildCommandErrorKind::Analysis(_)));
+                let BuildCommandErrorKind::Analysis(error) = &actual.kind else {
+                    panic!("expected typed analysis failure, got {actual}");
+                };
+                assert!(matches!(
+                    error.kind(),
+                    AnalysisErrorKind::StarlarkFail { .. }
+                ));
                 assert!(actual.to_string().contains("REQUESTED_ANALYSIS_FAILURE"));
             } else {
                 assert!(matches!(
@@ -179,6 +182,32 @@ fn error_repair_error(analysis_error: bool, publish: bool) {
             (expected_code, expected_stdout, expected_stderr)
         );
         let stderr = String::from_utf8(stderr).expect("text-only fixture stderr");
+        if analysis_error && iteration != 1 {
+            assert_eq!(code, 1);
+            let is_prefix =
+                |line: &str| line.starts_with("DEBUG: ") && line.ends_with("REQUESTED_ANALYSIS");
+            let mut prefixes = stderr
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| is_prefix(line));
+            let (prefix, _) = prefixes.next().expect("missing print");
+            let diagnostic = stderr
+                .lines()
+                .position(|line| line.starts_with("build_analysis_failure: "))
+                .expect("missing analysis terminal");
+            assert!(prefix < diagnostic);
+            assert!(prefixes.next().is_none());
+            assert!(
+                stderr
+                    .lines()
+                    .skip(diagnostic)
+                    .any(|line| line.contains("REQUESTED_ANALYSIS_FAILURE"))
+            );
+        } else if !analysis_error && iteration != 1 {
+            assert_eq!(code, 2);
+            assert!(stderr.contains("configured_action_conflict: "));
+            assert!(!stderr.contains("build_analysis_failure: "));
+        }
         if (analysis_error && iteration == 1) || (!analysis_error && iteration == 0) {
             assert!(
                 stderr.contains("REQUESTED_LOADING"),
@@ -233,6 +262,65 @@ fn requested_analysis_error_terminal_preserves_events_and_recovers() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn requested_conflict_error_terminal_preserves_category_and_skips_publication() {
     error_repair_error(false, true);
+}
+
+#[test]
+fn requested_completed_action_failure_ends_the_chain_after_final_certification() {
+    for (behavior, attempts) in [
+        (Behavior::CompletedFailure, 1),
+        (Behavior::RetryCompletedFailure, 2),
+    ] {
+        let workspace = Workspace::new();
+        fs::write(
+            workspace.root.path().join("defs.bzl"),
+            format!("print('ACTION_FAILURE_LOADING')\n{DEFS}"),
+        )
+        .unwrap();
+        let output = workspace.output_path();
+        fs::create_dir_all(output.parent().unwrap()).unwrap();
+        fs::write(&output, b"previous accepted output").unwrap();
+        let transport = Fake::new(workspace.root.path(), behavior);
+        let accepted = execute(
+            &workspace,
+            &[TargetPattern::parse("//:one").unwrap()],
+            &transport,
+            true,
+        )
+        .unwrap();
+        let error = accepted
+            .terminal_for_test()
+            .as_ref()
+            .err()
+            .expect("completed process failure must be accepted");
+        assert_eq!(error.terminal_error(), ("action_failed", 1));
+        assert!(error.to_string().contains("Action 2"));
+        assert!(error.to_string().contains("//:one"));
+        assert!(error.to_string().contains("exit code 23"));
+        assert_eq!(
+            error.action_failure_stderr(),
+            Some(b"process stderr: \xff\n".as_slice())
+        );
+        assert_eq!(transport.starts.load(Ordering::SeqCst), attempts);
+        assert_eq!(transport.stages.load(Ordering::SeqCst), 2 * attempts);
+        assert_eq!(transport.executions.load(Ordering::SeqCst), 2 * attempts);
+        assert_eq!(transport.session_drops.load(Ordering::SeqCst), attempts);
+        assert_eq!(transport.output_stages.load(Ordering::SeqCst), 0);
+        assert_eq!(transport.output_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(fs::read(&output).unwrap(), b"previous accepted output");
+        let (_, code, stdout, stderr) = accepted
+            .project(|result| projection(result.as_ref().err()))
+            .publish()
+            .into_parts();
+        assert_eq!(code, 1);
+        assert!(stdout.is_empty());
+        let diagnostic = stderr
+            .strip_suffix(b"process stderr: \xff\n")
+            .expect("raw process stderr follows the diagnostic");
+        let text = std::str::from_utf8(diagnostic).unwrap();
+        let (prefix, failure) = text.split_once("action_failed: Action 2").unwrap();
+        assert_eq!(prefix.matches("ACTION_FAILURE_LOADING\n").count(), 1);
+        assert!(failure.ends_with("failed (exit code 23)\n"), "{failure}");
+    }
 }
 
 #[test]

@@ -8,19 +8,88 @@ use std::path::Path;
 use compact_str::CompactString;
 use slug_bzlmod_v2::RepositoryWorkspaceEntry;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
+use super::body_coverage::AcceptedBodyComparison;
 use super::body_coverage::NativeBodyAdmission;
 use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
+use super::progress::command::ArchiveWriteOrigin;
 use super::*;
 
 #[path = "repository_workspace_snapshot/body_recovery.rs"]
-mod body_recovery;
+pub(super) mod body_recovery;
 #[path = "repository_workspace_snapshot/packed.rs"]
 mod packed;
+
+/// Borrowed through complete capture from one successful trusted operation.
+/// A positive continuity claim still requires an actual framed read to EOF.
+pub(super) struct SnapshotWriteProof<'a> {
+    origin: &'a ArchiveWriteOrigin,
+    footprint: WriteFootprint<'a>,
+}
+
+enum WriteFootprint<'a> {
+    ReadOnly,
+    Leaf(&'a str),
+    Subtree(&'a str),
+    Opened(&'a archive::ArchiveWriteReceipt<'a>),
+}
+
+impl<'a> SnapshotWriteProof<'a> {
+    pub(super) fn archive(receipt: &'a archive::ArchiveWriteReceipt<'a>) -> Self {
+        Self {
+            origin: receipt.origin(),
+            footprint: WriteFootprint::Opened(receipt),
+        }
+    }
+
+    pub(super) fn filesystem(
+        origin: &'a ArchiveWriteOrigin,
+        request: &'a RepositoryWorkspaceRequest,
+        result: &RepositoryWorkspaceResult,
+    ) -> Option<Self> {
+        use RepositoryWorkspaceOperation as Operation;
+        use RepositoryWorkspaceResult as Effect;
+        if !origin.is_for_request(request) {
+            return None;
+        }
+        let footprint = match (request.operation(), result) {
+            (
+                Operation::File { path, .. }
+                | Operation::Template { path, .. }
+                | Operation::Symlink { path, .. },
+                Effect::Unit,
+            ) => WriteFootprint::Leaf(path.as_str()),
+            (Operation::Delete(path), Effect::Delete(true)) => {
+                WriteFootprint::Subtree(path.as_str())
+            }
+            (Operation::Read(_), Effect::Read(_))
+            | (Operation::Exists(_), Effect::Exists(_))
+            | (Operation::Delete(_), Effect::Delete(false)) => WriteFootprint::ReadOnly,
+            _ => return None,
+        };
+        Some(Self { origin, footprint })
+    }
+
+    fn untouched(&self, index: usize, path: &str) -> bool {
+        match self.footprint {
+            WriteFootprint::ReadOnly => true,
+            WriteFootprint::Leaf(touched) => path != touched,
+            WriteFootprint::Subtree(touched) => {
+                !touched.is_empty()
+                    && path != touched
+                    && !path
+                        .strip_prefix(touched)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            }
+            WriteFootprint::Opened(receipt) => receipt.untouched(index),
+        }
+    }
+}
 
 /// Entries/bodies precede their credit on destruction. No uncredited owned
 /// entries accessor exists; protocol completion prepays its successor first.
@@ -208,11 +277,12 @@ struct Limits {
     bodies: u64,
     depth: usize,
 }
+pub(super) const ARCHIVE_ENTRY_LIMIT: usize = 131_072;
 impl Limits {
     fn for_mode(mode: RepositoryWorkspaceMode) -> Self {
         match mode {
             RepositoryWorkspaceMode::Archive => Self {
-                entries: 131_072,
+                entries: ARCHIVE_ENTRY_LIMIT,
                 names: 4 * 1024 * 1024,
                 bodies: 1024 * 1024 * 1024,
                 depth: 2048,
@@ -254,7 +324,7 @@ pub(super) fn capture_with_sources<'prior>(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<CapturedWorkspaceSnapshot<'prior>, PhysicalRootError> {
-    capture_builder(builder, prior, sources, None, scope, active)
+    capture_builder(builder, prior, sources, None, scope, active, None, None)
 }
 pub(super) fn capture_with_candidates<'prior>(
     builder: &RepositoryPhysicalRootBuilder,
@@ -263,11 +333,22 @@ pub(super) fn capture_with_candidates<'prior>(
     candidates: &mut NativeBodyCandidates,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
+    write_proof: Option<&SnapshotWriteProof<'_>>,
+    accepted: Option<&mut AcceptedBodyComparison<'_>>,
 ) -> Result<CapturedWorkspaceSnapshot<'prior>, PhysicalRootError> {
     candidates
         .ledger()
         .check_origin(&builder.resources, scope, &builder.reservation, active)?;
-    capture_builder(builder, prior, sources, Some(candidates), scope, active)
+    capture_builder(
+        builder,
+        prior,
+        sources,
+        Some(candidates),
+        scope,
+        active,
+        write_proof,
+        accepted,
+    )
 }
 fn capture_builder<'prior>(
     builder: &RepositoryPhysicalRootBuilder,
@@ -276,9 +357,14 @@ fn capture_builder<'prior>(
     candidates: Option<&mut NativeBodyCandidates>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
+    write_proof: Option<&SnapshotWriteProof<'_>>,
+    accepted: Option<&mut AcceptedBodyComparison<'_>>,
 ) -> Result<CapturedWorkspaceSnapshot<'prior>, PhysicalRootError> {
     check(scope, active)?;
     if prior.reservation().as_ref() != builder.reservation.as_ref() {
+        return Err(PhysicalRootError::Reservation);
+    }
+    if write_proof.is_some_and(|proof| !proof.origin.matches(builder, prior, scope)) {
         return Err(PhysicalRootError::Reservation);
     }
     if prior.mode() == RepositoryWorkspaceMode::Process
@@ -306,6 +392,8 @@ fn capture_builder<'prior>(
         Limits::for_mode(builder.mode),
         Some(&sources),
         candidates,
+        write_proof,
+        accepted,
     )?;
     if backing_identity(&builder.file, builder.mode)? != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
@@ -339,6 +427,8 @@ fn capture_at<'prior>(
         limits,
         None,
         None,
+        None,
+        None,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -353,6 +443,8 @@ fn capture_at_with_sources<'prior>(
     limits: Limits,
     sources: Option<&SourceLinkSet>,
     mut candidates: Option<&mut NativeBodyCandidates>,
+    write_proof: Option<&SnapshotWriteProof<'_>>,
+    mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
 ) -> Result<CapturedWorkspaceSnapshot<'prior>, PhysicalRootError> {
     check(scope, active)?;
     if prior.reservation().as_ref() != reservation {
@@ -484,6 +576,8 @@ fn capture_at_with_sources<'prior>(
                     prior,
                     &mut capture.credit,
                     candidates.as_deref_mut(),
+                    write_proof,
+                    accepted.as_deref_mut(),
                     scope,
                     active,
                 )?;
@@ -628,7 +722,9 @@ fn capture_body(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
-    capture_body_covered(io, path, framed, prior, credit, None, scope, active)
+    capture_body_covered(
+        io, path, framed, prior, credit, None, None, None, scope, active,
+    )
 }
 fn capture_body_covered(
     io: &RootIo<'_>,
@@ -637,6 +733,8 @@ fn capture_body_covered(
     prior: &RepositoryWorkspaceState,
     credit: &mut resources::ResourceCredit,
     mut candidates: Option<&mut NativeBodyCandidates>,
+    write_proof: Option<&SnapshotWriteProof<'_>>,
+    accepted: Option<&mut AcceptedBodyComparison<'_>>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
@@ -649,20 +747,50 @@ fn capture_body_covered(
             .map_err(|_| PhysicalRootError::Resource)?;
     }
     let running = || active() && scope.check().is_ok();
-    if let Some(RepositoryWorkspaceNode::File(old)) = prior
-        .entry(path.to_str().ok_or(PhysicalRootError::Snapshot)?)
-        .map(|e| e.node())
+    let text = path.to_str().ok_or(PhysicalRootError::Snapshot)?;
+    let previous = match write_proof {
+        Some(proof) => proof
+            .origin
+            .prior_index(text)
+            .map(|index| (prior.entries()[index].node(), proof.untouched(index, text))),
+        None => prior.entry(text).map(|entry| (entry.node(), false)),
+    };
+    if let Some((RepositoryWorkspaceNode::File(old), untouched)) = previous
+        && old.len() == length
     {
-        if old.len() == length {
-            if body_recovery::observed_equal(io, path, framed, old, scope, active)? {
-                if let Some(candidates) = candidates.as_deref_mut() {
-                    candidates.retain(old, active)?;
-                }
-                return Ok(old.clone());
+        let same = if untouched && old.raw_arc().is_none() {
+            body_recovery::verify_framed_contents(io, path, framed, length, scope, active)?;
+            true
+        } else {
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let comparison = {
+                use crate::runtime::probe_observer::snapshot_work::Phase;
+                use crate::runtime::probe_observer::snapshot_work::span;
+                span(Phase::PriorCompare, length)
+            };
+            let same = body_recovery::observed_equal(io, path, framed, old, scope, active)?;
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            drop(comparison);
+            same
+        };
+        if same {
+            if let Some(candidates) = candidates.as_deref_mut() {
+                candidates.retain(old, active)?;
             }
+            return Ok(old.clone());
         }
     }
     if let Some(candidates) = candidates {
+        let local = match previous {
+            Some((RepositoryWorkspaceNode::File(body), _)) => Some(body),
+            _ => None,
+        };
+        if let Some(accepted) = accepted
+            && let Some(body) =
+                accepted.capture(candidates, io, path, framed, length, local, scope, active)?
+        {
+            return Ok(body);
+        }
         return packed::capture(io, path, framed, candidates, scope, active);
     }
     let mut body = Arc::<[u8]>::new_uninit_slice(length);

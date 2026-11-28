@@ -17,6 +17,7 @@
 
 //! Parameter conversion utilities for `starlark_module` macros.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt::Debug;
 
@@ -27,6 +28,18 @@ use starlark_syntax::StarlarkResultExt;
 use crate::typing::Ty;
 use crate::values::Value;
 use crate::values::type_repr::StarlarkTypeRepr;
+
+#[cold]
+pub(crate) fn incorrect_parameter_type(
+    expected: Ty,
+    actual: impl Into<Cow<'static, str>>,
+) -> crate::Error {
+    #[derive(thiserror::Error, Debug)]
+    #[error("Type of parameters mismatch, expected `{0}`, actual `{1}`")]
+    struct IncorrectParameterTypeWithExpected(Ty, Cow<'static, str>);
+
+    crate::Error::new_value(IncorrectParameterTypeWithExpected(expected, actual.into()))
+}
 
 /// Error that can be returned by [`UnpackValue`].
 pub trait UnpackValueError: Debug + Send + Sync + 'static {
@@ -205,19 +218,9 @@ pub trait UnpackValue<'v>: Sized + StarlarkTypeRepr {
     /// Unpack value, but instead of `None` return error about incorrect argument type.
     #[inline]
     fn unpack_param(value: Value<'v>) -> crate::Result<Self> {
-        #[cold]
-        fn error<'v>(value: Value<'v>, ty: fn() -> Ty) -> crate::Error {
-            #[derive(thiserror::Error, Debug)]
-            #[error("Type of parameters mismatch, expected `{0}`, actual `{1}`")]
-            struct IncorrectParameterTypeWithExpected(Ty, String);
-
-            crate::Error::new_value(IncorrectParameterTypeWithExpected(
-                ty(),
-                value.to_string_for_type_error(),
-            ))
-        }
-
-        Self::unpack_value(value)?.ok_or_else(|| error(value, Self::starlark_type_repr))
+        Self::unpack_value(value)?.ok_or_else(|| {
+            incorrect_parameter_type(Self::starlark_type_repr(), value.to_string_for_type_error())
+        })
     }
 
     /// Unpack value, but instead of `None` return error about incorrect named argument type.

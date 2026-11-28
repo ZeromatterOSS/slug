@@ -16,6 +16,8 @@ pub use artifact_root::alloc_artifact_root;
 pub mod build_info_transform;
 pub mod resource_set;
 #[doc(hidden)]
+pub use artifact_root::alloc_budgeted_frozen_artifact_root;
+#[doc(hidden)]
 pub use artifact_root::alloc_frozen_artifact_root;
 #[doc(hidden)]
 pub use artifact_root::artifact_root_value;
@@ -87,7 +89,6 @@ mod host_package_inventory;
 mod host_package_inventory_tests;
 pub mod keys;
 pub mod load_label;
-mod source_table;
 mod module_extension;
 mod module_extension_innate_repository;
 mod module_extension_repository_file_effect;
@@ -111,7 +112,9 @@ pub mod repository_rule_context;
 mod root_repository_load_route;
 mod root_subtree_package_set;
 pub mod rule_outputs;
+mod source_table;
 mod starlark_label;
+pub use starlark_label::alloc_budgeted_starlark_label;
 pub use starlark_label::defining_module_identity;
 pub use starlark_label::defining_module_source_context;
 pub use starlark_label::defining_module_source_manifest;
@@ -375,6 +378,7 @@ pub use package::TestSuiteMembership;
 #[doc(hidden)]
 pub use path_need_lookahead::file_bytes_lookahead_extended;
 pub use provider::AnalysisBuiltinCallableApi;
+pub use provider::alloc_budgeted_frozen_template_variable_info;
 pub use provider::alloc_frozen_analysis_builtin_callable;
 pub use provider::alloc_frozen_template_variable_info;
 pub use provider::analysis_builtin_callable_api;
@@ -403,6 +407,12 @@ pub use registration_expansion::PathLookaheadProbeSnapshot;
 #[cfg(feature = "native-probe-observer")]
 #[doc(hidden)]
 pub use registration_expansion::path_lookahead_probe_snapshot;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use registration_expansion::prefix_probe::ModuleToolchainNeedPrefixSnapshot;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use registration_expansion::prefix_probe::module_toolchain_need_prefix_snapshot;
 #[doc(hidden)]
 pub use root_repository_load_route::HostRootRepositoryLoadRoute;
 #[doc(hidden)]

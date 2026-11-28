@@ -39,6 +39,21 @@ fn facts(fd: i32) -> Facts {
         used_inodes: (value.f_files - value.f_ffree) as u64,
     }
 }
+
+fn open_source_writer(root: i32) -> io::Result<File> {
+    let writer = unsafe {
+        libc::openat(
+            root,
+            c"payload".as_ptr(),
+            libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if writer < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(writer) })
+}
+
 // A frozen Source is data-only even when its physical class still equals the
 // original Archive quota. Same canonical association cannot reauthorize setup.
 pub(super) fn assert_frozen_source(root: &RepositorySourceRoot, expected: FrozenArchiveQuota) {
@@ -73,7 +88,105 @@ pub(super) fn assert_frozen_source(root: &RepositorySourceRoot, expected: Frozen
     assert_eq!(root.frozen_archive_quota(), Some(expected));
     assert_eq!(facts(root.file.as_raw_fd()), actual);
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+
+#[test]
+fn source_bootstrap_admits_exact_backing_budget_and_refuses_one_more_byte_before_launch() {
+    const BANK_BACKING: u64 = 8 * 1024 * 1024 * 1024;
+    // Model the two live capture allowances for an archive and its MODULE.
+    const CAPTURE_BACKING: u64 = 129 * 1024 * 1024;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let normalized = slug_workspace_v2::NormalizedAbsolutePath::new(workspace.path()).unwrap();
+    let resources = bank();
+    let baseline = resources.snapshot().retained_bytes;
+    let scope = scope(&normalized, &resources);
+    let actor = RepositoryMaterializer::new(normalized.clone());
+    let token = actor.begin_with_command_scope(Some(scope.clone())).unwrap();
+    actor.preflight_native(token, []).unwrap();
+    let bounds = slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(
+        128,
+        16 * 1024 * 1024,
+        1024 * 1024 * 1024,
+    )
+    .unwrap();
+    let lease = actor
+        .begin_general_workspace(token, resources.clone(), bounds, &scope)
+        .unwrap();
+    let ticket = actor
+        .reserve_source_snapshot(token, request(workspace.path(), lease), &scope)
+        .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        normalized,
+        lease,
+        bounds,
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let observer = command.retirement_observer();
+    let bootstrap = || {
+        SourceBootstrap::new(
+            ticket.reservation().clone(),
+            ticket.claim().clone(),
+            resources.clone(),
+            scope.clone(),
+            None,
+            observer.clone(),
+            &|| true,
+        )
+    };
+    let live = || {
+        let snapshot = resources.snapshot();
+        (
+            snapshot.retained_bytes,
+            snapshot.native_fds,
+            snapshot.backing_bytes,
+        )
+    };
+
+    let other_roots = resources
+        .reserve(0, 0, BANK_BACKING - CAPTURE_BACKING - ARCHIVE_BYTES)
+        .unwrap();
+    let capture = resources.reserve(0, 0, CAPTURE_BACKING).unwrap();
+    let exact = live();
+    assert_eq!(exact.2, BANK_BACKING - ARCHIVE_BYTES);
+
+    let extra = resources.reserve(0, 0, 1).unwrap();
+    let over = live();
+    assert!(matches!(bootstrap(), Err(PhysicalRootError::Resource)));
+    assert_eq!(live(), over);
+    assert_eq!(resources.snapshot().peak_backing_bytes, over.2);
+    drop(extra);
+    assert_eq!(live(), exact);
+
+    let launch = bootstrap().unwrap();
+    assert!(launch.root_identity().is_none());
+    assert_eq!(observer.owner_count_for_test(), 1);
+    let admitted = resources.snapshot();
+    assert_eq!(admitted.native_fds, exact.1 + 1);
+    assert_eq!(admitted.backing_bytes, BANK_BACKING);
+    assert_eq!(admitted.peak_backing_bytes, BANK_BACKING);
+    drop(launch);
+    assert_eq!(live(), exact);
+    drop(other_roots);
+    assert_eq!(resources.snapshot().backing_bytes, CAPTURE_BACKING);
+    drop(capture);
+    let counters = scope.snapshot();
+    assert_eq!((counters.source_attempts, counters.decoded_bytes), (0, 0));
+    scope.check().unwrap();
+
+    drop(command);
+    assert!(observer.wait_until(Instant::now()));
+    drop(observer);
+    drop(ticket);
+    actor.discard(token).unwrap();
+    drop(actor);
+    drop(scope);
+    assert_eq!(live(), (baseline, 0, 0));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     None,
     WrongNonce,
@@ -138,6 +251,12 @@ impl ProcessLaunch for CheckedFinalize {
         socket: BorrowedFd<'_>,
         nonce: &[u8; 16],
     ) -> Result<(), PhysicalRootError> {
+        if self.fault == Fault::DriftBeforeSeal {
+            // Drift the private file after the initial manifest and before
+            // the helper receives the mount. Close the writer before remount.
+            let _writer_credit = self.resources().reserve(0, 1, 0)?;
+            open_source_writer(self.original_fd)?.write_all(b"changed data")?;
+        }
         self.inner.transfer(socket, nonce)
     }
     fn verify_successor(
@@ -186,33 +305,6 @@ impl ProcessLaunch for CheckedFinalize {
         self.inner
             .verify_successor(attached, token, userns, words, quota)?;
         self.verified.store(true, Ordering::Release);
-        if self.fault == Fault::DriftBeforeSeal {
-            let _duplicate_credit = self.resources().reserve(1024, 1, 0)?;
-            let duplicate = unsafe { libc::fcntl(self.original_fd, libc::F_DUPFD_CLOEXEC, 0) };
-            if duplicate < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            let original = unsafe { File::from_raw_fd(duplicate) };
-            let io = RootIo::new(
-                &original,
-                RootIoLimits {
-                    max_path_bytes: 256,
-                    max_name_bytes: 255,
-                    max_depth: 32,
-                    max_entries: 8192,
-                    max_directory_name_bytes: 1024 * 1024,
-                    max_file_bytes: 64 * 1024 * 1024,
-                    max_link_bytes: 256,
-                },
-            )?;
-            io.write_file(
-                Path::new("payload"),
-                b"changed after captured tree",
-                0o644,
-                crate::runtime::repository_root_io::WriteMode::ReplaceRegular,
-                &|| true,
-            )?;
-        }
         if self.fault == Fault::CancelAfterSuccessor {
             self.scope().cancel();
         }
@@ -356,7 +448,7 @@ impl Fixture {
         ));
         (output, verified, fd, identity)
     }
-    fn cleanup(self) {
+    fn cleanup(self, fault: Fault) {
         let Self {
             builder,
             state,
@@ -375,7 +467,15 @@ impl Fixture {
         drop(state_credit);
         let observer = command.retirement_observer();
         drop(command);
-        assert!(observer.wait_until(Instant::now() + Duration::from_secs(1)));
+        assert!(
+            observer.wait_until(Instant::now() + Duration::from_secs(1)),
+            "{fault:?}: native worker must retire after cleanup"
+        );
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            0,
+            "{fault:?}: worker retirement must release all backing"
+        );
         drop(observer);
         drop(ticket);
         actor.discard(token).unwrap();
@@ -388,8 +488,40 @@ impl Fixture {
                 resources.snapshot().backing_bytes,
                 resources.snapshot().retained_bytes
             ),
-            (0, 0, baseline)
+            (0, 0, baseline),
+            "{fault:?}: all native credits must return to baseline"
         );
+    }
+}
+
+#[test]
+#[ignore = "actual CLI Source contraction at one allocated page across the smallest class"]
+fn native_source_contraction_crosses_tiny_quota_by_one_allocated_page() {
+    let tiny = FrozenArchiveQuota::TINY;
+    let workspace = tempfile::tempdir().unwrap();
+    let payload = workspace.path().join("payload");
+    std::fs::write(&payload, []).unwrap();
+    let empty = Fixture::new(workspace.path());
+    let base_allocated = facts(empty.builder.as_ref().unwrap().file.as_raw_fd()).allocated;
+    empty.cleanup(Fault::None);
+    for (allocated, expected) in [
+        (tiny.bytes(), tiny),
+        (tiny.bytes() + 4096, FrozenArchiveQuota::SMALL),
+    ] {
+        // Preserve tree shape and calibrate the dense file using actual
+        // kernel charges for the same metadata.
+        let payload_bytes = allocated.checked_sub(base_allocated).unwrap();
+        std::fs::write(&payload, vec![b'a'; payload_bytes as usize]).unwrap();
+        let mut fixture = Fixture::new(workspace.path());
+        let before = facts(fixture.builder.as_ref().unwrap().file.as_raw_fd());
+        assert_eq!(before.allocated, allocated);
+        let (output, verified, _, _) = fixture.finalize(expected, Fault::None);
+        let output = output.unwrap();
+        assert!(verified.load(Ordering::Acquire));
+        assert_frozen_source(output.receipt.root(), expected);
+        assert_eq!(fixture.resources.snapshot().backing_bytes, expected.bytes());
+        drop(output);
+        fixture.cleanup(Fault::None);
     }
 }
 
@@ -399,19 +531,21 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("payload"), b"source bytes").unwrap();
     let mut fixture = Fixture::new(workspace.path());
-    let (output, verified, fd, identity) =
-        fixture.finalize(FrozenArchiveQuota::CompactArchive, Fault::None);
+    let expected = FrozenArchiveQuota::TINY;
+    let (output, verified, fd, identity) = fixture.finalize(expected, Fault::None);
     let output = output.unwrap();
     assert!(verified.load(Ordering::Acquire));
     let root = output.receipt.root();
     assert_eq!(root.file.as_raw_fd(), fd);
     assert_eq!(root.identity, identity);
+    assert_frozen_source(root, expected);
+    let writer_credit = fixture.resources.reserve(0, 1, 0).unwrap();
     assert_eq!(
-        root.frozen_archive_quota(),
-        Some(FrozenArchiveQuota::CompactArchive)
+        open_source_writer(fd).unwrap_err().raw_os_error(),
+        Some(libc::EROFS)
     );
-    assert_frozen_source(root, FrozenArchiveQuota::CompactArchive);
-    assert_eq!(fixture.resources.snapshot().backing_bytes, PROCESS_BYTES);
+    drop(writer_credit);
+    assert_eq!(fixture.resources.snapshot().backing_bytes, expected.bytes());
     assert!(!root.anchor().root().as_path().exists());
     let mut reader = root
         .open_member("payload", &fixture.scope, &|| true)
@@ -446,7 +580,7 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
     drop(fixture_scope);
     drop(fixture_resources);
     drop(runtime);
-    assert_eq!(resources.snapshot().backing_bytes, PROCESS_BYTES);
+    assert_eq!(resources.snapshot().backing_bytes, expected.bytes());
     let mut body = Vec::new();
     reader.read_to_end(&mut body).unwrap();
     assert_eq!(body, b"source bytes");
@@ -463,6 +597,31 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
 }
 
 #[test]
+#[ignore = "actual CLI Source freeze refuses an outstanding original-mount writer"]
+fn native_source_global_freeze_refuses_a_live_original_writer() {
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("payload"), b"source bytes").unwrap();
+    let mut fixture = Fixture::new(workspace.path());
+    let builder = fixture.builder.as_ref().unwrap();
+    let backing = builder.backing.clone();
+    let writer_credit = fixture.resources.reserve(0, 1, 0).unwrap();
+    let writer = open_source_writer(builder.file.as_raw_fd()).unwrap();
+
+    let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, Fault::None);
+    assert!(matches!(
+        output,
+        Err(PhysicalRootError::Io(error))
+            if error.to_string() == format!("repository helper stage 6 errno {}", libc::EBUSY)
+    ));
+    assert!(!verified.load(Ordering::Acquire));
+    assert!(fixture.resources.snapshot().backing_bytes >= ARCHIVE_BYTES);
+    drop(writer);
+    drop(writer_credit);
+    drop(backing);
+    fixture.cleanup(Fault::None);
+}
+
+#[test]
 #[ignore = "actual CLI Source quota nonce/facts/refusal/cancel/full-seal failure retirement"]
 fn native_source_contraction_refusals_reap_without_publishing_or_refunding_live_backing() {
     for fault in [
@@ -475,25 +634,30 @@ fn native_source_contraction_refusals_reap_without_publishing_or_refunding_live_
         let workspace = tempfile::tempdir().unwrap();
         std::fs::write(workspace.path().join("payload"), b"source bytes").unwrap();
         let mut fixture = Fixture::new(workspace.path());
-        let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::CompactArchive, fault);
+        let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, fault);
         assert!(
             output.is_err(),
-            "no sealed Source/view may escape a refused attempt"
+            "{fault:?}: no sealed Source/view may escape a refused attempt"
         );
         if matches!(
             fault,
             Fault::RefuseAfterSuccessor | Fault::CancelAfterSuccessor | Fault::DriftBeforeSeal
         ) {
-            assert!(verified.load(Ordering::Acquire));
+            assert!(
+                verified.load(Ordering::Acquire),
+                "{fault:?}: successor verification must precede the fault"
+            );
         }
-        assert_eq!(fixture.resources.snapshot().backing_bytes, 0);
-        fixture.cleanup();
+        if fault == Fault::DriftBeforeSeal {
+            assert!(matches!(output, Err(PhysicalRootError::Snapshot)));
+        }
+        fixture.cleanup(fault);
     }
 }
 
 #[test]
-#[ignore = "actual CLI Source physical inode fallback inside unchanged logical Source limits"]
-fn native_source_contraction_keeps_full_quota_when_actual_charged_inodes_cross_compact_allowance() {
+#[ignore = "actual CLI Source contraction with a separate wide inode quota"]
+fn native_source_contraction_uses_wide_inodes_when_actual_charges_exceed_small_allowance() {
     let workspace = tempfile::tempdir().unwrap();
     // Long names increase real tmpfs metadata charges without increasing logical
     // entries beyond8192 or path bytes beyond1MiB. No one-name/one-unit assumption.
@@ -518,22 +682,19 @@ fn native_source_contraction_keeps_full_quota_when_actual_charged_inodes_cross_c
     );
     let before = facts(fixture.builder.as_ref().unwrap().file.as_raw_fd());
     assert!(
-        before.used_inodes > 8192,
-        "actual charges must cross compact allowance: {before:?}"
+        before.used_inodes > FrozenArchiveQuota::TINY.quota().1,
+        "actual charges must exceed the small inode allowance: {before:?}"
     );
+    let expected = FrozenArchiveQuota::TINY_WIDE_INODES;
     assert!(
-        before.allocated <= PROCESS_BYTES,
-        "isolate inode fallback: {before:?}"
+        before.allocated <= expected.bytes(),
+        "actual allocation must fit the smallest byte class: {before:?}"
     );
-    let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::FullArchive, Fault::None);
+    let (output, verified, _, _) = fixture.finalize(expected, Fault::None);
     let output = output.unwrap();
     assert!(verified.load(Ordering::Acquire));
-    assert_eq!(
-        output.receipt.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::FullArchive)
-    );
-    assert_frozen_source(output.receipt.root(), FrozenArchiveQuota::FullArchive);
-    assert_eq!(fixture.resources.snapshot().backing_bytes, ARCHIVE_BYTES);
+    assert_frozen_source(output.receipt.root(), expected);
+    assert_eq!(fixture.resources.snapshot().backing_bytes, expected.bytes());
     eprintln!(
         "source logical entries={} observed inode units={} allocated={}",
         output.receipt.state().entries().len(),
@@ -541,7 +702,7 @@ fn native_source_contraction_keeps_full_quota_when_actual_charged_inodes_cross_c
         before.allocated
     );
     drop(output);
-    fixture.cleanup();
+    fixture.cleanup(Fault::None);
 }
 
 #[test]
@@ -567,16 +728,14 @@ fn native_compact_source_views_remain_readonly_across_two_executes_and_data_outl
         false,
     )
     .unwrap();
-    assert_eq!(
-        source.frozen_archive_quota(),
-        Some(FrozenArchiveQuota::CompactArchive)
-    );
+    let expected = FrozenArchiveQuota::TINY;
+    assert_eq!(source.frozen_archive_quota(), Some(expected));
     assert_eq!(
         (
             facts(source.file.as_raw_fd()).bytes,
             facts(source.file.as_raw_fd()).inodes
         ),
-        (PROCESS_BYTES, 8192)
+        expected.quota()
     );
     let (mut command, executor) =
         source_links::general(&actor, token, command, &resources, &scope, &runtime);
@@ -588,7 +747,7 @@ fn native_compact_source_views_remain_readonly_across_two_executes_and_data_outl
     let code = r#"import errno,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])
 v=os.statvfs(p)
-assert v.f_blocks*v.f_frsize==67108864 and v.f_files==8192
+assert v.f_blocks*v.f_frsize==8388608 and v.f_files==8192
 assert (p/'payload').read_bytes()==b'small source'
 for name in ['payload','new']:
  try: os.open(p/name,os.O_WRONLY|os.O_CREAT,0o644)
@@ -673,7 +832,7 @@ print(n)
     actor.discard(token).unwrap();
     drop(actor);
     drop(source);
-    assert_eq!(resources.snapshot().backing_bytes, PROCESS_BYTES);
+    assert_eq!(resources.snapshot().backing_bytes, expected.bytes());
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, b"small source");
@@ -747,5 +906,122 @@ fn native_source_contraction_cannot_borrow_another_reservations_claim() {
     drop(ticket);
     other.discard(other_token).unwrap();
     drop(other);
-    fixture.cleanup();
+    fixture.cleanup(Fault::None);
+}
+
+#[test]
+#[ignore = "actual CLI Source snapshot and certified read through its selected owner"]
+fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
+    use slug_workspace_v2::NormalizedAbsolutePath;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    use crate::runtime::dice::source_service::SourceCounter;
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::repository_root_io::read_work_for_test;
+
+    const BODY: &[u8] = b"source bytes";
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("payload"), BODY).unwrap();
+    let mut fixture = Fixture::new(workspace.path());
+    let (output, _, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, Fault::None);
+    let output = output.unwrap();
+    let anchor = output.receipt.root().anchor();
+    let path = NormalizedAbsolutePath::new(anchor.root().as_path().join("payload")).unwrap();
+    let bytes = PathObservationDemand::new(
+        anchor.namespace(),
+        path.clone(),
+        PathObservationOperation::FileBytes,
+    );
+    let hash = PathObservationDemand::new(
+        anchor.namespace(),
+        path,
+        PathObservationOperation::FileDigest,
+    );
+    fixture
+        .actor
+        .adopt_source_snapshot(
+            fixture.token,
+            &fixture.ticket,
+            output.receipt,
+            &fixture.scope,
+        )
+        .unwrap();
+    let demands = [bytes.clone(), hash.clone()];
+    let certify = |demands, certificate: &PathObservationEpoch| {
+        fixture.actor.observe_native_certificate(
+            fixture.token,
+            demands,
+            certificate,
+            &mut |_| {},
+            &mut |_, _, _| {},
+        )
+    };
+    let before = fixture.scope.snapshot();
+    let first = fixture
+        .actor
+        .observe_native(fixture.token, demands.clone())
+        .unwrap();
+    let after = fixture.scope.snapshot();
+    assert_eq!(after.source_attempts - before.source_attempts, 2);
+    assert_eq!(
+        after.decoded_bytes - before.decoded_bytes,
+        2 * BODY.len() as u64
+    );
+    let PathObservationResult::FileBytes(PathOperationResult::Present(selected_body)) =
+        first.get(&bytes).unwrap().as_ref()
+    else {
+        panic!("expected selected Source body");
+    };
+    assert_eq!(selected_body.as_ref(), BODY);
+
+    let wrong = PathObservationEpoch::new([(
+        bytes.clone(),
+        PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
+            b"wrong bytes!".as_slice(),
+        ))),
+    )])
+    .unwrap();
+    let fallback = certify(vec![bytes.clone()], &wrong).unwrap();
+    assert_eq!(fallback.get(&bytes), first.get(&bytes));
+    assert_eq!(
+        fixture.scope.snapshot().source_attempts,
+        after.source_attempts + 1
+    );
+
+    let charged = fixture.scope.snapshot().source_attempts;
+    let limit = fixture.scope.limits().source_attempts;
+    fixture
+        .scope
+        .charge(SourceCounter::SourceAttempts, limit - charged)
+        .unwrap();
+    let before = fixture.scope.snapshot();
+    let read_work = read_work_for_test::begin();
+    let certified = certify(demands.to_vec(), &first).unwrap();
+    assert_eq!(certified, first);
+    assert_eq!(
+        read_work.snapshot(),
+        read_work_for_test::Snapshot::default()
+    );
+    let PathObservationResult::FileBytes(PathOperationResult::Present(certified_body)) =
+        certified.get(&bytes).unwrap().as_ref()
+    else {
+        panic!("expected certified Source body");
+    };
+    assert!(Arc::ptr_eq(certified_body, selected_body));
+    assert_eq!(fixture.scope.snapshot().source_attempts, limit);
+    assert_eq!(fixture.scope.snapshot().decoded_bytes, before.decoded_bytes);
+    drop(read_work);
+
+    let refused = certify(vec![hash], &PathObservationEpoch::empty());
+    assert!(matches!(
+        refused,
+        Err(
+            crate::runtime::repository_io::RepositorySessionError::SourceService(
+                SourceServiceError::Limit(SourceCounter::SourceAttempts)
+            )
+        )
+    ));
+    fixture.actor.discard(fixture.token).unwrap();
 }

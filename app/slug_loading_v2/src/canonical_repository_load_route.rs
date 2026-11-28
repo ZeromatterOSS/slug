@@ -35,6 +35,7 @@ use crate::HostSelectedRepositoryFileEffectKey;
 use crate::HostSelectedRepositoryFileEffectObservationError;
 use crate::HostSelectedRepositoryFileEffectObservationKey;
 use crate::dependency_cycle::compute_guarded;
+use crate::registration_diagnostic::write_canonical_repository_effect;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -76,32 +77,57 @@ impl HostCanonicalRepositoryLoadRouteError {
                 | HostCanonicalRepositoryLoadRouteErrorKind::EffectCompute(_)
         )
     }
+
+    #[doc(hidden)]
+    pub fn direct_local_include_cycle(
+        &self,
+        route: &slug_bzlmod_v2::RootRepositoryRoute,
+    ) -> Option<slug_bzlmod_v2::DirectLocalUnsupportedCycle> {
+        let HostCanonicalRepositoryLoadRouteErrorKind::Route(error) = &self.kind else {
+            return None;
+        };
+        if &self.canonical_repo != route.canonical_repo()
+            || &error.canonical_repo != route.canonical_repo()
+        {
+            return None;
+        }
+        error
+            .selected_definition_error()?
+            .direct_local_include_cycle(route)
+    }
 }
 
 impl fmt::Display for HostCanonicalRepositoryLoadRouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let HostCanonicalRepositoryLoadRouteErrorKind::Effect(
-            HostSelectedRepositoryFileEffectError::Invocation {
-                ordinal, message, ..
-            },
-        ) = &self.kind
+        if let HostCanonicalRepositoryLoadRouteErrorKind::Route(error) = &self.kind
+            && let Some(definition) = error.selected_definition_error()
+            && let Some(cycle) = definition.nonregistry_include_cycle()
         {
-            write!(
-                f,
-                "canonical repository load route '{}': Effect(Invocation ordinal={ordinal}): ",
-                self.canonical_repo
-            )?;
-            if let Some((end, _)) = message.char_indices().nth(512) {
-                f.write_str(&message[..end])?;
-                return f.write_str("…");
-            }
-            return f.write_str(message.as_str());
+            return cycle.fmt(f);
         }
+        let HostCanonicalRepositoryLoadRouteErrorKind::Effect(effect) = &self.kind else {
+            return write!(
+                f,
+                "canonical repository load route '{}': {:?}",
+                self.canonical_repo, self.kind
+            );
+        };
+        let HostSelectedRepositoryFileEffectError::Invocation {
+            ordinal, message, ..
+        } = effect
+        else {
+            return write_canonical_repository_effect(f, &self.canonical_repo, effect);
+        };
         write!(
             f,
-            "canonical repository load route '{}': {:?}",
-            self.canonical_repo, self.kind
-        )
+            "canonical repository load route '{}': Effect(Invocation ordinal={ordinal}): ",
+            self.canonical_repo
+        )?;
+        if let Some((end, _)) = message.char_indices().nth(512) {
+            f.write_str(&message[..end])?;
+            return f.write_str("…");
+        }
+        f.write_str(message.as_str())
     }
 }
 

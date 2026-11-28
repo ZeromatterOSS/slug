@@ -1,7 +1,11 @@
 //! Exclusive native command owner. Immutable epochs project to DICE; neither a
 //! projected old epoch nor an individual root can mint process admission. Taking
 //! the whole command prevents concurrent roots spending the same history budget.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use std::io;
+
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
+use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
@@ -12,9 +16,35 @@ use super::super::mount_lease::quota::VerifiedProcessQuota;
 use super::*;
 
 struct RetirementState {
-    owners: std::sync::Mutex<usize>,
+    counts: std::sync::Mutex<RetirementCounts>,
     changed: std::sync::Condvar,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    process_jobs_idle: tokio::sync::Notify,
     _credit: resources::ResourceCredit,
+}
+struct RetirementCounts {
+    owners: usize,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    process_jobs: usize,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    process_jobs_closed: bool,
+}
+impl RetirementState {
+    fn counts(&self) -> std::sync::MutexGuard<'_, RetirementCounts> {
+        self.counts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn retire_owner(&self, counts: &mut RetirementCounts) {
+        counts.owners = counts
+            .owners
+            .checked_sub(1)
+            .expect("native retirement owner underflow");
+        if counts.owners == 0 {
+            self.changed.notify_all();
+        }
+    }
 }
 #[derive(Clone)]
 pub(in crate::runtime) struct RepositoryWorkspaceRetirementObserver {
@@ -23,11 +53,27 @@ pub(in crate::runtime) struct RepositoryWorkspaceRetirementObserver {
 pub(in crate::runtime::repository_physical_root) struct RepositoryWorkspaceRetirementGuard {
     state: Arc<RetirementState>,
 }
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime::repository_physical_root) struct RepositoryProcessJob {
+    state: Arc<RetirementState>,
+}
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) struct RepositoryProcessJobDrain<'a> {
+    observer: &'a RepositoryWorkspaceRetirementObserver,
+}
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
 #[derive(Clone)]
 pub(in crate::runtime::repository_physical_root) struct RepositoryWorkspaceProcessProbe {
     pub(in crate::runtime::repository_physical_root) stage: Arc<std::sync::atomic::AtomicUsize>,
     pub(in crate::runtime::repository_physical_root) hold_before_hello: bool,
+    pub(in crate::runtime::repository_physical_root) result_delivery:
+        Option<RepositoryWorkspaceResultDeliveryProbe>,
+}
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone)]
+pub(in crate::runtime::repository_physical_root) struct RepositoryWorkspaceResultDeliveryProbe {
+    pub(in crate::runtime::repository_physical_root) delivered: Arc<std::sync::atomic::AtomicBool>,
+    pub(in crate::runtime::repository_physical_root) release_on_drop: std::sync::Weak<()>,
 }
 impl std::fmt::Debug for RepositoryWorkspaceRetirementGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,36 +84,78 @@ impl std::fmt::Debug for RepositoryWorkspaceRetirementGuard {
 impl RepositoryWorkspaceRetirementObserver {
     #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) fn owner_count_for_test(&self) -> usize {
-        *self
-            .state
-            .owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.state.counts().owners
     }
     pub(in crate::runtime::repository_physical_root) fn worker_guard(
         &self,
     ) -> RepositoryWorkspaceRetirementGuard {
-        let mut owners = self
-            .state
+        let mut counts = self.state.counts();
+        counts.owners = counts
             .owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *owners = owners
             .checked_add(1)
             .expect("bounded native retirement ownership");
         RepositoryWorkspaceRetirementGuard {
             state: self.state.clone(),
         }
     }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn begin_process_job(
+        &self,
+    ) -> io::Result<RepositoryProcessJob> {
+        let mut counts = self.state.counts();
+        if counts.process_jobs_closed {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "native repository process admission is closed",
+            ));
+        }
+        counts.owners = counts
+            .owners
+            .checked_add(1)
+            .expect("bounded native retirement ownership");
+        // Process jobs are a subset of total owners.
+        counts.process_jobs += 1;
+        Ok(RepositoryProcessJob {
+            state: self.state.clone(),
+        })
+    }
+
+    /// Stop dispatch and wait for all admitted native process jobs. The caller
+    /// supplies the existing Source work scope around this cancel-safe future.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) async fn close_process_jobs(
+        &self,
+    ) -> io::Result<RepositoryProcessJobDrain<'_>> {
+        let drain = {
+            let mut counts = self.state.counts();
+            if counts.process_jobs_closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "native repository process drain is already held",
+                ));
+            }
+            counts.process_jobs_closed = true;
+            RepositoryProcessJobDrain { observer: self }
+        };
+        loop {
+            let idle = self.state.process_jobs_idle.notified();
+            tokio::pin!(idle);
+            // Register before inspecting the count so a concurrent last drop
+            // wakes this waiter even between the check and the await.
+            idle.as_mut().enable();
+            if self.state.counts().process_jobs == 0 {
+                return Ok(drain);
+            }
+            idle.await;
+        }
+    }
+
     /// Zero means all command fields and worker/result owners have retired.
     /// A quarantine timeout leaves the enclosing native session Busy.
     pub(in crate::runtime) fn wait_until(&self, deadline: std::time::Instant) -> bool {
-        let mut owners = self
-            .state
-            .owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        while *owners != 0 {
+        let mut counts = self.state.counts();
+        while counts.owners != 0 {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return false;
@@ -75,26 +163,39 @@ impl RepositoryWorkspaceRetirementObserver {
             let (next, _) = self
                 .state
                 .changed
-                .wait_timeout(owners, remaining)
+                .wait_timeout(counts, remaining)
                 .unwrap_or_else(|poison| poison.into_inner());
-            owners = next;
+            counts = next;
         }
         true
     }
 }
 impl Drop for RepositoryWorkspaceRetirementGuard {
     fn drop(&mut self) {
-        let mut owners = self
-            .state
-            .owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *owners = owners
-            .checked_sub(1)
-            .expect("native retirement owner underflow");
-        if *owners == 0 {
-            self.state.changed.notify_all();
+        self.state.retire_owner(&mut self.state.counts());
+    }
+}
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl Drop for RepositoryProcessJob {
+    fn drop(&mut self) {
+        let last = {
+            let mut counts = self.state.counts();
+            counts.process_jobs = counts
+                .process_jobs
+                .checked_sub(1)
+                .expect("native repository process job underflow");
+            self.state.retire_owner(&mut counts);
+            counts.process_jobs == 0
+        };
+        if last {
+            self.state.process_jobs_idle.notify_waiters();
         }
+    }
+}
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl Drop for RepositoryProcessJobDrain<'_> {
+    fn drop(&mut self) {
+        self.observer.state.counts().process_jobs_closed = false;
     }
 }
 
@@ -111,6 +212,51 @@ struct NativeRootSlot {
     process_view: Option<selected::RetainedProcessView>,
     // Survives removal of mutable progress until the semantic epoch retires.
     body_ledger: Arc<NativeBodyLedger>,
+}
+
+/// The checked predecessor of one operation on an exclusively owned Archive root.
+/// Only the consuming command can issue this before any payload uses the seed.
+pub(in crate::runtime::repository_physical_root) struct ArchiveWriteOrigin {
+    root: RootIdentity,
+    backing: Arc<RepositoryRootBacking>,
+    predecessor: Arc<RepositoryWorkspaceState>,
+    index: usize,
+}
+
+impl ArchiveWriteOrigin {
+    pub(in crate::runtime::repository_physical_root) fn entry_count(&self) -> usize {
+        self.predecessor.entries().len()
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn prior_index(
+        &self,
+        path: &str,
+    ) -> Option<usize> {
+        self.predecessor
+            .entries()
+            .binary_search_by(|entry| entry.path().cmp(path))
+            .ok()
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn matches(
+        &self,
+        builder: &RepositoryPhysicalRootBuilder,
+        predecessor: &RepositoryWorkspaceState,
+        scope: &Arc<SourceServiceScope>,
+    ) -> bool {
+        builder.mode == RepositoryWorkspaceMode::Archive
+            && builder.identity == self.root
+            && Arc::ptr_eq(&builder.backing, &self.backing)
+            && Arc::ptr_eq(&builder.origin_scope, scope)
+            && std::ptr::eq(predecessor, self.predecessor.as_ref())
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn is_for_request(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+    ) -> bool {
+        self.index == request.index() && Arc::ptr_eq(&self.predecessor, request.predecessor())
+    }
 }
 
 struct NativeSourceSlot {
@@ -133,6 +279,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     max_roots: usize,
+    accepted_body_comparison_bytes: usize,
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     process_probe: Option<RepositoryWorkspaceProcessProbe>,
     _control: resources::ResourceCredit,
@@ -170,8 +317,16 @@ impl RepositoryWorkspaceCommand {
         let retirement_credit = resources.reserve(arc_bytes::<RetirementState>()?, 0, 0)?;
         let retirement = RepositoryWorkspaceRetirementGuard {
             state: Arc::new(RetirementState {
-                owners: std::sync::Mutex::new(1),
+                counts: std::sync::Mutex::new(RetirementCounts {
+                    owners: 1,
+                    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                    process_jobs: 0,
+                    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                    process_jobs_closed: false,
+                }),
                 changed: std::sync::Condvar::new(),
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                process_jobs_idle: tokio::sync::Notify::new(),
                 _credit: retirement_credit,
             }),
         };
@@ -193,6 +348,7 @@ impl RepositoryWorkspaceCommand {
             scope,
             resources,
             max_roots: limits.max_roots(),
+            accepted_body_comparison_bytes: 0,
             #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
             process_probe: None,
             _control: control,
@@ -295,6 +451,23 @@ impl RepositoryWorkspaceCommand {
         self.process_probe = Some(RepositoryWorkspaceProcessProbe {
             stage,
             hold_before_hello,
+            result_delivery: None,
+        });
+        self
+    }
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn hold_finalization_delivery_for_test(
+        mut self,
+        delivered: Arc<std::sync::atomic::AtomicBool>,
+        release_on_drop: &Arc<()>,
+    ) -> Self {
+        self.process_probe = Some(RepositoryWorkspaceProcessProbe {
+            stage: Arc::default(),
+            hold_before_hello: false,
+            result_delivery: Some(RepositoryWorkspaceResultDeliveryProbe {
+                delivered,
+                release_on_drop: Arc::downgrade(release_on_drop),
+            }),
         });
         self
     }
@@ -592,7 +765,9 @@ impl RepositoryWorkspaceCommand {
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         let sources = SourceLinkSet::empty(&self.resources, scope, active)?;
-        self.apply_with_sources(request, sources, runtime, distdirs, scope, active)
+        self.apply_with_sources(request, sources, runtime, distdirs, scope, active, |_| {
+            Ok(None)
+        })
     }
     pub(in crate::runtime) fn apply_with_sources(
         mut self,
@@ -602,6 +777,10 @@ impl RepositoryWorkspaceCommand {
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        accepted_source: impl FnOnce(
+            &Arc<RepositoryWorkspaceReservation>,
+        )
+            -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError>,
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
         let mut bodies = self.request_body_candidates(&request, scope, active)?;
@@ -672,15 +851,64 @@ impl RepositoryWorkspaceCommand {
             .merge(sources.dependencies().owners(), &self.resources)?;
         let mut progress = self.roots[slot].progress.take().unwrap();
         progress.admit_link_sources(sources)?;
+        let initial = &self.roots[slot];
+        let builder = progress.builder();
+        let prior = progress.transcript().current();
+        let origin = if let Some(mount) = &initial.initial
+            && initial.lease.is_none()
+            && builder.mode == RepositoryWorkspaceMode::Archive
+            && request.index() == progress.transcript().records().len()
+            && Arc::ptr_eq(request.predecessor(), prior)
+            && prior.entries().iter().any(|entry| {
+                matches!(entry.node(), RepositoryWorkspaceNode::File(body)
+                    if !body.is_empty() && body.raw_arc().is_none())
+            })
+            && mount.check_binding(builder, scope, active).is_ok()
+        {
+            Some(ArchiveWriteOrigin {
+                root: builder.identity,
+                backing: builder.backing.clone(),
+                predecessor: prior.clone(),
+                index: request.index(),
+            })
+        } else {
+            None
+        };
+        let accepted = accepted_source(request.reservation())?;
+        let mut comparison = accepted
+            .as_ref()
+            .map(|source| {
+                source.compare_with(
+                    request.reservation(),
+                    &mut self.accepted_body_comparison_bytes,
+                )
+            })
+            .transpose()?;
         let progress = if matches!(
             request.operation(),
             RepositoryWorkspaceOperation::Archive(_)
         ) {
-            progress
-                .apply_archive_with_candidates(request, bodies, runtime, distdirs, scope, active)?
+            progress.apply_archive_with_candidates(
+                request,
+                bodies,
+                runtime,
+                distdirs,
+                scope,
+                active,
+                origin,
+                comparison.as_mut(),
+            )?
         } else {
-            progress.apply_with_candidates(request, bodies, scope, active)?
+            progress.apply_with_candidates(
+                request,
+                bodies,
+                scope,
+                active,
+                origin,
+                comparison.as_mut(),
+            )?
         };
+        drop(accepted);
         if let Some(lease) = self.roots[slot].lease.take() {
             self.roots[slot].lease = Some(
                 lease
@@ -1026,6 +1254,14 @@ impl RepositoryWorkspaceCommand {
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "native-probe-observer",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "repository_workspace_backing_inventory.rs"]
+mod backing_inventory;
 #[path = "repository_workspace_body_admission.rs"]
 mod body_admission;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]

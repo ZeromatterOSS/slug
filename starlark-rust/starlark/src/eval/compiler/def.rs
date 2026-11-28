@@ -19,6 +19,9 @@
 
 pub(crate) mod inspection;
 
+#[cfg(test)]
+mod bounded_creation_tests;
+
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -55,6 +58,8 @@ use crate::docs::DocStringKind;
 use crate::environment::FrozenModuleData;
 use crate::environment::Globals;
 use crate::eval::Arguments;
+use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::eval::bc::bytecode::Bc;
 use crate::eval::bc::frame::alloca_frame;
 use crate::eval::compiler::Compiler;
@@ -79,6 +84,7 @@ use crate::eval::runtime::arguments::ResolvedArgName;
 use crate::eval::runtime::evaluator::Evaluator;
 use crate::eval::runtime::frame_span::FrameSpan;
 use crate::eval::runtime::frozen_file_span::FrozenFileSpan;
+use crate::eval::runtime::params::spec::ParameterKind;
 use crate::eval::runtime::params::spec::ParametersSpec;
 use crate::eval::runtime::profile::instant::ProfilerInstant;
 use crate::eval::runtime::slots::LocalSlotId;
@@ -489,11 +495,11 @@ impl Compiler<'_, '_, '_, '_> {
 
         let has_types = return_type.is_some() || params.has_types();
 
-        let inline_def_body = if has_types {
-            // It is harder to inline if a function declares parameter types or return type.
-            None
-        } else {
+        let inline_def_body = if !has_types && !self.eval.module_env.defer_script_operations {
             inline_def_body(&params, &body)
+        } else {
+            // Inlining into another module must preserve the defining module's compilation policy.
+            None
         };
 
         let param_count = params.count_param_variables();
@@ -563,7 +569,8 @@ pub(crate) struct DefGen<V> {
     /// can be accessed from evaluator's module.
     #[allocative(skip)]
     pub(crate) module: AtomicFrozenRefOption<FrozenModuleData>,
-    /// This field is only used in `FrozenDef`. It is populated in `post_freeze`.
+    /// This field is only used in `FrozenDef`. It is populated in `post_freeze`
+    /// when the definition permits eager execution.
     #[derivative(Debug = "ignore")]
     #[allocative(skip)]
     optimized_on_freeze_stmt: StmtCompiledCell,
@@ -592,6 +599,10 @@ pub(crate) type FrozenDef = DefGen<FrozenValue>;
 starlark_complex_values!(Def);
 
 impl<'v> Def<'v> {
+    pub(crate) fn deferred_for_freeze(&self) -> bool {
+        self.def_info.stmt_compile_context.defer_script_operations
+    }
+
     pub(crate) fn new(
         parameters: ParametersSpec<Value<'v>>,
         parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
@@ -603,6 +614,81 @@ impl<'v> Def<'v> {
             .parent
             .as_ref()
             .map(|copy| eval.clone_slot_capture(copy, &stmt));
+        Self::new_with_captures(
+            parameters,
+            parameter_types,
+            return_type,
+            stmt,
+            captured,
+            eval,
+        )
+    }
+
+    pub(crate) fn new_bounded(
+        function_name: &str,
+        parameters: &ParametersCompiled<u32>,
+        defaults: &[Value<'v>],
+        return_type: Option<TypeCompiled<FrozenValue>>,
+        stmt: FrozenRef<'static, DefInfo>,
+        eval: &mut Evaluator<'v, '_, '_>,
+        budget: &ExecutionBudget,
+    ) -> crate::Result<Value<'v>> {
+        let unsupported = || {
+            budget.refuse(ExecutionLimit::UnsupportedOperation {
+                operation: "function definition",
+                value_type: FUNCTION_TYPE,
+            })
+        };
+        budget.charge(1, 0)?;
+        if !stmt.stmt_compile_context.defer_script_operations
+            || !stmt.parent.is_empty()
+            || !stmt.parameter_captures.is_empty()
+            || return_type.is_some()
+            || parameters.indices.args.is_some()
+            || parameters.indices.kwargs.is_some()
+        {
+            return Err(unsupported().into());
+        }
+        budget.charge(parameters.params.len(), 0)?;
+        if parameters
+            .params
+            .iter()
+            .any(|param| !matches!(&param.node, ParameterCompiled::Normal(_, None, _)))
+        {
+            return Err(unsupported().into());
+        }
+
+        budget.charge(1, Heap::complex_allocation_bytes::<Self>())?;
+        let rows = parameters.params.iter().map(|param| match &param.node {
+            ParameterCompiled::Normal(name, None, default) => {
+                let kind = match default {
+                    Some(index) => ParameterKind::Defaulted(defaults[*index as usize]),
+                    None => ParameterKind::Required,
+                };
+                (name.name.as_str(), kind)
+            }
+            _ => unreachable!("function parameters were already admitted"),
+        });
+        let parameters =
+            ParametersSpec::try_new_bounded(function_name, rows, parameters.indices, budget)?;
+        Ok(Self::new_with_captures(
+            parameters,
+            Vec::new(),
+            None,
+            stmt,
+            Vec::new(),
+            eval,
+        )?)
+    }
+
+    fn new_with_captures(
+        parameters: ParametersSpec<Value<'v>>,
+        parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
+        return_type: Option<TypeCompiled<FrozenValue>>,
+        stmt: FrozenRef<'static, DefInfo>,
+        captured: Vec<Value<'v>>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
         Ok(eval.heap().alloc(Self {
             symbol: eval
                 .function_symbols
@@ -627,7 +713,11 @@ impl<'v> Freeze for Def<'v> {
         let parameters = self.parameters.freeze(freezer)?;
         let parameter_types = self.parameter_types.freeze(freezer)?;
         let return_type = self.return_type.freeze(freezer)?;
-        let captured = self.captured.try_map(|x| x.freeze(freezer))?;
+        let captured = if freezer.execution_budget().is_some() {
+            self.captured.freeze(freezer)?
+        } else {
+            self.captured.try_map(|x| x.freeze(freezer))?
+        };
         let module = AtomicFrozenRefOption::new(self.module.load_relaxed());
         Ok(FrozenDef {
             symbol: self.symbol,
@@ -726,7 +816,7 @@ where
     Self: DefLike<'v>,
 {
     pub(crate) fn bc(&self) -> &Bc {
-        if Self::FROZEN {
+        if Self::FROZEN && !self.def_info.stmt_compile_context.defer_script_operations {
             self.optimized_on_freeze_stmt.get()
         } else {
             &self.def_info.stmt_compiled
@@ -800,7 +890,7 @@ where
                 self.parameters.collect_inline(args, slots, eval.heap())?;
                 self.invoke_raw(me, eval)
             },
-        )
+        )?
     }
 
     pub(crate) fn invoke_with_args<'a, A: ArgumentsImpl<'v, 'a>>(
@@ -827,7 +917,26 @@ where
         me: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
-        // println!("invoking {}", self.def.stmt.name.node);
+        if let Some(budget) = eval
+            .heap()
+            .execution_budget()
+            .filter(|budget| budget.bounds_formatter_bytecode())
+        {
+            budget.check()?;
+            if !self.parameter_types.is_empty()
+                || self.return_type.is_some()
+                || !self.parameter_captures.is_empty()
+                || !self.captured.is_empty()
+                || !self.def_info.parent.is_empty()
+            {
+                return Err(budget
+                    .refuse(ExecutionLimit::UnsupportedOperation {
+                        operation: "function invocation",
+                        value_type: FUNCTION_TYPE,
+                    })
+                    .into());
+            }
+        }
 
         if !self.parameter_types.is_empty() {
             self.check_parameter_types(eval)?;
@@ -889,6 +998,10 @@ impl FrozenDef {
             }
             Some(module) => module,
         };
+
+        if self.def_info.stmt_compile_context.defer_script_operations {
+            return;
+        }
 
         // Now perform the optimization of function body with fully frozen module:
         // all module variables are frozen, so we can inline more aggressively.

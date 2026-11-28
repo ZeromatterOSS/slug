@@ -2,6 +2,7 @@
 //! state is fabricated to obtain the smaller physical read-only quota.
 use std::os::fd::AsRawFd;
 use std::os::fd::BorrowedFd;
+use std::os::fd::FromRawFd;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -10,6 +11,11 @@ use sha2::Digest;
 use super::*;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceRetirementObserver;
 use crate::runtime::repository_physical_root::mount_lease::readonly_quota::FrozenArchiveQuota;
+
+const TINY_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[path = "archive_envelope_tests.rs"]
+mod envelope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Facts {
@@ -30,6 +36,20 @@ fn facts(fd: i32) -> Facts {
         allocated: (value.f_blocks - value.f_bfree) as u64 * 4096,
         used_inodes: (value.f_files - value.f_ffree) as u64,
     }
+}
+
+fn open_archive_writer(fd: i32) -> io::Result<File> {
+    let writer = unsafe {
+        libc::openat(
+            fd,
+            c"data".as_ptr(),
+            libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if writer < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(writer) })
 }
 fn initialized(
     id: u64,
@@ -53,11 +73,19 @@ fn initialized(
     let baseline = bank.snapshot().retained_bytes;
     let scope = scope(&selected);
     let runtime = runtime();
-    let launch =
-        BootstrapLaunch::new(selected.clone(), bank.clone(), scope.clone(), &|| true).unwrap();
-    let (builder, seed) = runtime
-        .block_on(process_owner::run(launch, platform(), &|| true))
-        .unwrap();
+    let (command, fd, identity) = launch_archive(&selected, &bank, &scope, &runtime);
+    (
+        temporary, selected, bank, baseline, scope, runtime, command, fd, identity,
+    )
+}
+
+fn launch_archive(
+    selected: &Arc<RepositoryWorkspaceReservation>,
+    bank: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    runtime: &tokio::runtime::Runtime,
+) -> (RepositoryWorkspaceCommand, i32, RootIdentity) {
+    let (builder, seed) = bootstrap_archive(selected, bank, scope, runtime);
     let fd = builder.file.as_raw_fd();
     let identity = builder.identity;
     let command = RepositoryWorkspaceCommand::new(
@@ -69,11 +97,22 @@ fn initialized(
         &|| true,
     )
     .unwrap()
-    .reserve_root(builder, seed, &scope, &|| true)
+    .reserve_root(builder, seed, scope, &|| true)
     .unwrap();
-    (
-        temporary, selected, bank, baseline, scope, runtime, command, fd, identity,
-    )
+    (command, fd, identity)
+}
+
+fn bootstrap_archive(
+    selected: &Arc<RepositoryWorkspaceReservation>,
+    bank: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    runtime: &tokio::runtime::Runtime,
+) -> (RepositoryPhysicalRootBuilder, InitialRepositoryMount) {
+    let launch =
+        BootstrapLaunch::new(selected.clone(), bank.clone(), scope.clone(), &|| true).unwrap();
+    runtime
+        .block_on(process_owner::run(launch, platform(), &|| true))
+        .unwrap()
 }
 fn apply(
     command: RepositoryWorkspaceCommand,
@@ -161,7 +200,7 @@ impl ProcessLaunch for CheckedFinalize {
             ARCHIVE_BYTES + process_owner::temporary_backing_for_test()
         );
         let after = facts(self.original_fd);
-        assert_eq!((after.bytes, after.inodes), (PROCESS_BYTES, 8192));
+        assert_eq!((after.bytes, after.inodes), (TINY_ARCHIVE_BYTES, 8192));
         assert_eq!(
             (after.allocated, after.used_inodes),
             (self.before.allocated, self.before.used_inodes)
@@ -199,6 +238,12 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
     assert_eq!((before.bytes, before.inodes), (ARCHIVE_BYTES, 262144));
     let request = final_request(&command, &selected);
     let control = bank.reserve(4096, 0, 0).unwrap();
+    {
+        let _writer_credit = bank.reserve(0, 1, 0).unwrap();
+        // The ordinary parent caller can write through this original mount
+        // before finalization, while the helper will remount a distinct alias.
+        drop(open_archive_writer(fd).unwrap());
+    }
     let verified = Arc::new(AtomicBool::new(false));
     let admission = command
         .admit_view_finalization_for_test(request, &scope, &|| true)
@@ -216,9 +261,16 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
     assert!(verified.load(Ordering::Acquire));
     assert_eq!(sealed.root().file.as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
+    {
+        let _writer_credit = bank.reserve(0, 1, 0).unwrap();
+        assert_eq!(
+            open_archive_writer(fd).unwrap_err().raw_os_error(),
+            Some(libc::EROFS)
+        );
+    }
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::CompactArchive)
+        Some(FrozenArchiveQuota::TINY)
     );
     assert_eq!(
         sealed.root().state().mode(),
@@ -234,12 +286,12 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
         realization.transcript().records()[0].request().operation(),
         RepositoryWorkspaceOperation::File { .. }
     ));
-    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
     let mut reader = sealed.root().open_member("data", &scope, &|| true).unwrap();
     drop(command);
     drop(view);
     drop(sealed);
-    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
     assert_eq!(
         bank.snapshot().native_fds,
         2,
@@ -251,6 +303,45 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
     drop(reader);
     drop(verified);
     drop(control);
+    release(&bank, baseline);
+}
+
+#[test]
+#[ignore = "actual compiled CLI Archive freeze refuses an outstanding original-mount writer"]
+fn native_archive_global_freeze_refuses_a_live_original_writer() {
+    let (_temporary, selected, bank, baseline, scope, runtime, command, fd, _) = initialized(2405);
+    let command = apply(
+        command,
+        &selected,
+        RepositoryWorkspaceOperation::File {
+            path: "data".into(),
+            body: slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(&b"active"[..])),
+            mode: 0o644,
+        },
+        &runtime,
+        &scope,
+    );
+    let request = final_request(&command, &selected);
+    let admission = command
+        .admit_view_finalization_for_test(request, &scope, &|| true)
+        .unwrap();
+    let backing = admission.builder().backing.clone();
+    let writer_credit = bank.reserve(0, 1, 0).unwrap();
+    let writer = open_archive_writer(fd).unwrap();
+    let launch = FinalizeLaunch::new(admission, &|| true).unwrap();
+    let retirement = launch.retirement_observer().unwrap();
+    let result = runtime.block_on(process_owner::run(launch, platform(), &|| true));
+    assert!(matches!(
+        result,
+        Err(PhysicalRootError::Io(error))
+            if error.to_string() == format!("repository helper stage 6 errno {}", libc::EBUSY)
+    ));
+    assert!(retirement.wait_until(Instant::now() + Duration::from_secs(1)));
+    assert_eq!(bank.snapshot().backing_bytes, ARCHIVE_BYTES);
+    drop(writer);
+    drop(writer_credit);
+    drop(backing);
+    drop(retirement);
     release(&bank, baseline);
 }
 
@@ -268,7 +359,7 @@ fn native_compact_archive_view_is_readonly_and_data_outlives_all_controllers() {
     } = fixture(false);
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::CompactArchive)
+        Some(FrozenArchiveQuota::TINY)
     );
     assert_eq!(
         sealed.root().state().mode(),
@@ -283,7 +374,7 @@ fn native_compact_archive_view_is_readonly_and_data_outlives_all_controllers() {
     let mut reader = sealed.root().open_member("data", &scope, &|| true).unwrap();
     drop(observed);
     drop(sealed);
-    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
     assert_eq!(
         bank.snapshot().native_fds,
         2,
@@ -326,7 +417,7 @@ fn native_archive_compaction_does_not_promote_deleted_large_history_to_process()
         &scope,
     );
     let before = facts(fd);
-    assert!(before.allocated <= PROCESS_BYTES && before.used_inodes <= 8192);
+    assert!(before.allocated <= TINY_ARCHIVE_BYTES && before.used_inodes <= 8192);
     let request = final_request(&command, &selected);
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
@@ -335,7 +426,7 @@ fn native_archive_compaction_does_not_promote_deleted_large_history_to_process()
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::CompactArchive)
+        Some(FrozenArchiveQuota::TINY)
     );
     assert_eq!(
         sealed.root().state().mode(),
@@ -357,8 +448,9 @@ fn native_archive_compaction_does_not_promote_deleted_large_history_to_process()
         transcript.request(execute(&selected, &["/bin/true"], "")),
         Err(slug_bzlmod_v2::RepositoryWorkspaceError::RetentionLimit)
     ));
-    assert_eq!((facts(fd).bytes, facts(fd).inodes), (PROCESS_BYTES, 8192));
-    assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    let after = facts(fd);
+    assert_eq!((after.bytes, after.inodes), (TINY_ARCHIVE_BYTES, 8192));
+    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
     drop(command);
     drop(view);
     drop(sealed);
@@ -366,8 +458,8 @@ fn native_archive_compaction_does_not_promote_deleted_large_history_to_process()
 }
 
 #[test]
-#[ignore = "actual compiled CLI Archive extraction measured inode crossing retains full frozen quota"]
-fn native_archive_measured_inode_crossing_keeps_full_quota_without_name_cost_assumption() {
+#[ignore = "actual compiled CLI Archive extraction and independent frozen byte and inode quotas"]
+fn native_archive_measured_inode_crossing_keeps_wide_inode_quota_without_name_cost_assumption() {
     use std::io::Write;
     let (_temporary, selected, bank, baseline, scope, runtime, mut command, fd, identity) =
         initialized(2403);
@@ -432,8 +524,8 @@ fn native_archive_measured_inode_crossing_keeps_full_quota_without_name_cost_ass
             "nonpositive charged-unit increase after archive batch {batch}"
         );
         assert!(
-            after.allocated <= PROCESS_BYTES,
-            "inode fallback must not be a byte fallback"
+            after.allocated <= TINY_ARCHIVE_BYTES,
+            "empty directories must fit the smallest byte quota"
         );
         if after.used_inodes > 8192 {
             crossing = Some(after);
@@ -454,14 +546,20 @@ fn native_archive_measured_inode_crossing_keeps_full_quota_without_name_cost_ass
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::FullArchive)
+        Some(FrozenArchiveQuota::TINY_WIDE_INODES)
     );
     assert_eq!(
         sealed.root().state().mode(),
         RepositoryWorkspaceMode::Archive
     );
-    assert_eq!(facts(fd), crossed);
-    assert_eq!(bank.snapshot().backing_bytes, ARCHIVE_BYTES);
+    assert_eq!(
+        facts(fd),
+        Facts {
+            bytes: TINY_ARCHIVE_BYTES,
+            ..crossed
+        }
+    );
+    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
     let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
         &sealed.request().kind
     else {

@@ -20,6 +20,7 @@ use slug_query_v2::validate_cquery_query;
 use crate::common::CommandKind;
 use crate::common::CommandParseError;
 use crate::common::RepositoryEnvironmentOverride;
+use crate::common::archive_distdir_value;
 use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
@@ -28,6 +29,7 @@ use crate::common::command_configuration_occurrence;
 use crate::common::parse_bool_flag;
 use crate::common::repository_environment_overrides;
 use crate::common::split_args;
+use crate::common::validate_bare_boolean_flag;
 
 const LABEL_EXPRESSION: &str = "str(target.label)";
 
@@ -129,15 +131,7 @@ impl CqueryRequest {
                 "output" => set_once(&mut output, flag, "--output")?,
                 "starlark:expr" => set_once(&mut starlark_expression, flag, "--starlark:expr")?,
                 "output_base" => set_once(&mut output_base, flag, "--output_base")?,
-                "distdir" => distdirs.push(
-                    flag.value
-                        .clone()
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| CommandParseError::InvalidFlagValue {
-                            flag: flag.raw.clone(),
-                            message: "--distdir requires a non-empty directory".to_owned(),
-                        })?,
-                ),
+                "distdir" => distdirs.push(archive_distdir_value(flag)?),
                 "implicit_deps" => include_implicit = parse_bool_flag(flag, false)?,
                 "noimplicit_deps" => {
                     include_implicit = parse_bool_flag(flag, true)?;
@@ -149,6 +143,7 @@ impl CqueryRequest {
                     graph_unfactored = !parse_bool_flag(flag, true)?;
                     saw_graph_unfactored = true;
                 }
+                "noshow_progress" => validate_bare_boolean_flag(flag)?,
                 "allow_yanked_versions"
                 | "ignore_dev_dependency"
                 | "noignore_dev_dependency"
@@ -251,6 +246,27 @@ fn unsupported(message: &str) -> CommandParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noshow_progress_is_compatible_with_existing_cquery_output() {
+        for mut args in [
+            vec!["//pkg:probe", "--output=label"],
+            vec![
+                "//pkg:probe",
+                "--output=starlark",
+                "--starlark:expr=str(target.label)",
+            ],
+        ] {
+            let baseline = CqueryRequest::parse(&args).unwrap();
+            args.push("--noshow_progress");
+            assert_eq!(CqueryRequest::parse(&args).unwrap(), baseline);
+        }
+        assert!(matches!(
+            CqueryRequest::parse(&["//pkg:probe", "--noshow_progress=false"]),
+            Err(CommandParseError::InvalidFlagValue { flag, .. })
+                if flag == "--noshow_progress=false"
+        ));
+    }
 
     #[test]
     fn distdirs_parse_in_order_and_stay_out_of_configuration() {
