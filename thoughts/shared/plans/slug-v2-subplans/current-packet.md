@@ -89,7 +89,10 @@ Managed Server checks the pinned directory, mount and namespace at admission
 and dispatch. The protected CLI qualification passed one-shot and retained
 cqueries, foreign-workspace refusal, two cold contenders and exact generation
 retirement. A live generic daemon kept its endpoint on the same output base.
-Next wire the public Starlark formatter and requalify pinned Rust.
+Both public cquery routes capture and admit bounded Starlark source. The
+current protected CLI matched all four pinned Rust CrateInfo rows per route
+with empty stderr and one retained generation. Next qualify equivalent
+retained Rust Builds on this code, including wall time and RSS.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,

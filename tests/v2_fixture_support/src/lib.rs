@@ -29,6 +29,11 @@ const PROJECTIONS: &[(&str, &str)] = &[
     ("query-some-selection", "9c0422b184f725508bd598d6b554f635a0f6ceeb507ac79c2bc59d2a3b1bc121"),
 ];
 
+#[allow(dead_code)]
+pub fn configured_cli_registry_url(assembly: &Path) -> String {
+    format!("file://{}", assembly.join("registry").display())
+}
+
 #[derive(Debug)]
 struct Entry<'a> {
     path: &'a str,
