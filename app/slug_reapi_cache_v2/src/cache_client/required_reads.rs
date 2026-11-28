@@ -31,6 +31,12 @@ struct BatchLimits {
     response_bytes: u64,
     count: usize,
     pair_streams: bool,
+    pair_batches: bool,
+}
+
+struct BatchPlan<'a> {
+    response_limit: usize,
+    following: Option<&'a ReapiDigest>,
 }
 
 impl BatchLimits {
@@ -48,6 +54,11 @@ impl BatchLimits {
             // names on the existing single-stream path.
             pair_streams: instance_name_bytes.saturating_add(STREAM_REQUEST_OVERHEAD)
                 <= MAX_WIRE_BYTES / 2,
+            // Reserve half for each complete unary request, including both
+            // copies of the instance name and each group's digest envelopes.
+            pair_batches: instance_name_bytes
+                .saturating_add(INSTANCE_OVERHEAD + MAX_BATCH_DIGESTS * DIGEST_OVERHEAD)
+                <= MAX_WIRE_BYTES / 2,
         }
     }
 
@@ -60,11 +71,13 @@ impl BatchLimits {
         remaining: impl Iterator<Item = &'a ReapiDigest>,
         group: &mut Vec<&'a ReapiDigest>,
         check_active: &mut impl FnMut() -> io::Result<()>,
-    ) -> Result<usize, CacheError> {
+    ) -> Result<BatchPlan<'a>, CacheError> {
         group.clear();
         let mut bytes_left = self.response_bytes;
+        let mut following = None;
         for digest in remaining {
             if group.len() == self.count {
+                following = self.batches(digest).then_some(digest);
                 break;
             }
             let bytes = digest_budget(digest);
@@ -73,12 +86,16 @@ impl BatchLimits {
                 continue;
             }
             let Some(left) = bytes_left.checked_sub(bytes) else {
+                following = Some(digest);
                 break;
             };
             group.push(digest);
             bytes_left = left;
         }
-        Ok((self.response_bytes - bytes_left) as usize)
+        Ok(BatchPlan {
+            response_limit: (self.response_bytes - bytes_left) as usize,
+            following,
+        })
     }
 
     fn next_pair_stream<'a>(
@@ -177,8 +194,10 @@ where
 {
     let mut remaining = required.iter();
     let mut group = Vec::with_capacity(limits.count.min(required.len()));
+    let mut next_group = Vec::new();
     let mut last_batched = None;
     let mut deferred = None;
+    let mut prefetched: Option<CheckedBatch<'a>> = None;
     while let Some(digest) = remaining.next() {
         active(&mut check_active)?;
         if !limits.batches(digest) {
@@ -209,19 +228,53 @@ where
             continue;
         }
         if last_batched.is_none_or(|last| digest > last) {
-            // Begin at the first uncovered small digest. Every new lookahead
-            // advances beyond the previous group and stops at its first nonfit.
-            let response_limit = limits.prepare_group(
-                std::iter::once(digest).chain(remaining.clone()),
-                &mut group,
-                &mut check_active,
-            )?;
-            active(&mut check_active)?;
-            let response = read_batch(&group, response_limit).await?;
-            active(&mut check_active)?;
-            deferred = verify_batch_response(&group, &response, &mut check_active)?;
-            last_batched = group.last().copied();
-            // Drop all response bytes before the cursor reaches any stream.
+            if let Some(batch) = prefetched.take() {
+                debug_assert_eq!(digest, batch.first);
+                active(&mut check_active)?;
+                deferred = batch.result?;
+                last_batched = Some(batch.last);
+            } else {
+                let plan = limits.prepare_group(
+                    std::iter::once(digest).chain(remaining.clone()),
+                    &mut group,
+                    &mut check_active,
+                )?;
+                active(&mut check_active)?;
+                last_batched = group.last().copied();
+                if let Some(first) = plan.following.filter(|_| limits.pair_batches) {
+                    let next = limits.prepare_group(
+                        required.range(first..),
+                        &mut next_group,
+                        &mut check_active,
+                    )?;
+                    active(&mut check_active)?;
+                    let (failure, reply) = read_batch_pair(
+                        read_batch(&group, plan.response_limit),
+                        read_batch(&next_group, next.response_limit),
+                        |reply| check_batch_reply(&group, reply, &mut check_active),
+                    )
+                    .await?;
+                    deferred = failure;
+                    if let Some(reply) = reply {
+                        // A newer transport or digest failure waits at its
+                        // sorted position. A Source refusal stops the scope.
+                        let result = check_batch_reply(&next_group, reply, &mut check_active);
+                        let result = match result {
+                            Err(error @ CacheError::Source(_)) => return Err(error),
+                            other => other,
+                        };
+                        prefetched = Some(CheckedBatch {
+                            first,
+                            last: *next_group.last().expect("following group is nonempty"),
+                            result,
+                        });
+                    }
+                    next_group.clear();
+                } else {
+                    let reply = read_batch(&group, plan.response_limit).await;
+                    deferred = check_batch_reply(&group, reply, &mut check_active)?;
+                }
+            }
         }
         if deferred
             .as_ref()
@@ -260,6 +313,47 @@ fn active(check_active: &mut impl FnMut() -> io::Result<()>) -> Result<(), Cache
 }
 
 type DigestFailure<'a> = (&'a ReapiDigest, CacheError);
+type BatchReply = Result<proto::BatchReadBlobsResponse, CacheError>;
+
+// Only the next group's verified coverage and deferred failure survive
+// until its first digest. Reply bytes and both futures retire before streams.
+struct CheckedBatch<'a> {
+    first: &'a ReapiDigest,
+    last: &'a ReapiDigest,
+    result: Result<Option<DigestFailure<'a>>, CacheError>,
+}
+
+async fn read_batch_pair<'a>(
+    first: impl Future<Output = BatchReply>,
+    second: impl Future<Output = BatchReply>,
+    check_first: impl FnOnce(BatchReply) -> Result<Option<DigestFailure<'a>>, CacheError>,
+) -> Result<(Option<DigestFailure<'a>>, Option<BatchReply>), CacheError> {
+    futures::pin_mut!(first, second);
+    match select(first, second).await {
+        Either::Left((reply, second)) => {
+            let failure = check_first(reply)?;
+            if failure.is_some() {
+                return Ok((failure, None));
+            }
+            Ok((None, Some(second.await)))
+        }
+        Either::Right((reply, first)) => {
+            let failure = check_first(first.await)?;
+            let next = failure.is_none().then_some(reply);
+            Ok((failure, next))
+        }
+    }
+}
+
+fn check_batch_reply<'a>(
+    group: &[&'a ReapiDigest],
+    reply: BatchReply,
+    check_active: &mut impl FnMut() -> io::Result<()>,
+) -> Result<Option<DigestFailure<'a>>, CacheError> {
+    let reply = reply?;
+    active(check_active)?;
+    verify_batch_response(group, &reply, check_active)
+}
 
 fn verify_batch_response<'a>(
     requested: &[&'a ReapiDigest],
@@ -349,7 +443,8 @@ mod tests {
                         skipped += 1;
                         Ok(())
                     })
-                    .unwrap(),
+                    .unwrap()
+                    .response_limit,
                 bytes,
             );
             assert_eq!(group, expected);
@@ -375,7 +470,8 @@ mod tests {
         let mixed = sized_digests([exact, exact + 1]);
         assert_eq!(
             caps.prepare_group(mixed.iter(), &mut group, &mut check)
-                .unwrap(),
+                .unwrap()
+                .response_limit,
             MAX_WIRE_BYTES
         );
         assert_eq!(group.len(), 1);

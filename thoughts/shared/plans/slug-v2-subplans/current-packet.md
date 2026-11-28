@@ -78,15 +78,14 @@ and at its live relay before cleanup ended. No AC, Execute or publication ran.
 EOF on the same runtime reused the upload and published both outputs.
 For the same 96 inputs, 60 singleton BatchReads became 28 adjacent
 (`d8c38c031`) then six lookahead (`4ef19b9b2`) with sorted errors.
-Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
-request limit. At `2174dd31a`, cold and retained matched four worker results.
-Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
-Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
-495 ms left at stage entry. Cold stacks attributed XZ to generated Archive.
-The six pinned XZ archives each decoded once (820,514,816 bytes, 4.13 s CPU,
-`a7e10113d492`). Paired unary reads saved 559 ms on four exact mixed
-closures (`8169cb709836`). Preserve two responses, 1 MiB combined requests,
-sorted errors and Source checks. Drop reply bytes before stream verification.
+Paired streams at `2174dd31a` matched four worker results. Cold expired in CAS
+readback before publication. Six XZ archives decoded once (`a7e10113d492`).
+Paired unary reads preserve the two-response and 1 MiB combined request
+bounds, sorted failures and Source checks. Reply bytes retire before streams.
+The public verifier saved 304 ms across four exact closures (`7ec6c504dd57`).
+Installed cold builds (26.649/26.667 s) and retained Build (22.770 s) published
+the exact worker `//pkg:probe` with zero external Source I/O
+(`bf97dd61472f`, `85546ae12dbb`).
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
@@ -181,8 +180,8 @@ final review precedes activation.
 The bounded six-archive gate and authored General glob cquery are accepted.
 The authentic inactive Rust driver, scoped HTTPS freshness, repeated Workspace
 publication, Archive envelope and public Rust action comparison passed.
-Production activation, Rust REAPI and full Slug closure remain open under the
-[bootstrap readiness matrix][readiness]. Cut `1e87600ed` matched five paired
+Production activation, its Rust REAPI gate and full Slug closure remain open
+under the [bootstrap readiness matrix][readiness]. Cut `1e87600ed` matched five paired
 CrateInfo rows. Conservative RSS was 0.753×–1.118× Bazel, within 1.25×.
 Raw edition-change/restoration RSS reached 1.765×/1.798×. Keep the raw values
 and count verified shared address spaces once. Warm cquery still took 22.558 s

@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::task::Context;
 use std::task::Poll;
 
+use futures::FutureExt;
+
 use super::*;
 
 struct StreamGate {
@@ -78,6 +80,40 @@ impl Fixture {
         }
     }
 
+    fn reply(&self, group: &[&ReapiDigest], gap_missing: bool) -> proto::BatchReadBlobsResponse {
+        let responses = group
+            .iter()
+            .rev()
+            .map(|digest| {
+                let (data, missing): (&[u8], bool) = if *digest == &self.first_small {
+                    (b"second", false)
+                } else {
+                    assert_eq!(*digest, &self.gap_small);
+                    (b"two", gap_missing)
+                };
+                proto::batch_read_blobs_response::Response {
+                    digest: Some(to_proto(digest)),
+                    status: Some(proto::google::rpc::Status {
+                        code: if missing {
+                            tonic::Code::NotFound as i32
+                        } else {
+                            0
+                        },
+                        message: if missing {
+                            "gap missing".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        ..Default::default()
+                    }),
+                    data: data.to_vec(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        proto::BatchReadBlobsResponse { responses }
+    }
+
     fn driver<'a>(
         &'a self,
         limits: BatchLimits,
@@ -89,39 +125,7 @@ impl Fixture {
             &self.required,
             limits,
             check_active,
-            move |group, _| {
-                let responses = group
-                    .iter()
-                    .rev()
-                    .map(|digest| {
-                        let (data, missing): (&[u8], bool) = if *digest == &self.first_small {
-                            (b"second", false)
-                        } else {
-                            assert_eq!(*digest, &self.gap_small);
-                            (b"two", gap_missing)
-                        };
-                        proto::batch_read_blobs_response::Response {
-                            digest: Some(to_proto(digest)),
-                            status: Some(proto::google::rpc::Status {
-                                code: if missing {
-                                    tonic::Code::NotFound as i32
-                                } else {
-                                    0
-                                },
-                                message: if missing {
-                                    "gap missing".to_owned()
-                                } else {
-                                    String::new()
-                                },
-                                ..Default::default()
-                            }),
-                            data: data.to_vec(),
-                            ..Default::default()
-                        }
-                    })
-                    .collect();
-                ready(Ok(proto::BatchReadBlobsResponse { responses }))
-            },
+            move |group, _| ready(Ok(self.reply(group, gap_missing))),
             move |digest| {
                 let index = self
                     .streams
@@ -266,4 +270,130 @@ fn pair_is_bounded_by_both_request_names() {
     assert!(BatchLimits::new(1024, exact_instance_bytes).pair_streams);
     assert!(!BatchLimits::new(1024, exact_instance_bytes + 1).pair_streams);
     assert!(!BatchLimits::new(1024, usize::MAX).pair_streams);
+}
+
+#[test]
+fn paired_batches_defer_newer_transport_and_member_failures_past_older_stream() {
+    let fixture = Fixture::new();
+    for transport_failure in [false, true] {
+        for stream_failure in [false, true] {
+            let batches = [StreamGate::new(false, None), StreamGate::new(true, None)];
+            let stream = StreamGate::new(false, stream_failure.then_some("older stream"));
+            let mut task = Box::pin(verify_required_in_order(
+                &fixture.required,
+                BatchLimits::new(300, 0),
+                || Ok(()),
+                |group, _| {
+                    assert_eq!(group.len(), 1);
+                    let newer = group[0] == &fixture.gap_small;
+                    let reply = fixture.reply(group, newer);
+                    ControlledRead(&batches[usize::from(newer)]).map(move |result| {
+                        result?;
+                        if newer && transport_failure {
+                            return Err(CacheError::Transport(tonic::Status::unavailable(
+                                "newer batch transport",
+                            )));
+                        }
+                        Ok(reply)
+                    })
+                },
+                |digest| {
+                    assert_eq!(digest, &fixture.streams[0]);
+                    assert!(batches.iter().all(|batch| batch.dropped.load(SeqCst)));
+                    ControlledRead(&stream)
+                },
+            ));
+            let mut context = Context::from_waker(futures::task::noop_waker_ref());
+            assert!(task.as_mut().poll(&mut context).is_pending());
+            assert!(batches[0].polled.load(SeqCst));
+            assert!(batches[1].returned.load(SeqCst));
+            assert!(!stream.polled.load(SeqCst));
+            batches[0].released.store(true, SeqCst);
+            assert!(task.as_mut().poll(&mut context).is_pending());
+            assert!(stream.polled.load(SeqCst));
+            stream.released.store(true, SeqCst);
+            let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
+                panic!("the sorted failure must end verification");
+            };
+            if stream_failure {
+                assert_eq!(error.to_string(), "older stream");
+            } else if transport_failure {
+                assert!(
+                    matches!(error, CacheError::Transport(status) if status.message() == "newer batch transport")
+                );
+            } else {
+                assert_eq!(error.to_string(), "CAS status 5: gap missing");
+            }
+        }
+    }
+}
+
+#[test]
+fn paired_batches_retire_on_parent_cancel_older_failure_and_source_refusal() {
+    let fixture = Fixture::new();
+    for (parent_cancelled, corrupt_older, scope_refused) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let older_error =
+            (!parent_cancelled && !corrupt_older && !scope_refused).then_some("older batch failed");
+        let batches = [
+            StreamGate::new(false, older_error),
+            StreamGate::new(false, None),
+        ];
+        let mut task = Box::pin(verify_required_in_order(
+            &fixture.required,
+            BatchLimits::new(300, 0),
+            || {
+                if scope_refused && batches[0].returned.load(SeqCst) {
+                    return Err(io::Error::other("Source refused during verification"));
+                }
+                Ok(())
+            },
+            |group, _| {
+                let newer = group[0] == &fixture.gap_small;
+                let mut reply = fixture.reply(group, false);
+                if !newer && corrupt_older {
+                    reply.responses[0].data[0] ^= 1;
+                }
+                ControlledRead(&batches[usize::from(newer)])
+                    .map(move |result| result.map(|_| reply))
+            },
+            |_| -> std::future::Ready<Result<(), CacheError>> {
+                panic!("an earlier refusal prevents dispatching streams")
+            },
+        ));
+        let mut context = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(task.as_mut().poll(&mut context).is_pending());
+        assert!(batches.iter().all(|batch| batch.polled.load(SeqCst)));
+        if parent_cancelled {
+            drop(task);
+        } else {
+            batches[0].released.store(true, SeqCst);
+            let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
+                panic!("the older failure must retire the newer batch");
+            };
+            if corrupt_older {
+                assert!(error.to_string().starts_with("download digest mismatch:"));
+            } else if scope_refused {
+                assert!(
+                    matches!(error, CacheError::Source(message) if message == "Source refused during verification")
+                );
+            } else {
+                assert_eq!(error.to_string(), "older batch failed");
+            }
+        }
+        assert!(batches.iter().all(|batch| batch.dropped.load(SeqCst)));
+        assert!(!batches[1].returned.load(SeqCst));
+    }
+}
+
+#[test]
+fn unary_pair_respects_combined_request_cap() {
+    let exact = MAX_WIRE_BYTES / 2 - INSTANCE_OVERHEAD - MAX_BATCH_DIGESTS * DIGEST_OVERHEAD;
+    assert!(BatchLimits::new(300, exact).pair_batches);
+    assert!(!BatchLimits::new(300, exact + 1).pair_batches);
+    assert!(!BatchLimits::new(300, usize::MAX).pair_batches);
 }
