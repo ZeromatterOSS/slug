@@ -107,6 +107,7 @@ pub use cquery_starlark::capture_cquery_starlark_file;
 pub use cquery_starlark::format_cquery_starlark_file;
 pub use cquery_starlark::publish_cquery_starlark_file;
 pub use cquery_starlark::validate_cquery_starlark_source;
+pub use dice::ActionChainCacheProbe;
 pub use dice::ActionChainOutputTransport;
 pub use dice::ActionChainResult;
 pub use dice::ActionChainStage;

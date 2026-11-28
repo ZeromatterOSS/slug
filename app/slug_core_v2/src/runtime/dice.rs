@@ -3478,6 +3478,7 @@ pub use action_chain_staging::PreparedArtifactSymlink;
 pub use action_chain_staging::PreparedRunfilesAction;
 #[path = "action_chain_execution.rs"]
 mod action_chain_execution;
+pub use action_chain_execution::ActionChainCacheProbe;
 pub use action_chain_execution::ActionChainOutputTransport;
 pub use action_chain_execution::ActionChainResult;
 pub use action_chain_execution::ActionChainStage;

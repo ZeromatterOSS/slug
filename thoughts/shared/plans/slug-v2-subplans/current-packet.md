@@ -74,8 +74,10 @@ Require drained native readers and jobs, one sticky Source budget across
 retries, fresh Execute and publication checks, and local and remote cancellation.
 ActionChain CAS readback requires drained upload readers and closes new opens.
 Queued, running, buffered and cancelled read owners passed retirement checks.
-NativeLink confirmed that a held reader prevents Execute. Next fence the
-post-cache-miss Execute and prove repository-worker retirement separately.
+NativeLink confirmed that a held reader prevents Execute. A real cache miss
+followed by a downstream Host source change also produced zero Execute calls.
+Next prove native repository dispatch has closed and every live job has
+retired through reap and capture, with dormant sealed backing still charged.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.

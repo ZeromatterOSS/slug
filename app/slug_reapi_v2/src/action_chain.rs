@@ -8,6 +8,7 @@ use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::ExpandedSpawnCommandLine;
+use slug_core_v2::runtime::ActionChainCacheProbe;
 use slug_core_v2::runtime::ActionChainStage;
 use slug_core_v2::runtime::ActionChainTransport;
 use slug_core_v2::runtime::CompletedActionFailure;
@@ -17,6 +18,8 @@ use slug_core_v2::runtime::PreparedRunfilesAction;
 use slug_reapi_cache_v2::CacheClient;
 use slug_reapi_cache_v2::TransferPolicy;
 
+use crate::executor::InlineActionCache;
+use crate::executor::MetadataExecution;
 use crate::executor::StagedExecution;
 use crate::executor::cache_error;
 use crate::executor::execute_staged_metadata;
@@ -75,11 +78,30 @@ pub struct StagedChainAction {
     index: usize,
     payload: StagedPayload,
 }
+impl StagedChainAction {
+    fn validate(
+        &self,
+        session: &ActionChainReapiSession,
+        index: usize,
+    ) -> Result<(), RemoteExecutionError> {
+        if index != session.results.len()
+            || index != self.index
+            || !Arc::ptr_eq(&session.identity, &self.session)
+        {
+            return Err(protocol(
+                "staged action belongs to another chain attempt or step",
+            ));
+        }
+        Ok(())
+    }
+}
+
 enum StagedPayload {
     Remote {
         command: ReapiCommand,
         identity: ReapiActionIdentity,
         uploaded: Vec<ReapiDigest>,
+        action_cache: InlineActionCache,
     },
     Local(ActionChainStepResult),
 }
@@ -494,6 +516,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         command: bound.command,
                         identity,
                         uploaded: missing.into_iter().collect(),
+                        action_cache: InlineActionCache::Deferred,
                     },
                 })
             })
@@ -515,6 +538,44 @@ impl ActionChainTransport for ActionChainReapiTransport {
         } else {
             Ok(ActionChainStage::RequiresExecute(staged))
         }
+    }
+
+    async fn probe_action_cache(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+        mut staged: Self::Staged,
+    ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
+        let native_scope = session.inputs.clone();
+        native_scope
+            .run_while_active(async move {
+                staged.validate(session, index)?;
+                let StagedPayload::Remote {
+                    identity,
+                    action_cache,
+                    ..
+                } = &mut staged.payload
+                else {
+                    return Ok(ActionChainCacheProbe::Deferred(staged));
+                };
+                if !matches!(action_cache, InlineActionCache::Deferred) {
+                    return Err(protocol("staged action cache was already probed"));
+                }
+                let result = session
+                    .cache
+                    .get_action_result(&identity.action_digest, Vec::new())
+                    .await
+                    .map_err(cache_error)?;
+                if let Some(result) = result {
+                    *action_cache = InlineActionCache::Hit(Box::new(result));
+                    Ok(ActionChainCacheProbe::Hit(staged))
+                } else {
+                    *action_cache = InlineActionCache::Miss;
+                    Ok(ActionChainCacheProbe::Miss(staged))
+                }
+            })
+            .await
+            .map_err(|e| protocol(e.to_string()))?
     }
 
     async fn execute(
@@ -581,20 +642,14 @@ impl ActionChainReapiTransport {
                     .inputs
                     .check_active()
                     .map_err(|e| protocol(e.to_string()))?;
-                if index != session.results.len()
-                    || index != staged.index
-                    || !Arc::ptr_eq(&session.identity, &staged.session)
-                {
-                    return Err(protocol(
-                        "staged action belongs to another chain attempt or step",
-                    ));
-                }
+                staged.validate(session, index)?;
                 let result = match staged.payload {
                     StagedPayload::Local(result) => result,
                     StagedPayload::Remote {
                         command,
                         identity,
                         uploaded,
+                        action_cache,
                     } => {
                         match execute_staged_metadata(
                             &session.config,
@@ -603,7 +658,10 @@ impl ActionChainReapiTransport {
                             &session.cache,
                             session.channel.clone(),
                             uploaded,
-                            requested,
+                            MetadataExecution {
+                                requested,
+                                action_cache,
+                            },
                         )
                         .await?
                         {

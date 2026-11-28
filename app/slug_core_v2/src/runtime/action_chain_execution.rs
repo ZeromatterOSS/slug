@@ -49,6 +49,17 @@ pub enum ActionChainStage<S> {
     CompletedLocally,
 }
 
+/// The disposition of a separately probed action cache entry. Each variant
+/// returns the original stage, which keeps custody of any obtained response.
+pub enum ActionChainCacheProbe<S> {
+    /// The transport uses its ordinary execution path.
+    Deferred(S),
+    /// Only validation and completion of the cached result remain.
+    Hit(S),
+    /// Core must revalidate the sources before the transport can submit Execute.
+    Miss(S),
+}
+
 /// Trusted transport extension point. Core owns selection and freshness; the
 /// implementation owns its external effects and must not publish local outputs.
 /// No callback receives graph, repository-session, or publication authority.
@@ -85,6 +96,18 @@ pub trait ActionChainTransport: Sync {
                 .await
                 .map(ActionChainStage::RequiresExecute)
         }
+    }
+    /// Probe after Core has validated the complete source frontier. A hit
+    /// must not submit Execute when consumed, even if output verification fails.
+    /// A miss must be consumed without a second inline Action Cache lookup.
+    fn probe_action_cache(
+        &self,
+        _session: &mut Self::Session,
+        _index: usize,
+        staged: Self::Staged,
+    ) -> impl std::future::Future<Output = Result<ActionChainCacheProbe<Self::Staged>, Self::Error>> + Send
+    {
+        async move { Ok(ActionChainCacheProbe::Deferred(staged)) }
     }
     fn execute(
         &self,
@@ -382,11 +405,25 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                     // local result and any planned output publication.
                     continue;
                 };
-                // Every execution is guarded by the complete reachable source
-                // frontier, including sources belonging only to its producers.
-                context
-                    .validate_sources(self.source_certificate(terminal).unwrap())
-                    .await?;
+                // The complete frontier covers sources belonging only to
+                // producers as well as this action's direct inputs.
+                let certificate = self.source_certificate(terminal).unwrap();
+                context.validate_sources(certificate).await?;
+                let staged = match self
+                    .transport
+                    .probe_action_cache(&mut session, index, staged)
+                    .await
+                    .map_err(|error| {
+                        NativeDemandSessionError::Computation(anyhow::Error::new(error))
+                    })? {
+                    ActionChainCacheProbe::Deferred(staged)
+                    | ActionChainCacheProbe::Hit(staged) => staged,
+                    ActionChainCacheProbe::Miss(staged) => {
+                        // The cache RPC may have outlasted the source revision.
+                        context.validate_sources(certificate).await?;
+                        staged
+                    }
+                };
                 let execution = if requested {
                     self.transport
                         .execute_requested(&mut session, index, staged)

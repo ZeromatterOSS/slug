@@ -366,10 +366,22 @@ pub(crate) enum StagedExecution {
     Failed(CompletedActionFailure),
 }
 
-#[derive(Clone, Copy)]
+/// An explicitly probed result stays in the attempt's opaque staged action.
+/// Direct callers leave the lookup to the shared executor.
+pub(crate) enum InlineActionCache {
+    Deferred,
+    Hit(Box<proto::ActionResult>),
+    Miss,
+}
+
+pub(crate) struct MetadataExecution {
+    pub(crate) requested: bool,
+    pub(crate) action_cache: InlineActionCache,
+}
+
 enum StagedOutputMode {
     RetainBytes,
-    Metadata { requested: bool },
+    Metadata(MetadataExecution),
 }
 
 /// The chain keeps verified scalar content in CAS rather than accumulating bytes.
@@ -380,7 +392,7 @@ pub(crate) async fn execute_staged_metadata(
     cache: &CacheClient,
     channel: tonic::transport::Channel,
     uploads: Vec<ReapiDigest>,
-    requested: bool,
+    metadata: MetadataExecution,
 ) -> Result<StagedExecution, RemoteExecutionError> {
     execute_staged_outputs(
         config,
@@ -390,7 +402,7 @@ pub(crate) async fn execute_staged_metadata(
         channel,
         Vec::new(),
         uploads,
-        StagedOutputMode::Metadata { requested },
+        StagedOutputMode::Metadata(metadata),
     )
     .await
 }
@@ -405,15 +417,23 @@ async fn execute_staged_outputs(
     uploads: Vec<ReapiDigest>,
     output_mode: StagedOutputMode,
 ) -> Result<StagedExecution, RemoteExecutionError> {
-    let mut execution = proto::execution_client::ExecutionClient::new(channel);
-    let ac_result = cache
-        .get_action_result(&identity.action_digest, inline_output_files.clone())
-        .await
-        .map_err(cache_error)?;
+    let (retain_bytes, requested, action_cache) = match output_mode {
+        StagedOutputMode::RetainBytes => (true, false, InlineActionCache::Deferred),
+        StagedOutputMode::Metadata(metadata) => (false, metadata.requested, metadata.action_cache),
+    };
+    let ac_result = match action_cache {
+        InlineActionCache::Deferred => cache
+            .get_action_result(&identity.action_digest, inline_output_files.clone())
+            .await
+            .map_err(cache_error)?,
+        InlineActionCache::Hit(result) => Some(*result),
+        InlineActionCache::Miss => None,
+    };
     let (result, cached_result) = match ac_result {
         Some(cached) => (cached, true),
         None => {
             // AC miss: proceed to Execute.
+            let mut execution = proto::execution_client::ExecutionClient::new(channel);
             let result =
                 execute_through_server(&mut execution, config, &identity, inline_output_files)
                     .await?;
@@ -421,7 +441,7 @@ async fn execute_staged_outputs(
         }
     };
     if let Some(exit_code) = NonZeroI32::new(result.exit_code) {
-        if matches!(output_mode, StagedOutputMode::Metadata { requested: true }) {
+        if requested {
             return requested_action_failure(result, exit_code, cached_result, cache)
                 .await
                 .map(StagedExecution::Failed);
@@ -434,12 +454,7 @@ async fn execute_staged_outputs(
     }
 
     validate_result_shape(&result, &command)?;
-    let output_blobs = fetch_outputs(
-        cache,
-        &result,
-        matches!(output_mode, StagedOutputMode::RetainBytes),
-    )
-    .await?;
+    let output_blobs = fetch_outputs(cache, &result, retain_bytes).await?;
     let outputs = result
         .output_files
         .iter()
