@@ -58,15 +58,13 @@ work deadline before probe publication. A bounded trace on `1e87600ed` counted
 117 local metadata steps and four Rustc steps. The first 109 rechecks consumed
 0.242 s. The first Rustc uploaded 606 MB in 1.385 s and expired in verified
 CAS readback, after 24.981 s of command preparation.
-REAPI stages provisional metadata and certifies the full frontier before
-remote effects. Nine stale-source, retry and CAS eviction/corruption checks passed.
+REAPI certifies the full source frontier before remote effects and publication.
 One runtime's cold/warm profile matched all four
 CrateInfo rows. Cold/warm RootCompute took 9.979/8.062 s and Archive dispatch
 8.725/8.183 s. The warm command discarded 15,096 completed module-toolchain
 prefix rows across 458 Needs. Check the cost of completed package-local work
 while preserving the ordered source and event closure.
-The direct Archive reader passed fifteen focused checks. A detached Rust Build
-trace observed 337,918,881 bytes across 22 verified direct readers before expiry.
+The Archive reader trace observed 337,918,881 bytes across 22 verified readers.
 The deadline also covers remote I/O. Review separate finite supervision for
 remote-only CAS verification and worker waits before changing clock semantics.
 Require drained native readers and jobs, one sticky Source budget across
@@ -81,13 +79,14 @@ and with process jobs before ActionChain transport. A real cancelled cquery
 kept its lease Busy until the file worker retired, then resolved the same
 registry module. Scoped HTTPS resolver jobs retain parser credit through
 cancellation and drain under the original Source deadline before transport or
-recovery. At protected cut `d05c3753b`, cold Build, cold cquery and retained
-Build each admitted six scoped HTTP requests. Both Builds staged CAS
-(95/114 blobs), settled and hit WorkDeadline. Cold origin trace `3f520db2a`
-matched five checksum-omitted nightly tools and a missing pinned tinyjson crate.
-Qualify an authored SHA-pinned variant with Bazel and Slug action equivalence
-and zero external admissions. Keep the original freshness control. Pooled
-Registry HTTPS still needs lifecycle ownership.
+recovery. Original Rust commands admitted six scoped HTTP requests each
+(`d05c3753b`). Trace `3f520db2a` identified five checksum-omitted nightly
+tools and a missing pinned tinyjson crate. Keep the original freshness control.
+The authored SHA-pinned variant at `3efd37aaa` matched Bazel 9.2 CrateInfo and
+four ordered action rows. Cold and retained Builds admitted zero external
+source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
+Both settled at WorkDeadline before publication. Next prove CAS readback
+client retirement before Execute. Pooled Registry HTTPS still needs ownership.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
