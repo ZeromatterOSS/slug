@@ -59,13 +59,11 @@ REAPI certifies the full source frontier before remote effects and publication.
 Cold/warm CrateInfo matched four rows. RootCompute took 9.979/8.062 s and
 Archive dispatch 8.725/8.183 s. Warm discarded 15,096 completed prefix rows
 across 458 Needs. Check package-local work while retaining source/event order.
-The Archive reader trace observed 337,918,881 bytes across 22 verified readers.
-The deadline also covers remote I/O. Review separate finite supervision for
-remote-only CAS verification and worker waits before changing clock semantics.
-Require drained native readers and jobs, one sticky Source budget across
-retries, fresh Execute and publication checks, and local and remote cancellation.
-ActionChain closes upload reads during CAS verification. NativeLink held-reader
-and post-cache-miss Host drift cases each prevented Execute.
+Archive readers verified 337,918,881 bytes across 22 reads. The deadline covers
+remote I/O. Any clock change needs reviewed finite CAS/worker supervision,
+drained readers/jobs, one sticky Source budget, fresh Execute/publication
+checks and cancellation. Held readers and post-cache-miss Host drift blocked
+Execute in NativeLink.
 General ActionChain closes process admission before transport and waits through
 reap, capture and result delivery under the original deadline. Dormant sealed
 backing stays charged. Four native lifecycle and six NativeLink cases passed.
@@ -85,10 +83,12 @@ returned and at its live relay before cleanup ended. AC, Execute and publication
 stayed gated. Same-runtime EOF recovery reused the upload and published both
 outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
 36 streams at 0.44–0.45 s including verification for the same first Rustc.
-Cold expired awaiting a 194-byte BatchRead. Group adjacent small digests under
-the existing reader fence and frame cap. Verify exact set, sizes and hashes,
-then replay pinned cold and retained. General Registry HTTPS uses permanent
-Hyper and needs a command-owned connection lifecycle.
+Cold expired awaiting a 194-byte BatchRead. `d8c38c031` groups adjacent small
+digests under bounded frames with full verification. At `97825fd2d`, retained
+Build published worker-matched `//pkg:probe` in 26.803 s. Cold hit WorkDeadline
+after two verified worker results. Both admitted zero external Source I/O.
+Attribute remaining cold preparation and grouped readback. General Registry
+still needs a command-owned HTTP/1 and HTTP/2 pool.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
