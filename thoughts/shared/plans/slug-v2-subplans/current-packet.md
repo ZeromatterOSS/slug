@@ -85,8 +85,10 @@ post-delivery retirement and General repository execution through publication.
 Observed file registry jobs drain after DICE idle before command recovery
 and with process jobs before ActionChain transport. A real cancelled cquery
 kept its lease Busy until the file worker retired, then resolved the same
-registry module. Prove scoped DNS retirement and pooled HTTPS ownership
-separately before changing clocks.
+registry module. Scoped HTTPS resolver jobs retain parser credit through
+cancellation and drain under the original Source deadline before transport or
+recovery. Prove the exact local Build admits zero external source I/O.
+Pooled Registry HTTPS still needs lifecycle ownership before a clock split.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.

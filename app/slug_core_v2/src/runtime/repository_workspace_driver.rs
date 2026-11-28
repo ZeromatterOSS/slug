@@ -4,6 +4,17 @@ use slug_bzlmod_v2::RepositoryMaterializationResult;
 
 use super::*;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) struct GeneralJobDrain<'a> {
+    _processes: crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'a>,
+    _registry: Option<crate::runtime::registry_io::LocalRegistryDrain<'a>>,
+    _dns: source_service::ScopedDnsDrain<'a>,
+}
+
 fn refusal(message: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::anyhow!(message))
 }
@@ -145,14 +156,21 @@ impl NativeDemandCommand<'_> {
             .runtime
             .block_on(command_source_cleanup(self.command_scope.as_ref(), async {
                 self.runtime.dice.wait_for_idle().await;
-                // Join detached file I/O after DICE retires its cancelled computations.
+                // Join detached I/O after DICE retires its cancelled computations.
                 #[cfg(all(
                     target_os = "linux",
                     target_arch = "x86_64",
                     target_pointer_width = "64"
                 ))]
                 if self.workspace_progress.is_some() {
+                    let scope = self
+                        .command_source_scope()
+                        .expect("native workspace admission requires the original Source scope");
                     let _registry = self.close_local_registry_jobs().await?;
+                    let _dns = scope
+                        .close_dns_jobs()
+                        .await
+                        .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
                 }
                 Ok(())
             }))
@@ -165,13 +183,7 @@ impl NativeDemandCommand<'_> {
     ))]
     pub(super) async fn close_general_jobs(
         &self,
-    ) -> Result<
-        Option<(
-            crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'_>,
-            Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>,
-        )>,
-        NativeDemandSessionError,
-    > {
+    ) -> Result<Option<GeneralJobDrain<'_>>, NativeDemandSessionError> {
         let Some(progress) = &self.workspace_progress else {
             return Ok(None);
         };
@@ -192,13 +204,21 @@ impl NativeDemandCommand<'_> {
                 ));
             }
             let registry = self.close_local_registry_jobs().await?;
+            let dns = scope
+                .close_dns_jobs()
+                .await
+                .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
             let processes = progress.close_process_jobs().await?;
             if !active() {
                 return Err(NativeDemandSessionError::RepositoryWorkspace(
                     PhysicalRootError::Inactive,
                 ));
             }
-            Ok(Some((processes, registry)))
+            Ok(Some(GeneralJobDrain {
+                _processes: processes,
+                _registry: registry,
+                _dns: dns,
+            }))
         })
         .await
     }

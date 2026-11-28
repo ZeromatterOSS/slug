@@ -218,16 +218,35 @@ pub(in crate::runtime) async fn request_scoped_typed(
             SourceBufferSite::HttpParser,
         )
         .map_err(SourceTransportFailure::scope)?;
-    let addresses = scope
+    let dns_error = |error| {
+        SourceTransportFailure::io(RegistryRefusalSite::Dns, &error, "source DNS lookup failed")
+    };
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    let (addresses, credit) = scope
         .during_at(SourceTimeoutSite::Dns, Duration::from_secs(15), async {
-            Ok(tokio::net::lookup_host((host, port)).await.map_err(|e| {
-                SourceTransportFailure::io(RegistryRefusalSite::Dns, &e, "source DNS lookup failed")
-            }))
+            Ok(super::dns::lookup(scope, host, port, credit).await)
         })
         .await
-        .map_err(SourceTransportFailure::scope)??;
-    // No unbounded collect. DNS implementation itself is inherited and is
-    // supervised externally; cancellation cannot guarantee OS resolver stop.
+        .map_err(SourceTransportFailure::scope)?
+        .and_then(|reply| reply.adopt())
+        .map_err(dns_error)?;
+    #[cfg(not(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )))]
+    let addresses = scope
+        .during_at(SourceTimeoutSite::Dns, Duration::from_secs(15), async {
+            Ok(tokio::net::lookup_host((host, port)).await)
+        })
+        .await
+        .map_err(SourceTransportFailure::scope)?
+        .map_err(dns_error)?;
+    // Check the 64+1 bound after the original DNS scope observes completion.
     let bounded = bounded_addresses_typed(scope, addresses)?;
     let mut connected = None;
     let mut last_failure = None;
