@@ -18,6 +18,7 @@ use slug_bzlmod_v2::RegistryRefusalSite;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+use tower_service::Service;
 
 use super::*;
 
@@ -181,4 +182,81 @@ async fn scoped_dns_literal_needs_no_resolver_job_under_closed_admission() {
     assert_eq!(scope.snapshot().live_buffer_bytes, 0);
     drop(drained);
     assert_eq!(scope.dns_state_for_test(), (0, false));
+}
+
+#[tokio::test]
+async fn dropped_registry_resolver_keeps_running_worker_and_control_credit() {
+    let work = Instant::now() + Duration::from_secs(27);
+    let scope = scope(work, work + Duration::from_secs(3));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = ReleaseResolver(gate.clone());
+    let (entered, reached) = oneshot::channel();
+    let entered = Mutex::new(Some(entered));
+    scope.set_dns_gate_for_test(
+        "localhost",
+        Arc::new(move || {
+            if let Some(entered) = entered.lock().unwrap().take() {
+                let _ = entered.send(());
+            }
+            let (released, ready) = gate.as_ref();
+            let (released, _) = ready
+                .wait_timeout_while(released.lock().unwrap(), WAIT, |released| !*released)
+                .unwrap();
+            assert!(*released, "resolver gate was not released");
+        }),
+    );
+    let mut resolver = ScopedRegistryResolver::new(scope.clone());
+    let lookup = resolver.call("localhost".parse().unwrap());
+    timeout(WAIT, reached).await.unwrap().unwrap();
+    let charged = scope.snapshot().live_buffer_bytes;
+    assert!(charged > 0);
+    assert_eq!(scope.dns_state_for_test(), (1, false));
+    drop(lookup);
+
+    let mut draining =
+        pin!(scope.during_cleanup(async { Ok(scope.close_dns_jobs().await.unwrap()) }));
+    assert_pending(draining.as_mut()).await;
+    assert_eq!(scope.dns_state_for_test(), (1, true));
+    assert_eq!(scope.snapshot().live_buffer_bytes, charged);
+    let error = match resolver.call("localhost".parse().unwrap()).await {
+        Err(error) => error,
+        Ok(_) => panic!("closed registry resolver admitted a lookup"),
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(scope.snapshot().live_buffer_bytes, charged);
+    assert_eq!(scope.snapshot().peak_buffer_bytes, charged);
+
+    drop(release);
+    let drained = timeout(WAIT, draining.as_mut()).await.unwrap().unwrap();
+    assert_eq!(scope.dns_state_for_test(), (0, true));
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    drop(drained);
+}
+
+#[tokio::test]
+async fn registry_dns_reply_keeps_worker_credit_until_iterator_retires() {
+    let work = Instant::now() + Duration::from_secs(27);
+    let scope = scope(work, work + Duration::from_secs(3));
+    let mut resolver = ScopedRegistryResolver::new(scope.clone());
+    let mut addresses = timeout(WAIT, resolver.call("localhost".parse().unwrap()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(scope.dns_state_for_test(), (1, false));
+    let charged = scope.snapshot().live_buffer_bytes;
+    assert!(charged > 0);
+
+    let mut draining = pin!(scope.close_dns_jobs());
+    assert_pending(draining.as_mut()).await;
+    let returned = addresses.by_ref().collect::<Vec<_>>();
+    assert!(!returned.is_empty());
+    assert!(returned.iter().all(|address| address.port() == 0));
+    assert_pending(draining.as_mut()).await;
+    assert_eq!(scope.snapshot().live_buffer_bytes, charged);
+    drop(addresses);
+
+    let drained = timeout(WAIT, draining.as_mut()).await.unwrap().unwrap();
+    assert_eq!(scope.dns_state_for_test(), (0, true));
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    drop(drained);
 }

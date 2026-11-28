@@ -151,6 +151,98 @@ impl NativeDemandCommand<'_> {
                 .cancel();
         }
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn install_command_registry_epoch(
+        &self,
+        data: &mut dice::UserComputationData,
+    ) -> Result<(), NativeDemandSessionError> {
+        use crate::runtime::registry_io::pooled_epoch::RegistryPoolEpoch;
+
+        if !self.owns_command_scope || self.workspace_progress.is_none() {
+            return Ok(());
+        }
+        let mut current = self.registry_epoch.lock().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|epoch| epoch.is_closed() && !epoch.is_retired())
+        {
+            return Err(NativeDemandSessionError::SourceService(
+                source_service::SourceServiceError::AcquisitionClosed,
+            ));
+        }
+        if current.as_ref().is_none_or(|epoch| epoch.is_retired()) {
+            let scope = self
+                .command_source_scope()
+                .expect("owned General Source scope");
+            let tls = self
+                .runtime
+                .registry_tls
+                .as_ref()
+                .expect("native Registry configuration");
+            *current = Some(
+                RegistryPoolEpoch::new(scope, tls.clone())
+                    .map_err(NativeDemandSessionError::SourceService)?,
+            );
+        }
+        let io: Arc<dyn slug_bzlmod_v2::RegistryIo> = current.as_ref().unwrap().clone();
+        slug_bzlmod_v2::install_transaction_remote_registry_io(data, Some(Arc::downgrade(&io)));
+        Ok(())
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn current_registry_epoch(
+        &self,
+    ) -> Option<Arc<crate::runtime::registry_io::pooled_epoch::RegistryPoolEpoch>> {
+        self.registry_epoch.lock().unwrap().clone()
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn close_registry_epoch(
+        &self,
+    ) -> Option<Arc<crate::runtime::registry_io::pooled_epoch::RegistryPoolEpoch>> {
+        let epoch = self.current_registry_epoch()?;
+        epoch.close();
+        Some(epoch)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) async fn retire_registry_for_terminal(
+        &self,
+    ) -> Result<(), NativeDemandSessionError> {
+        let Some(epoch) = self.close_registry_epoch() else {
+            return Ok(());
+        };
+        let scope = self
+            .command_source_scope()
+            .expect("owned General Source scope");
+        command_source_work(Some(scope), async {
+            epoch.wait_retired().await;
+            let _dns = scope
+                .close_dns_jobs()
+                .await
+                .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(super) fn wait_command_idle(&self) -> Result<(), NativeDemandSessionError> {
         self.runtime
             .runtime
@@ -163,6 +255,12 @@ impl NativeDemandCommand<'_> {
                     target_pointer_width = "64"
                 ))]
                 if self.workspace_progress.is_some() {
+                    if let Some(epoch) = self
+                        .current_registry_epoch()
+                        .filter(|epoch| epoch.is_closed())
+                    {
+                        epoch.wait_retired().await;
+                    }
                     let scope = self
                         .command_source_scope()
                         .expect("native workspace admission requires the original Source scope");
@@ -190,6 +288,7 @@ impl NativeDemandCommand<'_> {
         let scope = self
             .command_source_scope()
             .expect("native workspace admission requires the original Source scope");
+        let registry_epoch = self.close_registry_epoch();
         let active = || {
             self.runtime
                 .repository_materializer
@@ -202,6 +301,9 @@ impl NativeDemandCommand<'_> {
                 return Err(NativeDemandSessionError::RepositoryWorkspace(
                     PhysicalRootError::Inactive,
                 ));
+            }
+            if let Some(epoch) = registry_epoch {
+                epoch.wait_retired().await;
             }
             let registry = self.close_local_registry_jobs().await?;
             let dns = scope

@@ -17,6 +17,8 @@ use dice::DiceDataBuilder;
 use http_body_util::BodyExt;
 use http_body_util::Empty;
 use hyper::Uri;
+use hyper::body::Incoming;
+use hyper_rustls::ConfigBuilderExt;
 use hyper_rustls::HttpsConnector;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
@@ -29,13 +31,26 @@ use slug_bzlmod_v2::RegistryTransportError;
 use slug_bzlmod_v2::install_registry_io;
 
 type HyperClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
+pub(in crate::runtime) type RegistryTls = Result<Arc<rustls::ClientConfig>, Arc<str>>;
 
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
+pub(super) mod epoch_jobs;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 mod local_jobs;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) mod pooled_epoch;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
@@ -60,22 +75,17 @@ struct HyperRegistryIo {
 }
 
 impl HyperRegistryIo {
+    #[cfg(test)]
     fn new() -> Self {
-        let client = HttpsConnectorBuilder::new()
-            .with_native_roots()
-            .map(|builder| {
-                let connector = builder
-                    .https_or_http()
-                    .enable_http1()
-                    .enable_http2()
-                    .build();
-                Client::builder(TokioExecutor::new()).build(connector)
-            })
-            .map_err(|error| {
-                Arc::from(format!(
-                    "loading native TLS roots for registry HTTP client: {error}"
-                ))
-            });
+        Self::with_tls(&load_registry_tls())
+    }
+
+    fn with_tls(tls: &RegistryTls) -> Self {
+        let client = tls.as_ref().map_err(Arc::clone).map(|config| {
+            let mut connector = HttpConnector::new();
+            connector.enforce_http(false);
+            Client::builder(TokioExecutor::new()).build(registry_connector(config, connector))
+        });
         Self {
             client,
             #[cfg(all(
@@ -107,57 +117,8 @@ impl RegistryIo for HyperRegistryIo {
         if url.as_str().starts_with("file:") {
             return self.read_local_file(url).await;
         }
-        let client = match &self.client {
-            Ok(client) => client,
-            Err(message) => {
-                return Err(RegistryTransportError {
-                    cause: None,
-                    message: message.as_ref().into(),
-                });
-            }
-        };
-        let uri = url
-            .as_str()
-            .parse::<Uri>()
-            .map_err(|error| RegistryTransportError {
-                cause: None,
-                message: format!("invalid registry URL {}: {error}", url.as_str()).into(),
-            })?;
-        #[cfg(feature = "native-probe-observer")]
-        crate::runtime::probe_observer::record_source_admission(
-            crate::runtime::probe_observer::SourceAdmission::RegistryRemote,
-        );
-        let response = client
-            .get(uri)
-            .await
-            .map_err(|error| RegistryTransportError {
-                cause: None,
-                message: format!("registry GET {} failed: {error}", url.as_str()).into(),
-            })?;
-        let status = response.status();
-        if status == hyper::StatusCode::NOT_FOUND {
-            return Ok(RegistryIoOutcome::NotFound);
-        }
-        if !status.is_success() {
-            return Err(RegistryTransportError {
-                cause: None,
-                message: format!("registry GET {} returned HTTP {status}", url.as_str()).into(),
-            });
-        }
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|error| RegistryTransportError {
-                cause: None,
-                message: format!(
-                    "reading registry response body from {}: {error}",
-                    url.as_str()
-                )
-                .into(),
-            })?
-            .to_bytes();
-        Ok(RegistryIoOutcome::Found(Arc::from(body.as_ref())))
+        let client = self.client.as_ref().map_err(registry_tls_error)?;
+        read_remote(url, |uri| client.get(uri)).await
     }
 
     async fn read_local_exact(
@@ -167,6 +128,81 @@ impl RegistryIo for HyperRegistryIo {
     ) -> Result<RegistryIoOutcome, RegistryTransportError> {
         self.read_local_path(url, path).await
     }
+}
+
+fn load_registry_tls() -> RegistryTls {
+    rustls::ClientConfig::builder()
+        .with_native_roots()
+        .map(|builder| Arc::new(builder.with_no_client_auth()))
+        .map_err(|error| {
+            Arc::from(format!(
+                "loading native TLS roots for registry HTTP client: {error}"
+            ))
+        })
+}
+
+fn registry_connector<C>(tls: &rustls::ClientConfig, connector: C) -> HttpsConnector<C> {
+    HttpsConnectorBuilder::new()
+        .with_tls_config(tls.clone())
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .wrap_connector(connector)
+}
+
+fn registry_tls_error(message: &Arc<str>) -> RegistryTransportError {
+    RegistryTransportError {
+        cause: None,
+        message: message.as_ref().into(),
+    }
+}
+
+async fn read_remote<F>(
+    url: &RegistryFileUrl,
+    get: impl FnOnce(Uri) -> F,
+) -> Result<RegistryIoOutcome, RegistryTransportError>
+where
+    F: Future<Output = Result<hyper::Response<Incoming>, hyper_util::client::legacy::Error>>,
+{
+    let uri = url
+        .as_str()
+        .parse::<Uri>()
+        .map_err(|error| RegistryTransportError {
+            cause: None,
+            message: format!("invalid registry URL {}: {error}", url.as_str()).into(),
+        })?;
+    #[cfg(feature = "native-probe-observer")]
+    crate::runtime::probe_observer::record_source_admission(
+        crate::runtime::probe_observer::SourceAdmission::RegistryRemote,
+    );
+    let response = get(uri).await.map_err(|error| RegistryTransportError {
+        cause: None,
+        message: format!("registry GET {} failed: {error}", url.as_str()).into(),
+    })?;
+    let status = response.status();
+    if status == hyper::StatusCode::NOT_FOUND {
+        return Ok(RegistryIoOutcome::NotFound);
+    }
+    if !status.is_success() {
+        return Err(RegistryTransportError {
+            cause: None,
+            message: format!("registry GET {} returned HTTP {status}", url.as_str()).into(),
+        });
+    }
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|error| RegistryTransportError {
+            cause: None,
+            message: format!(
+                "reading registry response body from {}: {error}",
+                url.as_str()
+            )
+            .into(),
+        })?
+        .to_bytes();
+    Ok(RegistryIoOutcome::Found(Arc::from(body.as_ref())))
 }
 
 impl HyperRegistryIo {
@@ -236,8 +272,9 @@ pub(in crate::runtime) fn install(
         target_pointer_width = "64"
     ))]
     jobs: Option<Arc<LocalRegistryJobs>>,
-) {
-    let io = HyperRegistryIo::new();
+) -> RegistryTls {
+    let tls = load_registry_tls();
+    let io = HyperRegistryIo::with_tls(&tls);
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -245,6 +282,7 @@ pub(in crate::runtime) fn install(
     ))]
     let io = io.with_local_jobs(jobs);
     install_registry_io(builder, Arc::new(io));
+    tls
 }
 
 pub(in crate::runtime) fn install_scoped(

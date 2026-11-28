@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use allocative::Allocative;
 use async_trait::async_trait;
@@ -21,6 +22,7 @@ use dice::DiceDataBuilder;
 use dice::DiceTransactionUpdater;
 use dice::InjectedKey;
 use dice::Key;
+use dice::UserComputationData;
 use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
 use sha2::Digest;
@@ -407,9 +409,48 @@ pub trait RegistryIo: Send + Sync + 'static {
 }
 
 struct RegistryIoHandle(Arc<dyn RegistryIo>);
+struct TransactionRemoteRegistryIo(Option<Weak<dyn RegistryIo>>);
 
 pub fn install_registry_io(builder: &mut DiceDataBuilder, io: Arc<dyn RegistryIo>) {
     builder.set(RegistryIoHandle(io));
+}
+
+/// Select the command-owned transport for remote Registry acquisition. An
+/// explicit `None` forbids remote acquisition, as does an expired handle.
+/// Leave this unset to use the engine's transport. Local acquisition uses
+/// the engine's transport regardless of this selection.
+pub fn install_transaction_remote_registry_io(
+    data: &mut UserComputationData,
+    io: Option<Weak<dyn RegistryIo>>,
+) {
+    data.data.set(TransactionRemoteRegistryIo(io));
+}
+
+impl TransactionRemoteRegistryIo {
+    fn acquire(&self) -> Result<Arc<dyn RegistryIo>, RegistryTransportError> {
+        let (message, failure) = match &self.0 {
+            Some(io) => {
+                if let Some(io) = io.upgrade() {
+                    return Ok(io);
+                }
+                (
+                    "command-owned remote Registry transport has expired",
+                    RegistryRefusalScopeFailure::AcquisitionClosed,
+                )
+            }
+            None => (
+                "remote Registry acquisition is disabled for this transaction",
+                RegistryRefusalScopeFailure::NetworkDisabled,
+            ),
+        };
+        Err(RegistryTransportError {
+            message: CompactString::new(message),
+            cause: Some(RegistryRefusalCause {
+                site: RegistryRefusalSite::Scope,
+                detail: RegistryRefusalDetail::Scope(failure),
+            }),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
@@ -1048,13 +1089,24 @@ async fn fetch_remote_registry_file(
     expected: Option<[u8; 32]>,
     all_outcomes_retryable: bool,
 ) -> Result<RegistryFileValue, RegistryRemoteError> {
-    let io = ctx
-        .global_data()
-        .get::<RegistryIoHandle>()
-        .map_err(|_| RegistryRemoteError::MissingIoCapability { url: url.dupe() })?
-        .0
-        .clone();
-    match io.read_exact(url).await {
+    let io = match ctx
+        .per_transaction_data()
+        .data
+        .get::<TransactionRemoteRegistryIo>()
+    {
+        Ok(selected) => selected.acquire(),
+        Err(_) => Ok(ctx
+            .global_data()
+            .get::<RegistryIoHandle>()
+            .map_err(|_| RegistryRemoteError::MissingIoCapability { url: url.dupe() })?
+            .0
+            .clone()),
+    };
+    let result = match io {
+        Ok(io) => io.read_exact(url).await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(RegistryIoOutcome::Found(bytes)) => {
             let actual = sha256(&bytes);
             if let Some(expected) = expected
@@ -1507,10 +1559,22 @@ mod bridge_tests {
         generation: Option<u64>,
         tracker: Option<Arc<dyn ActivationTracker>>,
     ) -> DiceTransaction {
-        let data = UserComputationData {
-            activation_tracker: tracker,
-            ..Default::default()
-        };
+        transaction_with_data(
+            dice,
+            generation,
+            UserComputationData {
+                activation_tracker: tracker,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn transaction_with_data(
+        dice: &Arc<Dice>,
+        generation: Option<u64>,
+        data: UserComputationData,
+    ) -> DiceTransaction {
         let mut updater = dice.updater_with_data(data);
         if let Some(generation) = generation {
             updater
@@ -1523,6 +1587,151 @@ mod bridge_tests {
                 .unwrap();
         }
         updater.commit().await
+    }
+
+    struct LocalOnlyRegistryIo;
+
+    #[async_trait]
+    impl RegistryIo for LocalOnlyRegistryIo {
+        async fn read_exact(
+            &self,
+            _: &RegistryFileUrl,
+        ) -> Result<RegistryIoOutcome, RegistryTransportError> {
+            panic!("explicit remote Registry acquisition reached the engine transport")
+        }
+
+        async fn read_local_exact(
+            &self,
+            url: &RegistryFileUrl,
+            path: &Path,
+        ) -> Result<RegistryIoOutcome, RegistryTransportError> {
+            assert_eq!(url.as_str(), LOCAL_URL);
+            assert_eq!(path, Path::new(LOCAL_PATH));
+            Ok(RegistryIoOutcome::Found(Arc::from(b"local".as_slice())))
+        }
+    }
+
+    fn local_only_dice() -> Arc<Dice> {
+        let mut builder = Dice::builder();
+        install_registry_io(&mut builder, Arc::new(LocalOnlyRegistryIo));
+        builder.build(DetectCycles::Enabled)
+    }
+
+    fn remote_transport_data(
+        remote: Option<Weak<dyn RegistryIo>>,
+        tracker: Arc<DirectTracker>,
+    ) -> UserComputationData {
+        let mut data = UserComputationData {
+            activation_tracker: Some(tracker),
+            ..Default::default()
+        };
+        install_transaction_remote_registry_io(&mut data, remote);
+        data
+    }
+
+    #[tokio::test]
+    async fn live_transaction_remote_registry_io_leaves_local_and_hash_routes_unchanged() {
+        let io = Arc::new(ScriptedIo::new(found(b"verified")));
+        let remote: Arc<dyn RegistryIo> = io.clone();
+        let weak = Arc::downgrade(&remote);
+        let tracker = Arc::new(DirectTracker::default());
+        let data = remote_transport_data(Some(weak.clone()), tracker.clone());
+        let dice = local_only_dice();
+        let mut tx = transaction_with_data(&dice, None, data).await;
+        let key = remote_key(RemoteRequest::Host {
+            mode: RegistryKnownFileHashesMode::Enforce,
+            expectation: RegistryFileExpectation::RecordedSha256(sha256(b"verified")),
+        });
+        assert_eq!(
+            tx.compute(&key).await.unwrap().as_ref(),
+            &Ok(remote_found(b"verified"))
+        );
+        assert!(tracker.last().is_empty());
+        assert_eq!(io.calls(), 1);
+
+        let local = tx.compute(&local_key(LOCAL_URL, LOCAL_PATH)).await.unwrap();
+        assert_eq!(
+            local.as_ref(),
+            &Ok(RegistryFileValue::Found {
+                bytes: Arc::from(b"local".as_slice()),
+                sha256: sha256(b"local"),
+                recordable_remote_expectation: None,
+            })
+        );
+        assert_eq!(io.calls(), 1);
+        drop(remote);
+        drop(io);
+        assert!(
+            weak.upgrade().is_none(),
+            "the current transaction must not own the transport"
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_transaction_remote_registry_io_retries_on_existing_generation_edge() {
+        let expired = {
+            let owner: Arc<dyn RegistryIo> = Arc::new(LocalOnlyRegistryIo);
+            Arc::downgrade(&owner)
+        };
+        assert!(expired.upgrade().is_none());
+        let key = remote_key(RemoteRequest::Host {
+            mode: RegistryKnownFileHashesMode::Enforce,
+            expectation: RegistryFileExpectation::RecordedSha256(sha256(b"verified")),
+        });
+        for (selected, failure) in [
+            (
+                Some(expired),
+                RegistryRefusalScopeFailure::AcquisitionClosed,
+            ),
+            (None, RegistryRefusalScopeFailure::NetworkDisabled),
+        ] {
+            let dice = local_only_dice();
+            let tracker = Arc::new(DirectTracker::default());
+            let mut tx = transaction_with_data(
+                &dice,
+                Some(1),
+                remote_transport_data(selected, tracker.clone()),
+            )
+            .await;
+            let refused = tx.compute(&key).await.unwrap();
+            assert!(
+                matches!(refused.as_ref(), Err(RegistryRemoteError::Transport {
+                url,
+                cause: Some(RegistryRefusalCause {
+                    site: RegistryRefusalSite::Scope,
+                    detail: RegistryRefusalDetail::Scope(actual),
+                }),
+                ..
+            }) if url.as_str() == REMOTE_URL && *actual == failure)
+            );
+            assert_eq!(tracker.last(), vec![DirectDependency::Generation]);
+
+            let io = Arc::new(ScriptedIo::new(found(b"verified")));
+            let remote: Arc<dyn RegistryIo> = io.clone();
+            let data = remote_transport_data(Some(Arc::downgrade(&remote)), tracker.clone());
+            let mut next = transaction_with_data(&dice, Some(2), data).await;
+            assert_eq!(
+                next.compute(&key).await.unwrap().as_ref(),
+                &Ok(remote_found(b"verified"))
+            );
+            assert!(tracker.last().is_empty());
+            assert_eq!(io.calls(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn absent_transaction_remote_registry_override_uses_engine_transport() {
+        let io = Arc::new(ScriptedIo::new(found(b"engine")));
+        let dice = dice(Some(io.clone()));
+        let mut tx = transaction(&dice, Some(1), None).await;
+        assert_eq!(
+            tx.compute(&remote_key(RemoteRequest::LegacyOff))
+                .await
+                .unwrap()
+                .as_ref(),
+            &Ok(remote_found(b"engine")),
+        );
+        assert_eq!(io.calls(), 1);
     }
 
     fn remote_key(request: RemoteRequest) -> RemoteTestKey {

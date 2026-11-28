@@ -337,6 +337,7 @@ pub use registry_dice::RootModuleRegistryUrls;
 pub use registry_dice::RootModuleRegistryUrlsKey;
 pub use registry_dice::inject_registry_request_inputs;
 pub use registry_dice::install_registry_io;
+pub use registry_dice::install_transaction_remote_registry_io;
 #[doc(hidden)]
 pub use repository_execute::REPOSITORY_EXECUTE_MAX_CALLS;
 #[doc(hidden)]

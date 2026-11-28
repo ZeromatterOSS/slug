@@ -41,7 +41,7 @@ impl SourceTransportFailure {
             },
         )
     }
-    pub(super) fn scope(error: SourceServiceError) -> Self {
+    pub(in crate::runtime) fn scope(error: SourceServiceError) -> Self {
         Self::new(
             error.to_string(),
             RegistryRefusalCause {
@@ -62,7 +62,7 @@ impl SourceTransportFailure {
     pub(in crate::runtime) fn into_message(self) -> String {
         self.message
     }
-    pub(super) fn into_registry(self) -> RegistryTransportError {
+    pub(in crate::runtime) fn into_registry(self) -> RegistryTransportError {
         RegistryTransportError {
             message: self.message.into(),
             cause: Some(self.cause),

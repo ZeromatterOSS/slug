@@ -1,5 +1,5 @@
 {
-  "checksum": "da6c70152d29b1dbcde3aa8a4abd4c88aaf4a4c6e2aeacb4e41c59dbcd37f15c",
+  "checksum": "514272708e5d2f7a324e15c76f274fce884ac38925b6bcdcf446bc7773115e65",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -22232,6 +22232,10 @@
               "target": "tokio_rustls"
             },
             {
+              "id": "tower-service 0.3.3",
+              "target": "tower_service"
+            },
+            {
               "id": "url 2.5.8",
               "target": "url"
             }
@@ -31790,6 +31794,7 @@
     "tokio-rustls 0.26.4",
     "tonic 0.12.3",
     "tonic-build 0.12.3",
+    "tower-service 0.3.3",
     "tracing 0.1.44",
     "triomphe 0.1.16",
     "typed-arena 2.0.2",

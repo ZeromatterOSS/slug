@@ -561,6 +561,12 @@ pub struct WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
+    registry_tls: Option<super::registry_io::RegistryTls>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     general_workspaces: Option<repository_workspace_driver::GeneralWorkspaceRuntime>,
     scratch_resources: slug_bzlmod_v2::SelectedScratchResources,
     // Retained now so the request-projection packet cannot accidentally create
@@ -1146,6 +1152,12 @@ struct NativeDemandCommand<'a> {
     runtime: &'a WorkspaceRuntime,
     command_scope: Option<Arc<source_service::SourceServiceScope>>,
     owns_command_scope: bool,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    registry_epoch: Mutex<Option<Arc<super::registry_io::pooled_epoch::RegistryPoolEpoch>>>,
     lease: NativeDemandLeaseToken,
     repository_session: super::repository_io::RepositorySessionToken,
     inputs: NativeDemandInputBundle,
@@ -6550,9 +6562,12 @@ impl WorkspaceRuntime {
             None
         };
         let mut dice_builder = Dice::builder();
-        match &source_scope {
-            Some(scope) => super::registry_io::install_scoped(&mut dice_builder, scope.clone()),
-            None => super::registry_io::install(
+        let _registry_tls = match &source_scope {
+            Some(scope) => {
+                super::registry_io::install_scoped(&mut dice_builder, scope.clone());
+                None
+            }
+            None => Some(super::registry_io::install(
                 &mut dice_builder,
                 #[cfg(all(
                     target_os = "linux",
@@ -6560,8 +6575,8 @@ impl WorkspaceRuntime {
                     target_pointer_width = "64"
                 ))]
                 local_registry_jobs.clone(),
-            ),
-        }
+            )),
+        };
         super::repository_io::install(&mut dice_builder);
         #[cfg(target_os = "linux")]
         if source_scope.is_none() {
@@ -6598,6 +6613,12 @@ impl WorkspaceRuntime {
                 target_pointer_width = "64"
             ))]
             local_registry_jobs,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            registry_tls: _registry_tls,
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -6658,6 +6679,14 @@ impl WorkspaceRuntime {
         effects: Option<Arc<AttemptEffectTracker>>,
     ) -> Result<UserComputationData, CommandEffectError> {
         let mut data = UserComputationData::default();
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if self.source_scope.is_none() && self.general_workspaces.is_some() {
+            slug_bzlmod_v2::install_transaction_remote_registry_io(&mut data, None);
+        }
         self.request_revision.install_cycle_detector(&mut data);
         data.data
             .set(self.image_resources.descriptor_budget().clone());
@@ -6836,6 +6865,12 @@ impl WorkspaceRuntime {
                 runtime: self,
                 command_scope,
                 owns_command_scope,
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                registry_epoch: Mutex::new(None),
                 lease,
                 repository_session,
                 inputs,
@@ -6980,6 +7015,12 @@ impl WorkspaceRuntime {
                         Ok(CommandAttemptResult::Retry(needs))
                     }
                     slug_bzlmod_v2::SourcePreparationOutcome::Complete(terminal) => {
+                        #[cfg(all(
+                            target_os = "linux",
+                            target_arch = "x86_64",
+                            target_pointer_width = "64"
+                        ))]
+                        guard.command().retire_registry_for_terminal().await?;
                         let mut terminal = terminal.clone();
                         // Bind any transient receipt to the transaction that returned this terminal.
                         let transient_root_context = attempt_root
@@ -7155,6 +7196,14 @@ impl WorkspaceRuntime {
             // The block_on future has dropped every attempt transaction on
             // success or error. Retire cancellation workers before progressing,
             // restoring, accepting, or opening the next attempt.
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            if attempt.is_err() {
+                let _ = guard.command().close_registry_epoch();
+            }
             begin_probe_phase!(idle_phase, self, IdleDrain);
             let drained = guard.command().wait_command_idle();
             finish_probe_phase!(idle_phase);
@@ -8274,6 +8323,12 @@ impl NativeDemandCommand<'_> {
                 self.repository_environment_frontier.clone(),
             )
             .map_err(NativeDemandSessionError::Effect)?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        self.install_command_registry_epoch(&mut data)?;
         install_selected_extension_download_transaction(
             &mut data,
             &self.runtime.workspace,
@@ -8684,6 +8739,12 @@ impl NativeDemandCommand<'_> {
     }
 
     fn discard_in_place(&mut self) -> Result<(), NativeDemandSessionError> {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let _ = self.close_registry_epoch();
         self.cancel_owned_command_scope();
         self.wait_command_idle()?;
         // Process cancellation may have returned while its owning worker is

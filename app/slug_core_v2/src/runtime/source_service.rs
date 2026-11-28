@@ -64,7 +64,13 @@ pub(in crate::runtime) use diagnostic::WorkspaceSourceServices;
     target_pointer_width = "64"
 ))]
 pub(in crate::runtime) use dns::ScopedDnsDrain;
-pub(super) use failure::SourceTransportFailure;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use dns::ScopedRegistryResolver;
+pub(in crate::runtime) use failure::SourceTransportFailure;
 pub(in crate::runtime) use http::SourceHttpAdmission;
 pub(in crate::runtime) use http::request_scoped;
 pub(super) use http::request_scoped_typed;

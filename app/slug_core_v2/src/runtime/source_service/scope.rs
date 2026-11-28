@@ -540,7 +540,7 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn first_error(&self) -> Option<SourceServiceError> {
         self.state().first
     }
-    pub(super) fn check_network(&self) -> Result<(), SourceServiceError> {
+    pub(in crate::runtime) fn check_network(&self) -> Result<(), SourceServiceError> {
         self.check()?;
         if self.limits.allow_network {
             Ok(())

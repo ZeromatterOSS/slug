@@ -12,16 +12,15 @@ Native retention stayed within the fixed bank and teardown refunded all credits.
 Scoped HTTPS freshness with an omitted checksum, repeated Workspace publication
 with retained readers, and the native Archive exact/+1 envelope passed.
 
-Protected review cut `21f271d4b` passed one-shot and retained confinement on
-unprivileged Linux. The [Stage 8 public cquery formatter][stage8] matched four
-pinned CrateInfo cases on each route, with empty stderr and one daemon
-generation. The installed driver also passed ten retained NativeLink rows and
-all 57 CLI load-provenance rows. Generic passed those ten NativeLink rows during
-repeated timestamp changes in the workspace parent.
+Protected `21f271d4b` passed unprivileged one-shot and retained confinement.
+[Stage 8 cquery][stage8] matched four CrateInfo cases per route with empty
+stderr and one daemon generation. Installed passed ten retained NativeLink
+and 57 CLI load-provenance rows. Generic passed ten during parent timestamp
+changes.
 
-A fresh REAPI process failure admits empty stdout and up to 1 MiB of inline or
-verified CAS stderr. Core revalidates sources before publishing selected prints,
-the action diagnostic and process stderr at exit 1. Loading and Core tests
+A fresh REAPI failure admits empty stdout and up to 1 MiB of inline or verified
+CAS stderr. Core rechecks sources before publishing prints, diagnostic and
+stderr at exit 1. Loading and Core tests
 cover dependency A/B/A, BUILD and glob changes, unrelated sibling silence, and
 final dependency order. `.bzl` compares exact evaluator operands. BUILD uses a
 fixed-size digest of selected source, ordered loads and consumed glob records
@@ -31,12 +30,10 @@ completed live DICE closure. Host parent traversal records descriptor identity
 and effective search access. Explicit metadata, listings and rooted observations
 use exact source checks.
 
-Protected review cut `eb76f6abf` matched all four Rust action rows on each
-command route against same-host Bazel 9.2, with one retained daemon. The
-comparison checks ordered action fields and argv through the native
-configuration domains. Bazel ActionKey projection is deferred for these
-families. Build forwards ordered distdirs. The frozen FileWrite output passed
-with the selected builtin prerequisites. Protected cut `ad344eef7` passed
+Protected `eb76f6abf` matched four ordered Rust action rows and argv in native
+configuration domains on both routes against same-host Bazel 9.2 with one
+retained daemon. Bazel ActionKey projection is deferred. Build forwards ordered
+distdirs. Frozen FileWrite passed with selected builtin prerequisites. `ad344eef7` passed
 configured conditional spill lowering and reached NativeLink capabilities.
 The first execution precheck exhausted the 2 GiB decoded-byte quota before CAS
 staging. It started at 1,867,997,193 bytes and selected 794,211,606 bytes across
@@ -90,7 +87,10 @@ request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
 495 ms left at stage entry. Improve cold margin under the original clock.
-General Registry needs an owned H1/H2 pool with weak transaction capability.
+General owns its H1/H2 Registry pool through a weak transaction capability.
+Denial or expiry prevents fallback. Live H2 cancellation closed the held
+connection. The same runtime reused a fresh connection for two Registry files
+and retired it on acceptance. Bazel adds only `tower-service`.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.

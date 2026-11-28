@@ -54,6 +54,7 @@ tar = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { version = "0.26.4", default-features = false }
+tower-service = { workspace = true }
 url = { workspace = true }
 xz2 = { workspace = true }
 lzma-sys = { workspace = true }

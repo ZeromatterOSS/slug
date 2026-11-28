@@ -13,6 +13,10 @@ use tokio::sync::Notify;
 use super::SourceBufferReservation;
 use super::SourceServiceScope;
 
+#[path = "dns/registry.rs"]
+mod registry;
+pub(in crate::runtime) use registry::ScopedRegistryResolver;
+
 #[derive(Default)]
 struct State {
     admitted: usize,
@@ -41,15 +45,20 @@ impl ScopedDnsJobs {
             // notify_waiters covers a notification after this future is
             // created, including before its first poll.
             let reopened = jobs.reopened.notified();
-            {
-                let mut state = jobs.state();
-                if !state.closed {
-                    state.admitted = state.admitted.checked_add(1).expect("bounded DNS jobs");
-                    return ScopedDnsJob(Arc::clone(scope));
-                }
+            if let Some(job) = Self::try_begin(scope) {
+                return job;
             }
             reopened.await;
         }
+    }
+
+    fn try_begin(scope: &Arc<SourceServiceScope>) -> Option<ScopedDnsJob> {
+        let mut state = scope.dns_jobs().state();
+        if state.closed {
+            return None;
+        }
+        state.admitted = state.admitted.checked_add(1).expect("bounded DNS jobs");
+        Some(ScopedDnsJob(Arc::clone(scope)))
     }
 
     pub(super) async fn close(&self) -> io::Result<ScopedDnsDrain<'_>> {
@@ -129,19 +138,20 @@ impl DnsReply {
     }
 }
 
-struct DnsWorker {
-    host: String,
+struct DnsWorker<H> {
+    host: H,
     port: u16,
     credit: SourceBufferReservation,
     // LAST also if the queued closure is discarded before it runs.
     job: ScopedDnsJob,
 }
-impl DnsWorker {
-    fn resolve(self) -> DnsReply {
+impl<H> DnsWorker<H> {
+    fn resolve(self, host: fn(&H) -> &str) -> DnsReply {
+        let name = host(&self.host);
         #[cfg(test)]
-        self.job.0.dns_jobs().run_gate_for_test(&self.host);
+        self.job.0.dns_jobs().run_gate_for_test(name);
         DnsReply {
-            addresses: (self.host.as_str(), self.port)
+            addresses: (name, self.port)
                 .to_socket_addrs()
                 .map(DnsAddresses::Lookup),
             credit: self.credit,
@@ -181,7 +191,7 @@ pub(super) async fn lookup(
         job,
     };
     // Tokio lookup_host converts the same JoinError to io::Error.
-    Ok(tokio::task::spawn_blocking(move || worker.resolve()).await?)
+    Ok(tokio::task::spawn_blocking(move || worker.resolve(String::as_str)).await?)
 }
 
 #[cfg(test)]

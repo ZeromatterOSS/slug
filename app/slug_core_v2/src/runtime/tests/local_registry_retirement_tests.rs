@@ -23,11 +23,7 @@ impl Drop for ReleaseRead {
     }
 }
 
-#[test]
-fn observed_local_registry_cancellation_keeps_native_command_busy_until_read_retires() {
-    let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().canonicalize().unwrap();
-    let policy = configured_test_command_policy(&workspace);
+fn write_registry_fixture(workspace: &std::path::Path) -> PathBuf {
     let mut module = configured_test_module(
         "module(name='registry_retirement_fixture')\n\
          bazel_dep(name='registry_retirement_dep', version='1.0')\n",
@@ -85,11 +81,11 @@ fn observed_local_registry_cancellation_keeps_native_command_busy_until_read_ret
         .to_string(),
     )
     .unwrap();
-    let registry_urls = [url::Url::from_directory_path(&registry)
-        .unwrap()
-        .to_string()];
+    module_path
+}
 
-    let mut runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
+fn general_registry_runtime(workspace: &std::path::Path) -> WorkspaceRuntime {
+    let mut runtime = WorkspaceRuntime::new(workspace, ProcessHostOwner::native()).unwrap();
     let bank = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, 8 * 1024 * 1024 * 1024).unwrap(),
     )
@@ -105,6 +101,19 @@ fn observed_local_registry_cancellation_keeps_native_command_busy_until_read_ret
             .unwrap(),
         )
         .unwrap();
+    runtime
+}
+
+#[test]
+fn observed_local_registry_cancellation_keeps_native_command_busy_until_read_retires() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().canonicalize().unwrap();
+    let policy = configured_test_command_policy(&workspace);
+    let module_path = write_registry_fixture(&workspace);
+    let registry_urls = [url::Url::from_directory_path(workspace.join("registry"))
+        .unwrap()
+        .to_string()];
+    let runtime = general_registry_runtime(&workspace);
 
     let before = accepted_native_snapshot(&runtime);
     let jobs = runtime.local_registry_jobs.as_ref().unwrap();
@@ -210,4 +219,115 @@ fn observed_local_registry_cancellation_keeps_native_command_busy_until_read_ret
     assert!(reads.load(Ordering::SeqCst) >= 2);
     assert_eq!(fs::read(&module_path).unwrap(), REGISTRY_MODULE.as_bytes());
     assert_eq!(jobs.state_for_test(), (0, false));
+}
+
+#[test]
+#[ignore = "requires isolated Registry H2 supervisor and its native root certificate"]
+fn observed_h2_registry_retires_cancelled_epoch_and_reopens_same_runtime() {
+    use std::io::Read as _;
+
+    const MODULE_PATH: &str = "/modules/registry_retirement_dep/1.0/MODULE.bazel";
+    const SOURCE_PATH: &str = "/modules/registry_retirement_dep/1.0/source.json";
+    let state = PathBuf::from(std::env::var_os("SLUG_TEST_H2_REGISTRY_STATE").unwrap());
+    let url = std::env::var("SLUG_TEST_H2_REGISTRY_URL").unwrap();
+    let workspace = state.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    write_registry_fixture(&workspace);
+    let runtime = general_registry_runtime(&workspace);
+    let policy = configured_test_command_policy(&workspace);
+    let before = accepted_native_snapshot(&runtime);
+    let events = || {
+        let mut records = String::new();
+        fs::File::open(state.join("events"))
+            .unwrap()
+            .take(8193)
+            .read_to_string(&mut records)
+            .unwrap();
+        assert!(records.len() <= 8192, "Registry H2 event ceiling");
+        records
+    };
+    let query = || {
+        runtime.cquery_command_with_bzlmod_inputs(
+            "//:probe",
+            true,
+            true,
+            policy.clone(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Off,
+            std::slice::from_ref(&url),
+            CommandConfigurationOverlay::new(Arc::from([])),
+        )
+    };
+
+    let (cancelled, held) = std::thread::scope(|threads| {
+        let cancel = threads.spawn(|| {
+            let deadline = Instant::now() + GATE_TIMEOUT;
+            let held = loop {
+                if let Some(id) = events()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("held ").map(str::to_owned))
+                {
+                    break id;
+                }
+                assert!(Instant::now() < deadline, "real H2 response never opened");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let sessions = &runtime.native_demand_sessions;
+            let token = match sessions.state.lock().unwrap().phase {
+                NativeDemandLeasePhase::Open {
+                    repository: Some(token),
+                    ..
+                } => token,
+                _ => panic!("H2 Registry response must belong to an open command"),
+            };
+            assert!(matches!(
+                sessions.acquire(),
+                Err(NativeDemandSessionError::Busy)
+            ));
+            runtime
+                .repository_materializer
+                .command_source_scope(token)
+                .unwrap()
+                .unwrap()
+                .cancel();
+            held
+        });
+        (query(), cancel.join().unwrap())
+    });
+    assert!(matches!(
+        cancelled,
+        Err(CqueryCommandError::Infrastructure(message)) if message.contains("Cancelled")
+    ));
+    assert_current_native_snapshot(&runtime, &before);
+    let deadline = Instant::now() + GATE_TIMEOUT;
+    let closed = format!("closed {held}");
+    while !events().lines().any(|line| line == closed) {
+        assert!(
+            Instant::now() < deadline,
+            "cancelled H2 connection stayed open"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let accepted = query().expect("same runtime reopens after retiring H2 Registry");
+    let terminal = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    assert_eq!(terminal.starlark_label_stdout(), "@@//:probe\n");
+    let records = events();
+    let reopened = records
+        .lines()
+        .filter_map(|line| line.strip_prefix("request "))
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(id, path)| (id != held && path == MODULE_PATH).then_some(id))
+        .expect("fresh H2 connection read the MODULE");
+    let same_connection = format!("request {reopened} {SOURCE_PATH}");
+    assert!(records.lines().any(|line| line == same_connection));
+    let closed = format!("closed {reopened}");
+    let deadline = Instant::now() + GATE_TIMEOUT;
+    while !events().lines().any(|line| line == closed) {
+        assert!(
+            Instant::now() < deadline,
+            "accepted H2 connection stayed open"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
