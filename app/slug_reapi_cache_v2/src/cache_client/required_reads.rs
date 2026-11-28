@@ -1,7 +1,7 @@
 //! Bounded, ordered CAS verification for one action's complete input closure.
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::io;
-use std::iter::Peekable;
 
 use prost::Message;
 use sha2::Digest as _;
@@ -42,68 +42,76 @@ impl BatchLimits {
         }
     }
 
-    fn take_group<'a>(
+    fn batches(&self, digest: &ReapiDigest) -> bool {
+        self.count != 0 && digest_budget(digest) <= self.response_bytes
+    }
+
+    fn prepare_group<'a>(
         &self,
-        remaining: &mut Peekable<impl Iterator<Item = &'a ReapiDigest>>,
+        remaining: impl Iterator<Item = &'a ReapiDigest>,
         group: &mut Vec<&'a ReapiDigest>,
-    ) -> usize {
+        check_active: &mut impl FnMut() -> io::Result<()>,
+    ) -> Result<usize, CacheError> {
         group.clear();
         let mut bytes_left = self.response_bytes;
-        while group.len() < self.count {
-            let Some(digest) = remaining.peek() else {
+        for digest in remaining {
+            if group.len() == self.count {
+                break;
+            }
+            let bytes = digest_budget(digest);
+            if bytes > self.response_bytes {
+                active(check_active)?;
+                continue;
+            }
+            let Some(left) = bytes_left.checked_sub(bytes) else {
                 break;
             };
-            let Some(left) =
-                bytes_left.checked_sub(digest.size_bytes().saturating_add(DIGEST_OVERHEAD as u64))
-            else {
-                break;
-            };
-            group.push(remaining.next().expect("peeked required digest"));
+            group.push(digest);
             bytes_left = left;
         }
-        (self.response_bytes - bytes_left) as usize
+        Ok((self.response_bytes - bytes_left) as usize)
     }
 }
 
+fn digest_budget(digest: &ReapiDigest) -> u64 {
+    digest.size_bytes().saturating_add(DIGEST_OVERHEAD as u64)
+}
+
 impl CacheClient {
-    /// Verify every required digest in sorted order without retaining its bytes.
-    /// A streamed digest is a barrier between contiguous unary groups.
+    /// Verify this action's complete required closure. Small blobs can be read
+    /// ahead of streams, with per-digest failures reported in sorted order.
     pub async fn verify_required_blobs(
         &self,
         required: &BTreeSet<ReapiDigest>,
-        mut check_active: impl FnMut() -> io::Result<()> + Send,
+        check_active: impl FnMut() -> io::Result<()> + Send,
     ) -> Result<(), CacheError> {
         let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
-        let mut remaining = required.iter().peekable();
-        let mut group = Vec::with_capacity(limits.count.min(required.len()));
-        while remaining.peek().is_some() {
-            let response_limit = limits.take_group(&mut remaining, &mut group);
-            active(&mut check_active)?;
-            if group.is_empty() {
-                let digest = remaining.next().expect("peeked required digest");
+        verify_required_in_order(
+            required,
+            limits,
+            check_active,
+            |group, response_limit| {
+                let request = proto::BatchReadBlobsRequest {
+                    instance_name: self.instance_name.clone(),
+                    digests: group.iter().map(|digest| to_proto(digest)).collect(),
+                    ..Default::default()
+                };
+                self.read_batch(request, response_limit)
+            },
+            |digest| {
                 // Reuse the exact ByteStream path, including when the blob
                 // could fit the ordinary uncapped singleton BatchRead.
                 self.read_blob_verified_on_route(digest, false, |_| Ok(()))
-                    .await?;
-            } else {
-                self.verify_batch(&group, response_limit, &mut check_active)
-                    .await?;
-            }
-        }
-        Ok(())
+            },
+        )
+        .await
     }
 
-    async fn verify_batch(
+    async fn read_batch(
         &self,
-        group: &[&ReapiDigest],
+        request: proto::BatchReadBlobsRequest,
         response_limit: usize,
-        check_active: &mut (impl FnMut() -> io::Result<()> + Send),
-    ) -> Result<(), CacheError> {
-        let request = proto::BatchReadBlobsRequest {
-            instance_name: self.instance_name.clone(),
-            digests: group.iter().map(|digest| to_proto(digest)).collect(),
-            ..Default::default()
-        };
+    ) -> Result<proto::BatchReadBlobsResponse, CacheError> {
         if request.encoded_len() > MAX_WIRE_BYTES {
             return Err(CacheError::Protocol(
                 "BatchReadBlobs request exceeds its wire limit".to_owned(),
@@ -115,25 +123,70 @@ impl CacheClient {
             )
             .max_encoding_message_size(MAX_WIRE_BYTES)
             .max_decoding_message_size(response_limit);
-        let response = cas
-            .batch_read_blobs(request)
+        cas.batch_read_blobs(request)
             .await
-            .map_err(CacheError::Transport)?
-            .into_inner();
-        active(check_active)?;
-        verify_batch_response(group, &response, check_active)
+            .map(tonic::Response::into_inner)
+            .map_err(CacheError::Transport)
     }
+}
+
+async fn verify_required_in_order<'a, Batch, Stream>(
+    required: &'a BTreeSet<ReapiDigest>,
+    limits: BatchLimits,
+    mut check_active: impl FnMut() -> io::Result<()> + Send,
+    mut read_batch: impl FnMut(&[&ReapiDigest], usize) -> Batch + Send,
+    mut read_stream: impl FnMut(&'a ReapiDigest) -> Stream + Send,
+) -> Result<(), CacheError>
+where
+    Batch: Future<Output = Result<proto::BatchReadBlobsResponse, CacheError>> + Send,
+    Stream: Future<Output = Result<(), CacheError>> + Send,
+{
+    let mut remaining = required.iter();
+    let mut group = Vec::with_capacity(limits.count.min(required.len()));
+    let mut last_batched = None;
+    let mut deferred = None;
+    while let Some(digest) = remaining.next() {
+        active(&mut check_active)?;
+        if !limits.batches(digest) {
+            read_stream(digest).await?;
+            continue;
+        }
+        if last_batched.is_none_or(|last| digest > last) {
+            // Begin at the first uncovered small digest. Every new lookahead
+            // advances beyond the previous group and stops at its first nonfit.
+            let response_limit = limits.prepare_group(
+                std::iter::once(digest).chain(remaining.clone()),
+                &mut group,
+                &mut check_active,
+            )?;
+            active(&mut check_active)?;
+            let response = read_batch(&group, response_limit).await?;
+            active(&mut check_active)?;
+            deferred = verify_batch_response(&group, &response, &mut check_active)?;
+            last_batched = group.last().copied();
+            // Drop all response bytes before the cursor reaches any stream.
+        }
+        if deferred
+            .as_ref()
+            .is_some_and(|(failed, _)| *failed == digest)
+        {
+            return Err(deferred.take().expect("matching deferred failure").1);
+        }
+    }
+    Ok(())
 }
 
 fn active(check_active: &mut impl FnMut() -> io::Result<()>) -> Result<(), CacheError> {
     check_active().map_err(|error| CacheError::Source(error.to_string()))
 }
 
-fn verify_batch_response(
-    requested: &[&ReapiDigest],
+type DigestFailure<'a> = (&'a ReapiDigest, CacheError);
+
+fn verify_batch_response<'a>(
+    requested: &[&'a ReapiDigest],
     batch: &proto::BatchReadBlobsResponse,
     check_active: &mut impl FnMut() -> io::Result<()>,
-) -> Result<(), CacheError> {
+) -> Result<Option<DigestFailure<'a>>, CacheError> {
     let incomplete =
         || CacheError::Protocol("BatchReadBlobs omitted or duplicated response".to_owned());
     if batch.responses.len() != requested.len() || requested.len() > MAX_BATCH_DIGESTS {
@@ -157,19 +210,32 @@ fn verify_batch_response(
             return Err(incomplete());
         }
     }
-    for (digest, response) in requested.iter().zip(ordered) {
+    for (&digest, response) in requested.iter().zip(ordered) {
         active(check_active)?;
-        let bytes = read_response_data(response.ok_or_else(incomplete)?)?;
-        let mut size = 0;
-        let mut hasher = Sha256::new();
-        consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))?;
-        verify_download(digest, size, hasher)?;
+        let response = response.ok_or_else(incomplete)?;
+        if let Err(error) = verify_read_response(digest, response) {
+            return Ok(Some((digest, error)));
+        }
     }
-    Ok(())
+    Ok(None)
+}
+
+fn verify_read_response(
+    digest: &ReapiDigest,
+    response: &proto::batch_read_blobs_response::Response,
+) -> Result<(), CacheError> {
+    let bytes = read_response_data(response)?;
+    let mut size = 0;
+    let mut hasher = Sha256::new();
+    consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))?;
+    verify_download(digest, size, hasher)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
+    use std::sync::Mutex;
+
     use super::*;
 
     fn sized_digests(sizes: impl IntoIterator<Item = u64>) -> BTreeSet<ReapiDigest> {
@@ -181,34 +247,33 @@ mod tests {
     }
 
     #[test]
-    fn contiguous_groups_keep_stream_barriers_and_respect_advertised_bytes() {
-        let inputs = sized_digests([19, 10, 20, 2048, 21, 29, 25]);
+    fn lookahead_partitions_small_digests_at_exact_caps_without_loss() {
+        let inputs = sized_digests([19, 10, 20, 2048, 9, 29, 25]);
         let ordered = inputs.iter().collect::<Vec<_>>();
-        let mut remaining = inputs.iter().peekable();
         let mut group = Vec::new();
-        // Two envelopes and 29 payload bytes fit exactly. The next
-        // small digest starts a group, and a stream then breaks that run.
+        // The first two fit exactly. The next group crosses a stream and
+        // also fits exactly. Each eligible nonfit starts the next group.
         let limits = BatchLimits::new(2 * DIGEST_OVERHEAD + 29, 0);
-        assert_eq!(
-            limits.take_group(&mut remaining, &mut group),
-            2 * DIGEST_OVERHEAD + 29
-        );
-        assert_eq!(group, ordered[..2]);
-        assert_eq!(
-            limits.take_group(&mut remaining, &mut group),
-            DIGEST_OVERHEAD + 20
-        );
-        assert_eq!(group, ordered[2..3]);
-        limits.take_group(&mut remaining, &mut group);
-        assert!(group.is_empty());
-        assert_eq!(remaining.next(), Some(ordered[3]));
-        limits.take_group(&mut remaining, &mut group);
-        assert_eq!(group, ordered[4..5]);
-        limits.take_group(&mut remaining, &mut group);
-        assert_eq!(group, ordered[5..6]);
-        limits.take_group(&mut remaining, &mut group);
-        assert_eq!(group, ordered[6..]);
-        assert_eq!(remaining.next(), None);
+        let mut skipped = 0;
+        for (start, expected, bytes) in [
+            (0, vec![ordered[0], ordered[1]], 2 * DIGEST_OVERHEAD + 29),
+            (2, vec![ordered[2], ordered[4]], 2 * DIGEST_OVERHEAD + 29),
+            (5, vec![ordered[5]], DIGEST_OVERHEAD + 29),
+            (6, vec![ordered[6]], DIGEST_OVERHEAD + 25),
+        ] {
+            assert_eq!(
+                limits
+                    .prepare_group(ordered[start..].iter().copied(), &mut group, &mut || {
+                        skipped += 1;
+                        Ok(())
+                    })
+                    .unwrap(),
+                bytes,
+            );
+            assert_eq!(group, expected);
+        }
+        assert!(!limits.batches(ordered[3]));
+        assert_eq!(skipped, 1);
     }
 
     #[test]
@@ -216,29 +281,35 @@ mod tests {
         let mut group = Vec::new();
         let small = sized_digests([1; MAX_BATCH_DIGESTS + 1]);
         let caps = BatchLimits::new(usize::MAX, 0);
-        let mut remaining = small.iter().peekable();
-        caps.take_group(&mut remaining, &mut group);
+        let mut check = || Ok(());
+        caps.prepare_group(small.iter(), &mut group, &mut check)
+            .unwrap();
         assert_eq!(group.len(), MAX_BATCH_DIGESTS);
-        caps.take_group(&mut remaining, &mut group);
+        caps.prepare_group(small.iter().skip(MAX_BATCH_DIGESTS), &mut group, &mut check)
+            .unwrap();
         assert_eq!(group.len(), 1);
 
         let exact = (MAX_WIRE_BYTES - DIGEST_OVERHEAD) as u64;
         let mixed = sized_digests([exact, exact + 1]);
-        let mut remaining = mixed.iter().peekable();
-        assert_eq!(caps.take_group(&mut remaining, &mut group), MAX_WIRE_BYTES);
+        assert_eq!(
+            caps.prepare_group(mixed.iter(), &mut group, &mut check)
+                .unwrap(),
+            MAX_WIRE_BYTES
+        );
         assert_eq!(group.len(), 1);
         assert_eq!(group[0].size_bytes(), exact);
-        caps.take_group(&mut remaining, &mut group);
-        assert!(group.is_empty());
-        assert_eq!(remaining.next().unwrap().size_bytes(), exact + 1);
+        assert!(!caps.batches(mixed.last().unwrap()));
 
         let one = MAX_WIRE_BYTES - INSTANCE_OVERHEAD - DIGEST_OVERHEAD;
-        let mut remaining = small.iter().peekable();
-        BatchLimits::new(usize::MAX, one - DIGEST_OVERHEAD).take_group(&mut remaining, &mut group);
+        BatchLimits::new(usize::MAX, one - DIGEST_OVERHEAD)
+            .prepare_group(small.iter(), &mut group, &mut check)
+            .unwrap();
         assert_eq!(group.len(), 2);
-        BatchLimits::new(usize::MAX, one + 1).take_group(&mut remaining, &mut group);
+        BatchLimits::new(usize::MAX, one + 1)
+            .prepare_group(small.iter(), &mut group, &mut check)
+            .unwrap();
         assert!(group.is_empty());
-        assert!(remaining.peek().is_some());
+        assert!(!BatchLimits::new(usize::MAX, one + 1).batches(small.first().unwrap()));
     }
 
     type BatchResponse = proto::batch_read_blobs_response::Response;
@@ -265,7 +336,8 @@ mod tests {
                 &requested,
                 &proto::BatchReadBlobsResponse { responses },
                 &mut || Ok(()),
-            )
+            )?
+            .map_or(Ok(()), |(_, failure)| Err(failure))
         };
         check(vec![third.clone(), second.clone(), first.clone()]).unwrap();
         assert!(check(vec![first.clone(), second.clone()]).is_err());
@@ -333,6 +405,107 @@ mod tests {
         assert_eq!(checked, 2);
         assert!(
             matches!(error, CacheError::Source(message) if message == "original scope refused")
+        );
+    }
+
+    #[tokio::test]
+    async fn mixed_readback_reports_sorted_failures_after_one_unary() {
+        let (first, first_response) = response(b"second");
+        let (last, last_response) = response(b"one");
+        let stream_body = [b'x'; 2048];
+        let stream = ReapiDigest::of_bytes(&stream_body);
+        assert!(first < stream && stream < last);
+        let required = BTreeSet::from([first.clone(), stream.clone(), last.clone()]);
+        let limits = || BatchLimits::new(1024, 0);
+
+        for (early_missing, corrupt_stream, expected_error) in [
+            (false, true, "download digest mismatch:"),
+            (false, false, "CAS status 5: evicted"),
+            (true, true, "CAS status 5: evicted"),
+        ] {
+            let mut first_response = first_response.clone();
+            let mut last_response = last_response.clone();
+            let missing = if early_missing {
+                &mut first_response
+            } else {
+                &mut last_response
+            };
+            let status = missing.status.as_mut().unwrap();
+            status.code = tonic::Code::NotFound as i32;
+            status.message = "evicted".to_owned();
+            let mut supplied_stream = stream_body;
+            if corrupt_stream {
+                supplied_stream[0] ^= 1;
+            }
+            let calls = Mutex::new(Vec::new());
+            let error = verify_required_in_order(
+                &required,
+                limits(),
+                || Ok(()),
+                |group, budget| {
+                    assert_eq!(group, [&first, &last]);
+                    assert_eq!(budget, 2 * DIGEST_OVERHEAD + b"secondone".len());
+                    calls.lock().unwrap().push("batch");
+                    ready(Ok(proto::BatchReadBlobsResponse {
+                        responses: vec![last_response.clone(), first_response.clone()],
+                    }))
+                },
+                |digest| {
+                    assert_eq!(digest, &stream);
+                    calls.lock().unwrap().push("stream");
+                    let mut size = 0;
+                    let mut hasher = Sha256::new();
+                    ready(
+                        consume_chunk(
+                            &supplied_stream,
+                            digest,
+                            &mut size,
+                            &mut hasher,
+                            &mut |_| Ok(()),
+                        )
+                        .and_then(|()| verify_download(digest, size, hasher)),
+                    )
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().starts_with(expected_error), "{error}");
+            let expected_calls: &[_] = if early_missing {
+                &["batch"]
+            } else {
+                &["batch", "stream"]
+            };
+            assert_eq!(calls.into_inner().unwrap().as_slice(), expected_calls);
+        }
+    }
+
+    #[tokio::test]
+    async fn source_refusal_stops_lookahead_through_a_stream_only_tail() {
+        let required = sized_digests([1, 2048, 2048, 2048]);
+        let mut checks = 0;
+        let error = verify_required_in_order(
+            &required,
+            BatchLimits::new(1024, 0),
+            || {
+                checks += 1;
+                if checks == 3 {
+                    Err(io::Error::other("scope cancelled while scanning"))
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _| -> std::future::Ready<Result<proto::BatchReadBlobsResponse, CacheError>> {
+                panic!("cancelled scan cannot dispatch a batch")
+            },
+            |_| -> std::future::Ready<Result<(), CacheError>> {
+                panic!("cancelled scan cannot dispatch a stream")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(checks, 3);
+        assert!(
+            matches!(error, CacheError::Source(message) if message == "scope cancelled while scanning")
         );
     }
 }
