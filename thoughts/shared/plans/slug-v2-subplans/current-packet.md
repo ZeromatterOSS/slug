@@ -76,18 +76,17 @@ source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
 Both hit WorkDeadline. Held NativeLink readback retired before Build returned
 and at its live relay before cleanup ended. No AC, Execute or publication ran.
 EOF on the same runtime reused the upload and published both outputs.
-For the same 96 first Rustc inputs, small BatchReads fell from 60 singleton
-RPCs at 1.36 s (`a09a97840`) to 28 adjacent (`d8c38c031`) to six lookahead
-(`4ef19b9b2`). Lookahead preserves sorted errors across large streams.
+For the same 96 inputs, 60 singleton BatchReads became 28 adjacent
+(`d8c38c031`) then six lookahead (`4ef19b9b2`) with sorted errors.
 Pairing `ae9e83ae9` keeps two 4 MiB response-message caps and a 1 MiB combined
 request limit. At `2174dd31a`, cold and retained matched four worker results.
 Retained published `//pkg:probe` in 23.551 s. Cold expired before publication.
 Paired trace `a88c86d7afb9` expired in final CAS readback before AC, with
 495 ms left at stage entry. Cold stacks attributed XZ to generated Archive.
 The six pinned XZ archives each decoded once (820,514,816 bytes, 4.13 s CPU,
-`a7e10113d492`). NativeLink transfer tuning did not recover cold margin.
-Check unary overlap on the exact mixed closures (`607ae3c0bccc`) within
-the existing two-response, 1 MiB request and sorted-error bounds.
+`a7e10113d492`). Paired unary reads saved 559 ms on four exact mixed
+closures (`8169cb709836`). Preserve two responses, 1 MiB combined requests,
+sorted errors and Source checks. Drop reply bytes before stream verification.
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
