@@ -83,12 +83,13 @@ returned and at its live relay before cleanup ended. AC, Execute and publication
 stayed gated. Same-runtime EOF recovery reused the upload and published both
 outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
 36 streams at 0.44–0.45 s including verification for the same first Rustc.
-Cold expired awaiting a 194-byte BatchRead. `d8c38c031` groups adjacent small
-digests under bounded frames with full verification. At `97825fd2d`, retained
-Build published worker-matched `//pkg:probe` in 26.803 s. Cold hit WorkDeadline
+Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` let retained
+`97825fd2d` publish worker-matched `//pkg:probe` in 26.803 s. Cold hit WorkDeadline
 after two verified worker results. Both admitted zero external Source I/O.
-Attribute remaining cold preparation and grouped readback. General Registry
-still needs a command-owned HTTP/1 and HTTP/2 pool.
+For the same 96 inputs, `ff37208e3` cut small RPCs from 60 to 28. Cold expired
+awaiting five digests. Coalesce within the same fenced
+action across streams, preserving sorted per-digest outcomes. General Registry
+needs a command-owned HTTP/1 and HTTP/2 pool.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
@@ -97,10 +98,9 @@ diagnostic-only integration, source-demand pruning, Need cacheability, new repos
 routes, unselected syntax, global path caches and concurrent Archive batching
 remain outside scope.
 
-Prior tuning receipts remain in `124b41411` under this path. The
-[pinned XZ revision][xz-design] has the [six-archive gate][xz-receipt] and
-[archive attribution][frontier]. Keep the [typed Registration classifier][registration]
-available if that category recurs.
+Prior tuning receipts are pinned at `124b41411`. See the [pinned XZ revision][xz-design],
+[six-archive gate][xz-receipt], [archive attribution][frontier] and
+[typed Registration classifier][registration].
 
 ## Outcome and compatibility
 
