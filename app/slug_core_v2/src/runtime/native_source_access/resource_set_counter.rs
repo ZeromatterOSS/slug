@@ -22,6 +22,7 @@ impl NativeActionChainInputs {
             Self {
                 prepared: Arc::new(prepared),
                 access: self.access.clone(),
+                reader_activity: self.reader_activity.clone(),
             },
             counter,
         ))

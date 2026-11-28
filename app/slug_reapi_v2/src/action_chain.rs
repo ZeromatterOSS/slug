@@ -467,19 +467,22 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 }
                 session
                     .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                for digest in &required {
-                    session
-                        .inputs
-                        .check_active()
-                        .map_err(|e| protocol(e.to_string()))?;
-                    session
-                        .cache
-                        .read_blob_verified(digest, |_| Ok(()))
-                        .await
-                        .map_err(cache_error)?;
-                }
+                    .with_drained_source_readers(async {
+                        for digest in &required {
+                            session
+                                .inputs
+                                .check_active()
+                                .map_err(|e| protocol(e.to_string()))?;
+                            session
+                                .cache
+                                .read_blob_verified(digest, |_| Ok(()))
+                                .await
+                                .map_err(cache_error)?;
+                        }
+                        Ok::<_, RemoteExecutionError>(())
+                    })
+                    .await
+                    .map_err(|e| protocol(e.to_string()))??;
                 session
                     .inputs
                     .check_active()

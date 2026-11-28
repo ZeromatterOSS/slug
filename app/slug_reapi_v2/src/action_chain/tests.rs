@@ -438,6 +438,7 @@ enum CasMutation {
 struct CheckedTransport {
     inner: ActionChainReapiTransport,
     mutation: Option<CasMutation>,
+    hold_source_reader: bool,
     executions: AtomicUsize,
     resource_counters: std::sync::Mutex<Vec<Arc<AtomicUsize>>>,
 }
@@ -507,6 +508,9 @@ impl ActionChainTransport for CheckedTransport {
     ) -> Result<Self::Staged, Self::Error> {
         self.assert_resource_zero();
         check_projection(session, index);
+        let _reader = self
+            .hold_source_reader
+            .then(|| session.inputs.open_source(0).unwrap());
         let result = self.inner.stage(session, index).await;
         self.assert_resource_zero();
         result
@@ -592,9 +596,22 @@ fn transport(mutation: Option<CasMutation>) -> CheckedTransport {
         )
         .unwrap(),
         mutation,
+        hold_source_reader: false,
         executions: AtomicUsize::new(0),
         resource_counters: std::sync::Mutex::new(Vec::new()),
     }
+}
+
+#[test]
+#[ignore = "requires supervised fresh verifying NativeLink"]
+fn nativelink_chain_refuses_readback_while_a_source_reader_is_held() {
+    let workspace = Workspace::new();
+    let mut transport = transport(None);
+    transport.hold_source_reader = true;
+    let error = workspace.run(&transport).unwrap_err().to_string();
+    assert!(error.contains("native source readers are not drained"), "{error}");
+    assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    workspace.assert_no_outputs();
 }
 
 #[test]

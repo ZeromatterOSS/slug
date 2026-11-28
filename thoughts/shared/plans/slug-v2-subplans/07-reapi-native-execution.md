@@ -217,6 +217,10 @@ preflights every action before connecting, binds each generated input by its exa
 planned producer/output kind, and retains only verified output metadata. Missing
 generated CAS content fails before consumer Execute even if a source or virtual
 file has the same digest; no producer rerun or local-output fallback is admitted.
+After input uploads, verified CAS readback requires no live native source
+reader or open in progress. The gate closes reader admission for readback.
+An async reader retains its permit through queued or running blocking work
+and releases it after its descriptor and chunk credits retire.
 
 The chain rebuilds input Directory messages from verified producer file children,
 marks source/generated/forced-param files executable, preserves empty declared tree

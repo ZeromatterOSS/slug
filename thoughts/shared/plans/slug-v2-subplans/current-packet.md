@@ -72,6 +72,11 @@ The deadline also covers remote I/O. Review separate finite supervision for
 remote-only CAS verification and worker waits before changing clock semantics.
 Require drained native readers and jobs, one sticky Source budget across
 retries, fresh Execute and publication checks, and local and remote cancellation.
+ActionChain CAS readback requires drained upload readers and closes new opens.
+Queued, running, buffered and cancelled read owners passed retirement checks.
+NativeLink confirmed that a held reader prevents Execute. Next fence the
+post-cache-miss Execute and prove repository-worker retirement separately.
+NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -225,3 +230,4 @@ Full chronology is pinned to Git commit
 [process-views]: wp1225-native-process-views-acceptance-2026-11-08.json
 [admission]: wp1225-selected-view-admission-acceptance-2026-11-08.json
 [buildinfo]: wp1224-general-build-info-transform-acceptance-2026-10-18.json
+[native-cancel]: https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-service/src/execution_server.rs#L518-L523
