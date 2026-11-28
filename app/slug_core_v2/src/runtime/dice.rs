@@ -555,6 +555,12 @@ pub struct WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
+    local_registry_jobs: Option<Arc<super::registry_io::LocalRegistryJobs>>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     general_workspaces: Option<repository_workspace_driver::GeneralWorkspaceRuntime>,
     scratch_resources: slug_bzlmod_v2::SelectedScratchResources,
     // Retained now so the request-projection packet cannot accidentally create
@@ -6528,10 +6534,33 @@ impl WorkspaceRuntime {
         let runtime = runtime_builder
             .build()
             .context("creating workspace DICE runtime")?;
+        let source_readers = super::native_source_access::new_reader_resources()
+            .context("creating native source reader work bank")?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let local_registry_jobs = if source_scope.is_none() {
+            Some(
+                super::registry_io::LocalRegistryJobs::new(&source_readers)
+                    .context("creating native local registry job owner")?,
+            )
+        } else {
+            None
+        };
         let mut dice_builder = Dice::builder();
         match &source_scope {
             Some(scope) => super::registry_io::install_scoped(&mut dice_builder, scope.clone()),
-            None => super::registry_io::install(&mut dice_builder),
+            None => super::registry_io::install(
+                &mut dice_builder,
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                local_registry_jobs.clone(),
+            ),
         }
         super::repository_io::install(&mut dice_builder);
         #[cfg(target_os = "linux")]
@@ -6562,8 +6591,13 @@ impl WorkspaceRuntime {
         Ok(Self {
             source_scope,
             image_resources,
-            source_readers: super::native_source_access::new_reader_resources()
-                .context("creating native source reader work bank")?,
+            source_readers,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            local_registry_jobs,
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -15035,6 +15069,15 @@ root(name = "root", deps = [":parent_a", ":parent_b"])
 
     mod source_input_tests {
         include!("tests/source_input_tests.rs");
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    mod local_registry_retirement_tests {
+        include!("tests/local_registry_retirement_tests.rs");
     }
 
     mod configured_action_conflicts_tests {

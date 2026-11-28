@@ -382,12 +382,13 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
             };
             let native = context.native_action_chain_inputs(terminal.inputs.clone())?;
             terminal.native = Some(native.clone());
+            // Drop the transport session before reopening local admissions.
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            let _repository_processes = context.command.close_general_process_jobs().await?;
+            let _local_jobs = context.command.close_general_jobs().await?;
             let args_context = super::source_execution::RequestArgsContext::new(
                 context.command.command_source_scope().map(Arc::as_ref),
             );

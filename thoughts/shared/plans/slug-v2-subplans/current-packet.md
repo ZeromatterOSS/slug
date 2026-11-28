@@ -82,8 +82,11 @@ Source deadline. Job ownership covers reap, capture and result delivery,
 including dropped replies. Dormant sealed backing remains charged.
 Four native lifecycle and six NativeLink cases passed, including actual
 post-delivery retirement and General repository execution through publication.
-Next prove retirement of observed local registry reads after DICE cancellation.
-HTTPS request and DNS ownership need separate evidence before a clock split.
+Observed file registry jobs drain after DICE idle before command recovery
+and with process jobs before ActionChain transport. A real cancelled cquery
+kept its lease Busy until the file worker retired, then resolved the same
+registry module. Prove scoped DNS retirement and pooled HTTPS ownership
+separately before changing clocks.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.

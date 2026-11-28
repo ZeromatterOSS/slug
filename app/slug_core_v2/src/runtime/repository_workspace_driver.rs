@@ -145,6 +145,15 @@ impl NativeDemandCommand<'_> {
             .runtime
             .block_on(command_source_cleanup(self.command_scope.as_ref(), async {
                 self.runtime.dice.wait_for_idle().await;
+                // Join detached file I/O after DICE retires its cancelled computations.
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                if self.workspace_progress.is_some() {
+                    let _registry = self.close_local_registry_jobs().await?;
+                }
                 Ok(())
             }))
     }
@@ -154,21 +163,62 @@ impl NativeDemandCommand<'_> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) async fn close_general_process_jobs(
+    pub(super) async fn close_general_jobs(
         &self,
     ) -> Result<
-        Option<crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'_>>,
+        Option<(
+            crate::runtime::repository_physical_root::RepositoryProcessJobDrain<'_>,
+            Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>,
+        )>,
         NativeDemandSessionError,
     > {
         let Some(progress) = &self.workspace_progress else {
             return Ok(None);
         };
+        let scope = self
+            .command_source_scope()
+            .expect("native workspace admission requires the original Source scope");
         let active = || {
             self.runtime
                 .repository_materializer
                 .session_is_active(self.repository_session)
         };
-        progress.close_process_jobs(&active).await.map(Some)
+        command_source_work(Some(scope), async {
+            use crate::runtime::repository_physical_root::PhysicalRootError;
+
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            let registry = self.close_local_registry_jobs().await?;
+            let processes = progress.close_process_jobs().await?;
+            if !active() {
+                return Err(NativeDemandSessionError::RepositoryWorkspace(
+                    PhysicalRootError::Inactive,
+                ));
+            }
+            Ok(Some((processes, registry)))
+        })
+        .await
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    async fn close_local_registry_jobs(
+        &self,
+    ) -> Result<Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>, NativeDemandSessionError>
+    {
+        let Some(jobs) = &self.runtime.local_registry_jobs else {
+            return Ok(None);
+        };
+        jobs.close()
+            .await
+            .map(Some)
+            .map_err(|error| NativeDemandSessionError::Computation(error.into()))
     }
 
     pub(super) fn repository_requests_equal(
@@ -438,23 +488,11 @@ mod native {
     impl NativeWorkspaceProgress {
         pub(super) async fn close_process_jobs(
             &self,
-            active: &dyn Fn() -> bool,
         ) -> Result<RepositoryProcessJobDrain<'_>, NativeDemandSessionError> {
-            command_source_work(Some(&self.scope), async {
-                if !active() {
-                    return Err(physical(PhysicalRootError::Inactive));
-                }
-                let drained = self
-                    .retirement
-                    .close_process_jobs()
-                    .await
-                    .map_err(|error| physical(PhysicalRootError::Io(error)))?;
-                if !active() {
-                    return Err(physical(PhysicalRootError::Inactive));
-                }
-                Ok(drained)
-            })
-            .await
+            self.retirement
+                .close_process_jobs()
+                .await
+                .map_err(|error| physical(PhysicalRootError::Io(error)))
         }
 
         pub(in crate::runtime::dice) fn new(
