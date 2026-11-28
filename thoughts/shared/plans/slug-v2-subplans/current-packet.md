@@ -51,10 +51,8 @@ content requests per check. The Source snapshot seal passed original-FD
 `EROFS`, live-writer `EBUSY`, pre-seal drift, retirement and Process controls.
 Sealed Source certificate repeats passed at exactly 64 acquisitions without
 reading payloads. A missing certificate still refused acquisition 65.
-Protected `5e0d1f86f` staged 43/114 CAS blobs and verified the retained tinyjson
-worker result before WorkDeadline. At `1e87600ed`, 109 rechecks took 0.242 s.
-The first of four Rustc steps uploaded 606 MB in 1.385 s and expired in CAS
-readback after 24.981 s of preparation.
+At `1e87600ed`, 109 rechecks took 0.242 s. The first Rustc uploaded 606 MB in
+1.385 s and expired in CAS readback after 24.981 s of preparation.
 REAPI certifies the full source frontier before remote effects and publication.
 Cold/warm CrateInfo matched four rows. RootCompute took 9.979/8.062 s and
 Archive dispatch 8.725/8.183 s. Warm discarded 15,096 completed prefix rows
@@ -83,13 +81,14 @@ returned and at its live relay before cleanup ended. AC, Execute and publication
 stayed gated. Same-runtime EOF recovery reused the upload and published both
 outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
 36 streams at 0.44–0.45 s including verification for the same first Rustc.
-Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` let retained
-`97825fd2d` publish worker-matched `//pkg:probe` in 26.803 s. Cold hit WorkDeadline
-after two verified worker results. Both admitted zero external Source I/O.
-For the same 96 inputs, `ff37208e3` cut small RPCs from 60 to 28. Cold expired
-awaiting five digests. Coalesce within the same fenced
-action across streams, preserving sorted per-digest outcomes. General Registry
-needs a command-owned HTTP/1 and HTTP/2 pool.
+Cold expired on a 194-byte BatchRead. Adjacent batching `d8c38c031` cut small
+RPCs from 60 to 28 for the same 96 inputs (`ff37208e3`). Cold expired awaiting
+five digests. Lookahead `4ef19b9b2` coalesces across streams in the same fenced
+action and preserves sorted per-digest outcomes. At `40b69f1df`, retained
+published the same worker-matched `//pkg:probe` in 24.445 s, down from 26.803 s
+at `97825fd2d`. Cold wrote the third action to CAS and expired after two
+verified worker results. Both admitted zero external Source I/O. Locate the remaining
+cold phase. General Registry needs a command-owned HTTP/1 and HTTP/2 pool.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
