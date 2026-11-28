@@ -14,6 +14,14 @@ use super::consume_chunk;
 use super::from_proto;
 use super::proto;
 use super::read_response_data;
+#[cfg(feature = "cas-readback-probe")]
+use super::readback_probe::ReadTiming;
+#[cfg(feature = "cas-readback-probe")]
+use super::readback_probe::ReadbackPlan;
+#[cfg(feature = "cas-readback-probe")]
+use super::readback_probe::ReadbackProbe;
+#[cfg(feature = "cas-readback-probe")]
+use super::readback_probe::digest_row;
 use super::to_proto;
 use super::verify_download;
 
@@ -66,12 +74,74 @@ impl BatchLimits {
 }
 
 impl CacheClient {
+    #[cfg(feature = "cas-readback-probe")]
+    pub fn readback_probe_plan(&self, required: &BTreeSet<ReapiDigest>) -> ReadbackPlan {
+        let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
+        let mut remaining = required.iter().peekable();
+        let mut group = Vec::with_capacity(limits.count.min(required.len()));
+        let mut required_counts = [[0; 2]; 2];
+        let mut planned_rpcs = [0; 2];
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"slug-wp425-cas-readback-plan-v1");
+        let mut shape = Sha256::new();
+        shape.update(b"slug-wp425-cas-group-shape-v1");
+        while remaining.peek().is_some() {
+            let response_limit = limits.take_group(&mut remaining, &mut group);
+            let route = usize::from(group.is_empty());
+            if route == 1 {
+                group.push(remaining.next().expect("peeked required digest"));
+            }
+            planned_rpcs[route] += 1;
+            required_counts[route][0] += group.len() as u128;
+            shape.update([route as u8]);
+            shape.update((group.len() as u64).to_be_bytes());
+            shape.update((response_limit as u64).to_be_bytes());
+            for digest in &group {
+                required_counts[route][1] += u128::from(digest.size_bytes());
+                digest_row(&mut fingerprint, route, digest);
+            }
+        }
+        ReadbackPlan {
+            required: required_counts,
+            required_sha256: format!("{:x}", fingerprint.finalize()),
+            planned_rpcs,
+            group_shape_sha256: format!("{:x}", shape.finalize()),
+            limits: [limits.response_bytes, limits.count as u64],
+        }
+    }
+
     /// Verify every required digest in sorted order without retaining its bytes.
     /// A streamed digest is a barrier between contiguous unary groups.
     pub async fn verify_required_blobs(
         &self,
         required: &BTreeSet<ReapiDigest>,
+        check_active: impl FnMut() -> io::Result<()> + Send,
+    ) -> Result<(), CacheError> {
+        self.verify_required_blobs_inner(
+            required,
+            check_active,
+            #[cfg(feature = "cas-readback-probe")]
+            None,
+        )
+        .await
+    }
+
+    #[cfg(feature = "cas-readback-probe")]
+    pub async fn verify_required_blobs_profiled(
+        &self,
+        required: &BTreeSet<ReapiDigest>,
+        check_active: impl FnMut() -> io::Result<()> + Send,
+        probe: &mut ReadbackProbe,
+    ) -> Result<(), CacheError> {
+        self.verify_required_blobs_inner(required, check_active, Some(probe))
+            .await
+    }
+
+    async fn verify_required_blobs_inner(
+        &self,
+        required: &BTreeSet<ReapiDigest>,
         mut check_active: impl FnMut() -> io::Result<()> + Send,
+        #[cfg(feature = "cas-readback-probe")] mut probe: Option<&mut ReadbackProbe>,
     ) -> Result<(), CacheError> {
         let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
         let mut remaining = required.iter().peekable();
@@ -83,11 +153,27 @@ impl CacheClient {
                 let digest = remaining.next().expect("peeked required digest");
                 // Reuse the exact ByteStream path, including when the blob
                 // could fit the ordinary uncapped singleton BatchRead.
-                self.read_blob_verified_on_route(digest, false, |_| Ok(()))
-                    .await?;
+                self.read_blob_verified_on_route(
+                    digest,
+                    false,
+                    |_| Ok(()),
+                    #[cfg(feature = "cas-readback-probe")]
+                    probe.as_deref_mut().map(|p| p.begin(1, &[digest])),
+                )
+                .await?;
             } else {
-                self.verify_batch(&group, response_limit, &mut check_active)
-                    .await?;
+                self.verify_batch(
+                    &group,
+                    response_limit,
+                    &mut check_active,
+                    #[cfg(feature = "cas-readback-probe")]
+                    probe.as_deref_mut().map(|p| p.begin(0, &group)),
+                )
+                .await?;
+            }
+            #[cfg(feature = "cas-readback-probe")]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.finish();
             }
         }
         Ok(())
@@ -98,6 +184,7 @@ impl CacheClient {
         group: &[&ReapiDigest],
         response_limit: usize,
         check_active: &mut (impl FnMut() -> io::Result<()> + Send),
+        #[cfg(feature = "cas-readback-probe")] mut probe: Option<&mut ReadTiming>,
     ) -> Result<(), CacheError> {
         let request = proto::BatchReadBlobsRequest {
             instance_name: self.instance_name.clone(),
@@ -115,13 +202,21 @@ impl CacheClient {
             )
             .max_encoding_message_size(MAX_WIRE_BYTES)
             .max_decoding_message_size(response_limit);
-        let response = cas
-            .batch_read_blobs(request)
-            .await
+        let response = measure_readback!(probe, Batch, cas.batch_read_blobs(request).await)
             .map_err(CacheError::Transport)?
             .into_inner();
+        #[cfg(feature = "cas-readback-probe")]
+        if let Some(probe) = probe.as_deref_mut() {
+            probe.rpc_ended = true;
+        }
         active(check_active)?;
-        verify_batch_response(group, &response, check_active)
+        verify_batch_response(
+            group,
+            &response,
+            check_active,
+            #[cfg(feature = "cas-readback-probe")]
+            probe,
+        )
     }
 }
 
@@ -133,6 +228,7 @@ fn verify_batch_response(
     requested: &[&ReapiDigest],
     batch: &proto::BatchReadBlobsResponse,
     check_active: &mut impl FnMut() -> io::Result<()>,
+    #[cfg(feature = "cas-readback-probe")] mut probe: Option<&mut ReadTiming>,
 ) -> Result<(), CacheError> {
     let incomplete =
         || CacheError::Protocol("BatchReadBlobs omitted or duplicated response".to_owned());
@@ -162,8 +258,20 @@ fn verify_batch_response(
         let bytes = read_response_data(response.ok_or_else(incomplete)?)?;
         let mut size = 0;
         let mut hasher = Sha256::new();
-        consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))?;
-        verify_download(digest, size, hasher)?;
+        measure_readback!(
+            probe,
+            SizeAndSha,
+            consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))
+        )?;
+        #[cfg(feature = "cas-readback-probe")]
+        if let Some(probe) = probe.as_deref_mut() {
+            probe.consumed(bytes.len());
+        }
+        measure_readback!(probe, SizeAndSha, verify_download(digest, size, hasher))?;
+        #[cfg(feature = "cas-readback-probe")]
+        if let Some(probe) = probe.as_deref_mut() {
+            probe.verified(digest);
+        }
     }
     Ok(())
 }
@@ -265,6 +373,8 @@ mod tests {
                 &requested,
                 &proto::BatchReadBlobsResponse { responses },
                 &mut || Ok(()),
+                #[cfg(feature = "cas-readback-probe")]
+                None,
             )
         };
         check(vec![third.clone(), second.clone(), first.clone()]).unwrap();
@@ -322,13 +432,19 @@ mod tests {
             responses: vec![second, first],
         };
         let mut checked = 0;
-        let error = verify_batch_response(&requested, &batch, &mut || {
-            checked += 1;
-            if checked == 2 {
-                return Err(io::Error::other("original scope refused"));
-            }
-            Ok(())
-        })
+        let error = verify_batch_response(
+            &requested,
+            &batch,
+            &mut || {
+                checked += 1;
+                if checked == 2 {
+                    return Err(io::Error::other("original scope refused"));
+                }
+                Ok(())
+            },
+            #[cfg(feature = "cas-readback-probe")]
+            None,
+        )
         .unwrap_err();
         assert_eq!(checked, 2);
         assert!(

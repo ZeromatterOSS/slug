@@ -255,6 +255,14 @@ impl NativeActionChainInputs {
     pub fn check_active(&self) -> io::Result<()> {
         self.access.check_active()
     }
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    pub fn readback_probe_scope(&self) -> Option<(u64, u128)> {
+        self.access
+            .0
+            .scope
+            .as_ref()
+            .map(|scope| scope.readback_probe_scope())
+    }
     /// Retain this exact selected lease set and ORIGINAL scope while an owned
     /// transport effect runs. Cancellation drops the effect future; any already
     /// running blocking reader still owns its own complete lifetime guards.

@@ -21,7 +21,29 @@ use crate::ReapiDigest;
 use crate::proto;
 use crate::proto::google::bytestream;
 
+#[cfg(feature = "cas-readback-probe")]
+mod readback_probe;
 mod reader_upload;
+#[cfg(feature = "cas-readback-probe")]
+pub use readback_probe::ReadbackPlan;
+#[cfg(feature = "cas-readback-probe")]
+pub use readback_probe::ReadbackProbe;
+
+// Pending await timing remains in the caller's receipt after cancellation.
+macro_rules! measure_readback {
+    ($probe:ident, $phase:ident, $operation:expr) => {{
+        #[cfg(feature = "cas-readback-probe")]
+        if let Some(probe) = $probe.as_deref_mut() {
+            probe.begin(crate::cache_client::readback_probe::Phase::$phase);
+        }
+        let result = $operation;
+        #[cfg(feature = "cas-readback-probe")]
+        if let Some(probe) = $probe.as_deref_mut() {
+            probe.end();
+        }
+        result
+    }};
+}
 mod required_reads;
 
 #[derive(Debug, Clone, Copy)]
@@ -281,7 +303,14 @@ impl CacheClient {
         F: FnMut(&[u8]) -> Result<(), CacheError>,
     {
         let batch = digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64;
-        self.read_blob_verified_on_route(digest, batch, sink).await
+        self.read_blob_verified_on_route(
+            digest,
+            batch,
+            sink,
+            #[cfg(feature = "cas-readback-probe")]
+            None,
+        )
+        .await
     }
 
     async fn read_blob_verified_on_route<F>(
@@ -289,6 +318,7 @@ impl CacheClient {
         digest: &ReapiDigest,
         batch: bool,
         mut sink: F,
+        #[cfg(feature = "cas-readback-probe")] mut probe: Option<&mut readback_probe::ReadTiming>,
     ) -> Result<(), CacheError>
     where
         F: FnMut(&[u8]) -> Result<(), CacheError>,
@@ -314,22 +344,48 @@ impl CacheClient {
         } else {
             let mut client =
                 bytestream::byte_stream_client::ByteStreamClient::new(self.channel.clone());
-            let mut responses = client
-                .read(bytestream::ReadRequest {
-                    resource_name: self.resource_name(digest, false),
-                    read_offset: 0,
-                    read_limit: 0,
-                })
-                .await
-                .map_err(CacheError::Transport)?
-                .into_inner();
-            while let Some(response) = responses.message().await.map_err(CacheError::Transport)? {
+            let mut responses = measure_readback!(
+                probe,
+                StreamOpen,
+                client
+                    .read(bytestream::ReadRequest {
+                        resource_name: self.resource_name(digest, false),
+                        read_offset: 0,
+                        read_limit: 0,
+                    })
+                    .await
+            )
+            .map_err(CacheError::Transport)?
+            .into_inner();
+            while let Some(response) =
+                measure_readback!(probe, StreamBody, responses.message().await)
+                    .map_err(CacheError::Transport)?
+            {
                 for chunk in response.data.chunks(self.policy.chunk_bytes) {
-                    consume_chunk(chunk, digest, &mut size, &mut hasher, &mut sink)?;
+                    measure_readback!(
+                        probe,
+                        SizeAndSha,
+                        consume_chunk(chunk, digest, &mut size, &mut hasher, &mut sink)
+                    )?;
+                    #[cfg(feature = "cas-readback-probe")]
+                    if let Some(probe) = probe.as_deref_mut() {
+                        probe.consumed(chunk.len());
+                    }
                 }
             }
+            #[cfg(feature = "cas-readback-probe")]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.rpc_ended = true;
+            }
         }
-        verify_download(digest, size, hasher)
+        let result = measure_readback!(probe, SizeAndSha, verify_download(digest, size, hasher));
+        #[cfg(feature = "cas-readback-probe")]
+        if result.is_ok()
+            && let Some(probe) = probe
+        {
+            probe.verified(digest);
+        }
+        result
     }
 
     fn resource_name(&self, digest: &ReapiDigest, upload: bool) -> String {

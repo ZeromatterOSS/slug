@@ -25,6 +25,10 @@ use slug_reapi_cache_v2::CacheError;
 use slug_reapi_cache_v2::TransferPolicy;
 
 use crate::action_cache::ActionResult;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use crate::action_chain::readback_probe::EffectPhase;
+#[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+use crate::action_chain::readback_probe::EffectProbe;
 use crate::cas::GeneratedOutput;
 use crate::command::ReapiActionIdentity;
 use crate::command::ReapiCommand;
@@ -353,6 +357,8 @@ pub(crate) async fn execute_staged(
         inline_output_files,
         uploads,
         StagedOutputMode::RetainBytes,
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        None,
     )
     .await?
     else {
@@ -393,6 +399,9 @@ pub(crate) async fn execute_staged_metadata(
     channel: tonic::transport::Channel,
     uploads: Vec<ReapiDigest>,
     metadata: MetadataExecution,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))] probe: Option<
+        &mut EffectProbe,
+    >,
 ) -> Result<StagedExecution, RemoteExecutionError> {
     execute_staged_outputs(
         config,
@@ -403,6 +412,8 @@ pub(crate) async fn execute_staged_metadata(
         Vec::new(),
         uploads,
         StagedOutputMode::Metadata(metadata),
+        #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+        probe,
     )
     .await
 }
@@ -416,16 +427,25 @@ async fn execute_staged_outputs(
     inline_output_files: Vec<String>,
     uploads: Vec<ReapiDigest>,
     output_mode: StagedOutputMode,
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))] mut probe: Option<
+        &mut EffectProbe,
+    >,
 ) -> Result<StagedExecution, RemoteExecutionError> {
     let (retain_bytes, requested, action_cache) = match output_mode {
         StagedOutputMode::RetainBytes => (true, false, InlineActionCache::Deferred),
         StagedOutputMode::Metadata(metadata) => (false, metadata.requested, metadata.action_cache),
     };
     let ac_result = match action_cache {
-        InlineActionCache::Deferred => cache
-            .get_action_result(&identity.action_digest, inline_output_files.clone())
-            .await
-            .map_err(cache_error)?,
+        InlineActionCache::Deferred => {
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.enter(EffectPhase::ActionCache);
+            }
+            cache
+                .get_action_result(&identity.action_digest, inline_output_files.clone())
+                .await
+                .map_err(cache_error)?
+        }
         InlineActionCache::Hit(result) => Some(*result),
         InlineActionCache::Miss => None,
     };
@@ -433,6 +453,10 @@ async fn execute_staged_outputs(
         Some(cached) => (cached, true),
         None => {
             // AC miss: proceed to Execute.
+            #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.enter(EffectPhase::Execute);
+            }
             let mut execution = proto::execution_client::ExecutionClient::new(channel);
             let result =
                 execute_through_server(&mut execution, config, &identity, inline_output_files)
@@ -440,6 +464,10 @@ async fn execute_staged_outputs(
             (result.0, result.1)
         }
     };
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    if let Some(probe) = probe.as_deref_mut() {
+        probe.enter(EffectPhase::ResultFiles);
+    }
     if let Some(exit_code) = NonZeroI32::new(result.exit_code) {
         if requested {
             return requested_action_failure(result, exit_code, cached_result, cache)
@@ -473,6 +501,10 @@ async fn execute_staged_outputs(
             ))
         })
         .collect::<Result<Vec<_>, RemoteExecutionError>>()?;
+    #[cfg(all(feature = "cas-readback-probe", target_os = "linux"))]
+    if let Some(probe) = probe {
+        probe.enter(EffectPhase::ResultTrees);
+    }
     let directories =
         crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
     let mut action_result = ActionResult::new(outputs).with_output_directories(directories);

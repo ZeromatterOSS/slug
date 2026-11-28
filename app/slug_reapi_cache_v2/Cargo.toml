@@ -6,6 +6,9 @@ name = "slug_reapi_cache_v2"
 repository = { workspace = true }
 version = "0.1.0"
 
+[features]
+cas-readback-probe = []
+
 [dependencies]
 futures = { workspace = true }
 prost = { workspace = true }
