@@ -1,0 +1,29 @@
+# Installed repository launcher qualification
+
+Run the qualification as the unprivileged CLI user. The host needs a
+root-owned `/usr/bin/bwrap` and `/usr/bin/python3`. Choose a short, protected
+local directory for the executable, evidence and daemon socket.
+
+```bash
+cargo build --locked --profile release-symbols -p slug_cli_v2 \
+    --example installed_repository_qualification
+install -m 0555 target/release-symbols/examples/installed_repository_qualification \
+    "$QUALIFICATION_PARENT/slug"
+python3 -B tests/v2_fixture_support/installed_repository_qualification/run.py \
+    "$QUALIFICATION_PARENT/slug" --output-parent "$QUALIFICATION_PARENT"
+```
+
+The executable uses ordinary command syntax through the protected startup
+entry point. The runner assembles the pinned offline registry and checks
+one-shot cquery, two retained cqueries, refusal of a foreign workspace, and
+two clients contending for a fresh output base. Successful commands must
+publish the confinement witness and the same configured target. The runner
+checks the published directory, socket peer, executable and PID. Shutdown
+waits for that exact process and generation to retire.
+
+The first payload checks retired capabilities, no-new-privileges, seccomp,
+and closed setup descriptors. Its Unix socket attempt must return `EPERM`
+after the same operation succeeds on the Host. The repository exports its
+target after the first nonzero Execute, rooted read, template and delete, and
+a second Execute that verifies the same root identity. Each output stream
+is capped at 16 KiB.

@@ -12,11 +12,8 @@ Native retention stayed within the fixed bank and teardown refunded all credits.
 Scoped HTTPS freshness with an omitted checksum, repeated Workspace publication
 with retained readers, and the native Archive exact/+1 envelope passed.
 
-Protected `21f271d4b` passed unprivileged one-shot and retained confinement.
-[Stage 8 cquery][stage8] matched four CrateInfo cases per route with empty
-stderr and one daemon generation. Installed passed ten retained NativeLink
-and 57 CLI load-provenance rows. Generic passed ten during parent timestamp
-changes.
+Protected `21f271d4b` passed confinement, ten NativeLink and 57 CLI provenance
+rows. [Stage 8][stage8] matched four CrateInfo cases per route.
 
 A fresh REAPI failure admits empty stdout and up to 1 MiB of inline or verified
 CAS stderr. Core rechecks sources before publishing prints, diagnostic and
@@ -87,12 +84,12 @@ NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Current native controls passed pre-payload quota transfer, last-reader
 release and distinct nested Host proc confinement (`63f755beb75d`,
 `67e975d54431`). Bash startup reads its own process group.
-Core now retains the protected launcher pair in its runtime bank. An installed
-Core probe held exactly two image descriptors across two cqueries and returned
-to baseline on drop. Managed Server checks the pinned directory, mount and
-namespace at admission and dispatch. A protected probe and the fresh default
-CLI each passed two commands on their retained listener. Next wire protected
-CLI startup and qualify managed generation publication and retirement.
+Core retains both launcher descriptors in its runtime bank until drop.
+Managed Server checks the pinned directory, mount and namespace at admission
+and dispatch. The protected CLI qualification passed one-shot and retained
+cqueries, foreign-workspace refusal, two cold contenders and exact generation
+retirement. A live generic daemon kept its endpoint on the same output base.
+Next wire the public Starlark formatter and requalify pinned Rust.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
