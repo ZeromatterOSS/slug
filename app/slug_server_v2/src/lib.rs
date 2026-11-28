@@ -51,7 +51,7 @@ pub struct Daemon {
     #[cfg(test)]
     forwarded_archive_distdirs: Vec<ArchiveDistdirPolicy>,
     #[cfg(test)]
-    process_host_for_test: std::sync::Arc<ProcessHostOwner>,
+    process_host_for_test: Option<std::sync::Arc<ProcessHostOwner>>,
 }
 
 impl Daemon {
@@ -62,11 +62,21 @@ impl Daemon {
         let process_host = ProcessHostOwner::native();
         let runtime =
             WorkspaceRuntime::new(workspace.as_ref().to_path_buf(), process_host.clone())?;
-        let workspace = runtime.workspace().to_path_buf();
-        Ok(Self {
-            workspace,
+        Ok(Self::from_runtime(
+            runtime,
             #[cfg(test)]
-            process_host_for_test: process_host,
+            Some(process_host),
+        ))
+    }
+
+    fn from_runtime(
+        runtime: WorkspaceRuntime,
+        #[cfg(test)] process_host_for_test: Option<std::sync::Arc<ProcessHostOwner>>,
+    ) -> Self {
+        Self {
+            workspace: runtime.workspace().to_path_buf(),
+            #[cfg(test)]
+            process_host_for_test,
             runtime,
             observations: FilesystemObservationAdapter::default(),
             #[cfg(test)]
@@ -75,7 +85,7 @@ impl Daemon {
             forwarded_repository_environments: Vec::new(),
             #[cfg(test)]
             forwarded_archive_distdirs: Vec::new(),
-        })
+        }
     }
     pub fn workspace(&self) -> &Path {
         &self.workspace
@@ -1091,6 +1101,10 @@ pub use server::CqueryOutput;
 pub use server::CqueryRequest;
 pub use server::DaemonRequest;
 pub use server::DaemonResponse;
+#[cfg(target_os = "linux")]
+pub use server::ManagedDaemonConnection;
+#[cfg(target_os = "linux")]
+pub use server::ManagedWorkspace;
 pub use server::QueryRequest;
 pub use server::RUN_ENVIRONMENT_TO_CLEAR;
 pub use server::RemoteRequest;
@@ -1105,6 +1119,8 @@ pub use server::send_query_request;
 pub use server::send_run_request;
 pub use server::send_shutdown;
 pub use server::serve;
+#[cfg(target_os = "linux")]
+pub use server::serve_managed_listener;
 pub use server::socket_path;
 
 #[cfg(test)]

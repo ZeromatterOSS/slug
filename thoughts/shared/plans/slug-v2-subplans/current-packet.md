@@ -89,8 +89,10 @@ release and distinct nested Host proc confinement (`63f755beb75d`,
 `67e975d54431`). Bash startup reads its own process group.
 Core now retains the protected launcher pair in its runtime bank. An installed
 Core probe held exactly two image descriptors across two cqueries and returned
-to baseline on drop. A fresh default CLI kept General disabled. Next qualify
-protected CLI startup and managed daemon ownership on this code.
+to baseline on drop. Managed Server checks the pinned directory, mount and
+namespace at admission and dispatch. A protected probe and the fresh default
+CLI each passed two commands on their retained listener. Next wire protected
+CLI startup and qualify managed generation publication and retirement.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
