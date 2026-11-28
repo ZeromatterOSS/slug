@@ -51,19 +51,14 @@ content requests per check. The Source snapshot seal passed original-FD
 `EROFS`, live-writer `EBUSY`, pre-seal drift, retirement and Process controls.
 Sealed Source certificate repeats passed at exactly 64 acquisitions without
 reading payloads. A missing certificate still refused acquisition 65.
-Protected cut `5e0d1f86f` reached 43 CAS entries cold and 114 retained.
-The retained worker compiled the tinyjson prerequisite from empty AC, with
-verified action, output bytes and worker timing. Both hit the 27-second
-work deadline before probe publication. A bounded trace on `1e87600ed` counted
-117 local metadata steps and four Rustc steps. The first 109 rechecks consumed
-0.242 s. The first Rustc uploaded 606 MB in 1.385 s and expired in verified
-CAS readback, after 24.981 s of command preparation.
+Protected `5e0d1f86f` staged 43/114 CAS blobs and verified the retained tinyjson
+worker result before WorkDeadline. At `1e87600ed`, 109 rechecks took 0.242 s.
+The first of four Rustc steps uploaded 606 MB in 1.385 s and expired in CAS
+readback after 24.981 s of preparation.
 REAPI certifies the full source frontier before remote effects and publication.
-One runtime's cold/warm profile matched all four
-CrateInfo rows. Cold/warm RootCompute took 9.979/8.062 s and Archive dispatch
-8.725/8.183 s. The warm command discarded 15,096 completed module-toolchain
-prefix rows across 458 Needs. Check the cost of completed package-local work
-while preserving the ordered source and event closure.
+Cold/warm CrateInfo matched four rows. RootCompute took 9.979/8.062 s and
+Archive dispatch 8.725/8.183 s. Warm discarded 15,096 completed prefix rows
+across 458 Needs. Check package-local work while retaining source/event order.
 The Archive reader trace observed 337,918,881 bytes across 22 verified readers.
 The deadline also covers remote I/O. Review separate finite supervision for
 remote-only CAS verification and worker waits before changing clock semantics.
@@ -85,11 +80,15 @@ tools and a missing pinned tinyjson crate. Keep the original freshness control.
 The authored SHA-pinned variant at `3efd37aaa` matched Bazel 9.2 CrateInfo and
 four ordered action rows. Cold and retained Builds admitted zero external
 source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
-Both settled at WorkDeadline before publication. A held NativeLink readback
-retired locally before Build returned and at the live peer before cleanup
-ended. No AC, Execute or publication followed. Same-runtime EOF recovery
-reused the verified upload and published both outputs. Profile pinned Rust CAS
-routes next. Pooled Registry HTTPS still needs ownership.
+Both settled at WorkDeadline. A held NativeLink read retired before Build
+returned and at its live relay before cleanup ended. AC, Execute and publication
+stayed gated. Same-runtime EOF recovery reused the upload and published both
+outputs. Profile `a09a97840` measured 60 singleton BatchReads at 1.36 s versus
+36 streams at 0.44–0.45 s including verification for the same first Rustc.
+Cold expired awaiting a 194-byte BatchRead. Group adjacent small digests under
+the existing reader fence and frame cap. Verify exact set, sizes and hashes,
+then replay pinned cold and retained. General Registry HTTPS uses permanent
+Hyper and needs a command-owned connection lifecycle.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
