@@ -181,12 +181,12 @@ The bounded six-archive gate and authored General glob cquery are accepted.
 The authentic inactive Rust driver, scoped HTTPS freshness, repeated Workspace
 publication, Archive envelope and public Rust action comparison passed.
 Production activation, its Rust REAPI gate and full Slug closure remain open
-under the [bootstrap readiness matrix][readiness]. Cut `1e87600ed` matched five paired
-CrateInfo rows. Conservative RSS was 0.753×–1.118× Bazel, within 1.25×.
-Raw edition-change/restoration RSS reached 1.765×/1.798×. Keep the raw values
-and count verified shared address spaces once. Warm cquery still took 22.558 s
-against 0.051 s for Bazel. Whole Build latency and RSS remain open. Reassess
-new ownership, compatibility or resource prerequisites under the orchestration skill.
+under the [bootstrap readiness matrix][readiness]. Five paired CrateInfo rows
+had conservative RSS 0.753×–1.118× Bazel (`1e87600ed`). Raw peaks reached
+1.765×/1.798×. Count verified shared address spaces once. Warm cquery took
+22.558/0.051 s. Cold pinned Builds matched four worker outputs, with RSS
+0.591× Bazel and wall 26.755/13.799 s (`c9ecdce9e189`). Retained Build RSS
+and Build latency remain open. Reassess new prerequisites under the skill.
 
 ## Evidence and history
 
