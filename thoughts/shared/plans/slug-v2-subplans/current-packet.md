@@ -71,10 +71,8 @@ The deadline also covers remote I/O. Review separate finite supervision for
 remote-only CAS verification and worker waits before changing clock semantics.
 Require drained native readers and jobs, one sticky Source budget across
 retries, fresh Execute and publication checks, and local and remote cancellation.
-ActionChain CAS readback requires drained upload readers and closes new opens.
-Queued, running, buffered and cancelled read owners passed retirement checks.
-NativeLink confirmed that a held reader prevents Execute. A real cache miss
-followed by a downstream Host source change also produced zero Execute calls.
+ActionChain closes upload reads during CAS verification. NativeLink held-reader
+and post-cache-miss Host drift cases each prevented Execute.
 General ActionChain closes process admission before transport and waits through
 reap, capture and result delivery under the original deadline. Dormant sealed
 backing stays charged. Four native lifecycle and six NativeLink cases passed.
@@ -84,10 +82,12 @@ kept its lease Busy until the file worker retired, then resolved the same
 registry module. Scoped HTTPS resolver jobs retain parser credit through
 cancellation and drain under the original Source deadline before transport or
 recovery. At protected cut `d05c3753b`, cold Build, cold cquery and retained
-Build each admitted six scoped HTTP requests. Native Registry and legacy
-external counts were zero. Both Builds reached CAS staging, settled their
-leases and hit WorkDeadline. Attribute and resolve the six admissions before
-qualifying local acquisition. Pooled Registry HTTPS still needs lifecycle ownership.
+Build each admitted six scoped HTTP requests. Both Builds staged CAS
+(95/114 blobs), settled and hit WorkDeadline. Cold origin trace `3f520db2a`
+matched five checksum-omitted nightly tools and a missing pinned tinyjson crate.
+Qualify an authored SHA-pinned variant with Bazel and Slug action equivalence
+and zero external admissions. Keep the original freshness control. Pooled
+Registry HTTPS still needs lifecycle ownership.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
