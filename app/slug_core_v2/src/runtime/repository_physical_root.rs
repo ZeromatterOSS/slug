@@ -61,6 +61,7 @@ mod observation;
 mod reader;
 pub(in crate::runtime) use observation::SealedGeneralObservation;
 mod body_coverage;
+mod compressed_capture;
 pub(in crate::runtime) use body_coverage::*;
 mod resources;
 mod routed;

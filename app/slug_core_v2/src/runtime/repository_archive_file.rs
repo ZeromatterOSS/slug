@@ -65,29 +65,29 @@ pub(super) fn file_path(value: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn capture_file(
+pub(super) fn capture_file<C: std::io::Write>(
     _original: &str,
-    _capture: tempfile::NamedTempFile,
+    _capture: C,
     _integrity: [u8; 32],
     _limit: u64,
     _subject: &str,
     _active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<C, String> {
     let _ = scope;
     Err("BCR file capture is supported only on Linux".into())
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn capture_file(
+pub(super) fn capture_file<C: std::io::Write>(
     original: &str,
-    capture: tempfile::NamedTempFile,
+    capture: C,
     integrity: [u8; 32],
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<C, String> {
     let capture = capture_path(
         &file_path(original)?,
         capture,
@@ -120,29 +120,29 @@ impl FileCaptureError {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn capture_path(
+pub(super) fn capture_path<C: std::io::Write>(
     path: &Path,
-    capture: tempfile::NamedTempFile,
+    capture: C,
     integrity: [u8; 32],
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<C, String> {
     capture_path_typed(path, capture, integrity, limit, subject, active, scope)
         .map_err(FileCaptureError::into_message)
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn capture_path_typed(
+pub(super) fn capture_path_typed<C: std::io::Write>(
     path: &Path,
-    capture: tempfile::NamedTempFile,
+    capture: C,
     integrity: [u8; 32],
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<tempfile::NamedTempFile, FileCaptureError> {
+) -> Result<C, FileCaptureError> {
     capture_path_with_expected(
         path,
         capture,
@@ -157,14 +157,14 @@ pub(super) fn capture_path_typed(
 /// Only the command-fresh General archive owner selects omitted expectation.
 /// This does not make any natural Source or distdir consumer checksum-optional.
 #[cfg(target_os = "linux")]
-pub(super) fn capture_file_without_expected_checksum(
+pub(super) fn capture_file_without_expected_checksum<C: std::io::Write>(
     original: &str,
-    capture: tempfile::NamedTempFile,
+    capture: C,
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<C, String> {
     capture_path_with_expected(
         &file_path(original)?,
         capture,
@@ -178,30 +178,28 @@ pub(super) fn capture_file_without_expected_checksum(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn capture_file_without_expected_checksum(
+pub(super) fn capture_file_without_expected_checksum<C: std::io::Write>(
     _original: &str,
-    _capture: tempfile::NamedTempFile,
+    _capture: C,
     _limit: u64,
     _subject: &str,
     _active: &dyn Fn() -> bool,
     _scope: &Arc<SourceServiceScope>,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<C, String> {
     Err("command-fresh file archive capture is supported only on Linux".into())
 }
 
 #[cfg(target_os = "linux")]
-fn capture_path_with_expected(
+fn capture_path_with_expected<C: std::io::Write>(
     path: &Path,
-    mut capture: tempfile::NamedTempFile,
+    mut capture: C,
     expected: Option<[u8; 32]>,
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<tempfile::NamedTempFile, FileCaptureError> {
+) -> Result<C, FileCaptureError> {
     use std::fs::OpenOptions;
-    use std::io::Read;
-    use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::OpenOptionsExt;

@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -11,6 +12,8 @@ use std::time::Instant;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use sha2::Digest;
+use sha2::Sha256;
 use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -158,7 +161,7 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
     let baseline = bank.snapshot().retained_bytes;
     let scope = scope();
     let runtime = runtime();
-    let mut capture = VerifiedWorkspaceArchiveCapture::capture(
+    let capture = VerifiedWorkspaceArchiveCapture::capture(
         &request,
         &bank,
         &runtime,
@@ -167,13 +170,11 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
         &|| true,
     )
     .unwrap();
-    let temp = capture.capture.as_ref().unwrap().path().to_owned();
-    let capture_fd = capture.capture.as_ref().unwrap().as_file().as_raw_fd();
-    assert_eq!(capture.sha256, sha);
-    assert_eq!(
-        capture.frame.as_ref().unwrap().len(),
-        compressed.len() as u64
-    );
+    let file = capture.capture.verified_file(&scope, &|| true).unwrap();
+    let capture_fd = file.as_raw_fd();
+    assert_eq!(capture.capture.digest(), sha);
+    assert_eq!(file.metadata().unwrap().len(), compressed.len() as u64);
+    assert_eq!(file.metadata().unwrap().nlink(), 0);
     assert_eq!(bank.snapshot().native_fds, 8);
     assert_eq!(bank.snapshot().backing_bytes, CAPTURE_BYTES);
     // The original source may change after capture. Extraction retains the
@@ -217,10 +218,8 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
         1_600_000_000
     );
     assert_eq!(fs::read(display.join("untouched")).unwrap(), b"foreign");
-    capture.close_capture().unwrap();
     drop(capture);
     closed(capture_fd);
-    assert!(!temp.exists());
     assert_eq!(
         (
             bank.snapshot().retained_bytes,
@@ -319,84 +318,98 @@ fn archive_capture_fd_and_backing_refusals_precede_source_io() {
 }
 
 #[test]
-fn archive_capture_verifier_rejects_truncation_growth_wrong_bytes_and_hardlinks() {
+fn archive_capture_verifier_rejects_bad_body_bounds_and_unsealable_inputs() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path().join("capture");
+    let bytes = b"original";
+    let limit = bytes.len() as u64;
+    let actual = <[u8; 32]>::from(Sha256::digest(bytes));
+    let scope = scope();
+    let bank = resources(4, 4 * limit);
+    let verify = |file, expected| {
+        CompressedCapture::finish(
+            file,
+            expected,
+            limit,
+            &scope,
+            &|| true,
+            bank.reserve(64 * 1024, 1, 0).unwrap(),
+            bank.reserve(0, 0, limit).unwrap(),
+        )
+    };
+    let credit_before = bank.snapshot().retained_bytes;
     for changed in [b"short".as_slice(), b"original plus one", b"ORIGINAL"] {
-        fs::write(&path, b"original").unwrap();
-        let file = File::open(&path).unwrap();
-        let frame = file.metadata().unwrap();
-        fs::write(&path, changed).unwrap();
-        assert!(
-            verify_capture(
-                &file,
-                &frame,
-                Some(Sha256::digest(b"original").into()),
-                &scope(),
-                &|| true
-            )
-            .is_err()
-        );
+        let mut file = CompressedCapture::open_writer().unwrap();
+        file.write_all(changed).unwrap();
+        let fd = file.as_raw_fd();
+        assert!(verify(file, Some(actual)).is_err());
+        closed(fd);
+        assert_eq!(bank.snapshot().backing_bytes, 0);
     }
-    fs::write(&path, b"original").unwrap();
+    let mut too_large = CompressedCapture::open_writer().unwrap();
+    too_large.write_all(b"original!").unwrap();
+    assert!(verify(too_large, None).is_err());
+
+    fs::write(&path, bytes).unwrap();
     fs::hard_link(&path, fixture.path().join("alias")).unwrap();
-    let file = File::open(&path).unwrap();
-    let frame = file.metadata().unwrap();
-    assert!(
-        verify_capture(
-            &file,
-            &frame,
-            Some(Sha256::digest(b"original").into()),
-            &scope(),
-            &|| true
-        )
-        .is_err()
+    assert!(verify(File::open(&path).unwrap(), Some(actual)).is_err());
+    assert!(verify(File::open(fixture.path()).unwrap(), None).is_err());
+
+    let writer = CompressedCapture::open_writer().unwrap();
+    assert_eq!(
+        unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SEAL) },
+        0
     );
-    let directory = File::open(fixture.path()).unwrap();
-    assert!(
-        verify_capture(
-            &directory,
-            &directory.metadata().unwrap(),
-            Some([0; 32]),
-            &scope(),
-            &|| true
-        )
-        .is_err()
-    );
+    assert!(verify(writer, None).is_err());
+
+    let mut exact = CompressedCapture::open_writer().unwrap();
+    exact.write_all(bytes).unwrap();
+    let verified = verify(exact, Some(actual)).unwrap();
+    assert_eq!(verified.digest(), actual);
+    drop(verified);
+    assert_eq!(bank.snapshot().retained_bytes, credit_before);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
 }
 
 #[test]
 fn archive_capture_verifier_accepts_exact_bytes_above_filebytes_cap_and_refuses_metadata_oversize()
 {
-    let fixture = tempfile::tempdir().unwrap();
-    let path = fixture.path().join("capture");
     let bytes = vec![0xab; 1024 * 1024 + 1];
-    fs::write(&path, &bytes).unwrap();
-    let file = File::open(&path).unwrap();
-    let frame = file.metadata().unwrap();
-    let expected = Sha256::digest(&bytes).into();
-    assert_eq!(
-        verify_capture(&file, &frame, Some(expected), &scope(), &|| true).unwrap(),
-        expected
-    );
-    File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(CAPTURE_BYTES + 1)
-        .unwrap();
-    let large = file.metadata().unwrap();
+    let expected = <[u8; 32]>::from(Sha256::digest(&bytes));
+    let bank = resources(4, CAPTURE_BYTES);
+    let scope = scope();
+    let finish = |file, digest, active: &dyn Fn() -> bool| {
+        CompressedCapture::finish(
+            file,
+            digest,
+            CAPTURE_BYTES,
+            &scope,
+            active,
+            bank.reserve(64 * 1024, 1, 0).unwrap(),
+            bank.reserve(0, 0, CAPTURE_BYTES).unwrap(),
+        )
+    };
+    let mut file = CompressedCapture::open_writer().unwrap();
+    file.write_all(&bytes).unwrap();
+    let verified = finish(file, Some(expected), &|| true).unwrap();
+    assert_eq!(verified.digest(), expected);
+    drop(verified);
+
+    let large = CompressedCapture::open_writer().unwrap();
+    large.set_len(CAPTURE_BYTES + 1).unwrap();
     let calls = Cell::new(0);
     let active = || {
         calls.set(calls.get() + 1);
         true
     };
-    assert!(verify_capture(&file, &large, Some([0; 32]), &scope(), &active).is_err());
+    assert!(finish(large, None, &active).is_err());
     assert_eq!(calls.get(), 1);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
 }
 
 #[test]
-fn archive_capture_mutation_after_verification_and_foreign_scope_refuse_before_root_writes() {
+fn archive_capture_seals_block_mutation_and_foreign_scope_refuses_before_root_writes() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.tar.gz");
     let bytes = compressed(b"body");
@@ -406,7 +419,7 @@ fn archive_capture_mutation_after_verification_and_foreign_scope_refuse_before_r
     let baseline = bank.snapshot().retained_bytes;
     let scope = scope();
     let runtime = runtime();
-    let mut capture = VerifiedWorkspaceArchiveCapture::capture(
+    let capture = VerifiedWorkspaceArchiveCapture::capture(
         &request,
         &bank,
         &runtime,
@@ -429,17 +442,10 @@ fn archive_capture_mutation_after_verification_and_foreign_scope_refuse_before_r
             SourceServiceError::ForeignScope
         ))
     ));
-    capture
-        .capture
-        .as_mut()
-        .unwrap()
-        .as_file_mut()
-        .write_all(b"mutation")
-        .unwrap();
-    assert!(
-        capture
-            .extract_at(&root, &mut 0, &scope, &|| true, None, None)
-            .is_err()
+    let mut file = capture.capture.verified_file(&scope, &|| true).unwrap();
+    assert_eq!(
+        file.write(b"mutation").unwrap_err().raw_os_error(),
+        Some(libc::EPERM)
     );
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
     drop(capture);
@@ -488,7 +494,7 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         )
         .is_err()
     );
-    let mut capture = VerifiedWorkspaceArchiveCapture::capture(
+    let capture = VerifiedWorkspaceArchiveCapture::capture(
         &request,
         &bank,
         &runtime,
@@ -497,8 +503,11 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         &|| true,
     )
     .unwrap();
-    let temp = capture.capture.as_ref().unwrap().path().to_owned();
-    let capture_fd = capture.capture.as_ref().unwrap().as_file().as_raw_fd();
+    let capture_fd = capture
+        .capture
+        .verified_file(&scope, &|| true)
+        .unwrap()
+        .as_raw_fd();
     let fd = File::open(fixture.path()).unwrap();
     let root = RootIo::new(
         &fd,
@@ -526,7 +535,6 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
     );
     drop(capture);
     closed(capture_fd);
-    assert!(!temp.exists());
     assert_eq!(
         (
             bank.snapshot().retained_bytes,
@@ -535,8 +543,9 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         ),
         (baseline, 0, 0)
     );
-    let file = File::open(&source).unwrap();
-    let frame = file.metadata().unwrap();
+    let mut file = CompressedCapture::open_writer().unwrap();
+    file.write_all(&bytes).unwrap();
+    let fd = file.as_raw_fd();
     let live = super::tests::scope();
     let calls = Cell::new(0);
     let active = || {
@@ -548,55 +557,21 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         true
     };
     assert!(
-        verify_capture(
-            &file,
-            &frame,
+        CompressedCapture::finish(
+            file,
             Some(Sha256::digest(&bytes).into()),
+            CAPTURE_BYTES,
             &live,
-            &active
+            &active,
+            bank.reserve(64 * 1024, 1, 0).unwrap(),
+            bank.reserve(0, 0, CAPTURE_BYTES).unwrap(),
         )
         .is_err()
     );
-}
-
-#[test]
-fn archive_capture_failed_unlink_releases_descriptors_and_control_but_keeps_storage_allowance() {
-    let fixture = tempfile::tempdir().unwrap();
-    let source = fixture.path().join("source.tar.gz");
-    let bytes = compressed(b"body");
-    fs::write(&source, &bytes).unwrap();
-    let request = request(&source, Sha256::digest(&bytes).into());
-    let bank = resources(16, CAPTURE_BYTES);
-    let baseline = bank.snapshot().retained_bytes;
-    let scope = scope();
-    let runtime = runtime();
-    let mut capture = VerifiedWorkspaceArchiveCapture::capture(
-        &request,
-        &bank,
-        &runtime,
-        &ArchiveDistdirPolicy::default(),
-        &scope,
-        &|| true,
-    )
-    .unwrap();
-    let temp = capture.capture.as_ref().unwrap().path().to_owned();
-    let capture_fd = capture.capture.as_ref().unwrap().as_file().as_raw_fd();
-    fs::remove_file(&temp).unwrap();
-    fs::create_dir(&temp).unwrap();
-    assert!(capture.close_capture().is_err());
-    drop(capture);
-    closed(capture_fd);
-    assert_eq!(
-        (
-            bank.snapshot().retained_bytes,
-            bank.snapshot().native_fds,
-            bank.snapshot().backing_bytes
-        ),
-        (baseline, 0, CAPTURE_BYTES)
-    );
-    // The contract has no orphan retry owner. This test removes its deliberate
-    // path obstruction, but the conservatively forgotten allowance stays paid.
-    fs::remove_dir(temp).unwrap();
+    closed(fd);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
 }
 
 #[path = "tests/optional_checksum_tests.rs"]

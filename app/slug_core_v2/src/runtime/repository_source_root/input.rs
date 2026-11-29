@@ -8,6 +8,7 @@ use sha2::Digest;
 use sha2::Sha256;
 use slug_bzlmod_v2::RepositorySourceSnapshotKind as Kind;
 
+use super::super::compressed_capture::CompressedCapture;
 use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::repository_archive::SelectedBcrArchive;
@@ -87,7 +88,7 @@ fn host_limits() -> RootIoLimits {
 }
 struct Archive {
     plan: SelectedBcrArchive,
-    archive: Capture,
+    archive: Option<CompressedCapture>,
     overlays: Vec<Capture>,
     patches: Vec<Capture>,
     module: Capture,
@@ -340,26 +341,38 @@ impl SourceRootInput {
                 // individual owners take over their paid storage/FD lifetime.
                 let _admission = resources.reserve(
                     count
-                        .checked_mul(std::mem::size_of::<Capture>() + 64)
+                        .checked_sub(1)
+                        .and_then(|n| n.checked_mul(std::mem::size_of::<Capture>() + 64))
+                        .and_then(|n| n.checked_add(std::mem::size_of::<CompressedCapture>() + 64))
                         .ok_or(PhysicalRootError::Resource)?,
                     count,
                     storage,
                 )?;
-                let archive = Capture::acquire(
-                    plan.integrity,
+                let archive_control = resources.reserve(
+                    std::mem::size_of::<CompressedCapture>() + 64 * 1024 + 8192,
+                    1,
+                    0,
+                )?;
+                let archive_storage = resources.reserve(0, 0, 128 * 1024 * 1024)?;
+                let file = crate::runtime::repository_archive_http::capture_scoped_archive_into(
+                    &plan.urls,
+                    Some(plan.integrity),
+                    "archive",
+                    runtime,
+                    active,
+                    scope,
+                    distdirs,
+                    CompressedCapture::open_writer,
+                )
+                .map_err(PhysicalRootError::Mutation)?;
+                let archive = CompressedCapture::finish(
+                    file,
+                    Some(plan.integrity),
                     128 * 1024 * 1024,
-                    resources,
                     scope,
                     active,
-                    || {
-                        crate::runtime::repository_archive_http::capture_selected_bcr_with_distdirs(
-                            &plan,
-                            runtime,
-                            active,
-                            Some(scope),
-                            distdirs,
-                        )
-                    },
+                    archive_control,
+                    archive_storage,
                 )?;
                 let mut overlays = Vec::new();
                 let mut patches = Vec::new();
@@ -420,7 +433,7 @@ impl SourceRootInput {
                 )?;
                 Input::Archive(Archive {
                     plan,
-                    archive,
+                    archive: Some(archive),
                     overlays,
                     patches,
                     module,
@@ -555,16 +568,17 @@ impl SourceRootInput {
                     use crate::runtime::probe_observer::workspace_progress::Stage;
                     probe.workspace_progress_span(Stage::SourceArchivePopulate)
                 });
-                archive.archive.verify(128 * 1024 * 1024, scope, active)?;
+                let compressed = archive.archive.as_ref().expect("live compressed capture");
+                let file = compressed.verified_file(scope, active)?;
                 crate::runtime::repository_archive_realize::extract_selected_bcr_at(
-                    archive.archive.file(),
+                    file,
                     &io,
                     archive.plan.strip_prefix.as_deref(),
                     &running,
                     Some(scope),
                 )
                 .map_err(PhysicalRootError::Mutation)?;
-                archive.archive.verify(128 * 1024 * 1024, scope, active)?;
+                compressed.verified_file(scope, active)?;
                 for (entry, capture) in archive.plan.overlays.iter().zip(&archive.overlays) {
                     place_capture(capture, &io, &entry.destination, 0o755, scope, active)?;
                 }
@@ -597,8 +611,10 @@ impl SourceRootInput {
         }?;
         if let Input::Archive(archive) = &mut self.input {
             let mut failure = None;
-            for capture in std::iter::once(&mut archive.archive)
-                .chain(archive.overlays.iter_mut())
+            drop(archive.archive.take());
+            for capture in archive
+                .overlays
+                .iter_mut()
                 .chain(archive.patches.iter_mut())
                 .chain(std::iter::once(&mut archive.module))
             {

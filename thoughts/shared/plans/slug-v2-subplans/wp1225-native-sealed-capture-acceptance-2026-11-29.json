@@ -1,0 +1,255 @@
+{
+  "baseline_source": "96ee35b53f5882d191a784905436c3e8e9ece542",
+  "prior": [
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-sealed-compressed-capture-replay-2026-11-29.json",
+    "wp1225-retained-gate-after-pid1-2026-11-29.json"
+  ],
+  "scope": "Inactive Linux Source and generated Workspace Archive capture through the ordinary pre-admitted file, ordered distdir and HTTPS paths. Pinned Rust retained Builds follow exact CrateInfo on distinct protected daemons with fresh NativeLink 1.7.1 stores.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "installed": {
+    "baseline_sha256": "1bde63d2ef01c79b23918e628666b00e8f5ed903d0aef72cc8f82c3185fbdedd",
+    "candidate_sha256": "bf6e956206ae024a5ed31b730da2b800bcaa02607a340f92ea1e1eb96e8207b3",
+    "earlier_candidate_sha256": "239c1d74bf50559f0c519e37759535e5b2710e2bfca6e8871b4cf321790dec16",
+    "traced_candidate_sha256": "06991256318ace543a76a9fd5c84856ba26b58be82e7799a9aec8de4fdcc8043",
+    "earlier_rebuild_elf_differences": [
+      ".data.rel.ro",
+      ".debug_aranges",
+      ".debug_info",
+      ".debug_line",
+      ".debug_loc",
+      ".debug_macro",
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "bazel_9_2_0_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink_1_7_1_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "worker_output_columns": [
+    "action output name in queue order",
+    "action digest",
+    "output digest"
+  ],
+  "worker_outputs": [
+    [
+      "libtinyjson-1317710085.rlib",
+      "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "process_wrapper",
+      "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ],
+    [
+      "libsupport-483290713.rlib",
+      "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "probe",
+      "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ]
+  ],
+  "retained_xz_backings_unchanged_per_lane": 6,
+  "retained_columns": [
+    "lane",
+    "pid",
+    "build_ns",
+    "first_queue_ns",
+    "total_between_actions_ns",
+    "peak_rss_kib"
+  ],
+  "retained_slugs": [
+    [
+      "0-baseline",
+      702580,
+      8835504239,
+      6034732070,
+      1839953673,
+      654636
+    ],
+    [
+      "1-candidate",
+      703889,
+      8617446617,
+      5853611846,
+      1750130419,
+      658916
+    ],
+    [
+      "2-candidate",
+      705203,
+      8707255721,
+      5894356710,
+      1650022382,
+      655232
+    ],
+    [
+      "3-baseline",
+      706531,
+      9104591009,
+      6075617754,
+      1879251142,
+      654648
+    ]
+  ],
+  "candidate_minus_baseline_pair_ns": [
+    -218057622,
+    -397335288
+  ],
+  "earlier_alternating_revision_pair_ns": [
+    -46840191,
+    94876066
+  ],
+  "trace_columns": [
+    "successful calls",
+    "wall_ns",
+    "bytes if counted"
+  ],
+  "prior_source_and_archive_capture_checks": [
+    [
+      26,
+      198177124,
+      444079795
+    ],
+    [
+      26,
+      193500135,
+      444079795
+    ]
+  ],
+  "native_traces": {
+    "0-slug": {
+      "pid": 697292,
+      "phases": {
+        "SealedCompressed": [
+          11,
+          112641652,
+          262524173
+        ],
+        "SealedFrameReuse": [
+          22,
+          20420,
+          0
+        ],
+        "NamedMetadata": [
+          7,
+          13311,
+          8786
+        ],
+        "SourceWritable": [
+          4,
+          113500764,
+          0
+        ],
+        "SourceFrozen": [
+          4,
+          111539737,
+          0
+        ]
+      }
+    },
+    "1-slug": {
+      "pid": 698728,
+      "phases": {
+        "SealedCompressed": [
+          11,
+          113788825,
+          262524173
+        ],
+        "SealedFrameReuse": [
+          22,
+          19710,
+          0
+        ],
+        "NamedMetadata": [
+          7,
+          14380,
+          8786
+        ],
+        "SourceWritable": [
+          4,
+          112961472,
+          0
+        ],
+        "SourceFrozen": [
+          4,
+          110869855,
+          0
+        ]
+      }
+    }
+  },
+  "byte_reads_avoided_per_build": 181546836,
+  "checks": [
+    "Pinned offline nightly-2025-09-14 release-symbols Core, CLI and installed qualification artifacts.",
+    "33 preflight-selected Core tests passed under host protection, including original and duplicate FD write/resize refusal, incomplete seals, EOF and digest, bounds, foreign scope and cancellation/refund.",
+    "Installed protected one-shot, retained and contended generation checks passed.",
+    "Three native freshness tests passed through the two shipped entry points, including four real loopback TLS GETs for omission, file A/B/A and verified immutable Source."
+  ],
+  "decision": [
+    "Keep the shared native capture owner. Every compressed capture hashes the anonymous file to exact EOF after the four seals, with both rooted extraction boundaries checking frame, seals and command scope. The FD retires before its reserved backing.",
+    "The two traces each remove eight full reads and retain all seven named metadata checks, four writable and four frozen Source manifests, the seven generated Archive digests and six retained decoded XZ backings. The new compressed file is absent from the retained daemon after each Build.",
+    "Capture verification fell from 193–198 ms to 113–114 ms across the traced runs. The exact qualified image improved both alternating Build pairs by 218–397 ms. The earlier run was mixed and accounted RSS was close to baseline. Treat the capture-local reduction as attributable. The full 1.25× Bazel latency gate and activation remain open."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.Bi50x2/summary.json",
+      7693,
+      "74c044a803e1f85fd97854446194b6fb4f271ed7d9424283884ec07db589e990"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.55Al97/summary.json",
+      4152,
+      "37e88bd603405aa5e0294be14a348d0fed70a759e0dfef4046c606ba85f99c54"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.3AvYZf/summary.json",
+      7695,
+      "7873fae24f2c1c2606b55ecae81212cdcfc09c903c2c8f9b536abf4909c3d3d3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.55Al97/0-slug/native-phases.json",
+      303,
+      "d40ffd8661b9192975bcf393f9b93dbed81a3a862057ca875cffa96d4114ed95"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.55Al97/1-slug/native-phases.json",
+      303,
+      "bcc0e8f031e6382c364ccb09a4faac0aeb514b474ff0c159615ed5c63b5e7616"
+    ],
+    [
+      "/tmp/slug-wp425-native-sealed-captures.Samxlq/core-preflight.tail",
+      57,
+      "769887da50b69a132ad90cb410b2803b4ae9cb45ddb0e8076913a0ecdb9b5c7a"
+    ],
+    [
+      "/tmp/slug-wp425-native-sealed-captures.Samxlq/core-tests.tail",
+      4553,
+      "aa3c5024d46a50017c837806ee4f10c4c1543ae630b164b401a07926fd394d41"
+    ],
+    [
+      "/tmp/slug-wp425-native-sealed-captures.Samxlq/qualification.tail",
+      154,
+      "6ce45fc847b490ecd6da9f5b35d8d0d12dc920ea30726447d642a3444815bf78"
+    ],
+    [
+      "/tmp/slug-wp425-native-sealed-captures.Samxlq/native-tests.tail",
+      423,
+      "e3629de86c25c29d46deb8fbc2477cf199cbe17736710846ead440308171730a"
+    ],
+    [
+      "/tmp/slug-wp425-native-sealed-captures.Samxlq/https-tests.tail",
+      362,
+      "9a59e33301fb4a4a247b4c72057a901458c83e541a0955fcc54d56dc248ef7df"
+    ]
+  ]
+}

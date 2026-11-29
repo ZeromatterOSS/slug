@@ -61,12 +61,33 @@ impl ArchiveDistdirPolicy {
         active: &dyn Fn() -> bool,
         scope: Option<&Arc<SourceServiceScope>>,
     ) -> Result<Option<tempfile::NamedTempFile>, String> {
+        self.try_capture_into(
+            original,
+            integrity,
+            limit,
+            subject,
+            active,
+            scope,
+            tempfile::NamedTempFile::new,
+        )
+    }
+
+    pub(super) fn try_capture_into<C: std::io::Write>(
+        &self,
+        original: &str,
+        integrity: [u8; 32],
+        limit: u64,
+        subject: &str,
+        active: &dyn Fn() -> bool,
+        scope: Option<&Arc<SourceServiceScope>>,
+        create: impl Fn() -> std::io::Result<C>,
+    ) -> Result<Option<C>, String> {
         if self.paths().is_empty() {
             return Ok(None);
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (original, integrity, limit, subject, active, scope);
+            let _ = (original, integrity, limit, subject, active, scope, create);
             Err("--distdir archive capture is supported only on Linux".into())
         }
         #[cfg(target_os = "linux")]
@@ -115,8 +136,8 @@ impl ArchiveDistdirPolicy {
                     super::repository_archive_http::charge_distdir_capture(scope)?;
                 }
                 // A miss drops this owned temp, including wrong-hash bytes and offset.
-                let capture = tempfile::NamedTempFile::new()
-                    .map_err(|error| format!("creating source capture failed: {error}"))?;
+                let capture =
+                    create().map_err(|error| format!("creating source capture failed: {error}"))?;
                 match capture_path_typed(
                     &dir.as_path().join(&name),
                     capture,

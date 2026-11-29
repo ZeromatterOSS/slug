@@ -1,20 +1,17 @@
 //! Closed actual archive acquisition→rooted extraction handoff. The existing
 //! admitted Host/HTTP source policy is unchanged; source acquisition is not newly
 //! confined. Workspace mutation uses only the selected RootIo descriptor route.
-//! Trusted capture creation excludes other writers until capture retirement.
+//! Kernel sealing closes the compressed capture before rooted extraction.
 
 use std::cell::Cell;
 use std::fs::Metadata;
-use std::os::unix::fs::FileExt;
-use std::os::unix::fs::MetadataExt;
 
-use sha2::Digest;
-use sha2::Sha256;
 use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 
+use super::compressed_capture::CompressedCapture;
 use super::progress::command::ArchiveWriteOrigin;
 use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
@@ -22,7 +19,7 @@ use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::probe_observer::capture;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::workspace_progress::Stage;
-use crate::runtime::repository_archive_http::capture_workspace_generated_archive;
+use crate::runtime::repository_archive_http::capture_scoped_archive_into;
 
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
@@ -32,7 +29,7 @@ const CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_URLS: usize = 8;
 const MAX_URL_BYTES: usize = 2048;
-// Producer-selected tempfile path storage and actual SHA/stat/syscall scratch.
+// Conservative acquisition pathname and SHA/stat/syscall scratch.
 // Source-scope transport buffers/codec banks remain separately admitted.
 const CAPTURE_SCRATCH: usize = CHUNK_BYTES + 2 * 4096 + 4 * std::mem::size_of::<Metadata>() + 1024;
 // The existing decoder retains <=1024 names of <=256 bytes and its bounded
@@ -101,20 +98,15 @@ impl<'working> ArchiveWriteReceipt<'working> {
 /// No path/File/writer/unchecked digest constructor escapes this leaf. The
 /// capture closes before its FD/backing/control credits can retire.
 pub(super) struct VerifiedWorkspaceArchiveCapture<'request> {
-    capture: Option<tempfile::NamedTempFile>,
+    capture: CompressedCapture,
     request: &'request RepositoryWorkspaceRequest,
-    frame: Option<Metadata>,
-    sha256: [u8; 32],
     resources: Arc<RepositoryRootResources>,
     scope: Arc<SourceServiceScope>,
-    _credit: resources::ResourceCredit,
-    storage_credit: Option<resources::ResourceCredit>,
 }
 impl std::fmt::Debug for VerifiedWorkspaceArchiveCapture<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VerifiedWorkspaceArchiveCapture")
             .field("index", &self.request.index())
-            .field("bytes", &self.frame.as_ref().map(Metadata::len))
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +149,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             )?;
         }
         // Eight conservative acquisition slots include capture/source/control
-        // peaks. The128MiB compressed allowance is backing storage, not RAM.
+        // peaks. The 128 MiB compressed file is charged to the backing bank.
         let credit = resources.reserve(
             add(
                 std::mem::size_of::<Self>(),
@@ -195,13 +187,15 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let captured = {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let acquisition = span(Stage::ArchiveAcquire);
-            let captured = capture_workspace_generated_archive(
+            let captured = capture_scoped_archive_into(
                 &urls,
                 archive.expected_sha256(),
+                "generated archive",
                 runtime,
                 active,
                 scope,
                 distdirs,
+                CompressedCapture::open_writer,
             );
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(acquisition) = acquisition
@@ -221,38 +215,31 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 return Err(PhysicalRootError::Mutation(error));
             }
         };
-        // Arm owner-first cleanup before every post-acquisition fallible check.
-        let mut owner = Self {
-            capture: Some(capture),
-            request,
-            frame: None,
-            sha256: [0; 32],
-            resources: resources.clone(),
-            scope: scope.clone(),
-            _credit: credit,
-            storage_credit: Some(storage_credit),
-        };
-        let path = owner.capture.as_ref().expect("new capture").path();
-        if path.as_os_str().len() > 4096 || path.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(PhysicalRootError::Resource);
-        }
-        let file = owner.capture.as_ref().unwrap().as_file();
-        let frame = file.metadata()?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         let verification = span(Stage::ArchiveVerifyCapture);
-        let sha256 = verify_capture(file, &frame, archive.expected_sha256(), scope, active)?;
+        let capture = CompressedCapture::finish(
+            capture,
+            archive.expected_sha256(),
+            CAPTURE_BYTES,
+            scope,
+            active,
+            credit,
+            storage_credit,
+        )?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(verification) = verification {
             verification.finish();
         }
-        owner.frame = Some(frame);
-        owner.sha256 = sha256;
-        check(scope, active)?;
-        Ok(owner)
+        Ok(Self {
+            capture,
+            request,
+            resources: resources.clone(),
+            scope: scope.clone(),
+        })
     }
 
     pub(super) fn extract<'working>(
-        mut self,
+        self,
         builder: &RepositoryPhysicalRootBuilder,
         aggregate_decoded: &mut u64,
         scope: &Arc<SourceServiceScope>,
@@ -308,10 +295,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             return Err(PhysicalRootError::RootIdentity);
         }
         self.check_scope(scope, active)?;
-        self.close_capture()?;
+        let digest = self.capture.digest();
+        drop(self.capture);
         check(scope, active)?;
         if let Some(writer) = writer {
-            writer.publish(self.sha256);
+            writer.publish(digest);
         }
         Ok((result, receipt))
     }
@@ -358,19 +346,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
         }
-        let file = self
-            .capture
-            .as_ref()
-            .expect("live verified capture")
-            .as_file();
-        let before = self.frame.as_ref().expect("only verified captures extract");
-        if !unchanged(before, &file.metadata()?) {
-            return Err(PhysicalRootError::Snapshot);
-        }
+        let file = self.capture.verified_file(scope, active)?;
         let running = || active() && scope.check().is_ok();
         use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
-        let result = if let Some(tar) = replay.and_then(|owner| owner.get(&self.sha256)) {
+        let result = if let Some(tar) = replay.and_then(|owner| owner.get(&self.capture.digest())) {
             generated::extract_replayed_archive_at(
                 tar.reader(),
                 root,
@@ -402,101 +382,12 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         };
         result.map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
         self.check_scope(scope, active)?;
-        if !unchanged(before, &file.metadata()?) {
-            return Err(PhysicalRootError::Snapshot);
-        }
-        Ok((RepositoryWorkspaceResult::Archive(self.sha256), writer))
+        self.capture.verified_file(scope, active)?;
+        Ok((
+            RepositoryWorkspaceResult::Archive(self.capture.digest()),
+            writer,
+        ))
     }
-    fn close_capture(&mut self) -> Result<(), PhysicalRootError> {
-        if let Some(capture) = self.capture.take() {
-            if let Err(error) = capture.close() {
-                // Failed unlink may leave backing storage behind. Never recycle
-                // its allowance; this matches existing source-owner cleanup.
-                if let Some(credit) = self.storage_credit.take() {
-                    std::mem::forget(credit);
-                }
-                return Err(PhysicalRootError::Io(error));
-            }
-        }
-        Ok(())
-    }
-}
-impl Drop for VerifiedWorkspaceArchiveCapture<'_> {
-    fn drop(&mut self) {
-        let _ = self.close_capture();
-    }
-}
-
-fn unchanged(a: &Metadata, b: &Metadata) -> bool {
-    a.dev() == b.dev()
-        && a.ino() == b.ino()
-        && a.mode() == b.mode()
-        && a.nlink() == b.nlink()
-        && a.len() == b.len()
-        && a.mtime() == b.mtime()
-        && a.mtime_nsec() == b.mtime_nsec()
-        && a.ctime() == b.ctime()
-        && a.ctime_nsec() == b.ctime_nsec()
-}
-fn invalid(message: &'static str) -> PhysicalRootError {
-    PhysicalRootError::Mutation(
-        crate::runtime::repository_io::ArchiveMaterializationError::materialization(message),
-    )
-}
-fn verify_capture(
-    file: &File,
-    frame: &Metadata,
-    expected: Option<[u8; 32]>,
-    scope: &Arc<SourceServiceScope>,
-    active: &dyn Fn() -> bool,
-) -> Result<[u8; 32], PhysicalRootError> {
-    check(scope, active)?;
-    if !frame.is_file() || frame.nlink() != 1 || frame.len() > CAPTURE_BYTES {
-        return Err(invalid(
-            "generated archive capture exceeds its regular single-link bound",
-        ));
-    }
-    let mut buffer = [0u8; CHUNK_BYTES];
-    let mut offset = 0u64;
-    let mut hash = Sha256::new();
-    loop {
-        check(scope, active)?;
-        let remaining = frame.len().saturating_sub(offset);
-        let requested = if remaining == 0 {
-            1
-        } else {
-            remaining.min(CHUNK_BYTES as u64) as usize
-        };
-        let count = match file.read_at(&mut buffer[..requested], offset) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        check(scope, active)?;
-        if count == 0 {
-            if offset != frame.len() {
-                return Err(invalid("generated archive capture was truncated"));
-            }
-            break;
-        }
-        if count as u64 > remaining {
-            return Err(invalid("generated archive capture grew"));
-        }
-        offset = offset
-            .checked_add(count as u64)
-            .ok_or(PhysicalRootError::Resource)?;
-        hash.update(&buffer[..count]);
-        #[cfg(test)]
-        crate::runtime::repository_archive_checksum::work_for_test::record_verified(count);
-    }
-    if !unchanged(frame, &file.metadata()?) {
-        return Err(PhysicalRootError::Snapshot);
-    }
-    let actual: [u8; 32] = hash.finalize().into();
-    if expected.is_some_and(|expected| actual != expected) {
-        return Err(invalid("generated archive capture SHA-256 mismatch"));
-    }
-    check(scope, active)?;
-    Ok(actual)
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
         let request = unpinned(Arc::from([url.clone().into()]), 880 + index as u64);
         let scope = scope();
         let work = crate::runtime::repository_archive_checksum::work_for_test::begin();
-        let mut capture = VerifiedWorkspaceArchiveCapture::capture(
+        let capture = VerifiedWorkspaceArchiveCapture::capture(
             &request,
             &bank,
             &runtime,
@@ -60,13 +60,13 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
             &|| true,
         )
         .unwrap();
-        assert_eq!(capture.sha256, actual);
-        assert_eq!(capture.frame.as_ref().unwrap().len(), bytes.len() as u64);
+        assert_eq!(capture.capture.digest(), actual);
+        let file = capture.capture.verified_file(&scope, &|| true).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), bytes.len() as u64);
         assert_eq!(scope.snapshot().source_attempts, 1);
         work_rows.push((bytes.len() as u64, work.snapshot()));
         drop(work);
-        let temporary = capture.capture.as_ref().unwrap().path().to_owned();
-        let fd = capture.capture.as_ref().unwrap().as_file().as_raw_fd();
+        let fd = file.as_raw_fd();
         // Exact captured bytes survive a later source mutation; a later command
         // still has to reopen the URL and observe that command's current bytes.
         fs::write(&source, b"changed after capture").unwrap();
@@ -92,7 +92,6 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
         assert_eq!(fs::read(destination.path().join("dir/body")).unwrap(), body);
         drop(capture);
         closed(fd);
-        assert!(!temporary.exists());
         assert_eq!(
             (
                 bank.snapshot().retained_bytes,
@@ -148,7 +147,7 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
         .is_err()
     );
     assert_eq!(live.snapshot().source_attempts, 0);
-    let mut capture = VerifiedWorkspaceArchiveCapture::capture(
+    let capture = VerifiedWorkspaceArchiveCapture::capture(
         &request,
         &bank,
         &runtime,
@@ -157,14 +156,9 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
         &|| true,
     )
     .unwrap();
-    let file = capture.capture.as_ref().unwrap().as_file();
-    let frame = file.metadata().unwrap();
+    let file = capture.capture.verified_file(&live, &|| true).unwrap();
     let actual: [u8; 32] = Sha256::digest(&bytes).into();
-    assert_eq!(
-        verify_capture(file, &frame, None, &live, &|| true).unwrap(),
-        actual
-    );
-    assert!(verify_capture(file, &frame, Some([0; 32]), &live, &|| true).is_err());
+    assert_eq!(capture.capture.digest(), actual);
     let destination = tempfile::tempdir_in(fixture.path()).unwrap();
     let root = File::open(destination.path()).unwrap();
     let io = RootIo::new(
@@ -179,15 +173,23 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
             .is_err()
     );
     assert_eq!(decoded, 0);
-    // Neither absence of an expectation nor a refreshed frame can conceal EOF
-    // mismatch against the already verified capture frame.
-    let file = capture.capture.as_ref().unwrap().as_file();
-    file.set_len(1).unwrap();
-    assert!(verify_capture(file, &frame, None, &live, &|| true).is_err());
+    // A reported capture has finished its full hash. Its original and
+    // duplicate writers cannot change it after that point.
+    let mut alias = file.try_clone().unwrap();
+    assert_eq!(
+        alias.write(b"x").unwrap_err().raw_os_error(),
+        Some(libc::EPERM)
+    );
+    assert_eq!(
+        file.set_len(1).unwrap_err().raw_os_error(),
+        Some(libc::EPERM)
+    );
     let fd = file.as_raw_fd();
+    drop(alias);
+    let foreign = scope();
     assert!(
         capture
-            .extract_at(&io, &mut decoded, &live, &|| true, None, None)
+            .extract_at(&io, &mut decoded, &foreign, &|| true, None, None)
             .is_err()
     );
     assert_eq!(decoded, 0);
@@ -245,28 +247,37 @@ fn omitted_expectation_cannot_select_an_expected_hash_offline_backing() {
     let runtime = runtime();
     let urls = vec![url.to_owned()];
     let pinned = fresh();
-    let capture = capture_workspace_generated_archive(
+    let mut capture = capture_scoped_archive_into(
         &urls,
         Some(actual),
+        "generated archive",
         &runtime,
         &|| true,
         &pinned,
         &ArchiveDistdirPolicy::default(),
+        CompressedCapture::open_writer,
     )
     .unwrap();
-    assert_eq!(fs::read(capture.path()).unwrap(), bytes);
-    capture.close().unwrap();
+    use std::io::Read;
+    use std::io::Seek;
+    capture.rewind().unwrap();
+    let mut received = Vec::new();
+    capture.read_to_end(&mut received).unwrap();
+    assert_eq!(received, bytes);
+    drop(capture);
     assert_eq!(pinned.snapshot().source_attempts, 1);
     drop(listener);
     let omitted = fresh();
     assert!(
-        capture_workspace_generated_archive(
+        capture_scoped_archive_into(
             &urls,
             None,
+            "generated archive",
             &runtime,
             &|| true,
             &omitted,
-            &ArchiveDistdirPolicy::default()
+            &ArchiveDistdirPolicy::default(),
+            CompressedCapture::open_writer,
         )
         .is_err()
     );

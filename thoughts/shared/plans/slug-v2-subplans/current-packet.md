@@ -6,14 +6,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-One inactive runtime matched the [pinned Bazel 9.2.0 CrateInfo rows][rust-oracle]
-and typed action projections across cold, warm, edition change and restoration.
-Native retention stayed within the fixed bank and teardown refunded all credits.
-Scoped HTTPS freshness with an omitted checksum, repeated Workspace publication
-with retained readers, and the native Archive exact/+1 envelope passed.
-
-Protected `21f271d4b` passed confinement, ten NativeLink and 57 CLI provenance
-rows. [Stage 8][stage8] matched four CrateInfo cases per route.
+The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and action
+projections across cold, warm, edition change and restoration. Fixed-bank
+teardown refunded credits. Scoped HTTPS freshness, retained Workspace readers
+and the Archive exact/+1 envelope passed. Protected `21f271d4b` passed native
+confinement, ten NativeLink and 57 CLI provenance rows. [Stage 8][stage8]
+matched four CrateInfo cases per route.
 
 Core rechecks sources before publishing a fresh REAPI failure with empty stdout
 and at most 1 MiB of inline or verified CAS stderr. Loading preserves exact
@@ -51,17 +49,12 @@ General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Held H2 cancellation closed the connection.
 Cold and retained Builds published the exact probe. Prior transport evidence
 is in `abf266471`, lines 54–71.
-NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
-Current native controls passed pre-payload quota transfer, last-reader
-release and distinct nested Host proc confinement (`63f755beb75d`,
-`67e975d54431`). Bash startup reads its own process group.
-Core retains both launcher descriptors in its runtime bank until drop.
-Managed Server checks the pinned directory, mount and namespace at admission
-and dispatch. The protected CLI passed foreign-root refusal, cold contention,
-generation retirement and Generic coexistence. Both routes capture bounded
-Starlark source and matched four pinned CrateInfo rows with empty stderr.
-Earlier retained Build, Source, CAS and scheduler receipts are indexed at
-`41dfe1c8f`, lines 63–79.
+[NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
+Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
+`67e975d54431`). Both launcher descriptors remain charged until drop.
+Managed admission and dispatch attest the pinned directory, mount and namespace.
+Protected foreign-root refusal, cold contention, generation retirement and
+Generic coexistence passed. Earlier checks are indexed at `41dfe1c8f`, lines 54–79.
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
@@ -81,9 +74,15 @@ spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
 including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
 942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
 Build results. [Packed Source replay][packed-source] exceeded backing headroom.
-[Source and Archive phases][source-archive-phases] put 193–198 ms in compressed
-capture verification. [Sealed capture replay][sealed-capture] saved 80 ms
-locally. Scope a shared native capture owner with a full post-seal digest check.
+[Source and Archive phases][source-archive-phases] attributed 193–198 ms to
+compressed capture verification. The [local replay][sealed-capture] led to
+[native sealed captures][native-capture]. The shared owner hashes the anonymous
+FD to EOF after all four seals, then rechecks seal, frame and scope before and
+after extraction. It retires the FD before backing credit. Both Source manifests
+and original file, ordered distdir and HTTPS acquisition remain required.
+Verification fell to 113–114 ms. Earlier retained timings were mixed. Both pairs
+improved on the exact qualified image. Break down the 302–303 ms of BCR TAR
+reads into gzip decode, quota checks and parser consumption.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -167,9 +166,7 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-The bounded six-archive gate and authored General glob cquery are accepted.
-The authentic inactive Rust driver, scoped HTTPS freshness, repeated Workspace
-publication, Archive envelope and public Rust action comparison passed.
+The six-archive gate and authored General glob cquery passed.
 Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
@@ -180,9 +177,8 @@ gate remains open at 2.83×–2.89×.
 
 ## Evidence and history
 
-Earlier Rust, Archive and publication receipts are indexed at `7f99dd867`,
-lines 9–76. See the [Archive writer contract][archive-writes] and
-[attribution method][attribution].
+Rust, Archive and publication receipts are indexed at `7f99dd867`, lines 9–76.
+See [Archive writer][archive-writes] and [attribution][attribution].
 
 - [Glob][glob] covers fact custody, Source context and A/B/A restoration.
 - [Links][links], [Source quotas][source-quota] and [Loading][loading] cover
@@ -235,6 +231,7 @@ Full chronology is pinned to Git commit
 [packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [sealed-capture]: wp1225-sealed-compressed-capture-replay-2026-11-29.json
+[native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

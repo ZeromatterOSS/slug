@@ -410,34 +410,47 @@ pub(super) fn capture_selected_generated_archive_with_distdirs(
     )
 }
 
-/// Only a command-fresh workspace may omit the expected digest. Pinned callers
-/// retain their existing distdir and transport path; omission always reacquires.
-pub(super) fn capture_workspace_generated_archive(
+/// Scoped native Archive and Source use the same ordered acquisition as a
+/// named capture, filling their own pre-admitted destination.
+#[cfg(target_os = "linux")]
+pub(super) fn capture_scoped_archive_into<C: Write>(
     urls: &[String],
     expected: Option<[u8; 32]>,
+    subject: &'static str,
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
     distdirs: &super::ArchiveDistdirPolicy,
-) -> Result<tempfile::NamedTempFile, ArchiveMaterializationError> {
-    match expected {
-        Some(sha256) => capture_selected_generated_archive_with_distdirs(
-            urls,
-            sha256,
-            runtime,
-            active,
-            Some(scope),
-            distdirs,
-        ),
-        None => scoped::capture_urls_without_expected_checksum(
-            urls,
-            CAPTURE_LIMIT,
-            "generated archive",
-            runtime,
-            active,
-            scope,
-        ),
+    create: impl Fn() -> std::io::Result<C>,
+) -> Result<C, ArchiveMaterializationError> {
+    if let Some(integrity) = expected {
+        for original in urls {
+            if let Some(capture) = distdirs
+                .try_capture_into(
+                    original,
+                    integrity,
+                    CAPTURE_LIMIT,
+                    subject,
+                    active,
+                    Some(scope),
+                    &create,
+                )
+                .map_err(ArchiveMaterializationError::transport)?
+            {
+                return Ok(capture);
+            }
+        }
     }
+    scoped::capture_urls_into(
+        urls,
+        expected,
+        CAPTURE_LIMIT,
+        subject,
+        runtime,
+        active,
+        scope,
+        create,
+    )
 }
 
 fn capture_selected_bcr_with(
