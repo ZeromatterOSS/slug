@@ -1,0 +1,464 @@
+{
+  "source": "9a267fcab3fc9d5be007091e17d02a87557be3fb",
+  "scope": "Protected pinned Rust Build on the exact CrateInfo-primed retained daemon with fresh NativeLink stores. Bounded timers cover all four calls to required CAS verification.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 9528259128,
+  "first_worker_ns": 6482113081,
+  "columns": [
+    "calls",
+    "inclusive_wall_ns",
+    "bytes",
+    "units"
+  ],
+  "actions": [
+    "libtinyjson-1317710085.rlib",
+    "process_wrapper",
+    "libsupport-483290713.rlib",
+    "probe"
+  ],
+  "per_action_rows": {
+    "0:Batch": [
+      6,
+      124867514,
+      247989,
+      60
+    ],
+    "0:Consume": [
+      9265,
+      236759741,
+      605902044,
+      0
+    ],
+    "0:Finish": [
+      36,
+      21190,
+      0,
+      0
+    ],
+    "0:Hash": [
+      9265,
+      236186538,
+      605902044,
+      0
+    ],
+    "0:Open": [
+      36,
+      5986055,
+      605902044,
+      0
+    ],
+    "0:Receive": [
+      9301,
+      174881401,
+      605902044,
+      9265
+    ],
+    "0:ReceivePoll": [
+      9301,
+      19678400,
+      605902044,
+      10433
+    ],
+    "0:Required": [
+      1,
+      448029119,
+      606150033,
+      96
+    ],
+    "0:Stream": [
+      36,
+      418836071,
+      605902044,
+      0
+    ],
+    "1:Batch": [
+      5,
+      82900035,
+      252822,
+      64
+    ],
+    "1:Consume": [
+      9272,
+      237008067,
+      606313010,
+      0
+    ],
+    "1:Finish": [
+      37,
+      16840,
+      0,
+      0
+    ],
+    "1:Hash": [
+      9272,
+      236437057,
+      606313010,
+      0
+    ],
+    "1:Open": [
+      37,
+      4999733,
+      606313010,
+      0
+    ],
+    "1:Receive": [
+      9309,
+      260321320,
+      606313010,
+      9272
+    ],
+    "1:ReceivePoll": [
+      9309,
+      19462045,
+      606313010,
+      10331
+    ],
+    "1:Required": [
+      1,
+      529617580,
+      606565832,
+      101
+    ],
+    "1:Stream": [
+      37,
+      503537204,
+      606313010,
+      0
+    ],
+    "2:Batch": [
+      5,
+      164098713,
+      196544,
+      60
+    ],
+    "2:Consume": [
+      9278,
+      237285980,
+      606730724,
+      0
+    ],
+    "2:Finish": [
+      37,
+      17240,
+      0,
+      0
+    ],
+    "2:Hash": [
+      9278,
+      236714618,
+      606730724,
+      0
+    ],
+    "2:Open": [
+      37,
+      4724806,
+      606730724,
+      0
+    ],
+    "2:Receive": [
+      9315,
+      145858993,
+      606730724,
+      9278
+    ],
+    "2:ReceivePoll": [
+      9315,
+      19859508,
+      606730724,
+      10337
+    ],
+    "2:Required": [
+      1,
+      449473195,
+      606927268,
+      97
+    ],
+    "2:Stream": [
+      37,
+      389054025,
+      606730724,
+      0
+    ],
+    "3:Batch": [
+      5,
+      122406224,
+      201489,
+      61
+    ],
+    "3:Consume": [
+      9278,
+      237579299,
+      606730724,
+      0
+    ],
+    "3:Finish": [
+      37,
+      18820,
+      0,
+      0
+    ],
+    "3:Hash": [
+      9278,
+      237002066,
+      606730724,
+      0
+    ],
+    "3:Open": [
+      37,
+      5673361,
+      606730724,
+      0
+    ],
+    "3:Receive": [
+      9315,
+      264753549,
+      606730724,
+      9278
+    ],
+    "3:ReceivePoll": [
+      9315,
+      20184903,
+      606730724,
+      10269
+    ],
+    "3:Required": [
+      1,
+      526494597,
+      606932213,
+      98
+    ],
+    "3:Stream": [
+      37,
+      509211702,
+      606730724,
+      0
+    ]
+  },
+  "totals": {
+    "Required": [
+      4,
+      1953614491,
+      2426575346,
+      392
+    ],
+    "Batch": [
+      21,
+      494272486,
+      898844,
+      245
+    ],
+    "Stream": [
+      147,
+      1820639002,
+      2425676502,
+      0
+    ],
+    "Open": [
+      147,
+      21383955,
+      2425676502,
+      0
+    ],
+    "Receive": [
+      37240,
+      845815263,
+      2425676502,
+      37093
+    ],
+    "ReceivePoll": [
+      37240,
+      79184856,
+      2425676502,
+      41370
+    ],
+    "Consume": [
+      37093,
+      948633087,
+      2425676502,
+      0
+    ],
+    "Hash": [
+      37093,
+      946340279,
+      2425676502,
+      0
+    ],
+    "Finish": [
+      147,
+      74090,
+      0,
+      0
+    ]
+  },
+  "pair_layout_replay": {
+    "classification_limit_interval": [
+      37346,
+      129275
+    ],
+    "layout_intervals_consistent_with_observed_rows": 185,
+    "distinct_paired_layouts": 3,
+    "total_bounds": {
+      "paired_stream_groups": [
+        66,
+        67
+      ],
+      "singleton_streams": [
+        13,
+        15
+      ],
+      "paired_stream_bytes": [
+        2323531006,
+        2338400954
+      ],
+      "sum_smaller_pair_member_bytes": [
+        205229196,
+        214533954
+      ]
+    },
+    "actions": {
+      "libtinyjson-1317710085.rlib": {
+        "paired_stream_groups": [
+          15,
+          16
+        ],
+        "singleton_streams": [
+          4,
+          6
+        ],
+        "paired_stream_bytes": [
+          567666970,
+          582536918
+        ],
+        "sum_smaller_pair_member_bytes": [
+          45202848,
+          54507606
+        ]
+      },
+      "process_wrapper": {
+        "paired_stream_groups": [
+          17,
+          17
+        ],
+        "singleton_streams": [
+          3,
+          3
+        ],
+        "paired_stream_bytes": [
+          588185452,
+          588185452
+        ],
+        "sum_smaller_pair_member_bytes": [
+          46868904,
+          46868904
+        ]
+      },
+      "libsupport-483290713.rlib": {
+        "paired_stream_groups": [
+          17,
+          17
+        ],
+        "singleton_streams": [
+          3,
+          3
+        ],
+        "paired_stream_bytes": [
+          583839292,
+          583839292
+        ],
+        "sum_smaller_pair_member_bytes": [
+          56578722,
+          56578722
+        ]
+      },
+      "probe": {
+        "paired_stream_groups": [
+          17,
+          17
+        ],
+        "singleton_streams": [
+          3,
+          3
+        ],
+        "paired_stream_bytes": [
+          583839292,
+          583839292
+        ],
+        "sum_smaller_pair_member_bytes": [
+          56578722,
+          56578722
+        ]
+      }
+    },
+    "byte_proportional_model": {
+      "all_stream_bytes": 2425676502,
+      "window_includes_active_and_completed_unreported": true,
+      "total_makespan_by_window": {
+        "2": 2046210790,
+        "4": 1848913464,
+        "8": 1639817762,
+        "16": 1402282134,
+        "32": 1361086378
+      }
+    }
+  },
+  "ideal_hash_savings_ns_for_two_workers": {
+    "2": 148042695,
+    "4": 225015205,
+    "8": 306590668,
+    "16": 399261530,
+    "32": 415333419
+  },
+  "interpretation": [
+    "Required elapsed is measured separately for each action. Receive includes scheduling and await time. ReceivePoll times only the polls of the response future. Hash times synchronous SHA-256 updates. Stream, receive, consume and hash rows nest. Batch and stream intervals can overlap, so their sums do not partition Required elapsed.",
+    "Replay recovers successful grouping from verified Action, Command and Directory closures and checks measured sizes, digest counts, stream calls and batch calls. Three layouts fit the observed batch limits. Under all of them, close to 2.33 GB are paired, but the smaller members total only 205\u2013215 MB.",
+    "The model permits only two active readers and limits the window of active or completed-unreported digest results. It assumes byte-proportional hash work and omits transport, polling, small-batch fences and deadline costs. A window of 8 has roughly 306 ms ideal hash opportunity against serial work. Existing fixed pairs expose only about 80\u201384 ms under that assumption.",
+    "Test a bounded schedule that refills a free reader while preserving the digest order of reported failures. Keep current wire and response limits, complete per-action verification, and existing cancellation and drain semantics."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.zOZ71B/summary.json",
+      "sha256": "98c59fc6ce67b1af136a83d8ea614b66f0b570dbc41309b569be0a1eab1e3e4d"
+    },
+    "probe": {
+      "path": "/tmp/slug-wp425-required-readback-polling.pvaLhH/probe.rs",
+      "sha256": "d702d4c052568ffd99db40e232fb61a3592633022040a647e9bae1527ecdf306"
+    },
+    "instrument": {
+      "path": "/tmp/slug-wp425-required-readback-polling.pvaLhH/instrument.py",
+      "sha256": "b898aeb91eabe26d8bb4e9d61dcab79b6da0beaf876078663f2fa37cf6afc666"
+    },
+    "pair_layout": {
+      "path": "/tmp/slug-wp425-required-readback-polling.pvaLhH/pair-layout.json",
+      "sha256": "2b4c5a2be12094a994b8bfb6a5e7d9c55b08fe1a8eb7386f387252f3894863ea"
+    },
+    "pair_replay": {
+      "path": "/tmp/slug-wp425-required-readback-polling.pvaLhH/pairs.py",
+      "sha256": "58565ae0be5dee321791b9c4bf9e94620cd5a0456b211a6d25f91f1d03b0902f"
+    },
+    "probe_sha256": "bce10369ae365466f7dd156d9c1e850241ee1e609a53353ee091c6af2671da1c",
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-required-readback-polling.pvaLhH/restored-qualification.tail",
+      "sha256": "d09d89a5f240177030bb241279bf868284e649c63813152d755be0585fee215f"
+    },
+    "restored_cli_sha256": "c29ad45a7924f195f497221015cd71b3b49cf9adb5e2c4011aa2af66b7dfa711"
+  }
+}

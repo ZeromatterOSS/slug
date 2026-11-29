@@ -71,17 +71,15 @@ Archive identity and registration receipts are indexed at `25b3ae369`,
 lines 70–75. [First Execute timing][first-execute] places 3.36 s in native
 progress. [Raw replay][source-gzip] lost the XZ cohort under the backing
 limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
-Native staging, CAS publication and earlier tuning are indexed at
-`935677966`, lines 75–84. [Shared lookahead][framed-lookahead] advanced the
-first worker 342 ms on average and kept full byte and frame checks.
-Registration poll and retry trials are indexed at `bd9cddb25`, lines 77–80.
+Earlier staging and registration trials are indexed at `c2e11c01d`, lines 68–82.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. [Input batching][declared-source-trial] cut
 digest retries from 72 to 11 and missed timing. [Lstat suffixes][lstat-suffixes]
-found 73 consecutive child demands worth 68 ms of graph time. Split required
-CAS readback into receive, hashing and scheduling before testing a change.
+found 73 consecutive child demands worth 68 ms of graph time.
+[CAS readback][readback-phases] spends 946 ms hashing 2.43 GB of streams. Test
+keeping two readers busy within fixed response limits and sorted failures.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -232,7 +230,7 @@ Full chronology is pinned to Git commit
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
 [declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
 [lstat-suffixes]: wp1225-anchored-lstat-suffixes-2026-11-29.json
-[framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
+[readback-phases]: wp1225-required-readback-phases-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
