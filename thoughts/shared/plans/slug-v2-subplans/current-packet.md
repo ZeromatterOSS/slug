@@ -9,10 +9,11 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Compact frames][compact-frames] cut allocations by 52% in the `rules_rust` probe.
 [Sealed SHA][sealed-sha] saved 157 ms in paired Build and 159 ms to first queue.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Native recurrence][native-recurrence] matched 273 slots. Measure previously
-observed Archive digests on exact body reuse with fresh rooted checks.
+[Native recurrence][native-recurrence] matched 273 slots.
+[Archive digests][earned-digests] recur across Builds. CrateInfo earns zero.
 [Compact layout][compact-layout] saved 136 ms in paired Build.
 [O3 profile][prequeue-current] puts first upload at 3.51 s versus 0.32 s for Bazel.
+Compare cold direct Build and review Zabel's startup.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 `21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
@@ -212,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json
 [native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
+[earned-digests]: wp1225-archive-earned-digests-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
