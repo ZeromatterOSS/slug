@@ -90,7 +90,8 @@ of pinned XZ input. The same TAR parser, rooted writes and decoded limits
 apply on replay. Required bank reservations can evict parked and pending data.
 [Archive replay][archive-replay] retained six streams within the bank and
 cut the protected Build to 18.867 s, with matching cold output on both routes.
-Next isolate the remaining pre-worker latency.
+Replay profiling found zero LZMA samples. Next isolate repeated action
+selection and body comparison within the remaining pre-worker latency.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,

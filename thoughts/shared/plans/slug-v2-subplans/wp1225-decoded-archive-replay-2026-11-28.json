@@ -48,5 +48,25 @@
   "raw_retained_summary_sha256": "074e481e60c333ee69e444aadab25b8b6305f33f09bf2e51f3184138c9a584f2",
   "source_diff_sha256": "0a1239cdd93e440cd29de187c24d9084ef9031a0ecf2c8e7b15acc29bb44c15c",
   "archive_controls_passed": 36,
-  "archive_controls_sha256": "c92c362f352807f51f6351ecb465a8bfd2b0d610affbf62fc737115bc8498eb9"
+  "archive_controls_sha256": "c92c362f352807f51f6351ecb465a8bfd2b0d610affbf62fc737115bc8498eb9",
+  "replay_profile": {
+    "elapsed_ns": 19692001775,
+    "first_worker_ms": 16806.833214,
+    "sample_frequency_hz": 49,
+    "samples": 534,
+    "lzma_decode_samples": 0,
+    "classified_stack_counts": {
+      "outside classified frames": 333,
+      "loading and analysis": 137,
+      "workspace body handling": 53,
+      "REAPI and CAS": 11
+    },
+    "action_selection_arc_hash_samples": 28,
+    "body_range_decode_samples": 21,
+    "rss_verified_peak_kib": 660512,
+    "rss_conservative_peak_kib": 1231908,
+    "rss_unverified_samples": 6,
+    "profile_summary_sha256": "ac5cee2789429353d88ed21eb74b3b251aa64126d6aa06ee9a7c254d20fb5346",
+    "evidence_directory": "/run/media/system/Colossus/dev/.bp.1PogG2"
+  }
 }
