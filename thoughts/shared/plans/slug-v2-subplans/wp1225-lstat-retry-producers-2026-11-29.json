@@ -1,0 +1,194 @@
+{
+  "source": "1f45117ee64b193224014ad835e7b444dcd41688",
+  "scope": "Protected pinned Rust Build after exact retained CrateInfo. Attribute each whole Lstat-only Need returned to the native driver to current Rust constructor sites. A second invocation carries the caller location through the common Bzlmod wrapper.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_run": 6,
+  "columns": [
+    "attempts",
+    "matched_outgoing_demands",
+    "whole_root_compute_ns",
+    "shared_need_slice_attempts"
+  ],
+  "initial_sites": {
+    "Ambiguous": [
+      7,
+      30,
+      133739978,
+      0
+    ],
+    "Total": [
+      257,
+      346,
+      444008292,
+      0
+    ],
+    "app/slug_analysis_v2/src/dice/source_file/captured_snapshot.rs:235": [
+      6,
+      7,
+      15183378,
+      5
+    ],
+    "app/slug_bzlmod_v2/src/source_preparation.rs:161": [
+      223,
+      287,
+      255949993,
+      202
+    ],
+    "app/slug_loading_v2/src/module_extension_repository_file_effect/source_snapshot/read.rs:39": [
+      20,
+      20,
+      35282819,
+      17
+    ],
+    "app/slug_loading_v2/src/path_need_lookahead.rs:76": [
+      1,
+      2,
+      3852124,
+      1
+    ]
+  },
+  "inlined_wrapper_sites": {
+    "Ambiguous": [
+      12,
+      40,
+      141493677,
+      0
+    ],
+    "Total": [
+      257,
+      346,
+      443342392,
+      0
+    ],
+    "app/slug_analysis_v2/src/dice/source_file/captured_snapshot.rs:235": [
+      6,
+      7,
+      14909045,
+      5
+    ],
+    "app/slug_bzlmod_v2/src/source_preparation/anchored_repository_path.rs:38": [
+      67,
+      124,
+      88988636,
+      58
+    ],
+    "app/slug_bzlmod_v2/src/source_preparation/repository_source_observation.rs:358": [
+      151,
+      153,
+      158328278,
+      144
+    ],
+    "app/slug_loading_v2/src/module_extension_repository_file_effect/source_snapshot/read.rs:39": [
+      20,
+      20,
+      35322450,
+      17
+    ],
+    "app/slug_loading_v2/src/path_need_lookahead.rs:76": [
+      1,
+      2,
+      4300306,
+      1
+    ]
+  },
+  "anchored_resolution": {
+    "constructor_sites": [
+      "app/slug_bzlmod_v2/src/source_preparation/anchored_repository_path.rs:38",
+      "app/slug_bzlmod_v2/src/source_preparation/repository_source_observation.rs:358"
+    ],
+    "attempts": 218,
+    "demands": 277,
+    "whole_root_compute_ns": 247316914,
+    "shared_need_slice_attempts": 202
+  },
+  "ambiguous_site_contacts": {
+    "app/slug_analysis_v2/src/dice/source_file/captured_snapshot.rs:235": [
+      2,
+      9
+    ],
+    "app/slug_bzlmod_v2/src/source_preparation/anchored_repository_path.rs:38": [
+      9,
+      16
+    ],
+    "app/slug_bzlmod_v2/src/source_preparation/repository_source_observation.rs:358": [
+      10,
+      12
+    ],
+    "app/slug_loading_v2/src/module_extension_repository_file_effect/source_snapshot/read.rs:39": [
+      3,
+      3
+    ],
+    "app/slug_loading_v2/src/path_need_lookahead.rs:76": [
+      2,
+      4
+    ]
+  },
+  "interpretation": [
+    "The probe borrows bounded already-constructed path sets during one graph attempt. Exact shared returned slices take priority. Otherwise every outgoing demand must match one constructor site by full typed equality to count as unique. Ambiguous contacts can overlap.",
+    "Elapsed time is for the whole graph attempt that sent the Lstat Need. The measurements include children and other work in that attempt.",
+    "The two anchored-resolver adapters account for 218 uniquely matched retries and 247 ms of whole-attempt graph compute. The remaining ambiguity includes overlapping anchored and other consumers. Measure how often an actual demanded Lstat is the first unresolved directory of a longer request. Ordinary rooted Lstat can refuse a path through an unresolved symlink, so a continuation needs verified directory steps before admitting descendants."
+  ],
+  "raw": {
+    "initial_probe": {
+      "summary": {
+        "path": "/run/media/system/Colossus/dev/.bp.cyAeyO/summary.json",
+        "sha256": "bb77f36d9309ade578b624e09be1d020b3ab4980f306f22673b1b32a5f744d19"
+      },
+      "probe_algorithm": {
+        "path": "/tmp/slug-wp425-lstat-producers.jEQFVS/probe.rs",
+        "sha256": "b03845c4f378808f8b7cf9902209771eb1e4c8e1e43551084a5e0f986f0aad06"
+      },
+      "instrument": {
+        "path": "/tmp/slug-wp425-lstat-producers.jEQFVS/instrument.py",
+        "sha256": "8322b12e8738c088ea01f8e6dd7f140c2e8fba99d247219ec40d30d62bdebaef"
+      },
+      "first_worker_ns": 6591904405,
+      "build_ns": 9294875393,
+      "probe_sha256": "552bd325a7d8b8227a444ba000d6e005bb4742dc2e1043e4a093025252ebf742"
+    },
+    "caller_probe": {
+      "summary": {
+        "path": "/run/media/system/Colossus/dev/.bp.Lqx6YE/summary.json",
+        "sha256": "e6420f8db404274505a391ac8cd4aacbd554c2f8c9e6c143cbe828a26d36e980"
+      },
+      "probe_algorithm": {
+        "path": "/tmp/slug-wp425-lstat-leaf.VIVBds/probe.rs",
+        "sha256": "87857b09eadaae9a1c839c80e61c9552f3afc25cb46a461672c9f635a39ef95c"
+      },
+      "instrument": {
+        "path": "/tmp/slug-wp425-lstat-leaf.VIVBds/instrument.py",
+        "sha256": "0c0f25194653a121a8c76ada56da9b9077c1f0bce826f17e28ce3908bbe9ffd6"
+      },
+      "first_worker_ns": 6263365861,
+      "build_ns": 9041391099,
+      "probe_sha256": "31c6fdd7f71c7f1385b5080869ec120e14f4b720d62e93efd9756aec6e54e1a2"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-lstat-leaf.VIVBds/restored-qualification.tail",
+      "sha256": "c4192a148121393bd1001c8fc651a84833664c04b7caed1ce5feca816f674859"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}

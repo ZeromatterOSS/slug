@@ -77,11 +77,11 @@ first worker 342 ms on average and kept full byte and frame checks.
 Registration poll and retry trials are indexed at `bd9cddb25`, lines 77–80.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
-first queue and 1.6 s between actions. [Buffer reuse][receive-trial] slowed
-Build. [Retry timing][native-retry-cohorts] places 688 ms of graph compute
-in 406 path retries. [Declared input batching][declared-source-trial] cut
-digest retries from 72 to 11 and missed combined timing. Trace the typed
-producer of the 257 Lstat-only retries before changing their scheduling.
+first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
+puts 688 ms of graph compute in 406 path retries. [Input batching][declared-source-trial] cut
+digest retries from 72 to 11 and missed timing. [Lstat sites][lstat-producers]
+match 218 of 257 retries to anchored resolution. Measure unresolved suffixes
+before designing bounded native continuation across verified directories.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -231,12 +231,12 @@ Full chronology is pinned to Git commit
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
 [declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
+[lstat-producers]: wp1225-lstat-retry-producers-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
-[receive-trial]: wp1225-bytestream-receive-buffer-trial-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
