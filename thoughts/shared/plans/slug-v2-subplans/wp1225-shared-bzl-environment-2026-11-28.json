@@ -1,0 +1,106 @@
+{
+  "source_base": "3a3ea84a8744f7b8a208eff95614e535e273b5dc",
+  "source_diff_sha256": "79f07c1047247b3260a0afd34ecd15f31e4478988dccac5c1e66b64c60655b12",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm with fresh NativeLink per lane",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "before_cli_sha256": "57b7aaaf176f28c1da71b578e5fbce8e3c42a57c56f3c6a5700309b3f85c5d4e",
+  "candidate_cli_sha256": "428aee77fefc643452abfb2ce0255044fc16c47b6d2b838c3f99c5c431b6bb16",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "builds": {
+    "columns": [
+      "lane",
+      "elapsed_ns",
+      "first_worker_ns_after_start",
+      "rss_verified_peak_kib",
+      "rss_conservative_peak_kib",
+      "rss_unverified_samples"
+    ],
+    "rows": [
+      [
+        "base-a",
+        17198377141,
+        14380012186,
+        663760,
+        663760,
+        0
+      ],
+      [
+        "candidate-a",
+        16290774166,
+        13737846359,
+        658580,
+        658580,
+        2
+      ],
+      [
+        "candidate-b",
+        15907875244,
+        13328704497,
+        653936,
+        653936,
+        0
+      ],
+      [
+        "base-b",
+        17155329959,
+        14354671500,
+        657964,
+        657964,
+        1
+      ]
+    ],
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.44BODI",
+    "summary_sha256": "56ff7f09775b04677bfc4bb04fdc736251d98f98c90146de6b080faf1c7cb2c5"
+  },
+  "edge_probe": {
+    "before": {
+      "external_module_checks": 60202,
+      "external_module_check_active_poll_wall_ns": 1079452323,
+      "module_direct_edges": 901560,
+      "module_changed_edges": 1068,
+      "all_module_direct_edge_polls": 1802976,
+      "installed_sha256": "4dfc654919f961e34f4ded63818dde52b77a521939d6581812c248bbaa32c12d",
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.bSvO2W",
+      "summary_sha256": "8b1ca28959d94c5afc19d175d884316f96763efcf13893dec0133c0a0903115c"
+    },
+    "candidate": {
+      "external_module_checks": 60202,
+      "external_module_check_active_poll_wall_ns": 737911780,
+      "module_direct_edges": 546756,
+      "module_changed_edges": 1068,
+      "all_module_direct_edge_polls": 1093465,
+      "installed_sha256": "c21975409cbeee3ab7dcd7561211539b38bef60bcfb363ef9d171861f85ea136",
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.fqem2C",
+      "summary_sha256": "04af79adb489f57ea0548d547ebc3486a76a0b6a94b9b8c5d158fa7a124ac54f"
+    },
+    "scope": "Fixed families count direct validation edges from modules and time active future polls. Poll spans can overlap and do not measure exclusive CPU or Build wall.",
+    "worker_patch_sha256": "6008683f2d1413d829b8248c8ab9dcb5b7e7d78d5e19e1ff227ccd1520939edc",
+    "scalar_patch_sha256": "c78e284650973b1c900bf6e7d431e32f935e9bf82a91ce5664070771921e6c06"
+  },
+  "loading_controls": {
+    "passed": 75,
+    "sha256": "0d9acd848e8e4597727cc92fe9a41c3db3ff552b3dc4002da684a7e643f4027b"
+  },
+  "protected_startup_sha256": "96e2b748916328f3687560dbdb871a3ddacb3ed432f94c15e9959291cb09e68b",
+  "probe_retirement": {
+    "restored_protected_cli_sha256": "428aee77fefc643452abfb2ce0255044fc16c47b6d2b838c3f99c5c431b6bb16",
+    "probe_symbol_absent": true
+  }
+}

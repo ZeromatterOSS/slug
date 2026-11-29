@@ -6,7 +6,7 @@ use super::*;
 
 type Pair = (ApparentRepoName, CanonicalRepoName);
 
-#[derive(Debug, Clone, Allocative)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(crate) struct BuiltinRepositoryMapping {
     pub(super) entries: Arc<[Pair]>,
 }

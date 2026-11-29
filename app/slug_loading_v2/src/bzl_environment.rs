@@ -154,7 +154,7 @@ struct OriginalExport {
     value: OwnedFrozenValue,
     module: crate::bzl_module::FrozenBzlModule,
 }
-#[derive(Debug, Clone, Allocative)]
+#[derive(Debug, Clone, dupe::Dupe, Allocative)]
 pub(crate) struct PreparedBzlEnvironment {
     inputs: Arc<BzlEnvironmentInputs>,
     exports: Arc<[OriginalExport]>,

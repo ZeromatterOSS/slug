@@ -86,7 +86,7 @@ async fn foreign_equal_builtin_proofs_preserve_normal_form_owner_events_and_rele
             .unwrap();
         let ap = a.inputs.source_proof().unwrap();
         let fp = foreign.inputs.source_proof().unwrap();
-        assert!(!Arc::ptr_eq(&a.inputs, &selected_again.inputs));
+        assert!(Arc::ptr_eq(&a.inputs, &selected_again.inputs));
         assert!(Arc::ptr_eq(
             ap,
             selected_again.inputs.source_proof().unwrap()

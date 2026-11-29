@@ -471,6 +471,7 @@ impl ActivationTracker for EventTracker {
             || name.starts_with("repository-package-inventory:")
             || name.starts_with("observed-repository-package-inventory:")
             || name.starts_with("observed-host-glob-traversal:")
+            || name == "builtin-source-environment"
         {
             self.loading_dependencies
                 .lock()
@@ -3287,6 +3288,13 @@ async fn observed_external_bzl_retains_recursive_epoch_arcs_and_local_events() {
             observed_external_bzl_key(route.clone(), "", "right.bzl").to_string(),
             slug_bzlmod_v2::HostBuiltinBazelToolsRepositoryMappingObservationKey::new(workspace())
                 .to_string(),
+            "builtin-source-environment".to_owned(),
+            "semantic-bzl-evaluation:@@dep+//:root.bzl".to_owned(),
+        ]
+    );
+    assert_eq!(
+        tracker.dependencies("builtin-source-environment"),
+        [
             "builtin-source-catalog".to_owned(),
             "semantic-bzl-evaluation:@@_builtins//:common/objc/apple_env.bzl".to_owned(),
             "semantic-bzl-evaluation:@@_builtins//:common/objc/apple_platform.bzl".to_owned(),
@@ -3294,7 +3302,6 @@ async fn observed_external_bzl_retains_recursive_epoch_arcs_and_local_events() {
             "semantic-bzl-evaluation:@@_builtins//:common/objc/objc_info.bzl".to_owned(),
             "semantic-bzl-evaluation:@@_builtins//:common/xcode/providers.bzl".to_owned(),
             "semantic-bzl-evaluation:@@_builtins//:common/objc/apple_common.bzl".to_owned(),
-            "semantic-bzl-evaluation:@@dep+//:root.bzl".to_owned(),
         ]
     );
     let batches = tracker.take();

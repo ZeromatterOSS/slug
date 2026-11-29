@@ -296,6 +296,7 @@ async fn builtin_events_belong_to_actual_semantic_computation_without_capture_tr
         let reused = prepare_build_environment(&mut second, &key, &mapping)
             .await
             .unwrap();
+        assert!(Arc::ptr_eq(env.inputs(), reused.inputs()));
         assert!(
             env.exports[0]
                 .value
@@ -303,10 +304,9 @@ async fn builtin_events_belong_to_actual_semantic_computation_without_capture_tr
                 .ptr_eq(reused.exports[0].value.value())
         );
         let rows = std::mem::take(&mut *tracker.0.lock().unwrap());
-        assert_eq!(rows.len(), 6);
         assert!(
-            rows.iter()
-                .all(|(kind, batch)| *kind == dice::ActivationKind::Reused && batch.is_none())
+            rows.is_empty(),
+            "a prepared environment reuses its export owners"
         );
     }
 }
@@ -391,6 +391,7 @@ async fn actual_mapping_transitive_environment_aba_and_child_effective_provenanc
     let restored_env = prepare_build_environment(&mut tx, &key, &mapping("first+"))
         .await
         .unwrap();
+    assert!(Arc::ptr_eq(a.inputs(), restored_env.inputs()));
     let restored = consumer(&mut tx, &restored_env).await;
     // consumer uses the identical source and identity in every lane.
     let mut origins = crate::bzl_module::event_origin::EventOriginMemo::default();

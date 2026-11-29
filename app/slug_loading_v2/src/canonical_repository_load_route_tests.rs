@@ -1250,27 +1250,13 @@ compatibility=module_extension(implementation=impl)
         let observed_source_key = "observed-host-repository-source-file:@@parent+:defs.bzl";
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
         let module_dependencies = |source: &str, mode: &str, mapping: String| {
-            let mut dependencies = vec![
+            [
                 source.to_owned(),
                 format!("external-bzl-syntax:{mode}:{legacy_key}"),
                 mapping,
-                "builtin-source-catalog".to_owned(),
-            ];
-            // These are the actual original producers in private load order,
-            // declared by ordinary environment preparation before target Def.
-            dependencies.extend(
-                [
-                    "common/objc/apple_env.bzl",
-                    "common/objc/apple_platform.bzl",
-                    "common/objc/apple_toolchain.bzl",
-                    "common/objc/objc_info.bzl",
-                    "common/xcode/providers.bzl",
-                    "common/objc/apple_common.bzl",
-                ]
-                .map(|path| format!("semantic-bzl-evaluation:@@_builtins//:{path}")),
-            );
-            dependencies.push("semantic-bzl-evaluation:@@parent+//:defs.bzl".to_owned());
-            dependencies
+                "builtin-source-environment".to_owned(),
+                "semantic-bzl-evaluation:@@parent+//:defs.bzl".to_owned(),
+            ]
         };
         assert_eq!(
             tracker.dependencies(&legacy_key.to_string()),

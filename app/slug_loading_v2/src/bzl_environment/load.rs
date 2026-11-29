@@ -1,5 +1,8 @@
 //! Private builtin source route; completed semantic modules own actual exports.
+use async_trait::async_trait;
+use dice::CancellationContext;
 use dice::DiceComputations;
+use dice::Key;
 
 use super::*;
 use crate::bzl_module::BzlModuleContext;
@@ -99,6 +102,62 @@ pub(crate) async fn prepare_source_environment(
     if !matches!(mode, BzlEnvironmentMode::Build | BzlEnvironmentMode::Bzlmod) {
         return Err("source export preparation requires an ordinary mode".into());
     }
+    let result = ctx
+        .compute(&PreparedSourceEnvironmentKey {
+            catalog: key.clone(),
+            mapping: mapping.clone(),
+            mode,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    result.map_err(|error| error.to_string())
+}
+
+/// One dependency for the admitted builtin tree and its selected export. The
+/// caller observes and admits the defining repository mapping before lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct PreparedSourceEnvironmentKey {
+    catalog: BuiltinSourceCatalogKey,
+    mapping: BuiltinRepositoryMapping,
+    mode: BzlEnvironmentMode,
+}
+
+impl std::fmt::Display for PreparedSourceEnvironmentKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("builtin-source-environment")
+    }
+}
+
+#[async_trait]
+impl Key for PreparedSourceEnvironmentKey {
+    type Value = Result<PreparedBzlEnvironment, Arc<str>>;
+
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        _: &CancellationContext,
+    ) -> Self::Value {
+        compute_source_environment(ctx, &self.catalog, &self.mapping, self.mode)
+            .await
+            .map_err(Arc::from)
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        // Keep the exact original export owners when a dependency recomputes.
+        matches!((left, right), (Ok(left), Ok(right)) if Arc::ptr_eq(&left.inputs, &right.inputs))
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_ok()
+    }
+}
+
+async fn compute_source_environment(
+    ctx: &mut DiceComputations<'_>,
+    key: &BuiltinSourceCatalogKey,
+    mapping: &BuiltinRepositoryMapping,
+    mode: BzlEnvironmentMode,
+) -> Result<PreparedBzlEnvironment, String> {
     let value = ctx.compute(key).await.map_err(|e| e.to_string())?;
     let catalog = value.as_ref().as_ref().map_err(|e| e.to_string())?;
     let seed = PreparedBzlEnvironment::seed(BzlEnvironmentMode::Builtin, Some(catalog))?;

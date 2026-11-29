@@ -79,17 +79,15 @@ and dispatch. The protected CLI passed foreign-root refusal, cold contention,
 generation retirement and Generic coexistence. Both routes capture bounded
 Starlark source and matched four pinned CrateInfo rows with empty stderr.
 [Retained Builds][retained-build] matched the four worker outputs.
-Managed daemons reverify pinned XZ before replaying sealed TAR with the same
-parser, rooted writes and limits. Bank reservations can evict recordings.
-[Archive replay][archive-replay] retained six streams and cut the protected
-Build to 18.867 s. Both cold routes matched the pinned outputs.
-[Action planning][action-planning] retains the validated forest and ordered
-source set in DICE. Source checks and typed failure diagnostics still run.
-Retained Build took 16.825–16.889 s against 18.926–19.008 s with exact outputs.
+[Archive replay][archive-replay] reverifies pinned XZ before streaming sealed
+TAR through the same rooted parser and limits. The bank can evict recordings.
+[Action planning][action-planning] shares the validated forest and source order.
 [Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
-[Preparation timing][prep-phases] measured 7.956 s across 670 DICE root
-computes and 3.635 s in native progress, including 0.714 s for seven archives.
-Next isolate repeated repository evaluation and dependency validation in DICE.
+[Preparation timing][prep-phases] measured 7.956 s across 670 DICE root computes.
+Seven archive operations took 0.714 s. [Builtin environment reuse][bzl-env]
+shares the export tree per exact mapping and mode. Retained Build took
+15.908–16.291 s with matching outputs. Module validation visited 39% fewer
+direct edges. Next isolate remaining module validation and repository rule replay.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -238,6 +236,7 @@ Full chronology is pinned to Git commit
 [action-planning]: wp1225-action-planning-2026-11-28.json
 [rooted-work]: wp1225-rooted-read-work-2026-11-28.json
 [prep-phases]: wp1225-preparation-phases-2026-11-28.json
+[bzl-env]: wp1225-shared-bzl-environment-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
