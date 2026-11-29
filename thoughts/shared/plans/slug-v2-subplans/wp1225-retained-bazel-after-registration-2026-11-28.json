@@ -1,0 +1,90 @@
+{
+  "source": "eef0dec043fbc16fb7e0b6b9f759eb14714bad5d",
+  "scope": "Protected retained Build after one exact CrateInfo prime per daemon, pinned Rust inputs, same host and fresh NativeLink stores. Bazel 9.2 and Slug were alternated in ABBA order.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "columns": [
+    "tool",
+    "wall_ns",
+    "first_worker_ns",
+    "verified_peak_kib",
+    "accounted_peak_kib"
+  ],
+  "rows": [
+    [
+      "bazel",
+      3298858248,
+      2104899454,
+      811028,
+      811028
+    ],
+    [
+      "slug",
+      9878046792,
+      6979114470,
+      654492,
+      654492
+    ],
+    [
+      "slug",
+      9712600073,
+      7043491798,
+      659736,
+      659736
+    ],
+    [
+      "bazel",
+      3158031694,
+      1942656847,
+      816868,
+      816868
+    ]
+  ],
+  "paired_results": [
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.80699063410881,
+      "wall_pass": false,
+      "wall_ratio": 2.9943835258725553
+    },
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.8076408917964714,
+      "wall_pass": false,
+      "wall_ratio": 3.0755233050552153
+    }
+  ],
+  "wall_ratio_ceiling": 1.25,
+  "rss_ratio_ceiling": 1.25,
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.nzG1Ko/summary.json",
+      "sha256": "8257b3316d9927631efbd6d3441d742ac432aa4081abede2d7956db9f3b2a662"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-bazel-after-registration.ixnzvq/comparison.tail",
+      "sha256": "c29ac8755de4135acecf582b951685276831944f7087fa98529c7e7c57aa074a"
+    },
+    "runner_sha256": "e9b9595babfad0c10217e1d77fcc174c13e185c7fb41939dd41ff1f9bb75ca8a",
+    "slug_sha256": "78366db0b7fb75dca0cd425b7c56f53d01185e84adf1444a26b4c951231af817",
+    "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  }
+}
