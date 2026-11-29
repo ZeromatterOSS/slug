@@ -66,20 +66,15 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-Prior Source staging, BCR extraction and native path receipts are indexed in
-this manifest at `8b38db0af`.
-[Physical observation][physical-observation] assigned 544 ms to 56 packed-file
-digests. [Eager seal hashing][eager-seal] increased combined CrateInfo and Build
-wall. [Sealed file frames][sealed-archive-frames] preserve actual rooted SHA,
-full seal comparison and decoded-byte charges. Across two run orders, mean
-retained Build wall fell from 10.675 s to 10.569 s. All four pairs reached
-workers 125–268 ms earlier. Separate traces saved 199 ms across seal and
-digest work. [Root retry attribution][root-retry-attribution] measured
+Source staging, BCR, path and invocation evidence is indexed in this
+manifest at `1c6220b8c`.
+[Sealed file frames][sealed-archive-frames] saved 199 ms across seal and
+digest reads. [Root retry attribution][root-retry-attribution] measured
 1.951 s of configured-node analysis within 2.178 s of root compute.
-[Repository invocations][rule-retry-attribution] spent 81 of 612 ms in the
-evaluator, including 11 ms in the replay kernel. Measure terminal realization
-and full source-identity traversals. Count repeated derivations on the same
-immutable state before selecting any representation change.
+[Workspace identity][source-identity-repetition] measured 517 ms over 820 MB.
+All 57 content digests recurred across CrateInfo and Build in distinct state
+owners. Refresh the protected same-host retained Build gate before choosing
+the next reuse boundary.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -226,11 +221,9 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[physical-observation]: wp1225-physical-observation-attribution-2026-11-28.json
-[eager-seal]: wp1225-eager-seal-digests-2026-11-28.json
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
-[rule-retry-attribution]: wp1225-repository-rule-retry-attribution-2026-11-28.json
+[source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

@@ -1,0 +1,140 @@
+{
+  "source": "1c6220b8cba856837eab0c09b7bcbbe02db99eb2",
+  "scope": "Completed protected SHA-pinned Rust Build after matching CrateInfo on the same daemon.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "wall_ns": 10614665879,
+  "first_worker_ns": 7940103079,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "items"
+  ],
+  "rows": {
+    "RootCompute": [
+      670,
+      2178808150,
+      669
+    ],
+    "ConfiguredNode": [
+      583,
+      1950532182,
+      0
+    ],
+    "Effect": [
+      568,
+      1208580684,
+      0
+    ],
+    "Invoke": [
+      1734,
+      616282363,
+      1734
+    ],
+    "Evaluator": [
+      1734,
+      82783261,
+      0
+    ],
+    "InvocationFinish": [
+      1734,
+      517106772,
+      0
+    ],
+    "Realize": [
+      57,
+      516864742,
+      0
+    ],
+    "IdentityDerivation": [
+      57,
+      516828952,
+      820030457
+    ],
+    "RepeatedState": [
+      0,
+      0,
+      0
+    ],
+    "RepeatedContent": [
+      57,
+      1110,
+      0
+    ],
+    "ProbeSlotsFull": [
+      0,
+      0,
+      0
+    ]
+  },
+  "interpretation": [
+    "IdentityDerivation counts all logical file bytes delivered to the unchanged v2 content identity hash.",
+    "The bounded probe observes from daemon startup and reports the Build delta. Exact Arc owners are tracked weakly. Content descriptors are compared privately and only scalar counts leave the process.",
+    "Every completed Build derivation repeated a content digest seen before Build. All 57 state allocations were distinct. Memoizing the final state alone would miss this cohort.",
+    "The data establishes repeated content. Each live reservation, scope, transcript and native guard retains its existing independent authority."
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4617205,
+      21228544
+    ],
+    [
+      1,
+      4617206,
+      41669120
+    ],
+    [
+      1,
+      4617207,
+      7398400
+    ],
+    [
+      1,
+      4617208,
+      194702336
+    ],
+    [
+      1,
+      4617209,
+      166473728
+    ],
+    [
+      1,
+      4641328,
+      389042688
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.GgBUaK/summary.json",
+      "sha256": "8e06be57192aa597f951028ac9a1883083270b0389ae2f108f1199a22844ff02"
+    },
+    "probe_cli_sha256": "d7b08d1221f340727df5a51a9a824912f0c727fa90a12e802979cd4de7cad7d7",
+    "probe_patch_sha256": "e73f078105dc29aca8911dcfde823aeee568ec6bbb7e1cd346eba32722deab9b",
+    "restored_cli_sha256": "80e73326c586986679c94ab38c4e4e382ff1c75dd17e356797a24366c66b533e",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_protected_startup_sha256": "bd46a53578bc0c714d1f3828f540abe78b92b0d897463329d0d82d4155432d1a"
+  }
+}
