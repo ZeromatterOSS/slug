@@ -29,7 +29,9 @@ use dice::DiceDataBuilder;
 use dice::InjectedKey;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
+use dupe::Clone_;
 use dupe::Dupe;
+use dupe::Dupe_;
 pub use materialization_projection::*;
 use materialization_result_entry_projection::RepositoryMaterializationResultEntryProjection;
 use sha2::Digest;
@@ -187,30 +189,40 @@ pub struct SourcePreparationNeeds {
     repository_environment: Option<crate::NeedRepositoryEnvironmentNames>,
     path_observations: Option<NeedPathObservations>,
     repository_materializations:
-        Arc<SmallMap<RepositoryMaterializationRequestId, Arc<RepositoryMaterializationRequest>>>,
-    selected_extension_downloads: Arc<
-        SmallMap<
-            Arc<crate::HostSelectedExtensionOwner>,
-            Arc<crate::SelectedExtensionDownloadRequest>,
-        >,
+        SharedNeedMap<RepositoryMaterializationRequestId, Arc<RepositoryMaterializationRequest>>,
+    selected_extension_downloads: SharedNeedMap<
+        Arc<crate::HostSelectedExtensionOwner>,
+        Arc<crate::SelectedExtensionDownloadRequest>,
     >,
     repository_executes:
-        Arc<SmallMap<crate::RepositoryExecuteCallId, Arc<crate::RepositoryExecuteRequest>>>,
+        SharedNeedMap<crate::RepositoryExecuteCallId, Arc<crate::RepositoryExecuteRequest>>,
     repository_filesystem_operations:
-        Arc<SmallMap<crate::RepositoryFilesystemCallId, Arc<crate::RepositoryFilesystemRequest>>>,
-    source_snapshots: Arc<SmallMap<CanonicalRepoName, Arc<crate::RepositorySourceSnapshotRequest>>>,
-    workspace_reservations: Arc<
-        SmallMap<
-            Arc<RepositoryWorkspaceStableKey>,
-            Arc<crate::RepositoryWorkspaceReservationDemand>,
-        >,
+        SharedNeedMap<crate::RepositoryFilesystemCallId, Arc<crate::RepositoryFilesystemRequest>>,
+    source_snapshots: SharedNeedMap<CanonicalRepoName, Arc<crate::RepositorySourceSnapshotRequest>>,
+    workspace_reservations: SharedNeedMap<
+        Arc<RepositoryWorkspaceStableKey>,
+        Arc<crate::RepositoryWorkspaceReservationDemand>,
     >,
-    workspace_operations: Arc<
-        SmallMap<
-            crate::RepositoryWorkspaceOperationId,
-            Arc<crate::RepositoryWorkspaceOperationDemand>,
-        >,
+    workspace_operations: SharedNeedMap<
+        crate::RepositoryWorkspaceOperationId,
+        Arc<crate::RepositoryWorkspaceOperationDemand>,
     >,
+}
+
+impl SourcePreparationNeeds {
+    const EMPTY: Self = Self {
+        scratch_elf_metadata: None,
+        root_module_bootstrap: None,
+        repository_environment: None,
+        path_observations: None,
+        repository_materializations: SharedNeedMap(None),
+        selected_extension_downloads: SharedNeedMap(None),
+        repository_executes: SharedNeedMap(None),
+        repository_filesystem_operations: SharedNeedMap(None),
+        source_snapshots: SharedNeedMap(None),
+        workspace_reservations: SharedNeedMap(None),
+        workspace_operations: SharedNeedMap(None),
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -242,23 +254,49 @@ pub enum SourcePreparationNeedsError {
     },
 }
 
-// Reuse only an exact no-op; typed callers retain their original conflict loops.
-fn shared_no_op_need_map<K: Eq, V: PartialEq>(
-    left: &Arc<SmallMap<K, V>>,
-    right: &Arc<SmallMap<K, V>>,
-) -> Option<Arc<SmallMap<K, V>>> {
-    if right.is_empty() || Arc::ptr_eq(left, right) {
-        Some(left.dupe())
-    } else if left.is_empty() {
-        Some(right.dupe())
-    } else if right.len() <= left.len()
-        && right
-            .iter_hashed()
-            .all(|(key, value)| left.get_hashed(key) == Some(value))
+// Absent families have no heap owner. A present family keeps the exact map
+// allocation when a union adds no entries.
+#[derive(Debug, Clone_, PartialEq, Eq, Allocative, Dupe_)]
+struct SharedNeedMap<K: Eq, V>(Option<Arc<SmallMap<K, V>>>);
+
+impl<K: Eq, V> SharedNeedMap<K, V> {
+    fn new(map: SmallMap<K, V>) -> Self {
+        debug_assert!(!map.is_empty());
+        Self(Some(Arc::new(map)))
+    }
+
+    fn singleton(key: K, value: V) -> Self
+    where
+        K: Hash,
     {
-        Some(left.dupe())
-    } else {
-        None
+        let mut map = SmallMap::with_capacity(1);
+        map.insert(key, value);
+        Self::new(map)
+    }
+}
+
+impl<K: Eq, V> std::ops::Deref for SharedNeedMap<K, V> {
+    type Target = SmallMap<K, V>;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap_or(const { &SmallMap::new() })
+    }
+}
+
+impl<K: Eq, V: PartialEq> SharedNeedMap<K, V> {
+    fn reuse_for_union(&self, other: &Self) -> Option<Self> {
+        let Some(right) = &other.0 else {
+            return Some(self.dupe());
+        };
+        let Some(left) = &self.0 else {
+            return Some(other.dupe());
+        };
+        let unchanged = Arc::ptr_eq(left, right)
+            || (right.len() <= left.len()
+                && right
+                    .iter_hashed()
+                    .all(|(key, value)| left.get_hashed(key) == Some(value)));
+        unchanged.then(|| self.dupe())
     }
 }
 
@@ -266,16 +304,7 @@ impl SourcePreparationNeeds {
     pub fn scratch_elf_metadata(need: crate::SelectedScratchElfMetadataNeeds) -> Self {
         Self {
             scratch_elf_metadata: Some(need),
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            ..Self::EMPTY
         }
     }
 
@@ -285,169 +314,83 @@ impl SourcePreparationNeeds {
 
     pub fn root_module_bootstrap(request: RootModuleBootstrapRequest) -> Self {
         Self {
-            scratch_elf_metadata: None,
             root_module_bootstrap: Some(request),
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            ..Self::EMPTY
         }
     }
 
     pub fn path(need: NeedPathObservations) -> Self {
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
             path_observations: Some(need),
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            ..Self::EMPTY
         }
     }
 
     pub fn repository(request: RepositoryMaterializationRequest) -> Self {
-        let mut repository_materializations = SmallMap::new();
-        repository_materializations.insert(request.id.clone(), Arc::new(request));
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(repository_materializations),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            repository_materializations: SharedNeedMap::singleton(
+                request.id.clone(),
+                Arc::new(request),
+            ),
+            ..Self::EMPTY
         }
     }
 
     pub fn selected_extension_download(request: crate::SelectedExtensionDownloadRequest) -> Self {
-        let owner = request.owner().clone();
-        let mut selected_extension_downloads = SmallMap::new();
-        selected_extension_downloads.insert(owner, Arc::new(request));
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(selected_extension_downloads),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            selected_extension_downloads: SharedNeedMap::singleton(
+                request.owner().dupe(),
+                Arc::new(request),
+            ),
+            ..Self::EMPTY
         }
     }
 
     pub fn repository_execute(request: crate::RepositoryExecuteRequest) -> Self {
-        let mut repository_executes = SmallMap::new();
-        repository_executes.insert(request.id().clone(), Arc::new(request));
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(repository_executes),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            repository_executes: SharedNeedMap::singleton(request.id().clone(), Arc::new(request)),
+            ..Self::EMPTY
         }
     }
 
     pub fn repository_filesystem_operation(request: crate::RepositoryFilesystemRequest) -> Self {
-        let mut repository_filesystem_operations = SmallMap::new();
-        repository_filesystem_operations.insert(request.id().clone(), Arc::new(request));
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(repository_filesystem_operations),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
+            repository_filesystem_operations: SharedNeedMap::singleton(
+                request.id().clone(),
+                Arc::new(request),
+            ),
+            ..Self::EMPTY
         }
     }
 
     pub fn repository_workspace_reservation(
         demand: Arc<crate::RepositoryWorkspaceReservationDemand>,
     ) -> Self {
-        let mut workspace_reservations = SmallMap::new();
-        workspace_reservations.insert(demand.key().clone(), demand);
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(workspace_reservations),
-            workspace_operations: Arc::new(SmallMap::new()),
+            workspace_reservations: SharedNeedMap::singleton(demand.key().dupe(), demand),
+            ..Self::EMPTY
         }
     }
+
     pub fn repository_workspace_operation(
         demand: Arc<crate::RepositoryWorkspaceOperationDemand>,
     ) -> Self {
-        let mut workspace_operations = SmallMap::new();
-        workspace_operations.insert(
-            crate::RepositoryWorkspaceOperationId::new(demand.request()),
-            demand,
-        );
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(workspace_operations),
+            workspace_operations: SharedNeedMap::singleton(
+                crate::RepositoryWorkspaceOperationId::new(demand.request()),
+                demand,
+            ),
+            ..Self::EMPTY
         }
     }
+
     pub fn source_snapshot(request: Arc<crate::RepositorySourceSnapshotRequest>) -> Self {
-        let mut source_snapshots = SmallMap::new();
-        source_snapshots.insert(request.repository().clone(), request);
-        let mut needs = Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
-            repository_environment: None,
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-        };
-        needs.source_snapshots = Arc::new(source_snapshots);
-        needs
+        Self {
+            source_snapshots: SharedNeedMap::singleton(request.repository().clone(), request),
+            ..Self::EMPTY
+        }
     }
+
     pub fn source_snapshots(
         &self,
     ) -> &SmallMap<CanonicalRepoName, Arc<crate::RepositorySourceSnapshotRequest>> {
@@ -480,17 +423,8 @@ impl SourcePreparationNeeds {
 
     pub fn environment(request: crate::NeedRepositoryEnvironmentNames) -> Self {
         Self {
-            scratch_elf_metadata: None,
-            root_module_bootstrap: None,
             repository_environment: Some(request),
-            path_observations: None,
-            repository_materializations: Arc::new(SmallMap::new()),
-            selected_extension_downloads: Arc::new(SmallMap::new()),
-            repository_executes: Arc::new(SmallMap::new()),
-            repository_filesystem_operations: Arc::new(SmallMap::new()),
-            source_snapshots: Arc::new(SmallMap::new()),
-            workspace_reservations: Arc::new(SmallMap::new()),
-            workspace_operations: Arc::new(SmallMap::new()),
+            ..Self::EMPTY
         }
     }
 
@@ -582,10 +516,10 @@ impl SourcePreparationNeeds {
             (Some(need), None) | (None, Some(need)) => Some(need.dupe()),
             (None, None) => None,
         };
-        let requests = if let Some(shared) = shared_no_op_need_map(
-            &self.repository_materializations,
-            &other.repository_materializations,
-        ) {
+        let requests = if let Some(shared) = self
+            .repository_materializations
+            .reuse_for_union(&other.repository_materializations)
+        {
             shared
         } else {
             let mut requests = (*self.repository_materializations).clone();
@@ -602,12 +536,12 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(requests)
+            SharedNeedMap::new(requests)
         };
-        let selected_extension_downloads = if let Some(shared) = shared_no_op_need_map(
-            &self.selected_extension_downloads,
-            &other.selected_extension_downloads,
-        ) {
+        let selected_extension_downloads = if let Some(shared) = self
+            .selected_extension_downloads
+            .reuse_for_union(&other.selected_extension_downloads)
+        {
             shared
         } else {
             let mut selected_extension_downloads = (*self.selected_extension_downloads).clone();
@@ -626,10 +560,11 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(selected_extension_downloads)
+            SharedNeedMap::new(selected_extension_downloads)
         };
-        let repository_executes = if let Some(shared) =
-            shared_no_op_need_map(&self.repository_executes, &other.repository_executes)
+        let repository_executes = if let Some(shared) = self
+            .repository_executes
+            .reuse_for_union(&other.repository_executes)
         {
             shared
         } else {
@@ -647,12 +582,12 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(repository_executes)
+            SharedNeedMap::new(repository_executes)
         };
-        let repository_filesystem_operations = if let Some(shared) = shared_no_op_need_map(
-            &self.repository_filesystem_operations,
-            &other.repository_filesystem_operations,
-        ) {
+        let repository_filesystem_operations = if let Some(shared) = self
+            .repository_filesystem_operations
+            .reuse_for_union(&other.repository_filesystem_operations)
+        {
             shared
         } else {
             let mut repository_filesystem_operations =
@@ -672,10 +607,11 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(repository_filesystem_operations)
+            SharedNeedMap::new(repository_filesystem_operations)
         };
-        let workspace_reservations = if let Some(shared) =
-            shared_no_op_need_map(&self.workspace_reservations, &other.workspace_reservations)
+        let workspace_reservations = if let Some(shared) = self
+            .workspace_reservations
+            .reuse_for_union(&other.workspace_reservations)
         {
             shared
         } else {
@@ -695,10 +631,11 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(requests)
+            SharedNeedMap::new(requests)
         };
-        let workspace_operations = if let Some(shared) =
-            shared_no_op_need_map(&self.workspace_operations, &other.workspace_operations)
+        let workspace_operations = if let Some(shared) = self
+            .workspace_operations
+            .reuse_for_union(&other.workspace_operations)
         {
             shared
         } else {
@@ -716,10 +653,11 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(requests)
+            SharedNeedMap::new(requests)
         };
-        let source_snapshots = if let Some(shared) =
-            shared_no_op_need_map(&self.source_snapshots, &other.source_snapshots)
+        let source_snapshots = if let Some(shared) = self
+            .source_snapshots
+            .reuse_for_union(&other.source_snapshots)
         {
             shared
         } else {
@@ -740,7 +678,7 @@ impl SourcePreparationNeeds {
                     }
                 }
             }
-            Arc::new(requests)
+            SharedNeedMap::new(requests)
         };
         let root_module_bootstrap =
             match (&self.root_module_bootstrap, &other.root_module_bootstrap) {
@@ -9717,11 +9655,18 @@ mod tests {
         let empty_other = path_need("/second");
         let paths = empty.try_union(&empty_other).unwrap();
         assert_eq!(paths.path_observations().unwrap().demands().len(), 2);
+        assert!(paths.repository_filesystem_operations.0.is_none());
+        assert!(paths.source_snapshots.0.is_none());
+        assert!(paths.workspace_reservations.0.is_none());
+        assert!(paths.workspace_operations.0.is_none());
         let adopted = empty.try_union(&a).unwrap();
         macro_rules! check_map {
             ($field:ident) => {
-                assert!(Arc::ptr_eq(&paths.$field, &empty.$field));
-                assert!(Arc::ptr_eq(&adopted.$field, &a.$field));
+                assert!(paths.$field.0.is_none());
+                assert!(Arc::ptr_eq(
+                    adopted.$field.0.as_ref().unwrap(),
+                    a.$field.0.as_ref().unwrap()
+                ));
                 assert!(!Arc::ptr_eq(
                     a.$field.values().next().unwrap(),
                     equal_a.$field.values().next().unwrap()
@@ -9729,7 +9674,10 @@ mod tests {
                 let count = Arc::strong_count(left.$field.values().next().unwrap());
                 for right in [&empty, &left, &equal_a, &reversed] {
                     let merged = left.try_union(right).unwrap();
-                    assert!(Arc::ptr_eq(&merged.$field, &left.$field));
+                    assert!(Arc::ptr_eq(
+                        merged.$field.0.as_ref().unwrap(),
+                        left.$field.0.as_ref().unwrap()
+                    ));
                     assert!(Arc::ptr_eq(
                         merged.$field.values().next().unwrap(),
                         left.$field.values().next().unwrap()
@@ -9747,16 +9695,16 @@ mod tests {
         // Proper right superset has reversed order and equal distinct values: never adopt it.
         let extended = a.try_union(&reversed).unwrap();
         assert!(!Arc::ptr_eq(
-            &extended.repository_materializations,
-            &reversed.repository_materializations
+            extended.repository_materializations.0.as_ref().unwrap(),
+            reversed.repository_materializations.0.as_ref().unwrap()
         ));
         assert!(!Arc::ptr_eq(
-            &extended.selected_extension_downloads,
-            &reversed.selected_extension_downloads
+            extended.selected_extension_downloads.0.as_ref().unwrap(),
+            reversed.selected_extension_downloads.0.as_ref().unwrap()
         ));
         assert!(!Arc::ptr_eq(
-            &extended.repository_executes,
-            &reversed.repository_executes
+            extended.repository_executes.0.as_ref().unwrap(),
+            reversed.repository_executes.0.as_ref().unwrap()
         ));
         assert_eq!(
             extended
@@ -9806,18 +9754,19 @@ mod tests {
             "WP1096_LAYOUT needs={}/{} repository={}/{} download={}/{} execute={}/{} arc={}/{}",
             std::mem::size_of::<SourcePreparationNeeds>(),
             std::mem::align_of::<SourcePreparationNeeds>(),
-            std::mem::size_of_val(left.repository_materializations.as_ref()),
-            std::mem::align_of_val(left.repository_materializations.as_ref()),
-            std::mem::size_of_val(left.selected_extension_downloads.as_ref()),
-            std::mem::align_of_val(left.selected_extension_downloads.as_ref()),
-            std::mem::size_of_val(left.repository_executes.as_ref()),
-            std::mem::align_of_val(left.repository_executes.as_ref()),
+            std::mem::size_of_val(&*left.repository_materializations),
+            std::mem::align_of_val(&*left.repository_materializations),
+            std::mem::size_of_val(&*left.selected_extension_downloads),
+            std::mem::align_of_val(&*left.selected_extension_downloads),
+            std::mem::size_of_val(&*left.repository_executes),
+            std::mem::align_of_val(&*left.repository_executes),
             std::mem::size_of_val(&left.repository_materializations),
             std::mem::align_of_val(&left.repository_materializations)
         );
-        let map_weak = Arc::downgrade(&left.repository_materializations);
-        let download_map_weak = Arc::downgrade(&left.selected_extension_downloads);
-        let execute_map_weak = Arc::downgrade(&left.repository_executes);
+        let map_weak = Arc::downgrade(left.repository_materializations.0.as_ref().unwrap());
+        let download_map_weak =
+            Arc::downgrade(left.selected_extension_downloads.0.as_ref().unwrap());
+        let execute_map_weak = Arc::downgrade(left.repository_executes.0.as_ref().unwrap());
         let request_weak = Arc::downgrade(a.repository_materializations.values().next().unwrap());
         let download_weak = Arc::downgrade(a.selected_extension_downloads.values().next().unwrap());
         let execute_weak = Arc::downgrade(a.repository_executes.values().next().unwrap());
@@ -9965,7 +9914,7 @@ mod tests {
         }
         // Right insertion order, not a sorted owner name, chooses the first conflict.
         let mut bad_repository = reversed.clone();
-        bad_repository.repository_materializations = Arc::new(
+        bad_repository.repository_materializations = SharedNeedMap::new(
             reversed
                 .repository_materializations
                 .iter()
@@ -9977,7 +9926,7 @@ mod tests {
                 .collect(),
         );
         let mut bad_download = reversed.clone();
-        bad_download.selected_extension_downloads = Arc::new(
+        bad_download.selected_extension_downloads = SharedNeedMap::new(
             reversed
                 .selected_extension_downloads
                 .iter()
@@ -10000,7 +9949,7 @@ mod tests {
                 .collect(),
         );
         let mut bad_execute = reversed.clone();
-        bad_execute.repository_executes = Arc::new(
+        bad_execute.repository_executes = SharedNeedMap::new(
             reversed
                 .repository_executes
                 .iter()

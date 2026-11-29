@@ -6,10 +6,10 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-[Backing trial][backing-sample] puts Slug at 3.65 s before upload versus 0.33 s
-for Bazel. Match native operations across CrateInfo and Build to find
-deterministic preparation that can reuse data with fresh command authority.
-[Retained gate][current-retained-gate] has 3.51–3.87 s excess before first queue.
+Sparse preparation omits seven empty map allocations per path-only Need. Pack
+captured Source headers and rows next. [Backing][backing-sample] measured 3.65 s
+before upload versus Bazel’s 0.33 s. Match operations across CrateInfo and Build
+with fresh authority. [Retained gate][current-retained-gate] shows 3.51–3.87 s extra before queue.
 
 The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and actions
 across cold, warm, edition change and restoration. Bank refund, HTTPS freshness,

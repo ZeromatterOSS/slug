@@ -28,9 +28,9 @@ fn archive_need_union_tracks_complete_requests_and_reuses_only_equal_frontiers()
     let a = SourcePreparationNeeds::repository_filesystem_operation(request(0, 1));
     let equal = SourcePreparationNeeds::repository_filesystem_operation(request(0, 1));
     let reused = a.try_union(&equal).unwrap();
-    assert!(Arc::ptr_eq(
-        &a.repository_filesystem_operations,
-        &reused.repository_filesystem_operations
+    assert!(std::ptr::eq(
+        a.repository_filesystem_operations(),
+        reused.repository_filesystem_operations()
     ));
     assert_eq!(reused.repository_filesystem_operations().len(), 1);
     assert!(matches!(
