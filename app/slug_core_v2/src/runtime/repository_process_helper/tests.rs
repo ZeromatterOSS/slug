@@ -119,14 +119,17 @@ fn supervisor_policy_allows_only_private_channel_and_namespace_reap_operations()
         evaluate(libc::SYS_read as i32, 0, [4, 0, 0, 0, 0, 0]),
         0x80000000
     );
-    for (call, fd) in [
-        (libc::SYS_sendmsg, 3),
-        (libc::SYS_read, 4),
-        (libc::SYS_close, 4),
-    ] {
-        assert_eq!(evaluate(call as i32, ARCH, [fd, 0, 0, 0, 0, 0]), PERMIT);
-        for wrong in [0, 1, 2, 5, fd | (1u64 << 32)] {
-            assert_eq!(evaluate(call as i32, ARCH, [wrong, 0, 0, 0, 0, 0]), REFUSE);
+    for call in [libc::SYS_sendmsg, libc::SYS_read, libc::SYS_close] {
+        for fd in 0..=6 {
+            let expected = match (call, fd) {
+                (libc::SYS_sendmsg, 3) | (libc::SYS_read, 4 | 5) | (libc::SYS_close, 4) => PERMIT,
+                _ => REFUSE,
+            };
+            assert_eq!(evaluate(call as i32, ARCH, [fd, 0, 0, 0, 0, 0]), expected);
+            assert_eq!(
+                evaluate(call as i32, ARCH, [fd | (1 << 32), 0, 0, 0, 0, 0]),
+                REFUSE
+            );
         }
     }
     for minus in [u32::MAX as u64, u64::MAX] {
@@ -172,6 +175,8 @@ fn supervisor_policy_allows_only_private_channel_and_namespace_reap_operations()
         libc::SYS_mount,
         libc::SYS_ptrace,
         libc::SYS_socket,
+        libc::SYS_signalfd4,
+        libc::SYS_rt_sigprocmask,
         libc::SYS_seccomp,
     ] {
         assert_eq!(evaluate(call as i32, ARCH, [0; 6]), REFUSE);

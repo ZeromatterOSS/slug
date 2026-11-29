@@ -1,5 +1,7 @@
 //! Trusted PID 1 waits for the entire namespace, independently of stdio EOF.
 //! Payload and supervisor install different closed policies after their fork.
+use std::os::fd::OwnedFd;
+
 use super::*;
 
 fn instruction(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
@@ -11,6 +13,7 @@ const RET: u16 = 0x06;
 const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
 const KILL: u32 = libc::SECCOMP_RET_KILL_PROCESS;
+const CHILD_WAKE_FD: i32 = 5;
 // Constructed before fork and before any policy is installed. The trusted
 // supervisor cannot open files, create processes, enter namespaces or exec.
 pub(super) fn supervisor_policy() -> Vec<libc::sock_filter> {
@@ -35,6 +38,7 @@ pub(super) fn supervisor_policy() -> Vec<libc::sock_filter> {
     for (syscall, fd) in [
         (libc::SYS_sendmsg, 3),
         (libc::SYS_read, 4),
+        (libc::SYS_read, CHILD_WAKE_FD as u32),
         (libc::SYS_close, 4),
     ] {
         code.extend([
@@ -221,6 +225,42 @@ fn kill_all() {
     unsafe { libc::kill(-1, libc::SIGKILL) };
 }
 
+fn block_child_exit() -> Option<libc::sigset_t> {
+    let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+    unsafe {
+        if libc::sigemptyset(&mut mask) == 0
+            && libc::sigaddset(&mut mask, libc::SIGCHLD) == 0
+            && libc::sigprocmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) == 0
+        {
+            Some(mask)
+        } else {
+            None
+        }
+    }
+}
+
+fn child_exit_wakeup(mask: &libc::sigset_t) -> Option<OwnedFd> {
+    let fd = unsafe { libc::signalfd(-1, mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
+    if fd < 0 {
+        return None;
+    }
+    let wakeup = unsafe { OwnedFd::from_raw_fd(fd) };
+    // The installed policy admits only the slot vacated by the pipe writer.
+    (fd == CHILD_WAKE_FD).then_some(wakeup)
+}
+
+fn consume_child_exit_wakeup(fd: i32) -> bool {
+    let mut notification = std::mem::MaybeUninit::<libc::signalfd_siginfo>::uninit();
+    let bytes = std::mem::size_of::<libc::signalfd_siginfo>();
+    let count = unsafe { libc::read(fd, notification.as_mut_ptr().cast(), bytes) };
+    count == bytes as isize
+        || (count < 0
+            && matches!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::EINTR | libc::EAGAIN)
+            ))
+}
+
 pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
     let executables = candidates(plan)?;
     let argv: Vec<_> = plan
@@ -253,9 +293,12 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
     })?;
     let read = unsafe { File::from_raw_fd(pair[0]) };
     let write = unsafe { File::from_raw_fd(pair[1]) };
-    if pair != [4, 5] {
+    if pair != [4, CHILD_WAKE_FD] {
         return Err(invalid(10));
     }
+    // Block before fork so even an early exit is pending when PID1 opens the
+    // wakeup. The payload resets its mask before installing its own policy.
+    let child_exit_mask = block_child_exit();
     let main = unsafe { libc::fork() };
     if main < 0 {
         return Err(failure(10, io::Error::last_os_error()));
@@ -270,6 +313,9 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
         );
     }
     drop(write);
+    // Open after fork in PID1 alone, reusing the prepaid pipe writer slot.
+    let child_wakeup = child_exit_mask.as_ref().and_then(child_exit_wakeup);
+    let mut wake_fd = child_wakeup.as_ref().map_or(-1, AsRawFd::as_raw_fd);
     // PID1 must not keep output writers alive or leak setup handles to payload.
     unsafe {
         libc::close(1);
@@ -339,6 +385,9 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
             if child > 0 {
                 if child == main {
                     main_status = Some(status);
+                    // Wakeups can leave detached descendants still running.
+                    // Start retirement before waiting for their exit signals.
+                    kill_all();
                 }
                 continue;
             }
@@ -396,6 +445,11 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: wake_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         let count = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, 10) };
         if count < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
@@ -403,6 +457,12 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
         }
         if polls[0].revents != 0 {
             failed = Some((12, libc::EPIPE));
+        }
+        if polls[2].revents != 0
+            && (polls[2].revents & libc::POLLIN == 0 || !consume_child_exit_wakeup(wake_fd))
+        {
+            // Keep the descriptor owned and fall back to the deadline poll.
+            wake_fd = -1;
         }
     }
 }

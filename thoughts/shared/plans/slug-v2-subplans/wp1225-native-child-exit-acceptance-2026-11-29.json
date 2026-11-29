@@ -1,0 +1,287 @@
+{
+  "base": "50453a74540f17a3fe9f3ffec6d9476f5820cc01",
+  "scope": "Two alternating baseline/candidate/candidate/baseline pinned SHA comparisons. Exact CrateInfo primes authenticated each retained daemon, NativeLink 1.7.1 stores began empty, and every successful lane published the pinned probe.",
+  "acceptance": "Require all protected semantic rows, four exact action and worker output digests, six unchanged XZ backings in every lane, and unchanged payload confinement, cancellation, full reap and quotas. For protected retained ABBA, require at least 100 ms mean first-queue improvement, no mean retained Build or combined prime plus Build regression, and peak accounted RSS per pair no more than 1.02 times baseline.",
+  "change": "Only trusted PID1 polls a nonblocking SIGCHLD descriptor. It installs the mask before fork and opens the descriptor after releasing the exec-error writer slot. Wakeups trigger the existing waitpid reaper. The same 10 ms deadline poll remains available. Main-child exit starts descendant retirement immediately.",
+  "linux_source": "https://man7.org/linux/man-pages/man2/signalfd.2.html",
+  "baseline_sha256": "f2c7793d9c26dcb09a8b7efac8899f5756e2f4dc191618efa503436ced0d459a",
+  "candidate_sha256": "ce01833ad3991027b7b295a9587a37041aa2198343ad19e7b5ee181dcb9e2ac1",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_columns": [
+    "name",
+    "action_digest",
+    "output_digest"
+  ],
+  "matched_workers": [
+    [
+      "libsupport-483290713.rlib",
+      "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "columns": [
+    "lane",
+    "crateinfo_prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "first_worker_ns",
+    "raw_peak_kib",
+    "accounted_peak_kib",
+    "verified_peak_kib",
+    "eligible_samples",
+    "verified_samples",
+    "races"
+  ],
+  "initial_comparison": {
+    "rows": [
+      [
+        "base-a",
+        11675766110,
+        9384455461,
+        6413582809,
+        6661115826,
+        655116,
+        655116,
+        655116,
+        1819,
+        1819,
+        4
+      ],
+      [
+        "candidate-a",
+        11519173496,
+        8772237979,
+        5994550889,
+        6129110012,
+        1227700,
+        1221284,
+        652060,
+        1699,
+        1696,
+        6
+      ],
+      [
+        "candidate-b",
+        11401218213,
+        8939500438,
+        6109439125,
+        6241469363,
+        1221616,
+        1221616,
+        653036,
+        1736,
+        1733,
+        2
+      ],
+      [
+        "base-b",
+        11735959989,
+        9263870662,
+        6417731444,
+        6600576184,
+        652304,
+        652304,
+        652304,
+        1792,
+        1792,
+        6
+      ]
+    ],
+    "candidate_minus_baseline_mean_ns": {
+      "first_queue": -363662119,
+      "build": -468293853,
+      "prime_and_build": -713961048
+    },
+    "pair_rss_ratio": [
+      1.8642255722650645,
+      1.8727709779489319
+    ]
+  },
+  "transition_aware_comparison": {
+    "rows": [
+      [
+        "base-a",
+        11505631833,
+        9438054703,
+        6519517078,
+        6636878668,
+        659940,
+        659940,
+        659940,
+        1827,
+        1827,
+        6
+      ],
+      [
+        "candidate-a",
+        11673742399,
+        8978975442,
+        6279058306,
+        6400217041,
+        1227688,
+        651092,
+        651092,
+        1732,
+        1732,
+        10
+      ],
+      [
+        "candidate-b",
+        11445279723,
+        9042991518,
+        6261298818,
+        6382273551,
+        1219616,
+        650484,
+        650484,
+        1750,
+        1750,
+        6
+      ],
+      [
+        "base-b",
+        11660612488,
+        9398202630,
+        6435735546,
+        6639713709,
+        1221700,
+        652464,
+        652464,
+        1822,
+        1822,
+        3
+      ]
+    ],
+    "candidate_minus_baseline_mean_ns": {
+      "first_queue": -207447750,
+      "build": -407145186,
+      "prime_and_build": -430756286
+    },
+    "pair_rss_ratio": [
+      0.9865927205503531,
+      0.9969653498124035
+    ]
+  },
+  "rss_trace_columns": [
+    "lane",
+    "verified_process_transition_samples",
+    "ambiguous_retained_samples",
+    "largest_transition_raw_kib",
+    "event_log"
+  ],
+  "rss_traces": [
+    [
+      "base-a",
+      1,
+      0,
+      617072,
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.XgY94P/base-a/rss-transitions.json",
+        "bytes": 802,
+        "sha256": "16d158eec21fdc0b7aa1e4a50f2c9d689fe86f834f16bf1e8619ef9cfc6f1dbf"
+      }
+    ],
+    [
+      "candidate-a",
+      1,
+      0,
+      634992,
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.XgY94P/candidate-a/rss-transitions.json",
+        "bytes": 3991,
+        "sha256": "ae13b05641818e60f774b85e0b5e1a6aa59dec63efbb4d40c5b983edd71d8510"
+      }
+    ],
+    [
+      "candidate-b",
+      0,
+      0,
+      0,
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.XgY94P/candidate-b/rss-transitions.json",
+        "bytes": 43,
+        "sha256": "03c720986f704dac0a62ccec367529133b95136b30fedee40be5937b5c378172"
+      }
+    ],
+    [
+      "base-b",
+      1,
+      0,
+      1221700,
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.XgY94P/base-b/rss-transitions.json",
+        "bytes": 849,
+        "sha256": "6c30bcbed26a2037e8ddda70a4670bee4bee12a8f45616c3ac7771d6d5a3cded"
+      }
+    ]
+  ],
+  "validation": "24 exact supervisor and payload policy and process owner tests. Five protected native controls cover payload exit, detached-child reap, errors and capture, cancellation and deadline cleanup, quota shrink, and separate Host proc confinement. Installed one-shot, retained and contended generations passed.",
+  "interpretation": [
+    "The initial sampler retained invalidated or ambiguous cohorts at their raw sum. Only unverified candidate samples reached the apparent 1.16 GiB high water. The matched rerun retains conservative raw sums on ambiguous live cohorts and excludes only changes witnessed across the sampling bracket or lost process identities. It retains their original raw peak in the receipt.",
+    "In the checked rerun, both candidate raw peaks over 1.2 million KiB belonged to verified samples with shared address spaces. A baseline sample independently recorded a comparison changing from shared to distinct, with the raw sum counting two identical 604564 KiB readings for daemon and child. The older launcher trace at c8cf23fa9 confirmed vfork-style sharing before launcher exec. The initial ambiguous rows lack individual transition evidence.",
+    "Both runs matched all action and output digests. The instrumented baseline measured payload authorization through Done as one interval. The matched production timings measure whole Build and first queue."
+  ],
+  "raw": {
+    "initial_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.PUd5mW/summary.json",
+      "bytes": 2632,
+      "sha256": "2530f47778e08eb175d056a6775fc1e41e6a38c1770e407703bff99783ef3f56"
+    },
+    "transition_aware_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.XgY94P/summary.json",
+      "bytes": 2632,
+      "sha256": "d815fb75d49bb9a9dda55623b402e6dd3f74944f4cb5a1325dfc60234b85ef95"
+    },
+    "acceptance.txt": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/acceptance.txt",
+      "bytes": 407,
+      "sha256": "ae92c98dc7e17b3cb8c2d73f228e4baf18cf3de2df87f1bd2dfda83be7b14ce3"
+    },
+    "qualification.tail": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/qualification.tail",
+      "bytes": 154,
+      "sha256": "8ee7be2c32c2a0e4774104727e19dcdb82031c7acba2a9ff12c35eaac4c712f5"
+    },
+    "test-results.tail": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/test-results.tail",
+      "bytes": 5763,
+      "sha256": "c1a3fe2338da6fa097e5e26424338168094e154a482c0011fc733f4115f7e5ad"
+    },
+    "native-controls.json": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/native-controls.json",
+      "bytes": 880,
+      "sha256": "6d000c68525e2e6d5d46278652e122a29e06f474a9caf7d5559eda7fddef9645"
+    },
+    "native-confinement.json": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/native-confinement.json",
+      "bytes": 214,
+      "sha256": "8048129cc8dced4fca5d9ed61e7a61ab9b03413d786734ef0895b40d3ff7bb7f"
+    },
+    "rss-samples.py": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/rss-samples.py",
+      "bytes": 4306,
+      "sha256": "cde6e3d3a5d9b945f838c8ea8dfab854e4a3b15fa2d4c406a13d36d0ac0f1599"
+    },
+    "rss-sampler-test.tail": {
+      "path": "/tmp/slug-wp425-child-exit.9HJwwN/rss-sampler-test.tail",
+      "bytes": 90,
+      "sha256": "8b05df637d57591a40643e254ba12976a75dc238a1e85e37e6c6824a41b1c65b"
+    }
+  }
+}

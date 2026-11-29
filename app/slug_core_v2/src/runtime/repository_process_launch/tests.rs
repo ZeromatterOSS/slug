@@ -282,6 +282,7 @@ for fd in range(3, 16):
     except OSError as e: assert e.errno == errno.EBADF
     else: raise AssertionError(('inherited fd', fd, oct(info.st_mode)))
 import resource, socket, ctypes, fcntl, sys, signal, time
+assert signal.SIGCHLD not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
 status = open('/proc/self/status').read()
 for name in ('CapInh','CapPrm','CapEff','CapBnd','CapAmb'):
     assert int(next(x.split()[1] for x in status.splitlines() if x.startswith(name+':')),16) == 0

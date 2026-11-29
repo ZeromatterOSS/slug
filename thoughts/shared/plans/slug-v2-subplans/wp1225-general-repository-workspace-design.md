@@ -3553,7 +3553,9 @@ closes atomically before successful payload code, leaving only0/1/2; it separate
 failed exec from a real exit127. PID1 remains nondumpable, closes capture writers,
 and installs a distinct minimal cleanup policy. It retains main raw status,
 kills every remaining namespace member, and waits with __WALL to ECHILD before
-DONE. Parent additionally requires PID1 death, owned monitor reap and stream EOF.
+DONE. An optional SIGCHLD descriptor reuses the retired exec-error writer slot
+to wake the reaper. The 10 ms deadline poll remains available. Parent also
+requires PID1 death, owned monitor reap and stream EOF.
 Fatal/cancel paths signal the pinned PID1 and await actual namespace teardown;
 no cleanup deadline permits refund of a possibly live root. Caller cancellation
 or the original scope/30s deadline returns an error while the already-owned worker
