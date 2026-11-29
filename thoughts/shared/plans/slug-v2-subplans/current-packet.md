@@ -15,17 +15,14 @@ with retained readers, and the native Archive exact/+1 envelope passed.
 Protected `21f271d4b` passed confinement, ten NativeLink and 57 CLI provenance
 rows. [Stage 8][stage8] matched four CrateInfo cases per route.
 
-A fresh REAPI failure admits empty stdout and up to 1 MiB of inline or verified
-CAS stderr. Core rechecks sources before publishing prints, diagnostic and
-stderr at exit 1. Loading and Core tests
-cover dependency A/B/A, BUILD and glob changes, unrelated sibling silence, and
-final dependency order. `.bzl` compares exact evaluator operands. BUILD uses a
-fixed-size digest of selected source, ordered loads and consumed glob records
-for print comparison. Registration projections preserve warm rule reuse and
-current observation edges. Query certifies Host `.bzl` cycles through the
-completed live DICE closure. Host parent traversal records descriptor identity
-and effective search access. Explicit metadata, listings and rooted observations
-use exact source checks.
+Core rechecks sources before publishing a fresh REAPI failure with empty
+stdout and at most 1 MiB of inline or verified CAS stderr. Loading tests
+cover ABA, BUILD and glob edits, sibling silence and dependency order.
+`.bzl` compares exact operands. BUILD hashes selected source, ordered loads
+and consumed globs. Registration keeps warm reuse and current observation
+edges. Query certifies Host cycles through the live DICE closure. Host parent
+traversal records descriptor identity and search access. Rooted file,
+listing and metadata observations use exact source checks.
 
 Protected `eb76f6abf` matched four ordered Rust action rows and argv in native
 configuration domains on both routes against same-host Bazel 9.2 with one
@@ -91,8 +88,9 @@ cqueries, foreign-workspace refusal, two cold contenders and exact generation
 retirement. A live generic daemon kept its endpoint on the same output base.
 Both public cquery routes capture and admit bounded Starlark source. The
 protected CLI matched four pinned Rust CrateInfo rows per route with empty
-stderr. Both [retained Build pairs][retained-build] match the four worker
-outputs and published executable. Next attribute the pre-worker latency.
+stderr. [Retained Builds][retained-build] matched the four worker outputs.
+Before the first worker, 172 of 725 CPU samples were in the bounded XZ decoder.
+Next isolate repeat Archive extraction and prove reuse under the runtime bank.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,

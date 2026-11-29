@@ -141,5 +141,36 @@
       "after_last_worker_ms": 47.084462,
       "prime_stdout_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
     }
-  ]
+  ],
+  "diagnostic_profile": {
+    "scope": "retained Slug Build through the first worker start, same pinned outputs",
+    "elapsed_ns": 23599226339,
+    "same_worker_outputs": true,
+    "sample_frequency_hz": 49,
+    "max_stack_bytes": 2048,
+    "samples": 725,
+    "first_offset_ms": 128.454012,
+    "last_offset_ms": 20816.443952,
+    "first_worker_ms": 20969.740909,
+    "classified_stack_counts": {
+      "outside classified frames": 335,
+      "generated archive extraction": 192,
+      "loading and analysis": 136,
+      "workspace body handling": 49,
+      "REAPI and CAS": 13
+    },
+    "lzma_decode_callers": {
+      "SourceXzDecoder": 172
+    },
+    "top_leaf_samples": {
+      "lzma_decode": 172,
+      "sha2::sha256::x86::digest_blocks": 74,
+      "<alloc::sync::Arc<T,A> as core::hash::Hash>::hash": 53,
+      "__memmove_avx512_unaligned_erms": 50,
+      "slug_bzlmod_v2::repository_workspace::body::codec::decode": 27,
+      "starlark_map::hashed::Hashed<K>::new": 26
+    },
+    "summary_sha256": "02d596df843e10b93198a8598de1dcd6afa1493937e5cb127fab6ad6798e663d",
+    "evidence_directory": "/run/media/system/Colossus/dev/.bp.VrFhTU"
+  }
 }
