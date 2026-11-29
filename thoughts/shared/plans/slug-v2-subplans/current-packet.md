@@ -6,10 +6,9 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and action
-projections across cold, warm, edition change and restoration. Fixed-bank
-teardown refunded credits. Scoped HTTPS freshness, retained Workspace readers
-and the Archive exact/+1 envelope passed. Protected `21f271d4b` passed native
+The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and actions
+across cold, warm, edition change and restoration. Bank refund, HTTPS freshness,
+retained readers and Archive exact/+1 passed. Protected `21f271d4b` passed
 confinement, ten NativeLink and 57 CLI provenance rows. [Stage 8][stage8]
 matched four CrateInfo cases per route.
 
@@ -25,21 +24,18 @@ conditional spill passed (`ad344eef7`). Sealed certificates reuse actual digests
 after fresh descriptor, path and scope checks. Other reads hash bytes. Sealing
 and refusal tests, the 64-acquisition limit and prior quota/deadline traces are
 at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
-The deadline covers remote I/O. A clock change needs reviewed finite CAS/worker
-supervision, drained readers/jobs, one sticky Source budget, fresh Execute/publication
-checks and cancellation. Held readers and post-cache-miss Host drift blocked
-Execute in NativeLink.
-General closes process admission before transport and drains reap, capture and
-delivery on the original deadline. Dormant backing stays charged. Registry jobs
-drain after DICE idle. Scoped HTTPS keeps resolver credit through cancellation.
-Lifecycle and freshness evidence is at `983981a62`, lines 41–54.
-The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`). Held
-readback retired before cleanup. EOF on the same runtime reused uploads.
-Paired CAS reads reduced 60 singleton BatchReads to six (`4ef19b9b2`). Keep
-the two-response and 1 MiB request bounds, sorted failures and Source checks.
-General owns its H1/H2 Registry pool. A weak transaction capability gates
-access. Held H2 cancellation closed the connection. Prior transport and exact
-publication evidence is at `abf266471`, lines 54–71.
+Changing the remote I/O clock requires reviewed finite CAS/worker supervision,
+drained readers and jobs, one sticky Source budget, freshness and cancellation.
+Held readers and post-miss Host drift blocked Execute. General closes Process
+admission before transport, drains on the original clock and keeps dormant
+backing charged. Registry jobs drain after DICE idle. HTTPS resolver credit
+survives cancellation. Lifecycle evidence is at `983981a62`, lines 41–54.
+SHA-pinned CrateInfo and four actions matched (`3efd37aaa`). Held readback
+retired before cleanup and EOF on the same runtime reused uploads. Paired
+reads cut 60 BatchReads to six (`4ef19b9b2`). Keep two responses, 1 MiB requests,
+sorted failures and Source checks. H1/H2 Registry access uses a weak transaction
+capability. Held H2 cancellation closed the connection. Transport and publication
+evidence is at `abf266471`, lines 54–71.
 [NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
 Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
 `67e975d54431`). Launcher FDs stay charged until drop. Admission and dispatch
@@ -75,8 +71,9 @@ led to [package inventory][configured-edges]. Its [projection][package-projectio
 saves 283 ms in Build while retaining current observations.
 [Current pre-queue][current-prequeue] spends 2.40–2.44 s in native preparation and
 1.11–1.12 s in graph. [First-action uploads][reader-to-queue] take 1.19–1.23 s and
-required readback 316–319 ms. Trial larger ByteStream messages while preserving
-64 KiB rooted reads, serial uploads, full verification and freshness.
+required readback 316–319 ms. [256 KiB messages][bytestream-width] regressed Build.
+Measure rooted read scheduling and physical IO. Keep 64 KiB reads, serial
+uploads, full verification and freshness.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -220,6 +217,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [current-prequeue]: wp1225-current-prequeue-partition-2026-11-29.json
 [reader-to-queue]: wp1225-reader-to-queue-partition-2026-11-29.json
+[bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
