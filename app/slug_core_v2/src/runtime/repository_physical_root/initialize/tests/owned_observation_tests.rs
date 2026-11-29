@@ -1,4 +1,7 @@
 //! Actual sealed General owner reuse and independently charged pure-body life.
+use std::io::Write;
+
+use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 
 use super::*;
@@ -16,6 +19,118 @@ fn native_owned_file_observation_reuses_canonical_body_and_preserves_history_aft
 #[ignore = "actual compiled CLI archive finalization and rooted certification"]
 fn native_only_frozen_archive_certification_reuses_the_actual_digest() {
     verify_native_owned_observation(true);
+}
+
+#[test]
+#[ignore = "actual compiled CLI Archive finalization and accepted native body reuse"]
+fn native_earned_digest_requires_the_exact_predecessor_body() {
+    const BODY: &[u8] = &[73; 70_000];
+    let temporary = tempfile::tempdir().unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_path("prefix/input").unwrap();
+    header.set_mode(0o644);
+    header.set_size(BODY.len() as u64);
+    header.set_mtime(1_600_000_000);
+    header.set_cksum();
+    tar.append(&header, BODY).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar.into_inner().unwrap()).unwrap();
+    let compressed = gzip.finish().unwrap();
+    let archive = temporary.path().join("input.tar.gz");
+    std::fs::write(&archive, &compressed).unwrap();
+    let url = url::Url::from_file_path(archive).unwrap().to_string();
+    let effect = GeneratedRepositoryArchiveEffect::new(
+        Arc::from([url.into()]),
+        Some(Sha256::digest(&compressed).into()),
+        "prefix".into(),
+        GeneratedRepositoryArchiveFormat::TarGz,
+        "".into(),
+        "".into(),
+    )
+    .unwrap();
+    let workspace = NormalizedAbsolutePath::new(temporary.path()).unwrap();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, 2 * ARCHIVE_BYTES).unwrap(),
+    )
+    .unwrap();
+    let new_scope = || {
+        let work = Instant::now() + Duration::from_secs(26);
+        SourceServiceScope::new_command(
+            workspace.clone(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+            resources.clone(),
+        )
+        .unwrap()
+    };
+    let readers = new_reader_resources().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let key = Arc::new(
+        RepositoryWorkspaceStableKey::new(
+            workspace.clone(),
+            crate::runtime::dice::physical_root_owner_for_test(),
+            CanonicalRepoName::new("earned_archive_digest").unwrap(),
+            0,
+        )
+        .unwrap(),
+    );
+    let first_scope = new_scope();
+    let actor = RepositoryMaterializer::new(workspace.clone());
+    let generate = |prior, scope: &Arc<SourceServiceScope>| {
+        generation_with_adoption_spec(
+            &actor,
+            &key,
+            &resources,
+            &readers,
+            scope,
+            &runtime,
+            FixtureBody::Archive {
+                bytes: BODY,
+                effect: &effect,
+                prior,
+            },
+            false,
+            true,
+        )
+        .unwrap()
+    };
+    let (token, first) = generate(None, &first_scope);
+    actor
+        .accept(token, std::slice::from_ref(&first.request), vec![])
+        .unwrap();
+    let lease = first.roots.lease_for(&first.source).unwrap().unwrap();
+    let prior = lease.physical().unwrap();
+    let (prior_entry, prior_body, _) = prior.canonical_file("input").unwrap();
+    assert_eq!(
+        prior.archive_digest_receipt(prior_entry).unwrap().digest(),
+        digest(BODY)
+    );
+
+    // Both new roots contain the same bytes. Only the second takes the
+    // already credited body through the accepted comparison path.
+    for input in [None, Some(prior)] {
+        let scope = new_scope();
+        let (token, current) = generate(input, &scope);
+        let lease = current.roots.lease_for(&current.source).unwrap().unwrap();
+        let root = lease.physical().unwrap();
+        let (entry, body, _) = root.canonical_file("input").unwrap();
+        assert_ne!(
+            root.reservation().instance(),
+            prior.reservation().instance()
+        );
+        assert_eq!(body.ptr_eq(prior_body), input.is_some());
+        assert_eq!(current.source.digest(), digest(BODY));
+        assert_eq!(
+            root.archive_digest_receipt(entry).unwrap().digest(),
+            digest(BODY)
+        );
+        actor.discard(token).unwrap();
+    }
 }
 
 #[test]

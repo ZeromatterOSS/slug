@@ -22,19 +22,27 @@ impl RepositoryPhysicalRoot {
         current: &Arc<RepositoryWorkspaceReservation>,
         resources: &Arc<RepositoryRootResources>,
     ) -> Option<AcceptedFinalBodySource> {
+        self.is_accepted_body_predecessor(current, resources)
+            .then(|| AcceptedFinalBodySource {
+                prior: self,
+                current: current.clone(),
+            })
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn is_accepted_body_predecessor(
+        &self,
+        current: &RepositoryWorkspaceReservation,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> bool {
         let prior = self.reservation();
-        (self._body_coverage.is_some()
+        self._body_coverage.is_some()
             && Arc::ptr_eq(&self.resources, resources)
             && prior.workspace() == current.workspace()
             && prior.repository() == current.repository()
             && prior.ordinal() == current.ordinal()
             && prior.owner() == current.owner()
             && prior.instance() != current.instance()
-            && prior.lease() != current.lease())
-        .then(|| AcceptedFinalBodySource {
-            prior: self,
-            current: current.clone(),
-        })
+            && prior.lease() != current.lease()
     }
 }
 

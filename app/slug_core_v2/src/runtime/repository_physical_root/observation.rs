@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_workspace_v2::FileContentDigest;
 
 use super::*;
 
@@ -12,12 +13,14 @@ pub(in crate::runtime) struct SealedGeneralObservation<'a> {
     io: RootIo<'a>,
     scope: &'a Arc<SourceServiceScope>,
     active: &'a dyn Fn() -> bool,
+    prior: Option<&'a RepositoryPhysicalRoot>,
 }
 impl<'a> SealedGeneralObservation<'a> {
     pub(super) fn new(
         root: &'a RepositoryPhysicalRoot,
         scope: &'a Arc<SourceServiceScope>,
         active: &'a dyn Fn() -> bool,
+        prior: Option<&'a RepositoryPhysicalRoot>,
     ) -> Result<Self, PhysicalRootError> {
         root.check_origin(scope, active)?;
         Ok(Self {
@@ -25,6 +28,11 @@ impl<'a> SealedGeneralObservation<'a> {
             root,
             scope,
             active,
+            prior: prior.filter(|prior| {
+                root._body_coverage.is_some()
+                    && prior.frozen_archive_quota.is_some()
+                    && prior.is_accepted_body_predecessor(&root.reservation, &root.resources)
+            }),
         })
     }
     pub(in crate::runtime) fn io(&self) -> &RootIo<'a> {
@@ -53,6 +61,21 @@ impl<'a> SealedGeneralObservation<'a> {
         relative: &Path,
     ) -> Option<(usize, &RepositoryWorkspaceBody, u16)> {
         self.root.canonical_file(relative.to_str()?)
+    }
+
+    /// An observed digest stays with the exact immutable body. No prior
+    /// pathname, frame or backing authority is transferred to this root.
+    pub(in crate::runtime) fn earned_archive_digest(
+        &self,
+        relative: &Path,
+        body: &RepositoryWorkspaceBody,
+    ) -> Option<FileContentDigest> {
+        let prior = self.prior?;
+        let (entry, previous, _) = prior.canonical_file(relative.to_str()?)?;
+        if !body.ptr_eq(previous) {
+            return None;
+        }
+        Some(prior.archive_digest_receipt(entry)?.digest())
     }
 }
 

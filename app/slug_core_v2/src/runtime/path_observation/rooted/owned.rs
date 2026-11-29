@@ -43,6 +43,11 @@ fn framed(error: io::Error) -> RootedObservationError {
     }
 }
 
+pub(super) struct SealedBodyEvidence {
+    pub(super) frame: ArchiveFileFrame,
+    pub(super) prior_digest: Option<FileContentDigest>,
+}
+
 pub(super) fn verify_with_frame(
     root: &RootIo<'_>,
     path: &Path,
@@ -51,9 +56,13 @@ pub(super) fn verify_with_frame(
     operation: PathObservationOperation,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    sealed_frame: Option<ArchiveFileFrame>,
+    sealed: Option<SealedBodyEvidence>,
 ) -> Result<(PathObservationResult, Option<ArchiveDigestReceipt>), RootedObservationError> {
     check(scope, active)?;
+    let earned_digest = sealed
+        .as_ref()
+        .and_then(|evidence| evidence.prior_digest)
+        .filter(|digest| digest.size_bytes() == body.len() as u64);
     if operation == PathObservationOperation::FileBytes
         && body.len() > crate::runtime::dice::source_service::HOST_FILE_OBJECT_BYTES
     {
@@ -61,7 +70,7 @@ pub(super) fn verify_with_frame(
             .poison(SourceServiceError::Limit(SourceCounter::DecodedBytes))
             .into());
     }
-    let _decode = if body.raw_arc().is_none() && sealed_frame.is_none() {
+    let _decode = if body.raw_arc().is_none() && sealed.is_none() {
         Some(reserve(
             scope,
             slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes(),
@@ -91,7 +100,9 @@ pub(super) fn verify_with_frame(
         || before.st_size < 0
         || before.st_size as u64 != body.len() as u64
         || (before.st_mode & 0o7777) as u16 != mode
-        || sealed_frame.is_some_and(|frame| !frame.matches(&before))
+        || sealed
+            .as_ref()
+            .is_some_and(|evidence| !evidence.frame.matches(&before))
     {
         return Err(RootedObservationError::Unstable);
     }
@@ -133,19 +144,19 @@ pub(super) fn verify_with_frame(
             }
             Ok(())
         };
-        match operation {
-            PathObservationOperation::FileBytes => root
-                .read_file_contents(path, &running, capture)
-                .map(|metadata| (metadata, None)),
-            PathObservationOperation::FileDigest => root
-                .read_file(path, &running, capture)
-                .map(|capture| (capture.metadata, Some(capture.digest))),
-            _ => unreachable!("batch owner selects only content operations"),
+        // Even with an earned digest, perform the complete fresh read and
+        // charge decoded history in order, including through the final EOF.
+        if operation == PathObservationOperation::FileDigest && earned_digest.is_none() {
+            root.read_file(path, &running, capture)
+                .map(|capture| (capture.metadata, Some(capture.digest)))
+        } else {
+            root.read_file_contents(path, &running, capture)
+                .map(|metadata| (metadata, None))
         }
     };
     // A matching frame on the authenticated frozen backing joins this fresh
     // exact read to its complete seal comparison against the canonical body.
-    let captured = if sealed_frame.is_some() {
+    let captured = if sealed.is_some() {
         read(None)
     } else {
         body.with_range_comparison(|compare| read(Some(compare)))
@@ -174,11 +185,14 @@ pub(super) fn verify_with_frame(
             )
         }
         PathObservationOperation::FileDigest => {
-            let digest = FileContentDigest::new(
-                digest.expect("digest capture yields SHA-256"),
-                body.len() as u64,
-            )
-            .ok_or(RootedObservationError::Bound)?;
+            let digest = match earned_digest {
+                Some(digest) => digest,
+                None => FileContentDigest::new(
+                    digest.expect("digest capture yields SHA-256"),
+                    body.len() as u64,
+                )
+                .ok_or(RootedObservationError::Bound)?,
+            };
             let receipt = ArchiveDigestReceipt {
                 digest,
                 frame: (&metadata).into(),

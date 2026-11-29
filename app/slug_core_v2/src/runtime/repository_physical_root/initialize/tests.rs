@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -10,6 +11,7 @@ use dice::DetectCycles;
 use dice::Dice;
 use sha2::Digest;
 use sha2::Sha256;
+use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryMaterialization;
@@ -64,21 +66,11 @@ struct Generation {
 enum FixtureBody<'a> {
     Raw(&'a [u8]),
     Packed(&'a [u8]),
-}
-
-impl<'a> FixtureBody<'a> {
-    fn into_request(self) -> (&'a [u8], RepositoryWorkspaceBody) {
-        match self {
-            Self::Raw(bytes) => (bytes, RepositoryWorkspaceBody::from_arc(Arc::from(bytes))),
-            Self::Packed(bytes) => {
-                let mut builder = RepositoryWorkspaceBodyBuilder::new(bytes.len()).unwrap();
-                for chunk in bytes.chunks(slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
-                    builder.append(chunk, &mut |_| Ok::<(), ()>(())).unwrap();
-                }
-                (bytes, builder.finish().unwrap())
-            }
-        }
-    }
+    Archive {
+        bytes: &'a [u8],
+        effect: &'a GeneratedRepositoryArchiveEffect,
+        prior: Option<&'a Arc<RepositoryPhysicalRoot>>,
+    },
 }
 
 fn digest(bytes: &[u8]) -> FileContentDigest {
@@ -176,27 +168,58 @@ fn generation_with_adoption_spec(
             &|| true,
         ))
         .unwrap();
-    let (body, request_body) = body.into_request();
-    let packed = request_body.raw_arc().is_none();
+    let (body, operation, packed, prior) = match body {
+        FixtureBody::Archive {
+            bytes,
+            effect,
+            prior,
+        } => (
+            bytes,
+            RepositoryWorkspaceOperation::Archive(effect.clone()),
+            true,
+            prior,
+        ),
+        FixtureBody::Raw(bytes) | FixtureBody::Packed(bytes) => {
+            let body = if matches!(body, FixtureBody::Packed(_)) {
+                let mut builder = RepositoryWorkspaceBodyBuilder::new(bytes.len()).unwrap();
+                for chunk in bytes.chunks(slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
+                    builder.append(chunk, &mut |_| Ok::<(), ()>(())).unwrap();
+                }
+                builder.finish().unwrap()
+            } else {
+                RepositoryWorkspaceBody::from_arc(Arc::from(bytes))
+            };
+            let packed = body.raw_arc().is_none();
+            (
+                bytes,
+                RepositoryWorkspaceOperation::File {
+                    path: "input".into(),
+                    body,
+                    mode: 0o644,
+                },
+                packed,
+                None,
+            )
+        }
+    };
     let write = command
-        .request(
-            ticket.reservation(),
-            RepositoryWorkspaceOperation::File {
-                path: "input".into(),
-                body: request_body,
-                mode: 0o644,
-            },
-            scope,
-            &|| true,
-        )
+        .request(ticket.reservation(), operation, scope, &|| true)
         .unwrap();
     let command = command
-        .apply(
+        .apply_with_sources(
             write,
+            SourceLinkSet::empty(resources, scope, &|| true).unwrap(),
             runtime,
             &crate::runtime::ArchiveDistdirPolicy::default(),
             scope,
             &|| true,
+            |reservation| {
+                Ok(prior.and_then(|prior| {
+                    prior
+                        .clone()
+                        .accepted_final_body_source(reservation, resources)
+                }))
+            },
         )
         .unwrap();
     let transcript = &command.epoch().transcripts().unwrap()[0];
@@ -238,6 +261,20 @@ fn generation_with_adoption_spec(
         return None;
     }
     let (command, sealed) = sealed.unwrap();
+    if let Some(prior) = prior {
+        let root = sealed.root();
+        let (_, current, _) = root.canonical_file("input").unwrap();
+        let (_, previous, _) = prior.canonical_file("input").unwrap();
+        assert!(
+            current.ptr_eq(previous),
+            "snapshot must retain the accepted allocation"
+        );
+        let owner = SealedGeneralObservation::new(root, scope, &|| true, Some(prior)).unwrap();
+        assert_eq!(
+            owner.earned_archive_digest(Path::new("input"), current),
+            Some(digest(body))
+        );
+    }
     let adopted = materializer.adopt_workspace(
         token,
         &ticket,
@@ -332,8 +369,16 @@ fn generation_with_adoption_spec(
                         .unwrap();
                     if digest_demanded {
                         let length = body.len() as u64;
-                        assert_eq!(reads.snapshot().digest_payload, length);
-                        assert_eq!(reads.snapshot().digest_sha, length);
+                        let reused = prior.is_some();
+                        assert_eq!(
+                            reads.snapshot().digest_payload,
+                            if reused { 0 } else { length }
+                        );
+                        assert_eq!(reads.snapshot().digest_sha, if reused { 0 } else { length });
+                        assert_eq!(
+                            reads.snapshot().contents_payload,
+                            if reused { length } else { 0 }
+                        );
                         assert_eq!(
                             comparisons.snapshot().comparison_bytes,
                             if packed && finalize_archive {
@@ -548,7 +593,8 @@ fn native_command_scope_origin_survives_acceptance_without_renewal_by_next_comma
     assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
     let lease_b = b.roots.lease_for(&b.source).unwrap().unwrap();
     let rooted_b =
-        SealedGeneralObservation::new(lease_b.physical().unwrap(), &scope_b, &|| true).unwrap();
+        SealedGeneralObservation::new(lease_b.physical().unwrap(), &scope_b, &|| true, None)
+            .unwrap();
     let mut receipts_a = PendingArchiveDigestReceipts::new(&root_a);
     let digest_b = PathObservationDemand::new(
         b.source.namespace(),

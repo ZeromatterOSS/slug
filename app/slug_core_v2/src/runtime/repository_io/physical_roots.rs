@@ -818,12 +818,26 @@ impl PhysicalObservationBatch {
                     "physical observation requires original scope".into(),
                 )
             })?;
+            let prior = if certificate.is_none()
+                && demands
+                    .iter()
+                    .any(|demand| demand.operation() == PathObservationOperation::FileDigest)
+            {
+                // An unavailable predecessor leaves the full rooted digest path.
+                actor
+                    .previous_final_root(token, root.reservation())
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let (epoch, receipts) = root
                 .observe_with_archive_digests(
                     demands,
                     scope,
                     &|| actor.session_is_active(token),
                     certificate,
+                    prior.as_deref(),
                 )
                 .map_err(|error| {
                     #[cfg(any(test, feature = "repository-workspace-test-support"))]

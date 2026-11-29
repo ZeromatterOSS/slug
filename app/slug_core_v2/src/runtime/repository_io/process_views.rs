@@ -510,42 +510,46 @@ impl RepositoryMaterializer {
         reservation: &Arc<RepositoryWorkspaceReservation>,
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError> {
-        let prior = {
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| PhysicalRootError::Reservation)?;
-            let active = matching_validated_active(&state, token)
-                .map_err(|_| PhysicalRootError::Reservation)?;
-            if active.workspace_lease != reservation.lease() {
-                return Err(PhysicalRootError::Reservation);
-            }
-            let mut prior = None;
-            for row in &state.accepted_roots {
-                if &row.request.id.canonical_repo != reservation.repository() {
-                    continue;
-                }
-                let (
-                    RetainedRootOwner::Physical(root),
-                    RepositoryMaterializationKind::GeneralWorkspace(realization),
-                ) = (&row.root, &row.request.kind)
-                else {
-                    continue;
-                };
-                if row.observation_instance != root.reservation().instance() || prior.is_some() {
-                    return Err(PhysicalRootError::Reservation);
-                }
-                prior = Some((root.clone(), realization.reservation().clone()));
-            }
-            prior
-        };
-        let Some((root, association)) = prior else {
-            return Ok(None);
-        };
-        if &association != root.reservation() {
+        Ok(self
+            .previous_final_root(token, reservation)?
+            .and_then(|root| root.accepted_final_body_source(reservation, resources)))
+    }
+
+    pub(super) fn previous_final_root(
+        &self,
+        token: RepositorySessionToken,
+        reservation: &RepositoryWorkspaceReservation,
+    ) -> Result<Option<Arc<RepositoryPhysicalRoot>>, PhysicalRootError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| PhysicalRootError::Reservation)?;
+        let active =
+            matching_validated_active(&state, token).map_err(|_| PhysicalRootError::Reservation)?;
+        if active.workspace_lease != reservation.lease() {
             return Err(PhysicalRootError::Reservation);
         }
-        Ok(root.accepted_final_body_source(reservation, resources))
+        let mut prior = None;
+        for row in &state.accepted_roots {
+            if &row.request.id.canonical_repo != reservation.repository() {
+                continue;
+            }
+            let (
+                RetainedRootOwner::Physical(root),
+                RepositoryMaterializationKind::GeneralWorkspace(realization),
+            ) = (&row.root, &row.request.kind)
+            else {
+                continue;
+            };
+            if row.observation_instance != root.reservation().instance()
+                || realization.reservation() != root.reservation()
+                || prior.is_some()
+            {
+                return Err(PhysicalRootError::Reservation);
+            }
+            prior = Some(root);
+        }
+        Ok(prior.cloned())
     }
     async fn execute_workspace_impl(
         &self,

@@ -453,7 +453,7 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.observe_inner(demands, scope, active, None)
+        self.observe_inner(demands, scope, active, None, None)
     }
 
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
@@ -462,11 +462,17 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
+        prior: Option<&RepositoryPhysicalRoot>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
-        let observations =
-            self.observe_inner(demands, scope, active, Some((&mut pending, certificate)))?;
+        let observations = self.observe_inner(
+            demands,
+            scope,
+            active,
+            Some((&mut pending, certificate)),
+            prior,
+        )?;
         Ok((observations, pending))
     }
 
@@ -486,6 +492,7 @@ impl RepositoryPhysicalRoot {
             &mut PendingArchiveDigestReceipts<'_>,
             Option<&PathObservationEpoch>,
         )>,
+        prior: Option<&RepositoryPhysicalRoot>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_origin(scope, active)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
@@ -498,7 +505,7 @@ impl RepositoryPhysicalRoot {
                 && mount_lease::readonly::check_readonly(&self.file).is_ok()
         });
         let tracked = tracking.is_some();
-        let owner = SealedGeneralObservation::new(self, scope, active)?;
+        let owner = SealedGeneralObservation::new(self, scope, active, prior.filter(|_| tracked))?;
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;

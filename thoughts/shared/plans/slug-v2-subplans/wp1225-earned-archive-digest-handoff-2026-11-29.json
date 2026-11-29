@@ -1,0 +1,401 @@
+{
+ "source": "de43dce51422104cad9b75f6f862683df19b0459",
+ "candidate_code_diff_sha256": "c8fde07be7805ba57356cac0f2025f8ee65fdd1c7b2b4547207e0415db8b5bff",
+ "prior": [
+  "wp1225-archive-earned-digests-2026-11-29.json",
+  "wp1225-packed-read-layout-2026-11-29.json",
+  "wp1225-current-o3-prequeue-2026-11-29.json"
+ ],
+ "contract": "Time stock O3 baselines and candidates in ABBA and BAAB. Each daemon runs exact CrateInfo, then two Builds with fresh empty NativeLink stores. Verify every ordered worker Action/output and packed backing identity and digest. Require repeat-Build mean and mean first queue to improve in both orders, first-Build wall mean and combined wall mean within 1.015\u00d7 baseline in each order, and mean RSS within 1.01\u00d7. Use separate optimized probe lanes to count complete current rooted observations and the earned SHA handoff. Preserve exact decoded history and both full current file and seal checks. This repeat optimization is evaluated separately from the open CrateInfo-to-Build Bazel wall gate.",
+ "profile": [
+  [
+   "installed_repository_qualification",
+   "3",
+   2
+  ],
+  [
+   "slug_bzlmod_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_cli_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_core_v2",
+   "3",
+   2
+  ]
+ ],
+ "stock_binary_sha256": {
+  "baseline": "7667d96b59a4452273f52cb81cf299310f199ee43bed4b82d46ca89ad8a83120",
+  "candidate": "fc8f37004599d7ddfe8703e3f484292a722b742651907eb850c6cc9fa22a5479"
+ },
+ "probe_binary_sha256": "c1713f985a66946cb51017b9ba95d27abc2ac86b2a8c3eff820d6fa275b5cd07",
+ "validation": "All lanes retain the same daemon identity, preserve exact CrateInfo, all ordered worker actions and outputs, and the capacities and content hashes of the seven sealed backings. Each Build has an independent empty remote store. The rebuilt ELF matches stock loadable sections.",
+ "attempt_recovery": "The initial stock harness expected a probe-only checksum file. The next attempt hit the log cap while copying every full report into one summary. The accepted harness records each complete measurement separately and keeps only lane timings in the summary.",
+ "rebuilt_elf_sections_changed": [
+  ".note.gnu.build-id",
+  ".strtab",
+  ".symtab"
+ ],
+ "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+ "ownership": "The materializer borrows the already accepted prior native root for one observation batch. Match the current command lease, exact materializer association, stable repository owner, resource bank, fresh generation, and exact immutable body allocation at the same canonical member. A fresh frozen frame from the complete current seal authenticates the new rooted read. No additional retained table, allocation or backing is owned by the handoff.",
+ "source_review": [
+  "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a, src/repo/manifest.zig:45. Manifest file entries carry their earned content digest alongside path and executable metadata.",
+  "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a, src/main/java/com/google/devtools/build/lib/vfs/DigestUtils.java:42. Its manual digest cache keys include original path and inode/time/size metadata. Slug matches the retained body allocation across distinct roots and authenticates the current rooted frame separately."
+ ],
+ "semantics": "Read all actual current bytes and EOF using the normal decoded history, limit, cancellation, same-device, descriptor, named-frame and final owner checks. Carry the earlier actual SHA only. Record a new local receipt after the successful current full read, with the ordinary mixed observation publication check.",
+ "timing_columns": [
+  "elapsed_ns",
+  "first_queue_ns",
+  "rss_kib"
+ ],
+ "lane_columns": [
+  "variant",
+  "CrateInfo_ns",
+  "first Build",
+  "repeat Build"
+ ],
+ "orders": {
+  "abba": [
+   [
+    "baseline",
+    10971461886,
+    [
+     7110988023,
+     5042481327,
+     654032
+    ],
+    [
+     7424112260,
+     5373609581,
+     679260
+    ]
+   ],
+   [
+    "candidate",
+    11314441615,
+    [
+     7186100215,
+     5135715077,
+     658432
+    ],
+    [
+     7132492404,
+     4984013687,
+     683448
+    ]
+   ],
+   [
+    "candidate",
+    11311096352,
+    [
+     7252797056,
+     5211354621,
+     654884
+    ],
+    [
+     7111558995,
+     5046065380,
+     678996
+    ]
+   ],
+   [
+    "baseline",
+    11287959765,
+    [
+     7268189134,
+     5221975921,
+     658276
+    ],
+    [
+     7384181010,
+     5351677299,
+     678076
+    ]
+   ]
+  ],
+  "baab": [
+   [
+    "candidate",
+    11302177769,
+    [
+     7263011004,
+     5182418912,
+     661992
+    ],
+    [
+     7072094236,
+     5048819810,
+     679432
+    ]
+   ],
+   [
+    "baseline",
+    11284644242,
+    [
+     7216932431,
+     5201162703,
+     654768
+    ],
+    [
+     7434894370,
+     5352256700,
+     681836
+    ]
+   ],
+   [
+    "baseline",
+    11308110131,
+    [
+     7232846571,
+     5199872368,
+     655368
+    ],
+    [
+     7330268007,
+     5298985581,
+     682416
+    ]
+   ],
+   [
+    "candidate",
+    11308717213,
+    [
+     7182973833,
+     5144136968,
+     654620
+    ],
+    [
+     7093287446,
+     5073130681,
+     681384
+    ]
+   ]
+  ]
+ },
+ "pair_columns": [
+  "first_build_saved_ns",
+  "repeat_build_saved_ns",
+  "repeat_queue_saved_ns",
+  "first_rss_ratio",
+  "repeat_rss_ratio"
+ ],
+ "pairs": [
+  [
+   -75112192,
+   291619856,
+   389595894,
+   1.0067274995718865,
+   1.0061655330801167
+  ],
+  [
+   15392078,
+   272622015,
+   305611919,
+   0.9948471461818447,
+   1.0013567800659513
+  ],
+  [
+   -46078573,
+   362800134,
+   303436890,
+   1.011032915475405,
+   0.9964742254735743
+  ],
+  [
+   49872738,
+   236980561,
+   225854900,
+   0.9988586565105406,
+   0.9984877259618766
+  ]
+ ],
+ "pair_means": [
+  -13981487.25,
+  291005641.5,
+  306124900.75,
+  1.0028665544349191,
+  1.0006210661453798
+ ],
+ "ratio_columns": [
+  "first_build_wall",
+  "repeat_build_wall",
+  "repeat_queue_wall",
+  "combined_wall"
+ ],
+ "ratios": {
+  "abba": [
+   1.0041532358456915,
+   0.9618969005602359,
+   0.9351804925333614,
+   0.9973097414555158
+  ],
+  "baab": [
+   0.99973742401185,
+   0.9593786590566528,
+   0.9503070368660972,
+   0.9886998593065703
+  ]
+ },
+ "passes_stock_guard": true,
+ "probe_columns": [
+  "first Build",
+  "repeat Build"
+ ],
+ "probe_units": [
+  "successful full reads",
+  "successfully read bytes"
+ ],
+ "probe_lanes": [
+  [
+   {
+    "DerivedWithSeal": [
+     56,
+     794211606
+    ],
+    "DerivedWithoutSeal": [
+     40,
+     41080
+    ],
+    "Earned": [
+     0,
+     0
+    ],
+    "InvalidOrOverflow": [
+     0,
+     0
+    ]
+   },
+   {
+    "DerivedWithSeal": [
+     0,
+     0
+    ],
+    "DerivedWithoutSeal": [
+     40,
+     41080
+    ],
+    "Earned": [
+     56,
+     794211606
+    ],
+    "InvalidOrOverflow": [
+     0,
+     0
+    ]
+   }
+  ],
+  [
+   {
+    "DerivedWithSeal": [
+     56,
+     794211606
+    ],
+    "DerivedWithoutSeal": [
+     40,
+     41080
+    ],
+    "Earned": [
+     0,
+     0
+    ],
+    "InvalidOrOverflow": [
+     0,
+     0
+    ]
+   },
+   {
+    "DerivedWithSeal": [
+     0,
+     0
+    ],
+    "DerivedWithoutSeal": [
+     40,
+     41080
+    ],
+    "Earned": [
+     56,
+     794211606
+    ],
+    "InvalidOrOverflow": [
+     0,
+     0
+    ]
+   }
+  ]
+ ],
+ "tests": {
+  "slug_bzlmod_v2": 64,
+  "slug_loading_v2": 27,
+  "slug_core_v2": 71,
+  "native": 4
+ },
+ "decision": "Accept the borrowed earned digest for native repeat Build. The first-Build retained benchmark remains open.",
+ "raw_columns": [
+  "path",
+  "bytes",
+  "sha256"
+ ],
+ "raw": [
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/rebuilt-elf-differences.tail", 35, "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/profile.json", 128, "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/summary.json", 923, "ee6142b3c3e56967f17685def70665cfd44f2f4811157baf1e96363465e9e7e0"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/abba.tail", 586, "d087212f4a48404e21bffe8a070badf64a353a893775744627b3a632706e15e3"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/0-baseline/first/timeline.json", 1203, "0a35917c95e5a9142856c86ea4230559ed0fe4992c28da1fc17f612d97a79b18"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/0-baseline/first/measurement.json", 2413, "d83631876907aea97423bddbe9ba1bc2d1b79bdbe04150b2774608da2fc59869"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/0-baseline/repeat/timeline.json", 1203, "0be425b5296196ccb4986de32fc4434a2675870a34382df23244d9547415b2b8"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/0-baseline/repeat/measurement.json", 2413, "8680c44bb9499851b3dd271a194241e75641069bbfb657c26b44cb6cd7d41398"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/1-candidate/first/timeline.json", 1203, "4f13eb3a3cdf5e824a56538a1020935859923a7885f90908c28c7225e8c4144d"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/1-candidate/first/measurement.json", 2411, "2ecd3495a1a863cdf5a620d6dae14fff817717df3f531f656d6da0004b0f9bb4"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/1-candidate/repeat/timeline.json", 1203, "e7ea90b8fe407f6fd5299043e572826f48a45ebc1c79f951e98fd3c10e943297"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/1-candidate/repeat/measurement.json", 2413, "bb8c9f813947386a7ae016ca474106bae8641f1b471c74dad53c18fc71773630"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/2-candidate/first/timeline.json", 1203, "55abc4172a2c326d05624e4e65cb3bfb4f485c0e9ebb42cabec9eb127569bd50"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/2-candidate/first/measurement.json", 2412, "2e54bdbc164a6a976561679325e8f2856f0c755d50714243aad13208584d2739"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/2-candidate/repeat/timeline.json", 1203, "9551017fec9bfe7a0668f0ee4bfd604d2189f5bad45542f1d43284b9d305417d"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/2-candidate/repeat/measurement.json", 2412, "a4175adcf42c000492d8825c22ab196d53082643a16e48466ddff6d4c2ebbaec"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/3-baseline/first/timeline.json", 1203, "d208e523b381092d6a0b0d9a76dd074308733d888cc47c972b919f3092ef2aa4"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/3-baseline/first/measurement.json", 2412, "d946165335ba34df42a0984b9390b5b9ac2e4b9dd51170db0cd342de53e68869"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/3-baseline/repeat/timeline.json", 1203, "fd7647c44209d19514bb88086070d47d5d591f04b38a7fa5b67090a1bc9ec59d"],
+  ["/run/media/system/Colossus/dev/.bp.BYGPMG/3-baseline/repeat/measurement.json", 2413, "8a93923420f093f08e6aaab7ed240eab148cf8773a1ebc078a84ede3cfa4d618"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/summary.json", 923, "8c0d0ea2d92ae4014b56ccb4b539ee6b830edddbb24306bb2ecb7c52e59ba612"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/baab.tail", 586, "bb39dffb25de43ebc71a9834c3b84daa4287cc97decbf091a43c56c1fd70dbbf"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/0-candidate/first/timeline.json", 1203, "470ecbdafd1ca5ae31e09efeb6bff6d0339e7f0fd79fe39ffe3ff7f5071b1bb5"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/0-candidate/first/measurement.json", 2412, "9f19392b43e7928d0032d6398f39c6d719be4cb8cd7f64c1d1b6fc68b649db8f"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/0-candidate/repeat/timeline.json", 1203, "af145f0c368a1b4418e476a18bb87ddc0848108a4371d5f82cd4335ab6468bb1"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/0-candidate/repeat/measurement.json", 2412, "8c3df442ac21865b104cf1c08bcf4106c7261aefef9061a85fd150d126e3e4e7"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/1-baseline/first/timeline.json", 1203, "8c2dceada5ec519dc3838e0f106732ccab7537806c1093934273ae4a1973f66f"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/1-baseline/first/measurement.json", 2413, "fb008691107fb2cc57f6ed7ca1a84ce3c80e00c9112de0a846f59210d3f3600c"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/1-baseline/repeat/timeline.json", 1203, "f8a19c1e47059bbd8ee94a0622521aecde9f5a1bdc8cf74a0575efa784ba39a0"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/1-baseline/repeat/measurement.json", 2412, "b1bbd71364ad4a863f044f539b343eb80efe4eb963995c8d3ca4a6ad8d490d39"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/2-baseline/first/timeline.json", 1203, "5510f419c7794b632d65bc834483093862efb98a7fd2df3b98c666ad1c8765d6"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/2-baseline/first/measurement.json", 2412, "76a4948879e4ec83bc96e7a506515d953ff5f5e904532acbfc0a44bdecc7b229"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/2-baseline/repeat/timeline.json", 1203, "51bd84d5afab79d25a6dbb398d6aa0c924dcd7a7faf43dbcb83175380040ba43"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/2-baseline/repeat/measurement.json", 2412, "d429ad74ec3b63e0eabb6030c40277d8ebf696436836f6b6450113625a0e01d9"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/3-candidate/first/timeline.json", 1203, "1200b780af72355bc067688bae480388958ca71ce9971e34d5b41d47f3ed519a"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/3-candidate/first/measurement.json", 2412, "882a0759a77613d1458d96bdcf6936daa4d78fe0f1d6bdafc962a177c1e1a900"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/3-candidate/repeat/timeline.json", 1203, "ec33378c0369b326358f25a9d9dfea185a070f8d0cd85b25f4b0dc271bbe3d0f"],
+  ["/run/media/system/Colossus/dev/.bp.ZIHgwp/3-candidate/repeat/measurement.json", 2412, "e71bb0825ce9d0109a2438711f9254022a668e58b5060ffcec0da126cde5bcb2"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/summary.json", 12752, "322c62f469a21c434e6489165149546dd04513bbd7dba9bd5535b2ebf539a493"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/0-slug/prime-digest-census.json", 163, "ad91bbf0d3919a4d75c7d85790026a162a328712231490b6fecc4a4616781d78"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/0-slug/first/digest-census.json", 177, "3ea1d4c7bd22822bed417d15b762c8f2f4798007b920bd56237865ff344ff4da"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/0-slug/repeat/digest-census.json", 177, "dbff4262a4bc02267fba92a4743fc443ff252d4e76a393f9d034c1b87a26c82f"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/1-slug/prime-digest-census.json", 163, "ad91bbf0d3919a4d75c7d85790026a162a328712231490b6fecc4a4616781d78"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/1-slug/first/digest-census.json", 177, "3ea1d4c7bd22822bed417d15b762c8f2f4798007b920bd56237865ff344ff4da"],
+  ["/run/media/system/Colossus/dev/.bp.63HUND/1-slug/repeat/digest-census.json", 177, "dbff4262a4bc02267fba92a4743fc443ff252d4e76a393f9d034c1b87a26c82f"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/slug_bzlmod_v2-tests.tail", 7963, "722a4bcabc141a663d8f7018672ff2a03d32e9377c0684a8c14c48970fda28dd"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/slug_loading_v2-tests.tail", 4164, "97f14dcdfada33e745e7d8dc2b6422999fcd94dd120b5ad9a9fbb2a65d8949e5"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/slug_core_v2-tests.tail", 9808, "bd0663f766223cd58c3d53e5257284ad3bb9658e6427554635b4ac1ec0ea37b3"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/native.tail", 712, "4e5bbeb6236d1e912cdc58475330648f12758b61b2554e94a333c9db84720beb"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/decision-rule.txt", 694, "1518af8f0ef7913bf8efdcb21f4b037484d225da9d7d8c4307ec3e3c6d39248d"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/qualification.tail", 156, "bdf1c3317fc3d00c5a52eee272469ffc5fb4bc045ba5ecea7e4954dc82352846"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/probe-run.tail", 266, "f88433f66eda4fc7c85967170a45b1b736873b93f86c6718e75af3c3d09d3293"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/probe-compile.tail", 16384, "5ca2f1bf7477b726962580a5ed24210e1ab665f56192b5b46a45197e8fd96eee"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/restored-build.tail", 16384, "5b9f2cdd5c50cf25528420ca44e3ec48b5a23f40c0346da696dfe42d38f96b7f"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/probe.rs", 897, "7ef1ae5ee8140fdc6db740820e205269b6c10f1febc1e91462fc8af24f375c5c"],
+  ["/tmp/slug-wp425-earned-digest-reuse.q6Mgib/instrument.py", 1631, "01db19957300bc314188cf2d9b5bc0681c9c3de7c630859ec8a51e8137089908"]
+ ]
+}
