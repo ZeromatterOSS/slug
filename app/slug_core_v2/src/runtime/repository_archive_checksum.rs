@@ -1,7 +1,32 @@
-//! Operation-local expected-checksum arithmetic; actual capture identity is
-//! independently derived by the closed FD verifier.
+//! Checksum policy and arithmetic for one archive acquisition.
 use sha2::Digest;
 use sha2::Sha256;
+
+#[derive(Clone, Copy)]
+pub(super) enum ArchiveChecksum {
+    Streamed([u8; 32]),
+    #[cfg(target_os = "linux")]
+    Sealed([u8; 32]),
+    Omitted,
+}
+
+impl ArchiveChecksum {
+    pub(super) fn expected(self) -> Option<[u8; 32]> {
+        match self {
+            Self::Streamed(digest) => Some(digest),
+            #[cfg(target_os = "linux")]
+            Self::Sealed(digest) => Some(digest),
+            Self::Omitted => None,
+        }
+    }
+
+    pub(super) fn streaming(self) -> ExpectedArchiveChecksum {
+        ExpectedArchiveChecksum::new(match self {
+            Self::Streamed(digest) => Some(digest),
+            _ => None,
+        })
+    }
+}
 
 pub(super) struct ExpectedArchiveChecksum {
     expected: Option<[u8; 32]>,
@@ -12,8 +37,6 @@ impl ExpectedArchiveChecksum {
     pub(super) fn new(expected: Option<[u8; 32]>) -> Self {
         Self {
             expected,
-            // Only a declared expectation needs acquisition hashing; the closed
-            // FD verifier independently derives the actual capture digest.
             state: expected.map(|_| Sha256::new()),
         }
     }

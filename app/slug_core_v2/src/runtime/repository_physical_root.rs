@@ -168,6 +168,12 @@ impl From<SourceServiceError> for PhysicalRootError {
     }
 }
 
+impl From<super::repository_io::ArchiveMaterializationError> for PhysicalRootError {
+    fn from(error: super::repository_io::ArchiveMaterializationError) -> Self {
+        Self::Mutation(error)
+    }
+}
+
 fn add(a: usize, b: usize) -> Result<usize, PhysicalRootError> {
     a.checked_add(b).ok_or(PhysicalRootError::Resource)
 }

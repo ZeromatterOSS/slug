@@ -3,7 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::repository_archive_checksum::ExpectedArchiveChecksum;
+use super::repository_archive_checksum::ArchiveChecksum;
 use super::repository_io::source_service::SourceCounter;
 use super::repository_io::source_service::SourceServiceScope;
 use super::repository_io::source_service::{self};
@@ -64,21 +64,6 @@ pub(super) fn file_path(value: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(super) fn capture_file<C: std::io::Write>(
-    _original: &str,
-    _capture: C,
-    _integrity: [u8; 32],
-    _limit: u64,
-    _subject: &str,
-    _active: &dyn Fn() -> bool,
-    scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<C, String> {
-    let _ = scope;
-    Err("BCR file capture is supported only on Linux".into())
-}
-
-#[cfg(target_os = "linux")]
 pub(super) fn capture_file<C: std::io::Write>(
     original: &str,
     capture: C,
@@ -88,20 +73,57 @@ pub(super) fn capture_file<C: std::io::Write>(
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<C, String> {
-    let capture = capture_path(
-        &file_path(original)?,
+    capture_file_with_checksum(
+        original,
         capture,
-        integrity,
+        ArchiveChecksum::Streamed(integrity),
         limit,
         subject,
         active,
         scope,
-    )?;
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn capture_file_with_checksum<C: std::io::Write>(
+    original: &str,
+    capture: C,
+    checksum: ArchiveChecksum,
+    limit: u64,
+    subject: &str,
+    active: &dyn Fn() -> bool,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<C, String> {
+    let capture = capture_path_with_checksum(
+        &file_path(original)?,
+        capture,
+        checksum,
+        limit,
+        subject,
+        active,
+        scope,
+    )
+    .map_err(FileCaptureError::into_message)?;
     #[cfg(feature = "native-probe-observer")]
-    crate::runtime::probe_observer::record_source_admission(
-        crate::runtime::probe_observer::SourceAdmission::ArchiveFile,
-    );
+    if matches!(checksum, ArchiveChecksum::Streamed(_)) {
+        crate::runtime::probe_observer::record_source_admission(
+            crate::runtime::probe_observer::SourceAdmission::ArchiveFile,
+        );
+    }
     Ok(capture)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn capture_file_with_checksum<C: std::io::Write>(
+    _original: &str,
+    _capture: C,
+    _checksum: ArchiveChecksum,
+    _limit: u64,
+    _subject: &str,
+    _active: &dyn Fn() -> bool,
+    _scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<C, String> {
+    Err("BCR file capture is supported only on Linux".into())
 }
 
 /// Candidate failures may advance distdir lookup; fatal failures must not fall through.
@@ -112,28 +134,14 @@ pub(super) enum FileCaptureError {
 }
 
 impl FileCaptureError {
-    fn into_message(self) -> String {
+    pub(super) fn into_message(self) -> String {
         match self {
             Self::Miss(message) | Self::Fatal(message) => message,
         }
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn capture_path<C: std::io::Write>(
-    path: &Path,
-    capture: C,
-    integrity: [u8; 32],
-    limit: u64,
-    subject: &str,
-    active: &dyn Fn() -> bool,
-    scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<C, String> {
-    capture_path_typed(path, capture, integrity, limit, subject, active, scope)
-        .map_err(FileCaptureError::into_message)
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn capture_path_typed<C: std::io::Write>(
     path: &Path,
     capture: C,
@@ -143,10 +151,10 @@ pub(super) fn capture_path_typed<C: std::io::Write>(
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<C, FileCaptureError> {
-    capture_path_with_expected(
+    capture_path_with_checksum(
         path,
         capture,
-        Some(integrity),
+        ArchiveChecksum::Streamed(integrity),
         limit,
         subject,
         active,
@@ -154,46 +162,11 @@ pub(super) fn capture_path_typed<C: std::io::Write>(
     )
 }
 
-/// Only the command-fresh General archive owner selects omitted expectation.
-/// This does not make any natural Source or distdir consumer checksum-optional.
 #[cfg(target_os = "linux")]
-pub(super) fn capture_file_without_expected_checksum<C: std::io::Write>(
-    original: &str,
-    capture: C,
-    limit: u64,
-    subject: &str,
-    active: &dyn Fn() -> bool,
-    scope: &Arc<SourceServiceScope>,
-) -> Result<C, String> {
-    capture_path_with_expected(
-        &file_path(original)?,
-        capture,
-        None,
-        limit,
-        subject,
-        active,
-        Some(scope),
-    )
-    .map_err(FileCaptureError::into_message)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(super) fn capture_file_without_expected_checksum<C: std::io::Write>(
-    _original: &str,
-    _capture: C,
-    _limit: u64,
-    _subject: &str,
-    _active: &dyn Fn() -> bool,
-    _scope: &Arc<SourceServiceScope>,
-) -> Result<C, String> {
-    Err("command-fresh file archive capture is supported only on Linux".into())
-}
-
-#[cfg(target_os = "linux")]
-fn capture_path_with_expected<C: std::io::Write>(
+pub(super) fn capture_path_with_checksum<C: std::io::Write>(
     path: &Path,
     mut capture: C,
-    expected: Option<[u8; 32]>,
+    policy: ArchiveChecksum,
     limit: u64,
     subject: &str,
     active: &dyn Fn() -> bool,
@@ -262,7 +235,7 @@ fn capture_path_with_expected<C: std::io::Write>(
         source_service::buffer(scope, 64 * 1024).map_err(FileCaptureError::Fatal)?;
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
-    let mut checksum = ExpectedArchiveChecksum::new(expected);
+    let mut checksum = policy.streaming();
     loop {
         check_active()?;
         let count = match source_service::read_counted(
@@ -297,7 +270,7 @@ fn capture_path_with_expected<C: std::io::Write>(
             "BCR {subject} SHA-256 SRI mismatch"
         )));
     }
-    if expected.is_none() {
+    if policy.expected().is_none() {
         let after = input.metadata().map_err(|error| {
             FileCaptureError::Fatal(format!("stat acquired archive source: {error}"))
         })?;

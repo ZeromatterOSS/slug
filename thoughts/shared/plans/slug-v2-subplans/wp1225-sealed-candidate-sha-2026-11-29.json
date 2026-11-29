@@ -1,0 +1,242 @@
+{
+  "source": "fd0664c0c70f29b97402ad8283711d87ab8143d8",
+  "prior": [
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-retained-native-operation-repeat-2026-11-29.json"
+  ],
+  "scope": "Two alternating orders of protected installed CLIs. Each daemon runs exact CrateInfo followed by retained Build against empty NativeLink 1.7.1 caches.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "1fb6023307ab91f49a874976b1d1021add0191ad75481d328821b6fffddb0c23",
+    "baseline": "026f8063b804474460e8c91b5f7bf9bc214def447d93509c3d496476aacbeb99"
+  },
+  "candidate_code_diff_sha256": "b686ccd169c967d93dc366bd2a073f67ba660f6cb6376af63551c9dc6c68d627",
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "prior_work": {
+    "columns": [
+      "verified_candidates",
+      "post_seal_ns",
+      "post_seal_bytes"
+    ],
+    "ArchiveVerifyCapture": [
+      [
+        7,
+        76538512,
+        171750755
+      ],
+      [
+        7,
+        74848867,
+        171750755
+      ]
+    ],
+    "SourceArchiveVerify": [
+      [
+        8,
+        80631079,
+        181546836
+      ],
+      [
+        8,
+        78982701,
+        181546836
+      ]
+    ]
+  },
+  "profile": "ArchiveAcquire now includes ArchiveVerifyCapture. Count each closed candidate in the verification phase, including digest misses.",
+  "contract": [
+    "Fresh ordered distdir, file URL and HTTPS acquisition. The declared checksum remains a prerequisite for distdir and expected-hash offline lookup.",
+    "Pinned native candidates stream to an anonymous FD and take one complete SHA and EOF proof after all four seals. Of the sealed verification outcomes, only a digest mismatch advances the search. Sealing, frame and scope failures retain their native error.",
+    "No streaming hash for sealed candidates. Ordinary named captures check while streaming. Unpinned file input retains its current metadata and size drift check. Credits cover every attempt and outlive the accepted FD."
+  ],
+  "lanes_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11188390954,
+      7398372628,
+      5336566530,
+      662860
+    ],
+    [
+      "candidate",
+      11130130665,
+      7088471851,
+      5014333314,
+      655436
+    ],
+    [
+      "candidate",
+      11159673041,
+      7094808946,
+      5017593337,
+      658968
+    ],
+    [
+      "baseline",
+      11283109197,
+      7156151637,
+      5073390627,
+      656076
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11227900029,
+      7240594488,
+      5143496082,
+      661200
+    ],
+    [
+      "baseline",
+      11352664630,
+      7363771872,
+      5310527568,
+      656096
+    ],
+    [
+      "baseline",
+      11325090941,
+      7333715184,
+      5257588440,
+      659788
+    ],
+    [
+      "candidate",
+      11340008780,
+      7201133523,
+      5167467405,
+      658604
+    ]
+  ],
+  "pairs_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      58260289,
+      309900777,
+      368161066,
+      322233216,
+      0.9888000482756539
+    ],
+    [
+      123436156,
+      61342691,
+      184778847,
+      55797290,
+      1.0044080258994386
+    ],
+    [
+      124764601,
+      123177384,
+      247941985,
+      167031486,
+      1.0077793493635079
+    ],
+    [
+      -14917839,
+      132581661,
+      117663822,
+      90121035,
+      0.9982054841858294
+    ]
+  ],
+  "mean": [
+    72885801.75,
+    156750628.25,
+    229636430,
+    158795756.75,
+    0.9997982269311074
+  ],
+  "per_order_mean_saved_ms": {
+    "abba": [
+      90.848,
+      185.622,
+      276.47,
+      189.015
+    ],
+    "baab": [
+      54.923,
+      127.88,
+      182.803,
+      128.576
+    ]
+  },
+  "range_against_prior_Bazel_build": [
+    2.210587705264241,
+    2.4291932897685706
+  ],
+  "tests": {
+    "slug_bzlmod_v2": 64,
+    "slug_loading_v2": 27,
+    "slug_core_v2": 73,
+    "native": 2
+  },
+  "decision_rule": "Check actual hashes, fallback ordering, sealed EOF, scope cancellation and descriptor-credit retirement. Require zero streaming SHA and exact sealed SHA of every completed candidate, including a checksum miss. Protected ABBA and BAAB must preserve exact CrateInfo, four remote worker actions and outputs, and sealed decoded input digests. Adopt if both orders improve mean combined wall and the mean retained Build wall does not regress. Compare against the 1.25x Bazel gate independently.",
+  "passes_paired_wall_rule": true,
+  "decision": "Adopt one sealed candidate proof. The retained Build wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/abba/trial-receipt.json",
+      7730,
+      "1aa3e25ddbb26088d38cb0db5714d3d8adc9791aaf46cc499eb7f75a9f094fcc"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/baab/trial-receipt.json",
+      7734,
+      "d4f787cbca5b33c623c35cde66cbebe3ebe3d8f4f7f9897b42cf3a64d13842db"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/decision-rule.txt",
+      490,
+      "ad78f837237c69e9f8c68b929c34684312530bb5888412f7bf2a1b52d0cf2cdf"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/slug_bzlmod_v2-tests.tail",
+      7963,
+      "c40b69b5cb2ad0e91ed8e8cde906cb2f5c733d3568855bba92609bb5046728d7"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/slug_loading_v2-tests.tail",
+      4164,
+      "56c52078cc29a0bbf4cbcfd01321ae5078824f97bfea2d8d392bb1f76429ee52"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/slug_core_v2-tests.tail",
+      9550,
+      "78f937464b2409c2f6de4628a5375f8aecd618461b44a6222b1353e6e5839d0f"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/native.tail",
+      407,
+      "d97c03d1e8ec27078691a15ec04f6f90d3a912924e05e8fa2317c5a7f04b91ab"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/qualification.tail",
+      156,
+      "8a3f0a9303570af76ded1012edf219f3d21b353cfa753a28efbed995d919dc85"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-sha.pbZSZJ/observer-check.tail",
+      16384,
+      "045afe460b57aa62c785261a002a72b1e1d567bf4b03a8222eb40c6b492bb5d3"
+    ]
+  ]
+}

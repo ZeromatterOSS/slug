@@ -6,19 +6,17 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-[Ordered File][ordered-files] verifies each write. First queue averaged 73 ms earlier.
-[Native recurrence][native-recurrence] matched 273 slots. Design retained immutable
-Archive and Source preparation with fresh acquisition and rooted checks.
+[Sealed SHA][sealed-sha] saved 157 ms in paired Build and 159 ms to first queue.
+[Ordered File][ordered-files] saved 73 ms to first queue.
+[Native recurrence][native-recurrence] matched 273 slots. Measure compact Source
+manifest frames and one canonical ordering while preserving rooted checks.
 [Compact layout][compact-layout] saved 136 ms in paired Build.
 [Backing][backing-sample] measured 3.65 s before upload versus Bazel’s 0.33 s.
 [Retained gate][current-retained-gate] has a 3.51–3.87 s pre-queue gap.
 
-Inactive [CrateInfo][rust-oracle] and actions matched cold, warm, changed and
-restored. [Stage 8][stage8] matched four cases. `21f271d4b` covers CLI and lifecycle.
-
-Core rechecks sources before REAPI failures. Loading preserves inputs, load
-order and globs.
-Rooted checks cover FD identity and search access.
+Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
+`21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
+Loading input and glob order, and rooted FD identity and search checks.
 
 Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
 ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
@@ -53,9 +51,8 @@ trials at `f8e5368b4`, lines 75–78.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
-[Sealed capture][native-capture] cuts [verification][source-archive-phases] to
-113–114 ms. Keep sealed EOF, frame and scope checks, FD-before-credit retirement,
-both manifests, file, ordered distdir and HTTPS.
+[Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
+retirement and both manifests. [Phase profile][source-archive-phases].
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Early pre-upload][preupload-native], [ready width][native-frontier-width],
@@ -212,6 +209,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
+[sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json

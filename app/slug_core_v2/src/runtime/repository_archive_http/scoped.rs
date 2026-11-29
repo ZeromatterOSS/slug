@@ -10,7 +10,6 @@ use crate::runtime::dice::source_service::SourceChargeIdentity;
 use crate::runtime::dice::source_service::SourceChargePhase;
 use crate::runtime::dice::source_service::SourceHttpAdmission;
 use crate::runtime::dice::source_service::request_scoped;
-use crate::runtime::repository_archive_checksum::ExpectedArchiveChecksum;
 
 fn charge_archive(
     scope: &SourceServiceScope,
@@ -131,26 +130,25 @@ pub(super) fn capture_urls(
 ) -> Result<tempfile::NamedTempFile, ArchiveMaterializationError> {
     capture_urls_into(
         urls,
-        Some(integrity),
         limit,
         subject,
         runtime,
         active,
         scope,
-        tempfile::NamedTempFile::new,
+        &ArchiveDestination::named(integrity),
     )
 }
 
-pub(super) fn capture_urls_into<C: Write>(
+pub(super) fn capture_urls_into<W: Write, T, E: From<ArchiveMaterializationError>>(
     urls: &[String],
-    expected: Option<[u8; 32]>,
     limit: u64,
     subject: &'static str,
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
-    create: impl Fn() -> std::io::Result<C>,
-) -> Result<C, ArchiveMaterializationError> {
+    destination: &ArchiveDestination<'_, W, T, E>,
+) -> Result<T, E> {
+    let expected = destination.checksum.expected();
     let mut last = None;
     for url in urls {
         scope
@@ -170,28 +168,48 @@ pub(super) fn capture_urls_into<C: Write>(
                 continue;
             }
         }
-        match capture_one_with_expected(
-            url, expected, limit, subject, runtime, active, scope, &create,
+        let failure = match capture_one_with_checksum(
+            url,
+            destination.checksum,
+            limit,
+            subject,
+            runtime,
+            active,
+            scope,
+            destination.open,
         ) {
-            Ok(capture) => return Ok(capture),
-            Err(error) => {
-                scope
-                    .check()
-                    .map_err(|e| ArchiveMaterializationError::transport(e.to_string()))?;
-                last = Some(error);
+            Ok(capture) => {
+                if let Some(capture) = (destination.accept)(capture)? {
+                    #[cfg(all(target_os = "linux", feature = "native-probe-observer"))]
+                    if matches!(destination.checksum, ArchiveChecksum::Sealed(_))
+                        && is_file_url(url)
+                    {
+                        crate::runtime::probe_observer::record_source_admission(
+                            crate::runtime::probe_observer::SourceAdmission::ArchiveFile,
+                        );
+                    }
+                    return Ok(capture);
+                }
+                format!("BCR {subject} SHA-256 SRI mismatch")
             }
-        }
+            Err(error) => error,
+        };
+        scope
+            .check()
+            .map_err(|e| ArchiveMaterializationError::transport(e.to_string()))?;
+        last = Some(failure);
     }
-    Err(ArchiveMaterializationError::transport(last.unwrap_or_else(
-        || {
+    Err(
+        ArchiveMaterializationError::transport(last.unwrap_or_else(|| {
             if expected.is_some() {
                 "no archive URL"
             } else {
                 "no checksum-eligible archive URL"
             }
             .into()
-        },
-    )))
+        }))
+        .into(),
+    )
 }
 
 pub(super) fn capture_one(
@@ -203,27 +221,33 @@ pub(super) fn capture_one(
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    capture_one_with_expected(
+    capture_one_with_checksum(
         original,
-        Some(integrity),
+        ArchiveChecksum::Streamed(integrity),
         limit,
         subject,
         runtime,
         active,
         scope,
-        &tempfile::NamedTempFile::new,
+        tempfile::NamedTempFile::new,
     )
 }
 
-fn capture_one_with_expected<C: Write>(
+fn is_file_url(original: &str) -> bool {
+    original
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+}
+
+fn capture_one_with_checksum<C: Write>(
     original: &str,
-    expected: Option<[u8; 32]>,
+    policy: ArchiveChecksum,
     limit: u64,
     subject: &str,
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
-    create: &impl Fn() -> std::io::Result<C>,
+    create: fn() -> std::io::Result<C>,
 ) -> Result<C, String> {
     let live = || {
         scope.check().map_err(|e| e.to_string())?;
@@ -238,10 +262,7 @@ fn capture_one_with_expected<C: Write>(
     let _address_credit = scope
         .reserve_buffer_at(64 * 1024, SourceBufferSite::ArchiveAddress)
         .map_err(|e| e.to_string())?;
-    if original
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
-    {
+    if is_file_url(original) {
         charge_archive(
             scope,
             #[cfg(all(test, target_os = "linux"))]
@@ -249,40 +270,37 @@ fn capture_one_with_expected<C: Write>(
         )
         .map_err(|e| e.to_string())?;
         let capture = create().map_err(|_| "creating source capture failed")?;
-        let capture = match expected {
-            Some(integrity) => super::super::repository_archive_file::capture_file(
-                original,
-                capture,
-                integrity,
-                limit,
-                subject,
-                active,
-                Some(scope),
-            )?,
-            None => super::super::repository_archive_file::capture_file_without_expected_checksum(
-                original, capture, limit, subject, active, scope,
-            )?,
-        };
+        let capture = super::super::repository_archive_file::capture_file_with_checksum(
+            original,
+            capture,
+            policy,
+            limit,
+            subject,
+            active,
+            Some(scope),
+        )?;
         live()?;
         return Ok(capture);
     }
     let mut url = url::Url::parse(original).map_err(|_| "invalid source URL")?;
     validate_https(&url)?;
     #[cfg(all(test, target_os = "linux"))]
-    if let Some(path) =
-        expected.and_then(|integrity| scope.offline_archive_path_for_test(original, &integrity))
+    if let Some(path) = policy
+        .expected()
+        .and_then(|integrity| scope.offline_archive_path_for_test(original, &integrity))
     {
         charge_archive(scope, SourceChargeDomain::ArchiveFile).map_err(|e| e.to_string())?;
         let capture = create().map_err(|_| "creating source capture failed")?;
-        let capture = super::super::repository_archive_file::capture_path(
+        let capture = super::super::repository_archive_file::capture_path_with_checksum(
             path.as_path(),
             capture,
-            expected.expect("only declared hashes select offline capture"),
+            policy,
             limit,
             subject,
             active,
             Some(scope),
-        )?;
+        )
+        .map_err(super::super::repository_archive_file::FileCaptureError::into_message)?;
         live()?;
         return Ok(capture);
     }
@@ -363,7 +381,7 @@ fn capture_one_with_expected<C: Write>(
                     .to_string());
             }
             let mut written = 0u64;
-            let mut checksum = ExpectedArchiveChecksum::new(expected);
+            let mut checksum = policy.streaming();
             loop {
                 live()?;
                 let Some(bytes) = runtime.block_on(response.next_data())? else {

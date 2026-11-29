@@ -8,6 +8,8 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::dice::source_service::SourceBufferSite;
 use super::dice::source_service::SourceServiceScope;
+use super::repository_archive_http::ArchiveDestination;
+use super::repository_io::ArchiveMaterializationError;
 
 /// Ordered readonly archive directories for one command, never a semantic cache.
 #[derive(Debug, Clone, Default, Eq, PartialEq, Dupe, Allocative)]
@@ -63,37 +65,42 @@ impl ArchiveDistdirPolicy {
     ) -> Result<Option<tempfile::NamedTempFile>, String> {
         self.try_capture_into(
             original,
-            integrity,
             limit,
             subject,
             active,
             scope,
-            tempfile::NamedTempFile::new,
+            &ArchiveDestination::named(integrity),
         )
+        .map_err(|error| error.message)
     }
 
-    pub(super) fn try_capture_into<C: std::io::Write>(
+    pub(super) fn try_capture_into<W: std::io::Write, T, E: From<ArchiveMaterializationError>>(
         &self,
         original: &str,
-        integrity: [u8; 32],
         limit: u64,
         subject: &str,
         active: &dyn Fn() -> bool,
         scope: Option<&Arc<SourceServiceScope>>,
-        create: impl Fn() -> std::io::Result<C>,
-    ) -> Result<Option<C>, String> {
+        destination: &ArchiveDestination<'_, W, T, E>,
+    ) -> Result<Option<T>, E> {
+        if destination.checksum.expected().is_none() {
+            return Ok(None);
+        }
         if self.paths().is_empty() {
             return Ok(None);
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (original, integrity, limit, subject, active, scope, create);
-            Err("--distdir archive capture is supported only on Linux".into())
+            let _ = (original, limit, subject, active, scope);
+            Err(ArchiveMaterializationError::transport(
+                "--distdir archive capture is supported only on Linux",
+            )
+            .into())
         }
         #[cfg(target_os = "linux")]
         {
             use super::repository_archive_file::FileCaptureError;
-            use super::repository_archive_file::capture_path_typed;
+            use super::repository_archive_file::capture_path_with_checksum;
             if !original
                 .get(..8)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
@@ -101,11 +108,14 @@ impl ArchiveDistdirPolicy {
                 return Ok(None);
             }
             let live = || {
-                super::repository_io::source_service::check(scope)?;
+                super::repository_io::source_service::check(scope)
+                    .map_err(ArchiveMaterializationError::transport)?;
                 if active() {
                     Ok(())
                 } else {
-                    Err("repository session is no longer active".to_owned())
+                    Err(ArchiveMaterializationError::transport(
+                        "repository session is no longer active",
+                    ))
                 }
             };
             live()?;
@@ -113,53 +123,65 @@ impl ArchiveDistdirPolicy {
             // diagnostic scope is installed by an ordinary production command.
             if let Some(scope) = scope {
                 if original.len() > 8192 {
-                    return Err(scope
-                        .poison_buffer_limit_at(
-                            SourceBufferSite::ArchiveUrlLength,
-                            original.len(),
-                            8192,
-                            super::dice::source_service::SourceBufferUnit::Bytes,
-                        )
-                        .to_string());
+                    return Err(ArchiveMaterializationError::transport(
+                        scope
+                            .poison_buffer_limit_at(
+                                SourceBufferSite::ArchiveUrlLength,
+                                original.len(),
+                                8192,
+                                super::dice::source_service::SourceBufferUnit::Bytes,
+                            )
+                            .to_string(),
+                    )
+                    .into());
                 }
             }
             let _address_credit = scope
                 .map(|scope| scope.reserve_buffer_at(64 * 1024, SourceBufferSite::ArchiveAddress))
                 .transpose()
-                .map_err(|error| error.to_string())?;
-            let Some(name) = basename(original)? else {
+                .map_err(|error| ArchiveMaterializationError::transport(error.to_string()))?;
+            let Some(name) = basename(original).map_err(ArchiveMaterializationError::transport)?
+            else {
                 return Ok(None);
             };
             for dir in self.paths() {
                 live()?;
                 if let Some(scope) = scope {
-                    super::repository_archive_http::charge_distdir_capture(scope)?;
+                    super::repository_archive_http::charge_distdir_capture(scope)
+                        .map_err(ArchiveMaterializationError::transport)?;
                 }
-                // A miss drops this owned temp, including wrong-hash bytes and offset.
-                let capture =
-                    create().map_err(|error| format!("creating source capture failed: {error}"))?;
-                match capture_path_typed(
+                let capture = (destination.open)().map_err(|error| {
+                    ArchiveMaterializationError::transport(format!(
+                        "creating source capture failed: {error}"
+                    ))
+                })?;
+                let capture = match capture_path_with_checksum(
                     &dir.as_path().join(&name),
                     capture,
-                    integrity,
+                    destination.checksum,
                     limit,
                     subject,
                     active,
                     scope,
                 ) {
-                    Ok(capture) => {
-                        live()?;
-                        #[cfg(feature = "native-probe-observer")]
-                        crate::runtime::probe_observer::record_source_admission(
-                            crate::runtime::probe_observer::SourceAdmission::ArchiveDistdir,
-                        );
-                        return Ok(Some(capture));
-                    }
+                    Ok(capture) => capture,
                     Err(FileCaptureError::Miss(_)) => {
                         live()?;
+                        continue;
                     }
-                    Err(FileCaptureError::Fatal(message)) => return Err(message),
+                    Err(FileCaptureError::Fatal(message)) => {
+                        return Err(ArchiveMaterializationError::transport(message).into());
+                    }
+                };
+                live()?;
+                if let Some(capture) = (destination.accept)(capture)? {
+                    #[cfg(feature = "native-probe-observer")]
+                    crate::runtime::probe_observer::record_source_admission(
+                        crate::runtime::probe_observer::SourceAdmission::ArchiveDistdir,
+                    );
+                    return Ok(Some(capture));
                 }
+                live()?;
             }
             Ok(None)
         }

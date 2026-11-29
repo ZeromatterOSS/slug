@@ -9,6 +9,15 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use super::*;
+use crate::runtime::ArchiveDistdirPolicy;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::Observer;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::workspace_progress::Stage;
+use crate::runtime::repository_archive_checksum::ArchiveChecksum;
+use crate::runtime::repository_archive_http::ArchiveDestination;
+use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
+use crate::runtime::repository_archive_http::capture_scoped_archive_into;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 const SEALS: libc::c_int =
@@ -28,6 +37,121 @@ pub(super) struct CompressedCapture {
     scope: Arc<SourceServiceScope>,
 }
 
+/// A candidate whose bytes, EOF, and descriptor frame were checked after sealing.
+/// The caller's full admission covers it until the final owner takes the credits.
+pub(super) struct SealedCompressedInput<'scope> {
+    file: File,
+    frame: Metadata,
+    digest: [u8; 32],
+    scope: &'scope Arc<SourceServiceScope>,
+}
+
+impl<'scope> SealedCompressedInput<'scope> {
+    pub(super) fn acquire(
+        urls: &[String],
+        expected: Option<[u8; 32]>,
+        subject: &'static str,
+        runtime: &tokio::runtime::Runtime,
+        active: &dyn Fn() -> bool,
+        scope: &'scope Arc<SourceServiceScope>,
+        distdirs: &ArchiveDistdirPolicy,
+        #[cfg(all(test, feature = "native-probe-observer"))] observer: Option<&Observer>,
+    ) -> Result<Self, PhysicalRootError> {
+        capture_scoped_archive_into(
+            urls,
+            subject,
+            runtime,
+            active,
+            scope,
+            distdirs,
+            &ArchiveDestination {
+                checksum: expected.map_or(ArchiveChecksum::Omitted, ArchiveChecksum::Sealed),
+                open: CompressedCapture::open_writer,
+                accept: &|file| {
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    let verification = observer.and_then(|observer| {
+                        observer.workspace_progress_span(Stage::ArchiveVerifyCapture)
+                    });
+                    let result = Self::verify(file, expected, CAPTURE_LIMIT, scope, active);
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    if let Some(verification) = verification
+                        && result.is_ok()
+                    {
+                        verification.finish();
+                    }
+                    result
+                },
+            },
+        )
+    }
+
+    fn verify(
+        file: File,
+        expected: Option<[u8; 32]>,
+        limit: u64,
+        scope: &'scope Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, PhysicalRootError> {
+        check(scope, active)?;
+        let fd = file.as_raw_fd();
+        if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, SEALS) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let frame = sealed_frame(&file)?;
+        if frame.len() > limit {
+            return Err(PhysicalRootError::Snapshot);
+        }
+        let digest = hash_frame(&file, &frame, scope, active)?;
+        if expected.is_some_and(|expected| expected != digest) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            file,
+            frame,
+            digest,
+            scope,
+        }))
+    }
+
+    pub(super) fn into_capture(
+        self,
+        active: &dyn Fn() -> bool,
+        control: ResourceCredit,
+        storage: ResourceCredit,
+    ) -> Result<CompressedCapture, PhysicalRootError> {
+        let Self {
+            file,
+            frame,
+            digest,
+            scope,
+        } = self;
+        let mut backing = Backing {
+            file,
+            _control: control,
+            storage,
+        };
+        // Cover every file page and any larger reported allocation. Keep the
+        // original credit when an allocation bound is unavailable.
+        // SAFETY: _SC_PAGESIZE is a valid, read-only sysconf selector.
+        let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if let Some(page_bytes) = u64::try_from(page_bytes).ok().and_then(NonZeroU64::new)
+            && let Some(rounded) = frame.len().checked_next_multiple_of(page_bytes.get())
+        {
+            let allocated = frame.blocks().saturating_mul(512);
+            backing
+                .storage
+                .refund_backing_above(rounded.max(allocated))?;
+        }
+        check(scope, active)?;
+        Ok(CompressedCapture {
+            backing,
+            frame,
+            digest,
+            scope: scope.clone(),
+        })
+    }
+}
+
 impl CompressedCapture {
     // The caller already holds the existing full compressed capture allowance.
     pub(super) fn open_writer() -> io::Result<File> {
@@ -44,6 +168,7 @@ impl CompressedCapture {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
+    #[cfg(test)]
     pub(super) fn finish(
         file: File,
         expected: Option<[u8; 32]>,
@@ -53,44 +178,9 @@ impl CompressedCapture {
         control: ResourceCredit,
         storage: ResourceCredit,
     ) -> Result<Self, PhysicalRootError> {
-        let mut backing = Backing {
-            file,
-            _control: control,
-            storage,
-        };
-        check(scope, active)?;
-        let fd = backing.file.as_raw_fd();
-        if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, SEALS) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let frame = sealed_frame(&backing.file)?;
-        if frame.len() > limit {
-            return Err(PhysicalRootError::Snapshot);
-        }
-        let digest = hash_frame(&backing.file, &frame, scope, active)?;
-        if expected.is_some_and(|expected| expected != digest) {
-            return Err(PhysicalRootError::Snapshot);
-        }
-        // The anonymous FD is sealed and only streamed after this point.
-        // Cover every file page and any larger reported allocation. Keep the
-        // original credit when an allocation bound is unavailable.
-        // SAFETY: _SC_PAGESIZE is a valid, read-only sysconf selector.
-        let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if let Some(page_bytes) = u64::try_from(page_bytes).ok().and_then(NonZeroU64::new)
-            && let Some(rounded) = frame.len().checked_next_multiple_of(page_bytes.get())
-        {
-            let allocated = frame.blocks().saturating_mul(512);
-            backing
-                .storage
-                .refund_backing_above(rounded.max(allocated))?;
-        }
-        check(scope, active)?;
-        Ok(Self {
-            backing,
-            frame,
-            digest,
-            scope: scope.clone(),
-        })
+        SealedCompressedInput::verify(file, expected, limit, scope, active)?
+            .ok_or(PhysicalRootError::Snapshot)?
+            .into_capture(active, control, storage)
     }
 
     pub(super) fn digest(&self) -> [u8; 32] {

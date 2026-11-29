@@ -66,7 +66,7 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
         assert_eq!(scope.snapshot().source_attempts, 1);
         work_rows.push((bytes.len() as u64, work.snapshot()));
         drop(work);
-        let fd = file.as_raw_fd();
+        let descriptor = CaptureDescriptor::of(file);
         // Exact captured bytes survive a later source mutation; a later command
         // still has to reopen the URL and observe that command's current bytes.
         fs::write(&source, b"changed after capture").unwrap();
@@ -91,7 +91,7 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
         assert!(decoded > 0);
         assert_eq!(fs::read(destination.path().join("dir/body")).unwrap(), body);
         drop(capture);
-        closed(fd);
+        descriptor.assert_closed();
         assert_eq!(
             (
                 bank.snapshot().retained_bytes,
@@ -184,7 +184,7 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
         file.set_len(1).unwrap_err().raw_os_error(),
         Some(libc::EPERM)
     );
-    let fd = file.as_raw_fd();
+    let descriptor = CaptureDescriptor::of(file);
     drop(alias);
     let foreign = scope();
     assert!(
@@ -194,7 +194,7 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
     );
     assert_eq!(decoded, 0);
     drop(capture);
-    closed(fd);
+    descriptor.assert_closed();
     assert_eq!(
         (
             bank.snapshot().retained_bytes,
@@ -246,41 +246,38 @@ fn omitted_expectation_cannot_select_an_expected_hash_offline_backing() {
     };
     let runtime = runtime();
     let urls = vec![url.to_owned()];
-    let pinned = fresh();
-    let mut capture = capture_scoped_archive_into(
-        &urls,
-        Some(actual),
-        "generated archive",
-        &runtime,
-        &|| true,
-        &pinned,
-        &ArchiveDistdirPolicy::default(),
-        CompressedCapture::open_writer,
-    )
-    .unwrap();
-    use std::io::Read;
-    use std::io::Seek;
-    capture.rewind().unwrap();
-    let mut received = Vec::new();
-    capture.read_to_end(&mut received).unwrap();
-    assert_eq!(received, bytes);
-    drop(capture);
-    assert_eq!(pinned.snapshot().source_attempts, 1);
-    drop(listener);
-    let omitted = fresh();
-    assert!(
-        capture_scoped_archive_into(
+    let bank = resources(8, CAPTURE_BYTES);
+    let capture = |expected, scope: &Arc<SourceServiceScope>| {
+        let control = bank.reserve(CAPTURE_SCRATCH, 1, 0).unwrap();
+        let storage = bank.reserve(0, 0, CAPTURE_BYTES).unwrap();
+        SealedCompressedInput::acquire(
             &urls,
-            None,
+            expected,
             "generated archive",
             &runtime,
             &|| true,
-            &omitted,
+            scope,
             &ArchiveDistdirPolicy::default(),
-            CompressedCapture::open_writer,
-        )
-        .is_err()
-    );
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            None,
+        )?
+        .into_capture(&|| true, control, storage)
+    };
+    let pinned = fresh();
+    let closed = capture(Some(actual), &pinned).unwrap();
+    use std::os::unix::fs::FileExt;
+    let mut received = vec![0; bytes.len()];
+    closed
+        .verified_file(&pinned, &|| true)
+        .unwrap()
+        .read_exact_at(&mut received, 0)
+        .unwrap();
+    assert_eq!(received, bytes);
+    drop(closed);
+    assert_eq!(pinned.snapshot().source_attempts, 1);
+    drop(listener);
+    let omitted = fresh();
+    assert!(capture(None, &omitted).is_err());
     assert_eq!(omitted.snapshot().source_attempts, 1);
     assert_eq!(omitted.snapshot().transferred_bytes, 0);
     assert_eq!(omitted.snapshot().live_buffer_bytes, 0);

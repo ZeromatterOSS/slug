@@ -9,9 +9,11 @@ use sha2::Sha256;
 use slug_bzlmod_v2::RepositorySourceSnapshotKind as Kind;
 
 use super::super::compressed_capture::CompressedCapture;
+use super::super::compressed_capture::SealedCompressedInput;
 use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::repository_archive::SelectedBcrArchive;
+use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
 
 pub(in crate::runtime) struct SourceRootInput {
     request: Arc<Request>,
@@ -357,8 +359,8 @@ impl SourceRootInput {
                     1,
                     0,
                 )?;
-                let archive_storage = resources.reserve(0, 0, 128 * 1024 * 1024)?;
-                let file = crate::runtime::repository_archive_http::capture_scoped_archive_into(
+                let archive_storage = resources.reserve(0, 0, CAPTURE_LIMIT)?;
+                let archive = SealedCompressedInput::acquire(
                     &plan.urls,
                     Some(plan.integrity),
                     "archive",
@@ -366,18 +368,10 @@ impl SourceRootInput {
                     active,
                     scope,
                     distdirs,
-                    CompressedCapture::open_writer,
-                )
-                .map_err(PhysicalRootError::Mutation)?;
-                let archive = CompressedCapture::finish(
-                    file,
-                    Some(plan.integrity),
-                    128 * 1024 * 1024,
-                    scope,
-                    active,
-                    archive_control,
-                    archive_storage,
-                )?;
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    None,
+                )?
+                .into_capture(active, archive_control, archive_storage)?;
                 let mut overlays = Vec::new();
                 let mut patches = Vec::new();
                 overlays

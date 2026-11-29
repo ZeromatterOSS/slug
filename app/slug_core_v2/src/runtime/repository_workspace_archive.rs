@@ -12,6 +12,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 
 use super::compressed_capture::CompressedCapture;
+use super::compressed_capture::SealedCompressedInput;
 use super::progress::command::ArchiveWriteOrigin;
 use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
@@ -19,13 +20,13 @@ use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::probe_observer::capture;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::workspace_progress::Stage;
-use crate::runtime::repository_archive_http::capture_scoped_archive_into;
+use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
 
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
 pub(in crate::runtime) use replay::ArchiveReplay;
 
-const CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
+const CAPTURE_BYTES: u64 = CAPTURE_LIMIT;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_URLS: usize = 8;
 const MAX_URL_BYTES: usize = 2048;
@@ -206,7 +207,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let captured = {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let acquisition = span(Stage::ArchiveAcquire);
-            let captured = capture_scoped_archive_into(
+            let captured = SealedCompressedInput::acquire(
                 &urls,
                 archive.expected_sha256(),
                 "generated archive",
@@ -214,7 +215,8 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 active,
                 scope,
                 distdirs,
-                CompressedCapture::open_writer,
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                observer.as_deref(),
             );
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(acquisition) = acquisition
@@ -229,26 +231,13 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         drop(urls);
         let capture = match captured {
             Ok(capture) => capture,
-            Err(error) => {
+            Err(error @ PhysicalRootError::Mutation(_)) => {
                 check(scope, active)?;
-                return Err(PhysicalRootError::Mutation(error));
+                return Err(error);
             }
+            Err(error) => return Err(error),
         };
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let verification = span(Stage::ArchiveVerifyCapture);
-        let capture = CompressedCapture::finish(
-            capture,
-            archive.expected_sha256(),
-            CAPTURE_BYTES,
-            scope,
-            active,
-            credit,
-            storage_credit,
-        )?;
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        if let Some(verification) = verification {
-            verification.finish();
-        }
+        let capture = capture.into_capture(active, credit, storage_credit)?;
         Ok(Self {
             capture,
             request,

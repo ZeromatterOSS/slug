@@ -89,6 +89,87 @@ fn request_with_format(
 }
 
 #[test]
+fn pinned_candidates_hash_only_sealed_bytes_and_continue_after_checksum_misses() {
+    use crate::runtime::repository_archive_checksum::work_for_test;
+
+    let runtime = runtime();
+    let fixture = tempfile::tempdir().unwrap();
+    let wrong = vec![0x71; 64 * 1024 + 1];
+    let right = vec![0x34; 128 * 1024 + 17];
+    let expected = Sha256::digest(&right).into();
+    let bank = resources(16, 2 * CAPTURE_BYTES);
+    let baseline = bank.snapshot().retained_bytes;
+
+    for distdir in [false, true] {
+        let first = fixture.path().join("first");
+        let second = fixture.path().join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let first_file = first.join("archive.tar.gz");
+        let second_file = second.join("archive.tar.gz");
+        fs::write(&first_file, &wrong).unwrap();
+        fs::write(&second_file, &right).unwrap();
+        let (urls, hints) = if distdir {
+            (
+                vec!["https://lookup.invalid/archive.tar.gz".to_owned()],
+                ArchiveDistdirPolicy::from_request(
+                    fixture.path(),
+                    &["first".to_owned(), "second".to_owned()],
+                )
+                .unwrap(),
+            )
+        } else {
+            (
+                [&first_file, &second_file]
+                    .map(|path| url::Url::from_file_path(path).unwrap().to_string())
+                    .to_vec(),
+                ArchiveDistdirPolicy::default(),
+            )
+        };
+        let scope = scope();
+        let control = bank.reserve(CAPTURE_SCRATCH, 1, 0).unwrap();
+        let storage = bank.reserve(0, 0, CAPTURE_BYTES).unwrap();
+        let work = work_for_test::begin();
+        let capture = SealedCompressedInput::acquire(
+            &urls,
+            Some(expected),
+            "archive",
+            &runtime,
+            &|| true,
+            &scope,
+            &hints,
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            None,
+        )
+        .unwrap()
+        .into_capture(&|| true, control, storage)
+        .unwrap();
+        assert_eq!(scope.snapshot().source_attempts, 2);
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        assert_eq!(capture.digest(), expected);
+        assert_eq!(capture.len(), right.len() as u64);
+        let file = capture.verified_file(&scope, &|| true).unwrap();
+        let descriptor = CaptureDescriptor::of(file);
+        drop(capture);
+        descriptor.assert_closed();
+        let bank = bank.snapshot();
+        assert_eq!(
+            (bank.retained_bytes, bank.native_fds, bank.backing_bytes),
+            (baseline, 0, 0)
+        );
+        let bytes = (wrong.len() + right.len()) as u64;
+        assert_eq!(
+            work.snapshot(),
+            work_for_test::Snapshot {
+                copied: bytes,
+                hashed: 0,
+                verified: bytes
+            }
+        );
+    }
+}
+
+#[test]
 fn pinned_xz_replay_still_requires_a_fresh_matching_capture() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.tar.xz");
@@ -144,9 +225,27 @@ fn pinned_xz_replay_still_requires_a_fresh_matching_capture() {
     let next = scope();
     assert_eq!(write(&acquire(&next).unwrap(), &next), (decoded, false));
 }
-fn closed(fd: i32) {
-    assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
-    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+struct CaptureDescriptor {
+    fd: i32,
+    identity: (u64, u64),
+}
+
+impl CaptureDescriptor {
+    fn of(file: &File) -> Self {
+        let frame = file.metadata().unwrap();
+        Self {
+            fd: file.as_raw_fd(),
+            identity: (frame.dev(), frame.ino()),
+        }
+    }
+
+    fn assert_closed(self) {
+        // Parallel tests may already have reused the descriptor number.
+        match fs::metadata(format!("/proc/self/fd/{}", self.fd)) {
+            Ok(current) => assert_ne!((current.dev(), current.ino()), self.identity),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+        }
+    }
 }
 
 #[test]
@@ -171,7 +270,7 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
     )
     .unwrap();
     let file = capture.capture.verified_file(&scope, &|| true).unwrap();
-    let capture_fd = file.as_raw_fd();
+    let descriptor = CaptureDescriptor::of(file);
     assert_eq!(capture.capture.digest(), sha);
     let frame = file.metadata().unwrap();
     assert_eq!(frame.len(), compressed.len() as u64);
@@ -235,7 +334,7 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
     );
     assert_eq!(fs::read(display.join("untouched")).unwrap(), b"foreign");
     drop(capture);
-    closed(capture_fd);
+    descriptor.assert_closed();
     assert_eq!(
         (
             bank.snapshot().retained_bytes,
@@ -357,9 +456,9 @@ fn archive_capture_verifier_rejects_bad_body_bounds_and_unsealable_inputs() {
     for changed in [b"short".as_slice(), b"original plus one", b"ORIGINAL"] {
         let mut file = CompressedCapture::open_writer().unwrap();
         file.write_all(changed).unwrap();
-        let fd = file.as_raw_fd();
+        let descriptor = CaptureDescriptor::of(&file);
         assert!(verify(file, Some(actual)).is_err());
-        closed(fd);
+        descriptor.assert_closed();
         assert_eq!(bank.snapshot().backing_bytes, 0);
     }
     let mut too_large = CompressedCapture::open_writer().unwrap();
@@ -519,11 +618,8 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         &|| true,
     )
     .unwrap();
-    let capture_fd = capture
-        .capture
-        .verified_file(&scope, &|| true)
-        .unwrap()
-        .as_raw_fd();
+    let descriptor =
+        CaptureDescriptor::of(capture.capture.verified_file(&scope, &|| true).unwrap());
     let fd = File::open(fixture.path()).unwrap();
     let root = RootIo::new(
         &fd,
@@ -550,7 +646,7 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         (0, 0)
     );
     drop(capture);
-    closed(capture_fd);
+    descriptor.assert_closed();
     assert_eq!(
         (
             bank.snapshot().retained_bytes,
@@ -561,7 +657,7 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
     );
     let mut file = CompressedCapture::open_writer().unwrap();
     file.write_all(&bytes).unwrap();
-    let fd = file.as_raw_fd();
+    let descriptor = CaptureDescriptor::of(&file);
     let live = super::tests::scope();
     let calls = Cell::new(0);
     let active = || {
@@ -584,7 +680,7 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         )
         .is_err()
     );
-    closed(fd);
+    descriptor.assert_closed();
     assert_eq!(bank.snapshot().retained_bytes, baseline);
     assert_eq!(bank.snapshot().native_fds, 0);
     assert_eq!(bank.snapshot().backing_bytes, 0);

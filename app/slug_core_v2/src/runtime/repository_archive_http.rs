@@ -30,19 +30,45 @@ use tokio_rustls::TlsConnector;
 use super::repository_archive::SelectedBcrArchive;
 use super::repository_archive::SelectedBcrOverlay;
 use super::repository_archive::SelectedBcrPatch;
+use super::repository_archive_checksum::ArchiveChecksum;
 use super::repository_io::ArchiveMaterializationError;
 use super::repository_io::source_service::SourceCounter;
 use super::repository_io::source_service::SourceServiceScope;
 use super::repository_io::source_service::{self};
 mod scoped;
 
-const CAPTURE_LIMIT: u64 = 128 * 1024 * 1024;
+pub(super) const CAPTURE_LIMIT: u64 = 128 * 1024 * 1024;
 const MODULE_CAPTURE_LIMIT: u64 = 1024 * 1024;
 const PATCH_CAPTURE_LIMIT: u64 = 8 * 1024 * 1024;
 const OVERLAY_CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
 const SELECTED_EXTENSION_CAPTURE_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_ADDRESSES: usize = 64;
 const MAX_REDIRECTS: usize = 39;
+
+/// A candidate is accepted only after its destination's checksum proof. A
+/// checksum miss drops the writer and advances the ordered search.
+pub(super) struct ArchiveDestination<'a, W, T, E> {
+    pub(super) checksum: ArchiveChecksum,
+    pub(super) open: fn() -> io::Result<W>,
+    pub(super) accept: &'a dyn Fn(W) -> Result<Option<T>, E>,
+}
+
+impl
+    ArchiveDestination<
+        '_,
+        tempfile::NamedTempFile,
+        tempfile::NamedTempFile,
+        ArchiveMaterializationError,
+    >
+{
+    pub(super) fn named(integrity: [u8; 32]) -> Self {
+        Self {
+            checksum: ArchiveChecksum::Streamed(integrity),
+            open: tempfile::NamedTempFile::new,
+            accept: &|capture| Ok(Some(capture)),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -413,43 +439,37 @@ pub(super) fn capture_selected_generated_archive_with_distdirs(
 /// Scoped native Archive and Source use the same ordered acquisition as a
 /// named capture, filling their own pre-admitted destination.
 #[cfg(target_os = "linux")]
-pub(super) fn capture_scoped_archive_into<C: Write>(
+pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializationError>>(
     urls: &[String],
-    expected: Option<[u8; 32]>,
     subject: &'static str,
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     scope: &Arc<SourceServiceScope>,
     distdirs: &super::ArchiveDistdirPolicy,
-    create: impl Fn() -> std::io::Result<C>,
-) -> Result<C, ArchiveMaterializationError> {
-    if let Some(integrity) = expected {
+    destination: &ArchiveDestination<'_, W, T, E>,
+) -> Result<T, E> {
+    if destination.checksum.expected().is_some() {
         for original in urls {
-            if let Some(capture) = distdirs
-                .try_capture_into(
-                    original,
-                    integrity,
-                    CAPTURE_LIMIT,
-                    subject,
-                    active,
-                    Some(scope),
-                    &create,
-                )
-                .map_err(ArchiveMaterializationError::transport)?
-            {
+            if let Some(capture) = distdirs.try_capture_into(
+                original,
+                CAPTURE_LIMIT,
+                subject,
+                active,
+                Some(scope),
+                destination,
+            )? {
                 return Ok(capture);
             }
         }
     }
     scoped::capture_urls_into(
         urls,
-        expected,
         CAPTURE_LIMIT,
         subject,
         runtime,
         active,
         scope,
-        create,
+        destination,
     )
 }
 
