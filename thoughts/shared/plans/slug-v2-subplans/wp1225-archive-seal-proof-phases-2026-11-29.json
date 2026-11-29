@@ -1,0 +1,174 @@
+{
+  "source": "119eeb03070549af40fde9445305690bdb635d75",
+  "scope": "Protected retained pinned SHA Rust Build after exact CrateInfo and fresh verifying NativeLink 1.7.1. The authenticated daemon records nested typed spans of Archive finalization and complete rooted file proof. Worker bytes and all six XZ backings match the earlier measurement.",
+  "prior_finalizer_receipt": "wp1225-archive-finalizer-phases-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 8959188621,
+  "first_queue_ns": 6008568978,
+  "first_worker_ns": 6207137050,
+  "finalizers": 56,
+  "outlier_archive_ordinal_zero_based": 53,
+  "columns": [
+    "adjacent_proof_boundary",
+    "total_ns",
+    "median_ns",
+    "max_ns",
+    "outlier_ns"
+  ],
+  "phases": [
+    [
+      "Owner to finalization binding",
+      104182,
+      1765,
+      4140,
+      2480
+    ],
+    [
+      "Wait proof and compaction staging",
+      98841,
+      1485,
+      3570,
+      1830
+    ],
+    [
+      "Source scope and credited incoming history",
+      407084,
+      5475,
+      97491,
+      97491
+    ],
+    [
+      "Complete history comparison and coverage",
+      189443,
+      2260,
+      60160,
+      60160
+    ],
+    [
+      "Canonical history and body ownership",
+      243920,
+      2465,
+      90360,
+      90360
+    ],
+    [
+      "Retire write tokens and select dependencies",
+      32580,
+      545,
+      1370,
+      920
+    ],
+    [
+      "Realization comparison and canonical binding",
+      67520,
+      1110,
+      3230,
+      2580
+    ],
+    [
+      "Readonly frame and seal preflight",
+      446474,
+      6265,
+      65231,
+      65231
+    ],
+    [
+      "Complete frozen tree verification",
+      163665064,
+      30345,
+      161665624,
+      161665624
+    ],
+    [
+      "Seal identity and resolution anchor",
+      116381,
+      1810,
+      11540,
+      11540
+    ],
+    [
+      "Commit guarded quota",
+      179601,
+      2970,
+      8350,
+      8350
+    ],
+    [
+      "Bind the finalized view",
+      183471,
+      3120,
+      6720,
+      6720
+    ]
+  ],
+  "proof_columns": [
+    "entries",
+    "files",
+    "file_bytes",
+    "largest_file_bytes",
+    "file_compare_total_ns",
+    "largest_file_compare_ns"
+  ],
+  "outlier_file_proof": [
+    172,
+    148,
+    819839148,
+    186887776,
+    160607829,
+    35250751
+  ],
+  "other_finalizer_entry_file_bytes": [
+    186,
+    124,
+    181354
+  ],
+  "post_reap_owner_ns": 165745201,
+  "interpretation": [
+    "The same Archive finalizer accounts for essentially all post-reap time. Its 162 ms post-reap proof includes 161.7 ms in complete tree verification, with 160.6 ms inside framed regular-file comparisons. It verifies 819,839,148 logical file bytes across 148 actual files. The longest single comparison takes 35.3 ms. The short per-file stamps are nested in tree verification.",
+    "The outlier has under 1 ms outside tree verification. Its full history comparison takes about 60 microseconds. Preserve history, quota and complete physical verification. There is little time in their current setup or commit logic to recover.",
+    "Compare bounded whole-file overlap on frozen Archive backing with current per-body decode lookahead. Reuse the bounded Source manifest worker discipline where it fits. Keep rooted size, frame, EOF and exact byte checks, sorted refusal, quota and cancellation. Measure whether it improves equal work before retaining the change."
+  ],
+  "reference_installed_sha256": "1c1ca30e5e4442200ba7cc6893ab61d68320ad02c09b97702eef32ebb3ef34dd",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "restored_installed_sha256": "9c5eccd0b67d8fcb684fda2c1ec24e552c9677409af2b2bb76a7ced73eaa6611",
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.IKoUE3/summary.json",
+      "bytes": 2457,
+      "sha256": "c13538a8e9b79b34cf66409dad2d6a26640f9cc3fd8d50cefc44b3dead8695ac"
+    },
+    "archive-proof.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.IKoUE3/retained/archive-proof.json",
+      "bytes": 13829,
+      "sha256": "1f2e5fd054a50e409ddb2df8758d91bfd9ef3d67e505f1fb4692877394aa4779"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-archive-proof.IfRqQq/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "e0bc47b961a731aa16d5bf82fbac0be8a9ad91dd4bb87e5bd8562cbd1b107d52"
+    }
+  }
+}
