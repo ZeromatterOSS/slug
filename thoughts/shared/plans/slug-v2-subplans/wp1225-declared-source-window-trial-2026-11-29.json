@@ -1,0 +1,236 @@
+{
+  "source": "6bccc85623b19960f47d2cdb3b9a677fd1201f08",
+  "candidate": "Bounded ordered Lstat and size-hinted FileDigest discovery over the complete selected input list. Later successes wait behind the first missing input. The original native observers capture the actual demands.",
+  "timing_scope": "Protected uninstrumented retained ABBA, exact CrateInfo then Build with a fresh NativeLink store. Separate candidate trace measures actual outgoing Needs and native progress.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_run": 6,
+  "baseline_cli_sha256": "cabc36c82034d0641f52fd3d49fa258e880b9fe603260180be0187e70b4a6a76",
+  "candidate_cli_sha256": "d511ff010bf5158f9bbf6ae6aaffcf49605ec05256859b121a101fbb071209c5",
+  "thresholds": {
+    "min_mean_first_worker_saving_ns": 100000000,
+    "min_mean_combined_crateinfo_build_saving_ns": 0,
+    "max_mean_verified_rss_ratio": 1.02,
+    "max_inspected_sources_after_first_hole_inclusive": 16,
+    "max_path_demands": 16,
+    "max_allocated_path_bytes": 16384,
+    "max_known_digest_bytes": 67108864
+  },
+  "lane_columns": [
+    "lane",
+    "crateinfo_ns",
+    "build_ns",
+    "first_action_execution_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      11482976975,
+      9354744974,
+      6561859666,
+      659872,
+      1230320
+    ],
+    [
+      "candidate-a",
+      11497159189,
+      9250120630,
+      6253206063,
+      656128,
+      1226544
+    ],
+    [
+      "candidate-b",
+      11587361987,
+      9415738650,
+      6469535439,
+      655556,
+      655556
+    ],
+    [
+      "base-b",
+      11600977120,
+      9114571316,
+      6401722648,
+      655004,
+      655004
+    ]
+  ],
+  "pair_first_action_combined_build_savings_ns": [
+    [
+      308653603,
+      90442130,
+      104624344
+    ],
+    [
+      -67812791,
+      -287552201,
+      -301167334
+    ]
+  ],
+  "mean_first_action_saving_ns": 120420406,
+  "mean_combined_saving_ns": -98555035.5,
+  "mean_build_saving_ns": -98271495,
+  "mean_verified_rss_ratio": 0.9975723946592683,
+  "pair_first_worker_completion_to_second_queue_increase_ns": [
+    162216197,
+    165620240
+  ],
+  "trace": {
+    "baseline_receipt": "wp1225-native-retry-cohorts-2026-11-29.json",
+    "retry_columns": [
+      "retries",
+      "requested_items",
+      "injection_ns",
+      "compute_ns",
+      "drain_ns",
+      "native_progress_ns"
+    ],
+    "baseline_rows": {
+      "Paths": [
+        406,
+        516,
+        72676436,
+        687948601,
+        18702842,
+        387897916
+      ],
+      "PathFileDigest": [
+        72,
+        72,
+        14802901,
+        150052540,
+        3572211,
+        361186103
+      ],
+      "PathLstat": [
+        257,
+        346,
+        47156700,
+        443967375,
+        11954380,
+        29292830
+      ]
+    },
+    "candidate_rows": {
+      "Paths": [
+        345,
+        516,
+        61563184,
+        647552620,
+        17237211,
+        400364045
+      ],
+      "PathFileDigest": [
+        11,
+        72,
+        2422380,
+        106964399,
+        735060,
+        361136008
+      ],
+      "PathLstat": [
+        257,
+        346,
+        45650071,
+        447185548,
+        12839358,
+        29605370
+      ],
+      "DeclaredDigest": [
+        11,
+        72,
+        0,
+        0,
+        0,
+        0
+      ],
+      "DeclaredLstat": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "DeclaredMixedPath": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "DeclaredOther": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "candidate_build_ns": 9716055901,
+    "candidate_first_queue_ns": 6256472664
+  },
+  "decision": [
+    "Retired after the combined timing regression. The trace groups the same 72 digest demands into 11 retries and verifies the same overall 516 path observations. Graph compute in the digest-only cohort falls by about 43 ms. Lstat-only retry count stays at 257.",
+    "Both uninstrumented pairs spend longer from first worker completion to second queue. That interval is an observation from equal action digests. Its internal cause is unproved.",
+    "Trace the typed producer of the 257 remaining Lstat-only retries. Measure repeated graph work before considering another window."
+  ],
+  "raw": {
+    "abba": {
+      "path": "/run/media/system/Colossus/dev/.bp.Ggxkn0/summary.json",
+      "sha256": "86586f33261c6b62c96445bd69238f47ae337bd5422b0432f1772bbb054b49b5"
+    },
+    "worker_timing": {
+      "path": "/tmp/slug-wp425-declared-source-window.ApY61A/paired_worker_timing.json",
+      "sha256": "f26a022fc0437e48729f5e2696ccfbf23e2cb0f603a271186fcc0c381c226421"
+    },
+    "probe": {
+      "path": "/run/media/system/Colossus/dev/.bp.7bfMAZ/summary.json",
+      "sha256": "6418c71639d710b6cc7733010796126b2233e4addb496affcfa7b5f2d5596dda"
+    },
+    "probe_cohorts": {
+      "path": "/run/media/system/Colossus/dev/.bp.7bfMAZ/retained/retry-cohorts.json",
+      "sha256": "66a269088d9dc427896282b5521b25d775a5d5b927196eefa64b6346059e97f2"
+    },
+    "candidate_patch": {
+      "path": "/tmp/slug-wp425-declared-source-window.ApY61A/staging.patch",
+      "sha256": "1b182b84e612f7713b17d8454e3b152f37225cae8b5530076dbc7e6b8aa3b3be"
+    },
+    "candidate_path_window": {
+      "path": "/tmp/slug-wp425-declared-source-window.ApY61A/path_window.retired.rs",
+      "sha256": "fbd86fba85f0998b3a79aa21410cc42d4b0c154072d2c1cd8272b6cb9eacbbc0"
+    },
+    "restored_cli_sha256": "f43d9c139518e495d2b6bb317f51e00231cab9572fa9a2f1380b650221b43f0f",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_qualification": {
+      "path": "/tmp/slug-wp425-declared-source-window.ApY61A/restored-qualification.tail",
+      "sha256": "b63fb27ab41f08142e67dad4d187fc1f82a449c8eec666556af68735ee045f11"
+    }
+  }
+}

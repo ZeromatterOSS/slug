@@ -79,7 +79,9 @@ Registration poll and retry trials are indexed at `bd9cddb25`, lines 77–80.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Buffer reuse][receive-trial] slowed
 Build. [Retry timing][native-retry-cohorts] places 688 ms of graph compute
-in 406 path retries. Test bounded discovery in the selected action-input list.
+in 406 path retries. [Declared input batching][declared-source-trial] cut
+digest retries from 72 to 11 and missed combined timing. Trace the typed
+producer of the 257 Lstat-only retries before changing their scheduling.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -228,6 +230,7 @@ Full chronology is pinned to Git commit
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
+[declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
