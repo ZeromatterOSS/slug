@@ -1,0 +1,95 @@
+{
+  "source": "b2b3c09b0c9ddac304c7887cc8a6a11fdec1778b",
+  "scope": "Protected pinned SHA Rust Build after exact CrateInfo on the authenticated retained daemon, with fresh verifying NativeLink 1.7.1. All successful NeedRepository rows completed before first worker queue. Only typed owner events and elapsed phases were recorded.",
+  "prior_retry_receipt": "wp1225-native-retry-cohorts-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 9440614937,
+  "first_queue_ns": 6438554444,
+  "first_worker_ns": 6724951445,
+  "need_batches": 56,
+  "multiple_request_batches": 1,
+  "need_median_ns": 3311255,
+  "need_max_ns": 176883007,
+  "maximum_time_outside_worker_per_batch_ns": 372661,
+  "totals": {
+    "need_ns": 368138340,
+    "demands": 57,
+    "general": 57,
+    "legacy_filesystem": 0,
+    "native": 0,
+    "request_selection_ns": 25920,
+    "general_ns": 368019179,
+    "legacy_filesystem_ns": 0,
+    "native_ns": 0,
+    "ticket_ns": 74500,
+    "finalize_view_ns": 365298029,
+    "install_view_ns": 597752,
+    "adopt_ns": 1910317,
+    "archive_owner_count": 56,
+    "process_owner_count": 1,
+    "worker_run_ns": 364113222
+  },
+  "need_outside_worker_ns": 4025118,
+  "view_finalization_outside_worker_ns": 1184807,
+  "interpretation": [
+    "The 56 NeedRepository advances carry 57 GeneralWorkspace materializations. Each owns exactly one matched native finalizer. All 56 Archive owners and the single Process owner sit inside exactly one read-view finalization span of the corresponding Need. The stages nest and must be charged once.",
+    "The 368.1 ms total includes 364.1 ms in native worker runs. Read-view finalization adds 1.18 ms outside those runs. Ticket checks, view installation, adoption and request selection together add about 2.61 ms. The remaining outer overhead is under 1 ms.",
+    "Existing finalizer receipts already cover the substantive cost here. Refresh the matched uninstrumented Build comparison before selecting the next performance owner. The phase sample contains an unverified process cohort near the raw RSS high water, so use the transition-aware resource gate for the comparison."
+  ],
+  "samples": {
+    "accounted_peak_kib": 1219948,
+    "events": 1825,
+    "races": 7,
+    "raw_peak_kib": 1219948,
+    "retained_samples": 1825,
+    "verified_peak_kib": 649408,
+    "verified_samples": 1824
+  },
+  "restored_installed_sha256": "1bc67cdab92623a33744da3e057363baeccc29009c1ee2623772addad1951bc6",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.itW2Vb/summary.json",
+      "bytes": 2489,
+      "sha256": "2f34bc1613ac4dbe14696b4b645098c91623d49a96302d8fc74f971bb284504e"
+    },
+    "repository-needs.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.itW2Vb/retained/repository-needs.json",
+      "bytes": 12106,
+      "sha256": "aa3b6a517eb120c7f8f7866c115c2398f9855f9e9d11f680de7af747a2136cf6"
+    },
+    "archive-finalizer.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.itW2Vb/retained/archive-finalizer.json",
+      "bytes": 7974,
+      "sha256": "449d2790f7b2eebb2e7c1b82a0a736e6d376cccb7eeb15c6752960308b1ff352"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-repository-need.PSxOM6/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "72ba5b59a691fe6097f68b95f350c0be57efea75b9cef48152435428791960e0"
+    }
+  }
+}
