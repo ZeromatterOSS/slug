@@ -11,8 +11,9 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Ordered File][ordered-files] saved 73 ms to first queue.
 [Native recurrence][native-recurrence] matched 273 slots. [Archive digests][earned-digests]
 recur across Builds. [TAR parsing][archive-placement] accounts for under 0.62 ms.
-[Source restore budget][source-restore] leaves 107 MiB to replace packed residency.
-Measure redundant packed frame buffering before changing the replay layout.
+[Source restore][source-restore] has 107 MiB to replace packed residency.
+[Packed frame copies][packed-read] take under 2.2 ms.
+Design a bounded handoff for Archive digests earned on prior Builds.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 CLI and lifecycle at `21f271d4b`. Keep pre-failure Source rechecks, Loading order
@@ -213,6 +214,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-placement]: wp1225-archive-placement-2026-11-29.json
 [bcr-paths]: wp1225-bcr-borrowed-paths-2026-11-29.json
 [source-restore]: wp1225-source-restore-budget-2026-11-29.json
+[packed-read]: wp1225-packed-read-layout-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json

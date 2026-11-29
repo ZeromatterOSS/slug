@@ -1,0 +1,274 @@
+{
+  "source": "33c3c25be3d73a9de54649d43de95fe3c6502564",
+  "prior": [
+    "wp1225-source-restore-budget-2026-11-29.json",
+    "wp1225-native-packed-source-replay-2026-11-29.json",
+    "wp1225-packed-source-streaming-model-2026-11-29.json"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "7f95b8453db504c8e76e88d7f7271a919ab802063c79f520a8d3a7359b1720dc",
+    "probe": "3c8a0e711228f79a7bad74f66d9eabc411139ec084a15f76de296edd4ab1890e",
+    "stock_rebuilt": "7667d96b59a4452273f52cb81cf299310f199ee43bed4b82d46ca89ad8a83120"
+  },
+  "rebuilt_elf_sections_changed": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "profile": [
+    [
+      "installed_repository_qualification",
+      "3",
+      2
+    ],
+    [
+      "slug_bzlmod_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_cli_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_core_v2",
+      "3",
+      2
+    ]
+  ],
+  "contract": "Observe two protected O3 retained Builds against fresh NativeLink after exact CrateInfo. Keep identical ordered remote actions and outputs, all seven memo witnesses and matching loadable stock ELF. Measure complete PackedReader Read calls, header and frame fetch, raw payload copy to scratch, LZ4, copy to caller, and the count and bytes for a full destination slice at frame start. Treat a direct-to-caller branch as viable only if it reaches at least one fifth of the decoded traffic. Consider parser-side borrowed chunks only if actual scratch-to-caller copying takes at least 10 ms in both lanes. Keep all existing framing, decoded work, per-chunk scope and deadline checks, and both complete fresh Source manifests.",
+  "validation": "Separate new daemon generations reuse their exact CrateInfo session. Each Build starts against empty NativeLink stores and preserves all four ordered action/output digests, the published probe, six sealed decoded XZ streams and one sealed packed Source. Restore the matching loadable stock ELF.",
+  "probe": "Only the retained packed Source Read implementation. Entire Read call encloses disjoint header read, encoded payload read, raw copy to scratch or LZ4 decompression, and copy to the consumer. DirectEligible counts a fresh frame only when the offered destination can hold it in full.",
+  "span_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "lanes": [
+    {
+      "elapsed_ns": 7123722169,
+      "first_queue_ns": 5047116478,
+      "peak_rss_kib": 660256,
+      "spans": {
+        "DirectEligible": [
+          1,
+          0,
+          8192
+        ],
+        "Frame": [
+          3424,
+          5827435,
+          101020422
+        ],
+        "Header": [
+          3424,
+          682383,
+          27392
+        ],
+        "Lz4": [
+          3403,
+          54036001,
+          222961664
+        ],
+        "RawScratch": [
+          21,
+          10480,
+          1376256
+        ],
+        "Read": [
+          18113,
+          63952293,
+          224337920
+        ],
+        "ToCaller": [
+          18112,
+          2130455,
+          224337920
+        ]
+      },
+      "reader_residual_ns": 1265539
+    },
+    {
+      "elapsed_ns": 7187775304,
+      "first_queue_ns": 5125619038,
+      "peak_rss_kib": 657560,
+      "spans": {
+        "DirectEligible": [
+          1,
+          0,
+          8192
+        ],
+        "Frame": [
+          3424,
+          7354075,
+          101020422
+        ],
+        "Header": [
+          3424,
+          673371,
+          27392
+        ],
+        "Lz4": [
+          3403,
+          54321139,
+          222961664
+        ],
+        "RawScratch": [
+          21,
+          12220,
+          1376256
+        ],
+        "Read": [
+          18113,
+          65692097,
+          224337920
+        ],
+        "ToCaller": [
+          18112,
+          2059428,
+          224337920
+        ]
+      },
+      "reader_residual_ns": 1271864
+    }
+  ],
+  "decision": [
+    "Existing 64 KiB physical frames encounter one eligible 8192-byte consumer slice in 224337920 decoded bytes. The whole reader spends 64.0\u201365.7 ms, with 54.0\u201354.3 ms in LZ4 and 2.06\u20132.13 ms copying output from scratch. Raw frame copies add 0.010\u20130.012 ms.",
+    "Keep the packed reader and parser layout. A direct-to-caller branch would act only on the terminal short frame in this fixture. Even removal of all output copies would save at most about 2.2 ms in these measurements.",
+    "Review a bounded handoff for digests already earned by completed repeat Builds. Match canonical immutable body ownership and keep the complete current rooted comparison and original Source budgets."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/summary.json",
+      5979,
+      "af507511559288e41bd41d663a240a04508d1f3da10bbc94221bb3acd63269d4"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/measurement.json",
+      2411,
+      "a10f949162c2ebfa3944addf62b46479e77db9cb77dc894675a6948d23f72a96"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/build.window.json",
+      155,
+      "e4e503006275858278cd238d0b276a7578cab0e7b2b1712106c12162404783fd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/timeline.json",
+      1203,
+      "116890bc298d4d97d4e6e3386b1679f50ad66076880108eca7ec635f2ee0e10f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/packed-seals.json",
+      284,
+      "b05ef6db5a1cf54ba9740a00dc9057ddf80aa2fadcad1ace2c91bdf46504bb5e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/replay-sha.json",
+      775,
+      "c1f61a71e0e2e5a41b4c931a9c83c8ba2bf50f4d0ba1b281928774e585eb48f9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/packed-read-layout.json",
+      382,
+      "4a844a01c8259412245121d5773f675c369172edda471fe031ee3dc2b6027d19"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/0-slug/nativelink.ready",
+      2060,
+      "7f5e68a8242ef427796fd11a51fb78185aa43892810a48275e3b0881e0180e39"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/measurement.json",
+      2411,
+      "5090e0ad93f5055860143aa8a6abc33f11dce6f95e30b14a3a148339d0f4bca4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/build.window.json",
+      155,
+      "c2c7adf74584815a5c99b58ba57d47954a561504d07e017f9bf3d46c77715d31"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/timeline.json",
+      1203,
+      "c99b85fdc726b5c5d21565bc8e751c2ed01563865aeabfc97e99691e1edfb3fd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/packed-seals.json",
+      284,
+      "3d74c6137c42ef772f731eefa3a6e9e45b036a392f108f186420f22485ef3f1c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/replay-sha.json",
+      775,
+      "194fc1e3fc66227dc9daee250d8ef7f94c608fe8acc4de0dfa18b06c4842fc82"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/packed-read-layout.json",
+      382,
+      "e2aa74d555713cb75ddbc1caa998df9fc53e08b284e8b65aeb286e3c534137ec"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ypfxws/1-slug/nativelink.ready",
+      2060,
+      "328e4ca471d4480754dd848a76b56e3d00047e972270e2fc4ada1106be77db65"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/decision-rule.txt",
+      721,
+      "5323aa9a450e380796d8b2dac9117c142ae4d3dd5748a69c812e6410c7bbe0ad"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/probe-run.tail",
+      198,
+      "1554afd0ed78e6a5c4887b3de701182bf88eaa7cb3613bc10cefcbab0b3ef191"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/probe-compile.tail",
+      16384,
+      "d5673f50cf71f66721c9632486f6ab0c3923ff318e1b9ed850162a524f8fcace"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/restored-build.tail",
+      16384,
+      "4983b1a7048b1e094f06bfce34f462069c28f5281074a87a4f929281472fec82"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/probe.rs",
+      1525,
+      "7186f34a2525d1f9baa91e1bf42782d4b7bd0c1d6d8c7e01ae453c3ee50e7e2b"
+    ],
+    [
+      "/tmp/slug-wp425-packed-read-layout.9meWOS/instrument.py",
+      3771,
+      "7167f3a6913d6f8c68afb2d9f188cfbbf6b9a2c58c5f81eafb6dd6f705702a54"
+    ]
+  ]
+}
