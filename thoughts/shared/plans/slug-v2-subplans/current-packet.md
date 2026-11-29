@@ -34,13 +34,10 @@ The deadline covers remote I/O. A clock change needs reviewed finite CAS/worker
 supervision, drained readers/jobs, one sticky Source budget, fresh Execute/publication
 checks and cancellation. Held readers and post-cache-miss Host drift blocked
 Execute in NativeLink.
-General closes process admission before transport and waits through reap,
-capture and delivery under the original deadline. Dormant sealed backing stays
-charged. Registry file jobs drain after DICE idle and before recovery or
-transport. Scoped HTTPS resolver jobs
-retain parser credit through cancellation and drain under the Source deadline.
-Lifecycle, cancelled cquery and NativeLink evidence is in `983981a62`, lines
-41–54. Keep the original checksum-omitted freshness control.
+General closes process admission before transport and drains reap, capture and
+delivery on the original deadline. Dormant backing stays charged. Registry jobs
+drain after DICE idle. Scoped HTTPS keeps resolver credit through cancellation.
+Lifecycle and freshness evidence is at `983981a62`, lines 41–54.
 The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`). Held
 readback retired before cleanup. EOF on the same runtime reused uploads.
 Paired CAS reads reduced 60 singleton BatchReads to six (`4ef19b9b2`). Keep
@@ -81,13 +78,14 @@ FD to EOF after all four seals, then rechecks seal, frame and scope before and
 after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
 Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
-[Staging][action-staging] put 1.26 s of the 1.83 s inter-action gaps in CAS
-readback. Isolate the 40–42 ms per FindMissing before changing transport.
+[Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
+[CAS replay][cas-ack] isolated a 40–42 ms split response. Test prompt ACKs
+when the shared Linux REAPI connector runs out of readable data.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
-Exclude private message parsing, blind retries, diagnostic-only activation,
-source pruning, Need cacheability, new routes, unselected syntax, global path
-caches and concurrent Archive batching.
+Exclude private message parsing, blind retries, unproven API repair, diagnostics
+as activation, source-demand pruning, Need cacheability, new routes, unselected
+syntax, global path caches and concurrent Archive batching.
 
 Prior receipts at `124b41411`. [XZ][xz-design], [six-archive
 gate][xz-receipt], [Archive attribution][frontier] and [Registration][registration].
@@ -232,6 +230,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [bcr-gzip]: wp1225-bcr-gzip-phases-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
+[cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

@@ -1,0 +1,121 @@
+{
+  "source": "cf1c34590a90e7a090bb9f951fe2a34c7a9be5ee",
+  "prior": "wp1225-action-stage-queue-partition-2026-11-29.json",
+  "scope": "Unprivileged local replay with the real CacheClient over Tonic and pinned verifying NativeLink 1.7.1. Reconstruct the first Rust action's 96-digest closure from verified Action, Command and Directory CAS bytes. Each frontend connects to the same empty store and negotiates existing capabilities.",
+  "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+  "required_inventory_sha256": "ce0529196bc7be7c7fdc2fc9a2c45b8d05c351a545e196c4c0927a7850f5d62b",
+  "probe_binary_sha256": {
+    "idle": "a8bab195a6171e6bedd25e4613adbc4b53b1715fea20b331bf8d4e88615d6b8f",
+    "mixed": "32e1da662eed0a68a9e3ebcb3abffcc24418298b230e59997c8eadc5d344530e"
+  },
+  "mode_order": [
+    "direct",
+    "plain",
+    "quickack",
+    "quickack",
+    "plain",
+    "direct"
+  ],
+  "record_count": {
+    "idle_only": 48,
+    "immediate_then_idle": 48
+  },
+  "phases": {
+    "direct": {
+      "back_to_back_96_client_ns": [
+        40262286,
+        40801009,
+        40826359,
+        41499362
+      ],
+      "first_backend_read_ns": [],
+      "second_backend_read_ns": [],
+      "max_idle_or_singleton_client_ns": 367312
+    },
+    "plain": {
+      "back_to_back_96_client_ns": [
+        40229617,
+        40813928,
+        40929219,
+        41789592
+      ],
+      "first_backend_read_ns": [
+        137481,
+        143641,
+        120400,
+        116190
+      ],
+      "second_backend_read_ns": [
+        40188486,
+        40745909,
+        40857208,
+        41731852
+      ],
+      "max_idle_or_singleton_client_ns": 375351
+    },
+    "quickack": {
+      "back_to_back_96_client_ns": [
+        87170,
+        128790,
+        167301,
+        269771
+      ],
+      "first_backend_read_ns": [
+        233621,
+        94670,
+        131110,
+        56230
+      ],
+      "second_backend_read_ns": [
+        243771,
+        105660,
+        139921,
+        64170
+      ],
+      "max_idle_or_singleton_client_ns": 390292
+    }
+  },
+  "interpretation": [
+    "All 48 idle-only calls take under 0.5 ms. In mixed runs, direct and ordinary-relay 96-digest calls without an idle pause take 40–42 ms. Single-digest and idle calls in the same run take under 0.5 ms.",
+    "The ordinary relay receives 6,812 bytes within 0.15 ms, followed by 10 bytes at 40–42 ms. Requesting TCP_QUICKACK after backend reads delivers the same two byte counts and verified missing sets, with 96-digest calls finishing in 0.09–0.27 ms.",
+    "This identifies an acknowledgement-sensitive split response in the local replay. Test one shared Linux REAPI connector policy that requests a prompt ACK when a receive burst runs out of readable data. Check that protected Builds still verify every required byte and keep channel, TLS, scope and retirement behavior. Relay timing alone earns no Build speed claim."
+  ],
+  "kernel_source": "https://github.com/torvalds/linux/blob/master/net/ipv4/tcp.c",
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/idle-rpc-replay.json",
+      1799,
+      "91619402906a0b9144fdb440953c5b609210461600f78f73f42d74716d740dca"
+    ],
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/rpc-replay.json",
+      2002,
+      "b1f1349d93fd02eae3f43d179757102d3420c6c6b538bf8c79354e8b1bb14b1c"
+    ],
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/required-digests",
+      6777,
+      "ce0529196bc7be7c7fdc2fc9a2c45b8d05c351a545e196c4c0927a7850f5d62b"
+    ],
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/idle-probe.rs",
+      2020,
+      "62c32caaeb54631c3485695efd3653cac1f4659dba10df60fad1133febe98252"
+    ],
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/probe.rs",
+      2190,
+      "6ee744067c11983319c9b0b415604826cfe454c6246f4847e8a68f3a6e30613d"
+    ],
+    [
+      "/tmp/slug-wp425-cas-control-rpc.4hXDl7/run.py",
+      5727,
+      "26543fc677959f859c7115ec6c83801b631ae3860e1ab66f957a6d2cf4850706"
+    ]
+  ]
+}
