@@ -37,10 +37,8 @@ acquisitions. A missing certificate refused acquisition 65. With both seals,
 109 rechecks took 0.242 s. The first Rustc staged 606 MB and expired during CAS
 readback after 24.981 s of preparation (`1e87600ed`). The prior quota traces
 remain in `dbc7a0235`, lines 39–55.
-REAPI certifies the full source frontier before remote effects and publication.
-Cold/warm CrateInfo matched four rows. RootCompute took 9.979/8.062 s and
-Archive dispatch 8.725/8.183 s. Warm discarded 15,096 completed prefix rows
-across 458 Needs. Check package-local work while retaining source/event order.
+REAPI certifies sources before remote effects and publication. Earlier warm
+CrateInfo discarded 15,096 completed prefix rows across 458 Needs.
 Archive readers verified 337,918,881 bytes across 22 reads. The deadline covers
 remote I/O. Any clock change needs reviewed finite CAS/worker supervision,
 drained readers/jobs, one sticky Source budget, fresh Execute/publication
@@ -88,9 +86,10 @@ Build to 18.867 s. Both cold routes matched the pinned outputs.
 [Action planning][action-planning] retains the validated forest and ordered
 source set in DICE. Source checks and typed failure diagnostics still run.
 Retained Build took 16.825–16.889 s against 18.926–19.008 s with exact outputs.
-[Rooted reads][rooted-work] used 1.334 s of thread CPU. Both runs delivered
-aligned chunks with zero repeated block intersections. Time archive dispatch
-and DICE preparation next on the same retained route.
+[Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
+[Preparation timing][prep-phases] measured 7.956 s across 670 DICE root
+computes and 3.635 s in native progress, including 0.714 s for seven archives.
+Next isolate repeated repository evaluation and dependency validation in DICE.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -238,6 +237,7 @@ Full chronology is pinned to Git commit
 [archive-replay]: wp1225-decoded-archive-replay-2026-11-28.json
 [action-planning]: wp1225-action-planning-2026-11-28.json
 [rooted-work]: wp1225-rooted-read-work-2026-11-28.json
+[prep-phases]: wp1225-preparation-phases-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
