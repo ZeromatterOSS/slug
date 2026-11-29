@@ -222,19 +222,21 @@ fn verify_impl(
                 }
                 let mut offset = 0usize;
                 let mut mismatch = false;
-                let captured = body.with_range_comparison(|compare| {
-                    io.read_file_contents(path, &running, |chunk| {
-                        let end = offset.checked_add(chunk.len());
-                        if end.is_none_or(|end| end > body.len() || !compare(offset, chunk)) {
-                            mismatch = true;
-                            return Err(io::Error::other(
-                                "physical root file differs from final state",
-                            ));
-                        }
-                        offset = end.unwrap();
-                        Ok(())
-                    })
-                });
+                let resources = frames.as_ref().map(|(_, resources)| resources.as_ref());
+                let captured =
+                    snapshot::body_recovery::compare_with_resources(body, resources, |compare| {
+                        io.read_file_contents(path, &running, |chunk| {
+                            let end = offset.checked_add(chunk.len());
+                            if end.is_none_or(|end| end > body.len() || !compare(offset, chunk)) {
+                                mismatch = true;
+                                return Err(io::Error::other(
+                                    "physical root file differs from final state",
+                                ));
+                            }
+                            offset = end.unwrap();
+                            Ok(())
+                        })
+                    });
                 check(scope, active)?;
                 if mismatch {
                     return Err(PhysicalRootError::Snapshot);

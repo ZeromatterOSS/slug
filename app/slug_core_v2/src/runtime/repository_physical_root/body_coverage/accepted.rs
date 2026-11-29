@@ -112,7 +112,15 @@ impl AcceptedBodyComparison<'_> {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        if !snapshot::body_recovery::observed_equal(io, path, framed, body, scope, active)? {
+        if !snapshot::body_recovery::observed_equal_with_resources(
+            io,
+            path,
+            framed,
+            body,
+            scope,
+            active,
+            Some(&candidates.ledger.origin.resources),
+        )? {
             return Ok(None);
         }
         candidates.ledger.origin.check(active)?;

@@ -1,0 +1,140 @@
+{
+  "base": "50a08ae0a564fdde9def2276d11dc9fd739ddb67",
+  "scope": "Protected ABBA on the pinned Rust Build after exact CrateInfo. Fresh NativeLink stores in each lane and the same retained daemon for both commands in each lane.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_xz_backings_per_lane": 6,
+  "baseline_cli_sha256": "200653e7cdeaa76ee78d356fc8762fda5cb913dd69c31702aeee3a894f391490",
+  "candidate_cli_sha256": "4abb7fbde1c03b69a9f8d6dea25b21fd125d857a3c055c8b8cbfa7debf83a6dc",
+  "thresholds": {
+    "mean_first_worker_saving_ns_min": 100000000,
+    "mean_combined_prime_and_build_saving_ns_min": 0,
+    "mean_peak_rss_ratio_max": 1.02
+  },
+  "columns": [
+    "lane",
+    "preworker_ns",
+    "prime_elapsed_ns",
+    "elapsed_ns",
+    "accounted_peak_kib",
+    "verified_peak_kib",
+    "verified_rss_samples",
+    "all_rss_samples"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      7135064547,
+      11776016866,
+      9848194906,
+      1224260,
+      658504,
+      1906,
+      1908
+    ],
+    [
+      "candidate-a",
+      6527731333,
+      11697808816,
+      9523716419,
+      655552,
+      655552,
+      1845,
+      1845
+    ],
+    [
+      "candidate-b",
+      6662413331,
+      11704818053,
+      9407846844,
+      661000,
+      661000,
+      1819,
+      1820
+    ],
+    [
+      "base-b",
+      6738351433,
+      11893334987,
+      9662640463,
+      659028,
+      659028,
+      1875,
+      1875
+    ]
+  ],
+  "paired_savings_ns": [
+    [
+      607333214,
+      78208050,
+      324478487
+    ],
+    [
+      75938102,
+      188516934,
+      254793619
+    ]
+  ],
+  "mean_first_worker_saving_ns": 341635658,
+  "mean_combined_prime_and_build_saving_ns": 422998545,
+  "mean_peak_rss_ratio": {
+    "accounted_peak_kib": 0.6990709864874624,
+    "verified_peak_kib": 0.9992561850490159
+  },
+  "test_passes": {
+    "bzlmod": 12,
+    "core": 9
+  },
+  "interpretation": [
+    "Only immutable packed blocks are decoded on the helper. The same exact comparison covers earlier accepted Archive snapshot bodies and the bodies checked at frozen Archive sealing.",
+    "Each comparison can look ahead by up to three 64 KiB blocks within the existing decode scratch. The native bank prepays one 256 KiB helper stack and releases it after join. If admission, allocation or thread creation fails, the original serial comparator runs. Rooted byte reads, per-caller failure order, quiescence, and XZ backing custody remain enforced.",
+    "First-worker gains differ between the two pairs. Base A also has an unverified RSS sample that inflates its conservative accounted peak. The verified peak comparison is nearly flat."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.8HTVhz/summary.json",
+      "sha256": "15523d260821fbebe9b407876562e536a5f73b9092d9d452ea79d7ee4f972a63"
+    },
+    "thresholds": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/gate.json",
+      "sha256": "b318e1adef9c8e3310f873f0088a76ee5e3f1742faf99e2cc36b200231e4e1c5"
+    },
+    "patch": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/candidate.patch",
+      "sha256": "50b965cc2466c489c44a297843c9abc702930079462238466f3d2e9c71eef396"
+    },
+    "prefetch_module": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/prefetch.rs",
+      "sha256": "d7c57eca6dbca70a951aec81d7f86f58c97562d1b6793d8cdf6d73c619dd29e9"
+    },
+    "qualification": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/qualification.tail",
+      "sha256": "acacf22c40a4bb719ff1c1440db6fc38103eb4182e83032665989385e27fa6e2"
+    },
+    "bzlmod_tests": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/bzlmod-tests.tail",
+      "sha256": "e1ae8a9104c85ff6f1d8a8f079e0e5b70acd4f94c245ac2e5ad0ead27217088b"
+    },
+    "core_tests": {
+      "path": "/tmp/slug-wp425-framed-lookahead.81cTD2/core-tests.tail",
+      "sha256": "e8fa77364e74b309d071df161f8320804f65e2852d6f123d77d0ce767e136ef7"
+    }
+  }
+}

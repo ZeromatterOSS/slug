@@ -1,4 +1,6 @@
 //! Bounded operation-local range comparison; no decoded answer is retained.
+use std::ops::Range;
+
 use super::*;
 
 impl RepositoryWorkspaceBody {
@@ -69,6 +71,17 @@ pub(super) fn packed_range_eq(
     bytes: &[u8],
     scratch: &mut [u8; CHUNK],
 ) -> bool {
+    compare_ranges(data, offset, bytes, |index, range, actual| {
+        block_bytes(data, index, scratch)[range] == *actual
+    })
+}
+
+pub(super) fn compare_ranges(
+    data: &PackedData,
+    offset: usize,
+    bytes: &[u8],
+    mut compare: impl FnMut(usize, Range<usize>, &[u8]) -> bool,
+) -> bool {
     #[cfg(test)]
     super::range_comparison_work_for_test::range(bytes.len());
     let mut position = offset;
@@ -76,23 +89,37 @@ pub(super) fn packed_range_eq(
     while compared < bytes.len() {
         let index = position / CHUNK;
         let within = position % CHUNK;
-        let block = &data.blocks[index];
-        let length = (data.logical - index * CHUNK).min(CHUNK);
-        let decoded = if block.compressed {
-            #[cfg(test)]
-            super::range_comparison_work_for_test::decode(length);
-            codec::decode(&block.bytes, &mut scratch[..length])
-                .expect("closed workspace body invariant");
-            &scratch[..length]
-        } else {
-            &block.bytes
-        };
+        let length = block_len(data, index);
         let count = (length - within).min(bytes.len() - compared);
-        if decoded[within..within + count] != bytes[compared..compared + count] {
+        if !compare(
+            index,
+            within..within + count,
+            &bytes[compared..compared + count],
+        ) {
             return false;
         }
         position += count;
         compared += count;
     }
     true
+}
+
+pub(super) fn block_len(data: &PackedData, index: usize) -> usize {
+    (data.logical - index * CHUNK).min(CHUNK)
+}
+
+pub(super) fn block_bytes<'a>(
+    data: &'a PackedData,
+    index: usize,
+    scratch: &'a mut [u8],
+) -> &'a [u8] {
+    let block = &data.blocks[index];
+    if !block.compressed {
+        return &block.bytes;
+    }
+    let length = block_len(data, index);
+    #[cfg(test)]
+    super::range_comparison_work_for_test::decode(length);
+    codec::decode(&block.bytes, &mut scratch[..length]).expect("closed workspace body invariant");
+    &scratch[..length]
 }

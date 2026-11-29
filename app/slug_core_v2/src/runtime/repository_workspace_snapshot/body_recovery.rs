@@ -30,8 +30,6 @@ pub(super) fn capture_existing(
     Err(PhysicalRootError::Resource)
 }
 
-/// Shared with ordinary same-path reuse. The snapshot scratch owner covers the
-/// existing RootIo buffer; this helper adds no allocation or discovery authority.
 pub(in crate::runtime::repository_physical_root) fn observed_equal(
     io: &RootIo<'_>,
     path: &Path,
@@ -40,19 +38,52 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<bool, PhysicalRootError> {
+    observed_equal_with_resources(io, path, framed, old, scope, active, None)
+}
+
+/// The snapshot's existing decode scratch remains live. Archive callers may
+/// admit one pure decoder stack from the same native bank.
+pub(in crate::runtime::repository_physical_root) fn observed_equal_with_resources(
+    io: &RootIo<'_>,
+    path: &Path,
+    framed: &libc::stat,
+    old: &RepositoryWorkspaceBody,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    resources: Option<&RepositoryRootResources>,
+) -> Result<bool, PhysicalRootError> {
     let mut same = true;
-    old.with_range_comparison(|compare| {
-        read_framed_contents(io, path, framed, old.len(), scope, active, |offset, chunk| {
-            #[cfg(all(test, feature = "native-probe-observer"))]
-            if !offset.is_multiple_of(slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
-                crate::runtime::probe_observer::snapshot_work::record_unaligned_comparison_chunk();
-            }
-            // Complete the framed contents stream even after mismatch, preserving
-            // every comparison, exact EOF and opened/named-frame validation.
-            same &= compare_chunk(compare, offset, chunk);
-        })
+    compare_with_resources(old, resources, |compare| {
+        read_framed_contents(
+            io,
+            path,
+            framed,
+            old.len(),
+            scope,
+            active,
+            |offset, chunk| {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if !offset.is_multiple_of(slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
+                    crate::runtime::probe_observer::snapshot_work::record_unaligned_comparison_chunk();
+                }
+                // Complete the framed contents stream even after mismatch, preserving
+                // every comparison, exact EOF and opened/named-frame validation.
+                same &= compare_chunk(compare, offset, chunk);
+            },
+        )
     })?;
     Ok(same)
+}
+
+pub(in crate::runtime::repository_physical_root) fn compare_with_resources<R>(
+    body: &RepositoryWorkspaceBody,
+    resources: Option<&RepositoryRootResources>,
+    compare: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
+) -> R {
+    body.with_prefetched_range_comparison(
+        |stack_bytes| resources?.reserve_body_bytes(stack_bytes).ok(),
+        compare,
+    )
 }
 
 pub(super) fn verify_framed_contents(

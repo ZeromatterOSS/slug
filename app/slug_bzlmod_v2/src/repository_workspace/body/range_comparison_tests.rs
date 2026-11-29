@@ -176,3 +176,64 @@ fn raw_empty_invalid_and_preparation_policy_keep_their_distinct_work() {
     let fresh = work::begin();
     assert_eq!(fresh.snapshot(), work::Snapshot::default());
 }
+
+#[test]
+fn prefetched_ranges_keep_exact_bytes_across_stripes_fallback_and_unwind() {
+    use std::cell::Cell;
+
+    struct Credit<'a>(&'a Cell<bool>);
+    impl Drop for Credit<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    let mut bytes = Vec::new();
+    for index in 0..64 {
+        if index == 4 {
+            bytes.extend(noise(CHUNK));
+        } else {
+            bytes.resize(bytes.len() + CHUNK, index);
+        }
+    }
+    bytes.extend(b"partial final block");
+    let body = build(&bytes);
+    let credit = Cell::new(false);
+    let admit = |stack| {
+        assert_eq!(stack, 256 * 1024);
+        assert!(!credit.replace(true));
+        Some(Credit(&credit))
+    };
+    let witness = work::begin();
+    body.with_prefetched_range_comparison(admit, |compare| {
+        let first_prefetched = 3 * CHUNK;
+        assert!(compare(first_prefetched, &bytes[first_prefetched..][..9]));
+        assert_eq!(witness.snapshot().decode_calls, 0);
+        assert!(credit.get());
+        let block_crossing = 4 * CHUNK - 7;
+        assert!(compare(block_crossing, &bytes[block_crossing..][..15]));
+        assert!(!compare(block_crossing, &[0; 15]));
+        let mut offset = 0;
+        for part in bytes.chunks(CHUNK - 11) {
+            assert!(compare(offset, part));
+            offset += part.len();
+        }
+        assert!(compare(bytes.len(), b""));
+        assert!(!compare(bytes.len() + 1, b""));
+        assert!(!compare(usize::MAX, b"x"));
+        assert!(compare(first_prefetched, &bytes[first_prefetched..][..9]));
+    });
+    drop(witness);
+    assert!(!credit.get());
+    body.with_prefetched_range_comparison(
+        |_| None::<()>,
+        |compare| {
+            assert!(compare(CHUNK - 11, &bytes[CHUNK - 11..][..22]));
+        },
+    );
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        body.with_prefetched_range_comparison(admit, |_| panic!("compare caller stopped"));
+    }));
+    assert!(stopped.is_err());
+    assert!(!credit.get());
+}

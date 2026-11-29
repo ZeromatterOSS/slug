@@ -7,6 +7,70 @@ use crate::runtime::repository_workspace_comparison_work_for_test as comparison_
 
 const LENGTH: usize = 2 * 64 * 1024 + 13;
 
+#[test]
+fn admitted_lookahead_keeps_late_cancellation_after_mismatch_and_refunds_stack() {
+    const BLOCK: usize = 64 * 1024;
+    const SIZE: usize = 4 * 1024 * 1024 + 13;
+    let fixture = tempfile::tempdir().unwrap();
+    prepare(fixture.path());
+    let path = fixture.path().join("file");
+    let mut bytes = vec![b'p'; SIZE];
+    let mut packed = RepositoryWorkspaceBodyBuilder::new(SIZE).unwrap();
+    for block in bytes.chunks(BLOCK) {
+        packed.append(block, &mut |_| Ok::<(), ()>(())).unwrap();
+    }
+    let packed = packed.finish().unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let selected = reservation(Path::new("/absent/lookahead"), 947);
+    let descriptor = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(
+        &descriptor,
+        io_limits(RepositoryWorkspaceMode::Archive, &selected),
+    )
+    .unwrap();
+    let before = io.lstat(Path::new("file")).unwrap();
+    let bank = resources();
+    let scope = scope();
+    let baseline = bank.snapshot().retained_bytes;
+    let scratch = bank
+        .reserve(
+            IO_SCRATCH + RepositoryWorkspaceBody::decode_scratch_bytes(),
+            3,
+            0,
+        )
+        .unwrap();
+    let reserved = bank.snapshot().retained_bytes;
+    let read = read_work_for_test::begin();
+    let comparison = comparison_work::begin();
+    let result = body_recovery::observed_equal_with_resources(
+        &io,
+        Path::new("file"),
+        &before,
+        &packed,
+        &scope,
+        &|| {
+            assert_eq!(bank.snapshot().retained_bytes, reserved + 256 * 1024);
+            if read.snapshot().contents_payload >= 5 * BLOCK as u64 {
+                scope.cancel();
+            }
+            true
+        },
+        Some(&bank),
+    );
+    assert!(matches!(
+        result,
+        Err(PhysicalRootError::SourceService(
+            SourceServiceError::Cancelled
+        ))
+    ));
+    assert_eq!(read.snapshot().contents_payload, 5 * BLOCK as u64);
+    assert_eq!(comparison.snapshot().comparison_bytes, 5 * BLOCK as u64);
+    assert_eq!(bank.snapshot().retained_bytes, reserved);
+    drop(scratch);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
 // Match only this fixture's live root/file inodes, not process-wide FD totals.
 fn descriptors(root: &File, file: &File) -> usize {
     use std::os::unix::fs::MetadataExt;

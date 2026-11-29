@@ -15,6 +15,7 @@ mod codec;
 mod construction_work_for_test;
 #[cfg(test)]
 mod construction_workspace_tests;
+mod prefetch;
 mod range_comparison;
 #[cfg(test)]
 mod range_comparison_tests;
