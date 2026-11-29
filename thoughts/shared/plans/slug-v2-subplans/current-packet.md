@@ -63,13 +63,12 @@ trials are at `f8e5368b4`, lines 75–78.
 saved 205 ms on average before first queue.
 [Upload phases][upload-phases] put 463–516 ms before store close. Adjacent
 Source pairs offer at most 56–60 ms in the model. Keep uploads serial.
-[PID1 wakeups][native-child-exit] saved 207 ms before first queue.
-[Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
-spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
-63 ms locally. [Workspace retry][workspace-graph] graph time is 530–536 ms,
-including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
-942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
-Build results. [Packed Source replay][packed-source] exceeded backing headroom.
+[PID1 wakeups][native-child-exit] saved 207 ms. [Archive pairs][archive-pair-trial]
+regressed. [NeedRepository][need-repo] spends 364 ms in native finalizers.
+[SHA handoff][sha-handoff] saved 63 ms locally. [Workspace retries][workspace-graph]
+take 530–536 ms of graph time. [SHA backends][sha-backends] tied. The [SHA
+worker][sha-worker] had mixed Build results. [Packed Source replay][packed-source]
+exceeded backing headroom.
 [Source and Archive phases][source-archive-phases] attributed 193–198 ms to
 compressed capture verification. [Local replay][sealed-capture] led to [native sealed captures][native-capture]. The shared owner hashes the anonymous
 FD to EOF after all four seals, then rechecks seal, frame and scope before and
@@ -79,9 +78,10 @@ Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
 [Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
-[Archive first reads][archive-first-digest] hash 794 MB. The [seal digest
-trial][seal-digest-trial] regressed CrateInfo. Attribute first-action work before
-the first verified upload.
+[Pre-upload timing][preupload-native] puts 2.76–2.79 s in native progress and
+1.33–1.35 s in graph work. [Archive first reads][archive-first-digest] hash
+794 MB. The [seal digest trial][seal-digest-trial] regressed CrateInfo. Separate
+read, SHA and scope costs in these first reads.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -175,14 +175,10 @@ against the 1.25× ceiling.
 
 ## Evidence and history
 
-Earlier receipts are at `7f99dd867`, lines 9–76.
-[Archive writer][archive-writes] and [attribution][attribution].
-
-- [Glob][glob] records fact custody, Source context and A/B/A.
-- [Links][links], [Source quotas][source-quota] and [Loading][loading] cover
-  retained compilation, transport and retirement.
-- [Process views][process-views] and [Admission][admission] cover child manifests
-  and Execute selection. History guards retain backing. [BuildInfo][buildinfo] passed.
+Earlier receipts at `7f99dd867`, lines 9–76. [Archive writer][archive-writes],
+[attribution][attribution], [Glob][glob], [Links][links], [Source quotas][source-quota],
+[Loading][loading], [Process views][process-views], [Admission][admission]
+and [BuildInfo][buildinfo].
 
 Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
@@ -234,6 +230,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
 [archive-first-digest]: wp1225-rooted-archive-digest-phases-2026-11-29.json
 [seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
+[preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json

@@ -1,0 +1,68 @@
+{
+  "source": "649904769a7813206e3d5ca68a07310ed3b12a7f",
+  "prior": ["wp1225-after-ack-source-upload-phases-2026-11-29.json", "wp1225-native-frontier-width-2026-11-29.json", "wp1225-action-stage-queue-partition-2026-11-29.json"],
+  "scope": "Two protected retained Rust Builds after exact CrateInfo on separate daemons. A fresh NativeLink 1.7.1 instance serves each Build. Only disjoint spans before the first reader upload count in the phase totals.",
+  "clock": "The owner marks Build entry, first selected missing upload dispatch, and first reader dispatch with realtime stamps. Phase durations use monotonic time. The launch offsets are relative to the Build client start.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"probe": "a636543182b9a9597bf817e0d36d66d6b6690fe46e39ec46626d3c9bea4787f2", "restored": "7ce7f5434cdc120105c64fcae345754a104154f8bc956872691539f0366f3e12", "reference": "a070f65c36e0e4125f430406f0bbfb888f778db60d3030aa3c2c72a3c74c2785"},
+  "restored_elf_differing_sections": [".note.gnu.build-id", ".strtab", ".symtab"],
+  "restored_validation": ["Offline locked installed CLI rebuild", "Protected one-shot, retained and contended startup"],
+  "worker_output_columns": ["ordered artifact name", "Slug Action digest", "shared output digest"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "lane_columns": ["lane", "retained_pid", "build_wall_ns", "accounted_peak_RSS_KiB", "command_entry_ns", "first_upload_dispatch_ns", "first_reader_dispatch_ns", "first_worker_queue_ns", "unattributed_command_entry_to_first_reader_ns"],
+  "lanes": [
+    ["0-slug", 790021, 8047694720, 654684, 1989758, 4349247784, 4355076568, 5997711869, 16456139],
+    ["1-slug", 791388, 7942527911, 660400, 1605116, 4410917042, 4415023709, 5922686755, 16773688]
+  ],
+  "phase_columns": ["lane_0_calls", "lane_0_wall_ns", "lane_1_calls", "lane_1_wall_ns"],
+  "phases": {
+    "AcceptancePreparation": [1, 3262234, 1, 3193543],
+    "AttemptEntry": [670, 183061, 670, 186660],
+    "AttemptInjectionRevision": [670, 118888322, 670, 119704414],
+    "Bind": [1, 174101, 1, 174821],
+    "Capabilities": [1, 327282, 1, 463582],
+    "CloseLocalJobs": [1, 4880, 1, 4660],
+    "Closure": [1, 22080, 1, 22950],
+    "CommandPreflight": [1, 6090695, 1, 6181296],
+    "Connect": [1, 123100, 1, 127741],
+    "FindMissing": [1, 271181, 1, 353982],
+    "IdleDrain": [669, 32404797, 669, 32808667],
+    "InlineBeforeReader": [1, 5793324, 1, 4043086],
+    "LocalStageExecute": [109, 280671, 109, 288501],
+    "NativeInputs": [1, 344501, 1, 350022],
+    "NativeProgress": [669, 2755475269, 669, 2794302886],
+    "OpenFirstSource": [1, 34480, 1, 62191],
+    "Origins": [1, 3620, 1, 3630],
+    "OutputClaims": [1, 9108438, 1, 17557503],
+    "RegistryRetirement": [1, 3510, 1, 3570],
+    "RequestConfig": [1, 168331, 1, 210161],
+    "RetrySealDrop": [669, 2253712, 669, 2191919],
+    "RootCompute": [670, 1334412793, 670, 1348692555],
+    "TemplatePrepare": [1, 60051661, 1, 60019380],
+    "TerminalSelection": [1, 6878358, 1, 5625834],
+    "TransportConfig": [1, 9300, 1, 9880],
+    "WorkspaceObserve": [1, 60970, 1, 61471]
+  },
+  "findings": [
+    "The first reader begins 4.355–4.415 s after client launch. Native progress and root compute account for 94 percent of the measured command interval. The first inline upload starts 4–6 ms ahead of the first reader.",
+    "Template preparation takes 60 ms. The 109 local stage and execute steps together take under 0.3 ms per Build. FindMissing takes under 0.4 ms after the ACK change, compared with 41 ms in the prior trace.",
+    "Continue inside native work. Separate physical reads, SHA, and scope accounting in the already selected frozen Archive first digests before considering a change. Keep complete named and opened frame, EOF and decoded-history checks."
+  ],
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/summary.json", 5491, "1674ccdbcde8c59f885a4aaebaa41f4e9a2181118be42fe0f88c7cb97a02fa3a"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/0-slug/preupload.json", 1533, "5fea987d3482b6bf47046b7ff33bf8e79a7ebbce4d416e40582b100b39f8fae9"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/0-slug/measurement.json", 2215, "087733c6f2a0997ec932359f8c7c06c6bd5277afb937515b69f5697bd1d22b41"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/0-slug/timeline.json", 1203, "fd0fa0399ba8eca58f584abc0bb1c6f74fbd0a51f7d782e08d55d535cdb2f530"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/1-slug/preupload.json", 1534, "202f8fe46854e78f3ffbaa5c9a3ca4b81b5308565bb82bcb39263e7e2d8802b3"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/1-slug/measurement.json", 2215, "0d855b85b7720fb27fe56cdb9d1364dc188bdbc9cf387c478bdbb7439fbb48f4"],
+    ["/run/media/system/Colossus/dev/.bp.lyewwq/1-slug/timeline.json", 1203, "5cc53951316e34de399ad457dcd033b3ec6760c20e17c86b0416fa4992206837"],
+    ["/tmp/slug-wp425-preupload.35Av4T/restored-qualification.tail", 154, "8ce792605bb14cebe9ef587999fa94b7076591ac1352c1c28bfe0391b10ecc26"]
+  ]
+}
