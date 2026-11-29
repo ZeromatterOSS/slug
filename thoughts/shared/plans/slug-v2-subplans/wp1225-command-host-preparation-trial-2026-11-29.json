@@ -1,0 +1,246 @@
+{
+  "source": "af78c5febad916af2cc7e4cd5ace1acceba52f21",
+  "toolchain": "nightly-2025-09-14, offline locked release-symbols installed CLI",
+  "prior": [
+    "wp1225-selected-effect-prerequisite-recurrence-2026-11-29.json",
+    "wp1225-prequeue-after-source-2026-11-29.json",
+    "wp1225-after-ack-source-upload-phases-2026-11-29.json",
+    "wp1225-retained-gate-after-source-2026-11-29.json"
+  ],
+  "scope": "Eight protected stock/candidate lanes in ABBA and BAAB. Each retained daemon runs exact CrateInfo, then Build on fresh NativeLink 1.7.1.",
+  "contract": [
+    "The prototype retains up to 256 KiB of typed Which and Host path outcomes by selected effect and command lease.",
+    "Starlark can consume them tentatively. Each reached fact is checked against current PATH or rooted resolution in first-use order before reporting a Need or publishing a result. A stale or missing fact falls back to ordinary ordered evaluation. Environment enumeration uses ordinary replay.",
+    "The prototype leaves source binding, native effect admission, and completed workspace transcript validation in the ordinary owner."
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "5361461dc0e27a45f00d4eddc836fe4bc5a9ba9820c4a135fe7601ebc01d74a0",
+    "baseline": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15"
+  },
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "lane_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11273481212,
+      7129501768,
+      5106363457,
+      660236
+    ],
+    [
+      "candidate",
+      11356495857,
+      7159715936,
+      5126562445,
+      659540
+    ],
+    [
+      "candidate",
+      11364015606,
+      7155251999,
+      5122657002,
+      660148
+    ],
+    [
+      "baseline",
+      11404538195,
+      7143745034,
+      5125269851,
+      658472
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11085031585,
+      6994508480,
+      5020014409,
+      658516
+    ],
+    [
+      "baseline",
+      11140066660,
+      6997499663,
+      4996669979,
+      654400
+    ],
+    [
+      "baseline",
+      11243429804,
+      7037109217,
+      5020061080,
+      658392
+    ],
+    [
+      "candidate",
+      11384392825,
+      7067338365,
+      5039078754,
+      659528
+    ]
+  ],
+  "pair_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      -83014645,
+      -30214168,
+      -113228813,
+      -20198988,
+      0.9989458314905579
+    ],
+    [
+      40522589,
+      -11506965,
+      29015624,
+      2612849,
+      1.00254528666367
+    ],
+    [
+      55035075,
+      2991183,
+      58026258,
+      -23344430,
+      1.0062897310513448
+    ],
+    [
+      -140963021,
+      -30229148,
+      -171192169,
+      -19017674,
+      1.001725415861675
+    ]
+  ],
+  "means": [
+    -32105000.5,
+    -17239774.5,
+    -49344775,
+    -14987060.75,
+    1.002376566266812
+  ],
+  "tests": [
+    "Nine selected Loading tests passed. The prototype test uses an actual selected General workspace effect. Seeded stale outcomes yield the Which request before the Host path, then the exact File request. Changing executable eligibility and PATH updates the result and requested candidate. No print batch is published on Need.",
+    "Protected installed one-shot, retained daemon, and contended daemon passed."
+  ],
+  "small_upload_model": {
+    "method": "Replay the prior first pinned action's exact missing digest order and rooted-upload records. Admit consecutive small blobs under the existing 1 MiB wire and 64-digest limits and a 64 KiB rooted payload budget. Large streams and the separate local reader end the group. Compare each group's previous summed rooted reply interval to its longest interval. This idealized model omits transport and additional copies.",
+    "columns": [
+      "rooted_blobs",
+      "rooted_bytes",
+      "groups_containing_rooted",
+      "old_serial_reply_ns",
+      "modeled_serial_excess_ns"
+    ],
+    "lanes": [
+      [
+        22,
+        235573,
+        17,
+        86639335,
+        15655086
+      ],
+      [
+        22,
+        235573,
+        17,
+        80533229,
+        14976424
+      ]
+    ]
+  },
+  "decision": "Retire command-scoped Host preparation. Build is slower in three of four matched pairs and averages 17 ms slower. First queue averages 15 ms later, and combined CrateInfo and Build averages 49 ms slower. The small-upload model also offers limited savings. Attribute the current Path retries to the owners that emit them and check for already reached independent demands. The 1.25× Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/abba/trial-receipt.json",
+      7735,
+      "7fdabce219252a51c5de17dd7fb672416a7f9bfda1a48aa268130145ce7cb16e"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/baab/trial-receipt.json",
+      7735,
+      "ab5acd18deb6f2a1c18363f2123151e68d5322c66be8a56d58e1e06720c747d4"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/test-preflight.tail",
+      56,
+      "6d4caaec76e08c6a8363ad038b5be543413b76013c4e040ae18cc4cf81ff84cb"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/tests.tail",
+      1367,
+      "7e86d062bd5ba103ab74a73389513286ba8070c2774fc52890065a637cbf73fd"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/qualification.tail",
+      156,
+      "b4aa18ab378c74013d64b33f21fffee03d019cc771b018abad7e52bb1b711558"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/dice.rs.patch",
+      1408,
+      "2be9c61cdfa55c6d6d3ee649569f93ec750d84cbcfeb59a78d21cb34f7710c9e"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/general_workspace_tests.rs.patch",
+      7762,
+      "ae785889da050d4c5d966e89b04e156d97a1342dce8a070398038666a406e4e2"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/host_preparation.rs.patch",
+      4389,
+      "13609b0526f6f580810c5f41eb489c2eae1dc95a7a94a7ae3da90271adcdb947"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/invocation.rs.patch",
+      6088,
+      "054b25417e675f11f567268f37b2ef3b5c9df6b58b95d031d3c32f5e0e53984f"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/lib.rs.patch",
+      654,
+      "4f6b63c8ee8b3683d32b64e351b673b5fa3cd6475762e7ba39fc944c1cb0158f"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/module_extension_repository_file_effect.rs.patch",
+      3068,
+      "c6e0719aa3d49b100d4ebe753ba5cc4d5a4606252e9be2297edf01b2f62675c9"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/repository_rule_context.rs.patch",
+      11615,
+      "82d7fa317210b83833ed64c6effff940bd5012e6332a95614133154bafe8d5de"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/overlay/workspace.rs.patch",
+      612,
+      "9720ccf5217ac93c75e69636a59c10e733e13aa62c9b69ad3ad2f2e47c3dd3ec"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/model-small-uploads.py",
+      2887,
+      "fce959e653876a9fb1ed5478602de12f0bb0de25910b42cffbe14eeb1d17dd90"
+    ],
+    [
+      "/tmp/slug-wp425-host-preparation.TTUuyz/small-upload-model.json",
+      739,
+      "3ca7f20ceee4186e2500d336bc2289704ca2729adb1cab5f2d672e13496a7593"
+    ]
+  ]
+}
