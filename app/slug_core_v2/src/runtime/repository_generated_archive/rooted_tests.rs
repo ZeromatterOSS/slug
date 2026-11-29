@@ -85,6 +85,7 @@ fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_
                 &mut decoded,
                 None,
                 Some(&|path| opened.borrow_mut().push(path.to_owned())),
+                None,
             )
             .unwrap();
         }
@@ -120,6 +121,73 @@ fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_
 }
 
 #[test]
+fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
+    let format = GeneratedRepositoryArchiveFormat::TarXz;
+    let capture = archive_with_format(format, |tar| {
+        append_entry(
+            tar,
+            "prefix/file",
+            tar::EntryType::Regular,
+            0o755,
+            b"script",
+        );
+    });
+    let ordinary = tempfile::tempdir().unwrap();
+    let fd = File::open(ordinary.path()).unwrap();
+    let ordinary_io = RootIo::new(&fd, limits()).unwrap();
+    let mut bytes = Vec::new();
+    let mut decoded = 0;
+    extract_generated_archive_at(
+        capture.as_file(),
+        &ordinary_io,
+        "prefix",
+        format,
+        &|| true,
+        &mut decoded,
+        None,
+        None,
+        Some(&mut |slice| bytes.extend_from_slice(slice)),
+    )
+    .unwrap();
+    assert_eq!(decoded, bytes.len() as u64);
+
+    let replayed = tempfile::tempdir().unwrap();
+    let fd = File::open(replayed.path()).unwrap();
+    let replayed_io = RootIo::new(&fd, limits()).unwrap();
+    let mut replayed_bytes = AGGREGATE_DECODED_LIMIT - decoded;
+    extract_replayed_archive_at(
+        bytes.as_slice(),
+        &replayed_io,
+        "prefix",
+        &|| true,
+        &mut replayed_bytes,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(replayed_bytes, AGGREGATE_DECODED_LIMIT);
+    assert_eq!(fs::read(replayed.path().join("file")).unwrap(), b"script");
+    assert_eq!(
+        fs::metadata(replayed.path().join("file")).unwrap().mode() & 0o777,
+        0o755
+    );
+
+    let mut over = AGGREGATE_DECODED_LIMIT - decoded + 1;
+    assert!(
+        extract_replayed_archive_at(
+            bytes.as_slice(),
+            &replayed_io,
+            "prefix",
+            &|| true,
+            &mut over,
+            None,
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn rooted_archive_refuses_symlink_ancestors_and_leaf_without_touching_target() {
     for leaf in [false, true] {
         let parent = tempfile::tempdir().unwrap();
@@ -145,7 +213,8 @@ fn rooted_archive_refuses_symlink_ancestors_and_leaf_without_touching_target() {
                 &|| true,
                 &mut 0,
                 None,
-                None
+                None,
+                None,
             )
             .is_err()
         );
@@ -173,7 +242,8 @@ fn rooted_archive_admits_file_size_before_truncation_and_shares_decoded_limits()
             &|| true,
             &mut 0,
             None,
-            None
+            None,
+            None,
         )
         .is_err()
     );
@@ -197,6 +267,7 @@ fn rooted_archive_admits_file_size_before_truncation_and_shares_decoded_limits()
             aggregate: 2048,
         },
         None,
+        None,
     )
     .unwrap();
     assert_eq!(exact, 2048);
@@ -214,7 +285,8 @@ fn rooted_archive_admits_file_size_before_truncation_and_shares_decoded_limits()
                 per_call: 2047,
                 aggregate: 2048
             },
-            None
+            None,
+            None,
         )
         .is_err()
     );
@@ -240,7 +312,8 @@ fn rooted_archive_cancelled_before_decode_preserves_existing_file() {
             &|| false,
             &mut decoded,
             None,
-            None
+            None,
+            None,
         )
         .is_err()
     );

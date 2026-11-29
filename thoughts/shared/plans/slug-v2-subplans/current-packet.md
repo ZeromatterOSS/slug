@@ -57,16 +57,12 @@ cancellation and drain under the original Source deadline before transport or
 recovery. Original Rust commands admitted six scoped HTTP requests each
 (`d05c3753b`). Trace `3f520db2a` identified five checksum-omitted nightly
 tools and a missing pinned tinyjson crate. Keep the original freshness control.
-The authored SHA-pinned variant at `3efd37aaa` matched Bazel 9.2 CrateInfo and
-four ordered action rows. Cold and retained Builds admitted zero external
-source I/O, staged 114/149 CAS blobs and verified 1/3 worker prerequisites.
-Both hit WorkDeadline. Held NativeLink readback retired before Build returned
-and at its live relay before cleanup ended. No AC, Execute or publication ran.
-EOF on the same runtime reused the upload and published both outputs.
-For the same 96 inputs, 60 singleton BatchReads became 28 adjacent
-(`d8c38c031`) then six lookahead (`4ef19b9b2`) with sorted errors.
-Paired streams at `2174dd31a` matched four worker results. Cold expired in CAS
-readback before publication. Six XZ archives decoded once (`a7e10113d492`).
+The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`).
+Deadline traces with zero external Source reads are pinned at `330cf85ae`.
+Held readback retired before cleanup with no AC, Execute or publication.
+EOF on the same runtime reused uploads and published both outputs.
+On 96 inputs, singleton BatchReads fell from 60 to 28 (`d8c38c031`)
+then six (`4ef19b9b2`). Paired streams matched four worker results.
 Paired unary reads preserve the two-response and 1 MiB combined request
 bounds, sorted failures and Source checks. Reply bytes retire before streams.
 The public verifier saved 304 ms across four exact closures (`7ec6c504dd57`).
@@ -89,8 +85,12 @@ retirement. A live generic daemon kept its endpoint on the same output base.
 Both public cquery routes capture and admit bounded Starlark source. The
 protected CLI matched four pinned Rust CrateInfo rows per route with empty
 stderr. [Retained Builds][retained-build] matched the four worker outputs.
-Before the first worker, 172 of 725 CPU samples were in the bounded XZ decoder.
-Next isolate repeat Archive extraction and prove reuse under the runtime bank.
+The managed daemon reuses sealed TAR bytes after fresh SHA verification
+of pinned XZ input. The same TAR parser, rooted writes and decoded limits
+apply on replay. Required bank reservations can evict parked and pending data.
+[Archive replay][archive-replay] retained six streams within the bank and
+cut the protected Build to 18.867 s, with matching cold output on both routes.
+Next isolate the remaining pre-worker latency.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -235,6 +235,7 @@ Full chronology is pinned to Git commit
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
 [retained-build]: wp1225-retained-rust-build-2026-11-28.json
+[archive-replay]: wp1225-decoded-archive-replay-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

@@ -41,7 +41,7 @@ fn runtime() -> tokio::runtime::Runtime {
         .build()
         .unwrap()
 }
-fn compressed(body: &[u8]) -> Vec<u8> {
+fn archive_tar(body: &[u8]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_path("prefix/dir/body").unwrap();
@@ -50,12 +50,21 @@ fn compressed(body: &[u8]) -> Vec<u8> {
     header.set_mtime(1_600_000_000);
     header.set_cksum();
     tar.append(&header, body).unwrap();
-    let tar = tar.into_inner().unwrap();
+    tar.into_inner().unwrap()
+}
+fn compressed(body: &[u8]) -> Vec<u8> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    gz.write_all(&tar).unwrap();
+    gz.write_all(&archive_tar(body)).unwrap();
     gz.finish().unwrap()
 }
 fn request(path: &Path, expected: [u8; 32]) -> RepositoryWorkspaceRequest {
+    request_with_format(path, expected, GeneratedRepositoryArchiveFormat::TarGz)
+}
+fn request_with_format(
+    path: &Path,
+    expected: [u8; 32],
+    format: GeneratedRepositoryArchiveFormat,
+) -> RepositoryWorkspaceRequest {
     let initial = RepositoryWorkspaceTranscript::new(
         reservation(Path::new("/absent/archive-root"), 801),
         0o755,
@@ -67,13 +76,70 @@ fn request(path: &Path, expected: [u8; 32]) -> RepositoryWorkspaceRequest {
                 Arc::from([url::Url::from_file_path(path).unwrap().to_string().into()]),
                 Some(expected),
                 "prefix".into(),
-                GeneratedRepositoryArchiveFormat::TarGz,
+                format,
                 "actual-archive-capture".into(),
                 "".into(),
             )
             .unwrap(),
         ))
         .unwrap()
+}
+
+#[test]
+fn pinned_xz_replay_still_requires_a_fresh_matching_capture() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.tar.xz");
+    let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+    xz.write_all(&archive_tar(b"expected body")).unwrap();
+    let original = xz.finish().unwrap();
+    let digest = Sha256::digest(&original).into();
+    fs::write(&source, &original).unwrap();
+    let request = request_with_format(&source, digest, GeneratedRepositoryArchiveFormat::TarXz);
+    let bank = resources(32, 2 * CAPTURE_BYTES);
+    let replay = bank.enable_archive_replay(2).unwrap();
+    let runtime = runtime();
+    let acquire = |scope: &Arc<SourceServiceScope>| {
+        VerifiedWorkspaceArchiveCapture::capture(
+            &request,
+            &bank,
+            &runtime,
+            &ArchiveDistdirPolicy::default(),
+            scope,
+            &|| true,
+        )
+    };
+    let write = |capture: &VerifiedWorkspaceArchiveCapture<'_>, scope: &Arc<SourceServiceScope>| {
+        let destination = tempfile::tempdir().unwrap();
+        let fd = File::open(destination.path()).unwrap();
+        let root = RootIo::new(
+            &fd,
+            io_limits(RepositoryWorkspaceMode::Archive, request.reservation()),
+        )
+        .unwrap();
+        let mut decoded = 0;
+        let owner = capture.replay_owner().unwrap();
+        let (result, writer) = capture
+            .extract_at(&root, &mut decoded, scope, &|| true, None, Some(&owner))
+            .unwrap();
+        assert_eq!(result, RepositoryWorkspaceResult::Archive(digest));
+        assert_eq!(
+            fs::read(destination.path().join("dir/body")).unwrap(),
+            b"expected body"
+        );
+        let recorded = writer.is_some();
+        if let Some(writer) = writer {
+            writer.publish(digest);
+        }
+        (decoded, recorded)
+    };
+    let first = scope();
+    let (decoded, recorded) = write(&acquire(&first).unwrap(), &first);
+    assert!(recorded && replay.get(&digest).is_some());
+    fs::write(&source, b"modified capture").unwrap();
+    assert!(acquire(&scope()).is_err());
+    fs::write(&source, &original).unwrap();
+    let next = scope();
+    assert_eq!(write(&acquire(&next).unwrap(), &next), (decoded, false));
 }
 fn closed(fd: i32) {
     assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
@@ -130,8 +196,9 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
         let _decode = bank.reserve(IO_SCRATCH + DECODE_CONTROL, 4, 0).unwrap();
         assert_eq!(
             capture
-                .extract_at(&root, &mut decoded, &scope, &|| true, None)
-                .unwrap(),
+                .extract_at(&root, &mut decoded, &scope, &|| true, None, None)
+                .unwrap()
+                .0,
             RepositoryWorkspaceResult::Archive(sha)
         );
     }
@@ -357,7 +424,7 @@ fn archive_capture_mutation_after_verification_and_foreign_scope_refuse_before_r
     )
     .unwrap();
     assert!(matches!(
-        capture.extract_at(&root, &mut 0, &super::tests::scope(), &|| true, None),
+        capture.extract_at(&root, &mut 0, &super::tests::scope(), &|| true, None, None),
         Err(PhysicalRootError::SourceService(
             SourceServiceError::ForeignScope
         ))
@@ -371,7 +438,7 @@ fn archive_capture_mutation_after_verification_and_foreign_scope_refuse_before_r
         .unwrap();
     assert!(
         capture
-            .extract_at(&root, &mut 0, &scope, &|| true, None)
+            .extract_at(&root, &mut 0, &scope, &|| true, None, None)
             .is_err()
     );
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -446,7 +513,7 @@ fn archive_capture_cancellation_at_acquisition_verification_and_decode_retires_o
         true
     };
     assert!(matches!(
-        capture.extract_at(&root, &mut 0, &scope, &cancel_during_decode, None),
+        capture.extract_at(&root, &mut 0, &scope, &cancel_during_decode, None, None),
         Err(PhysicalRootError::SourceService(
             SourceServiceError::Cancelled
         ))

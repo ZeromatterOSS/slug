@@ -1,0 +1,52 @@
+{
+  "source_base": "330cf85ae0c0f997269dcd7deab2e7d1b00b4d02",
+  "installed_sha256": "c9626bf73d48847971295eb8e6a42a35cf9c357c4350649718efd96dbe6cb308",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "evidence_directory": "/run/media/system/Colossus/dev/.bp.vH9GK3",
+  "retained": {
+    "elapsed_ns": 18866572749,
+    "rss_kib": 663628,
+    "sealed_archive_count": 6,
+    "sealed_decoded_bytes": 820514816,
+    "charged_backing_bytes": 820641792,
+    "same_sealed_descriptors_before_and_after": true
+  },
+  "baseline_retained_ns": [
+    22961814663,
+    23248214259
+  ],
+  "cold": {
+    "one-shot": {
+      "elapsed_ns": 26141211308,
+      "exit": 0
+    },
+    "managed": {
+      "elapsed_ns": 25805934809,
+      "exit": 0,
+      "sealed_archive_count": 6
+    }
+  },
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "published_probe": "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208",
+  "raw_retained_summary_sha256": "074e481e60c333ee69e444aadab25b8b6305f33f09bf2e51f3184138c9a584f2",
+  "source_diff_sha256": "0a1239cdd93e440cd29de187c24d9084ef9031a0ecf2c8e7b15acc29bb44c15c",
+  "archive_controls_passed": 36,
+  "archive_controls_sha256": "c92c362f352807f51f6351ecb465a8bfd2b0d610affbf62fc737115bc8498eb9"
+}

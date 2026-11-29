@@ -24,6 +24,10 @@ use crate::runtime::probe_observer::capture;
 use crate::runtime::probe_observer::workspace_progress::Stage;
 use crate::runtime::repository_archive_http::capture_workspace_generated_archive;
 
+#[path = "repository_workspace_archive_replay.rs"]
+mod replay;
+pub(in crate::runtime) use replay::ArchiveReplay;
+
 const CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_URLS: usize = 8;
@@ -291,12 +295,14 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 receipt.record_open(path);
             }
         };
-        let result = self.extract_at(
+        let archive_replay = self.replay_owner();
+        let (result, writer) = self.extract_at(
             &io,
             aggregate_decoded,
             scope,
             active,
             receipt.as_ref().map(|_| &record_open as &dyn Fn(&str)),
+            archive_replay.as_deref(),
         )?;
         if backing_identity(&builder.file, builder.mode)? != builder.identity {
             return Err(PhysicalRootError::RootIdentity);
@@ -304,7 +310,20 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         self.check_scope(scope, active)?;
         self.close_capture()?;
         check(scope, active)?;
+        if let Some(writer) = writer {
+            writer.publish(self.sha256);
+        }
         Ok((result, receipt))
+    }
+
+    fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {
+        let archive = self.archive();
+        if archive.format() == slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarXz
+            && archive.expected_sha256().is_some()
+        {
+            return self.resources.archive_replay();
+        }
+        None
     }
 
     fn archive(&self) -> &GeneratedRepositoryArchiveEffect {
@@ -325,15 +344,20 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         }
         check(scope, active)
     }
-    fn extract_at(
-        &mut self,
+    fn extract_at<'replay>(
+        &self,
         root: &RootIo<'_>,
         aggregate_decoded: &mut u64,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         record_open: Option<&dyn Fn(&str)>,
-    ) -> Result<RepositoryWorkspaceResult, PhysicalRootError> {
+        replay: Option<&'replay ArchiveReplay>,
+    ) -> Result<(RepositoryWorkspaceResult, Option<replay::Writer<'replay>>), PhysicalRootError>
+    {
         self.check_scope(scope, active)?;
+        if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
+            return Err(PhysicalRootError::Resource);
+        }
         let file = self
             .capture
             .as_ref()
@@ -344,22 +368,44 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             return Err(PhysicalRootError::Snapshot);
         }
         let running = || active() && scope.check().is_ok();
-        crate::runtime::repository_generated_archive::extract_generated_archive_at(
-            file,
-            root,
-            self.archive().strip_prefix(),
-            self.archive().format(),
-            &running,
-            aggregate_decoded,
-            Some(scope),
-            record_open,
-        )
-        .map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
+        use crate::runtime::repository_generated_archive as generated;
+        let mut writer = None;
+        let result = if let Some(tar) = replay.and_then(|owner| owner.get(&self.sha256)) {
+            generated::extract_replayed_archive_at(
+                tar.reader(),
+                root,
+                self.archive().strip_prefix(),
+                &running,
+                aggregate_decoded,
+                Some(scope),
+                record_open,
+            )
+        } else {
+            writer = replay.and_then(ArchiveReplay::record);
+            let recording = writer.is_some();
+            let mut record = |bytes: &[u8]| {
+                if let Some(writer) = &mut writer {
+                    writer.record(bytes);
+                }
+            };
+            generated::extract_generated_archive_at(
+                file,
+                root,
+                self.archive().strip_prefix(),
+                self.archive().format(),
+                &running,
+                aggregate_decoded,
+                Some(scope),
+                record_open,
+                recording.then_some(&mut record as &mut dyn FnMut(&[u8])),
+            )
+        };
+        result.map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
         self.check_scope(scope, active)?;
         if !unchanged(before, &file.metadata()?) {
             return Err(PhysicalRootError::Snapshot);
         }
-        Ok(RepositoryWorkspaceResult::Archive(self.sha256))
+        Ok((RepositoryWorkspaceResult::Archive(self.sha256), writer))
     }
     fn close_capture(&mut self) -> Result<(), PhysicalRootError> {
         if let Some(capture) = self.capture.take() {

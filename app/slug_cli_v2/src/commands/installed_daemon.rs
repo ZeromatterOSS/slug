@@ -29,8 +29,6 @@ use anyhow::Context;
 use slug_server_v2::ManagedDaemonConnection;
 use slug_server_v2::ManagedWorkspace;
 
-use super::RuntimeStartup;
-
 pub(super) const CHILD_ROLE: &str = "--installed-daemon-startup-v1";
 const CONTROL: &str = ".slugd-installed";
 const STAGE: &str = "stage";
@@ -225,9 +223,9 @@ fn prepare(
         open_workspace_root(workspace)?,
         open_workspace_root,
     )?;
-    let runtime = RuntimeStartup::Installed
-        .new_runtime(workspace.path())
-        .map_err(anyhow::Error::msg)?;
+    let runtime =
+        slug_core_v2::runtime::WorkspaceRuntime::new_for_installed_daemon(workspace.path())
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     workspace.require_runtime_workspace(runtime.workspace())?;
     let stage = control.join(STAGE);
     let live = control.join(LIVE);

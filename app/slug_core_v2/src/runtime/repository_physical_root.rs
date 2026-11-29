@@ -33,6 +33,7 @@ use super::repository_root_io::RootIoLimits;
 
 #[path = "repository_workspace_archive.rs"]
 mod archive;
+pub(in crate::runtime) use archive::ArchiveReplay;
 mod archive_digests;
 use archive_digests::ArchiveDigestReceipts;
 pub(in crate::runtime) use archive_digests::PendingArchiveDigestReceipts;

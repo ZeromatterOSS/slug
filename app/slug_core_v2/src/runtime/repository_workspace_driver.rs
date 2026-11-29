@@ -74,6 +74,7 @@ impl WorkspaceRuntime {
         self.general_workspaces = Some(GeneralWorkspaceRuntime {
             resources,
             limits,
+            _archive_replay: None,
             launcher: RepositoryWorkspaceLauncher::TestFixture,
             #[cfg(test)]
             probe: None,
@@ -575,12 +576,16 @@ mod native {
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
+        pub(super) _archive_replay:
+            Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
         #[cfg(test)]
         pub(super) probe: Option<GeneralWorkspaceProbe>,
     }
     impl GeneralWorkspaceRuntime {
-        pub(in crate::runtime::dice) fn installed() -> anyhow::Result<Self> {
+        pub(in crate::runtime::dice) fn installed(
+            retain_decoded_archives: bool,
+        ) -> anyhow::Result<Self> {
             let resources =
                 RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, 8 * 1024 * 1024 * 1024)
                     .and_then(RepositoryRootResources::new)
@@ -589,9 +594,14 @@ mod native {
                 .map_err(|error| anyhow::anyhow!("workspace policy: {error:?}"))?;
             let launcher =
                 InstalledProcessPlatform::acquire(resources.clone()).map_err(physical)?;
+            let archive_replay = retain_decoded_archives
+                .then(|| resources.enable_archive_replay(limits.max_roots()))
+                .transpose()
+                .map_err(physical)?;
             Ok(Self {
                 resources,
                 limits,
+                _archive_replay: archive_replay,
                 launcher: RepositoryWorkspaceLauncher::Installed(launcher),
                 #[cfg(test)]
                 probe: None,

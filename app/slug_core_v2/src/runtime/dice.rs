@@ -6518,8 +6518,32 @@ impl WorkspaceRuntime {
     pub fn new_with_installed_repository_launcher(
         workspace: impl Into<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let installed = repository_workspace_driver::GeneralWorkspaceRuntime::installed()
-            .context("acquiring the installed repository launcher")?;
+        Self::new_installed(workspace, false)
+    }
+
+    /// Construct the retained runtime for a protected managed daemon.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn new_for_installed_daemon(workspace: impl Into<PathBuf>) -> anyhow::Result<Self> {
+        Self::new_installed(workspace, true)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn new_installed(
+        workspace: impl Into<PathBuf>,
+        retain_decoded_archives: bool,
+    ) -> anyhow::Result<Self> {
+        let installed = repository_workspace_driver::GeneralWorkspaceRuntime::installed(
+            retain_decoded_archives,
+        )
+        .context("acquiring the installed repository launcher")?;
         Self::initialize(
             workspace,
             super::ProcessHostOwner::native(),

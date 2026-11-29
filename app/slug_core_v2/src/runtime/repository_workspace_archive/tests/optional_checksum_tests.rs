@@ -82,8 +82,9 @@ fn omitted_checksum_observes_same_file_url_a_b_a_and_bypasses_distdir() {
             let _decode = bank.reserve(IO_SCRATCH + DECODE_CONTROL, 4, 0).unwrap();
             assert_eq!(
                 capture
-                    .extract_at(&io, &mut decoded, &scope, &|| true, None)
-                    .unwrap(),
+                    .extract_at(&io, &mut decoded, &scope, &|| true, None, None)
+                    .unwrap()
+                    .0,
                 RepositoryWorkspaceResult::Archive(actual)
             );
         }
@@ -174,7 +175,7 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
     let mut decoded = 0;
     assert!(
         capture
-            .extract_at(&io, &mut decoded, &live, &|| false, None)
+            .extract_at(&io, &mut decoded, &live, &|| false, None, None)
             .is_err()
     );
     assert_eq!(decoded, 0);
@@ -186,7 +187,7 @@ fn omitted_expectation_keeps_full_fd_hash_eof_frame_and_cancellation_checks() {
     let fd = file.as_raw_fd();
     assert!(
         capture
-            .extract_at(&io, &mut decoded, &live, &|| true, None)
+            .extract_at(&io, &mut decoded, &live, &|| true, None, None)
             .is_err()
     );
     assert_eq!(decoded, 0);

@@ -54,8 +54,8 @@ use destination::PathDestination;
 use destination::RootedDestination;
 
 const BLOCK: usize = 512;
-const CALL_DECODED_LIMIT: u64 = 512 * 1024 * 1024;
-const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
+pub(in crate::runtime) const CALL_DECODED_LIMIT: u64 = 512 * 1024 * 1024;
+pub(in crate::runtime) const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024;
 const PATH_LIMIT: usize = 256;
 const COMPONENT_LIMIT: usize = 32;
@@ -168,6 +168,7 @@ fn extract_with_format_and_limits(
         aggregate_decoded,
         limits,
         scope,
+        None,
     )
 }
 
@@ -186,12 +187,43 @@ pub(super) fn extract_generated_archive_at(
     aggregate_decoded: &mut u64,
     scope: Option<&Arc<SourceServiceScope>>,
     record_open: Option<&dyn Fn(&str)>,
+    record_decoded: Option<&mut dyn FnMut(&[u8])>,
 ) -> Result<(), ArchiveMaterializationError> {
     extract_with_destination_and_limits(
         capture,
         &RootedDestination { root, record_open },
         strip_prefix,
         format,
+        active,
+        aggregate_decoded,
+        GENERATED_DECODE_LIMITS,
+        scope,
+        record_decoded,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn extract_replayed_archive_at(
+    decoded: impl Read,
+    root: &super::repository_root_io::RootIo<'_>,
+    strip_prefix: &str,
+    active: &dyn Fn() -> bool,
+    aggregate_decoded: &mut u64,
+    scope: Option<&Arc<SourceServiceScope>>,
+    record_open: Option<&dyn Fn(&str)>,
+) -> Result<(), ArchiveMaterializationError> {
+    let root = RootedDestination { root, record_open };
+    check_extraction(
+        &root,
+        strip_prefix,
+        active,
+        *aggregate_decoded,
+        GENERATED_DECODE_LIMITS,
+    )?;
+    extract_tar(
+        decoded,
+        &root,
+        strip_prefix,
         active,
         aggregate_decoded,
         GENERATED_DECODE_LIMITS,
@@ -208,17 +240,9 @@ fn extract_with_destination_and_limits(
     aggregate_decoded: &mut u64,
     limits: DecodeLimits,
     scope: Option<&Arc<SourceServiceScope>>,
+    record_decoded: Option<&mut dyn FnMut(&[u8])>,
 ) -> Result<(), ArchiveMaterializationError> {
-    validate_strip_prefix(strip_prefix)?;
-    root.validate_root()?;
-    if *aggregate_decoded > limits.aggregate {
-        return Err(materialization(
-            "generated archives exceed aggregate decoded limit",
-        ));
-    }
-    if !active() {
-        return Err(materialization("repository session is no longer active"));
-    }
+    check_extraction(root, strip_prefix, active, *aggregate_decoded, limits)?;
 
     let mut capture = capture
         .try_clone()
@@ -252,7 +276,10 @@ fn extract_with_destination_and_limits(
                 (credit, XzDecoder::new_stream(capture, stream))
             };
             extract_tar(
-                decoder,
+                RecordedReader {
+                    decoder,
+                    record: record_decoded,
+                },
                 root,
                 strip_prefix,
                 active,
@@ -277,6 +304,43 @@ fn extract_with_destination_and_limits(
                 scope,
             )
         }
+    }
+}
+
+fn check_extraction(
+    root: &dyn ArchiveDestination,
+    strip_prefix: &str,
+    active: &dyn Fn() -> bool,
+    aggregate_decoded: u64,
+    limits: DecodeLimits,
+) -> Result<(), ArchiveMaterializationError> {
+    validate_strip_prefix(strip_prefix)?;
+    root.validate_root()?;
+    if aggregate_decoded > limits.aggregate {
+        return Err(materialization(
+            "generated archives exceed aggregate decoded limit",
+        ));
+    }
+    if !active() {
+        return Err(materialization("repository session is no longer active"));
+    }
+    Ok(())
+}
+
+struct RecordedReader<'a, R> {
+    decoder: R,
+    record: Option<&'a mut dyn FnMut(&[u8])>,
+}
+
+impl<R: Read> Read for RecordedReader<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.decoder.read(bytes)?;
+        if count != 0
+            && let Some(record) = &mut self.record
+        {
+            record(&bytes[..count]);
+        }
+        Ok(count)
     }
 }
 

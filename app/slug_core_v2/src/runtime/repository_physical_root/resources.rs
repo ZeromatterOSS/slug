@@ -1,6 +1,8 @@
 //! Native lifetime admission. Byte credits reuse the existing descriptor bank;
 //! descriptor counts and virtual tmpfs allowance are separate finite counters.
 use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::Weak;
 
 use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
@@ -58,9 +60,17 @@ pub(in crate::runtime) struct RepositoryRootResources {
     limits: RepositoryRootResourceLimits,
     bytes: ImageDescriptorBudget,
     usage: Mutex<Usage>,
+    archive_replay: OnceLock<ArchiveReplayRegistration>,
     // The native bank's own allocation is retained before this credit retires.
     _control: ImageDescriptorReservation,
 }
+
+#[derive(Debug)]
+struct ArchiveReplayRegistration {
+    owner: Weak<ArchiveReplay>,
+    _control: ImageDescriptorReservation,
+}
+
 impl RepositoryRootResources {
     pub fn new(limits: RepositoryRootResourceLimits) -> Result<Arc<Self>, PhysicalRootError> {
         let bytes = ImageDescriptorBudget::new(limits.retained_bytes);
@@ -73,8 +83,29 @@ impl RepositoryRootResources {
             limits,
             bytes,
             usage: Mutex::new(Usage::default()),
+            archive_replay: OnceLock::new(),
             _control: control,
         }))
+    }
+
+    pub(in crate::runtime) fn enable_archive_replay(
+        self: &Arc<Self>,
+        max_entries: usize,
+    ) -> Result<Arc<ArchiveReplay>, PhysicalRootError> {
+        let control = self.reserve_body_bytes(arc_bytes::<ArchiveReplay>()?)?;
+        let entries = self.reserve_body_bytes(ArchiveReplay::entry_storage_bytes(max_entries)?)?;
+        let owner = Arc::new(ArchiveReplay::new(max_entries, self.clone(), entries));
+        self.archive_replay
+            .set(ArchiveReplayRegistration {
+                owner: Arc::downgrade(&owner),
+                _control: control,
+            })
+            .map_err(|_| PhysicalRootError::Resource)?;
+        Ok(owner)
+    }
+
+    pub(super) fn archive_replay(&self) -> Option<Arc<ArchiveReplay>> {
+        self.archive_replay.get()?.owner.upgrade()
     }
     /// Byte-only data coverage; carries no descriptor/backing/domain owner.
     pub(super) fn reserve_body_bytes(
@@ -118,6 +149,21 @@ impl RepositoryRootResources {
         }
     }
     pub(in crate::runtime) fn reserve(
+        self: &Arc<Self>,
+        bytes: usize,
+        fds: usize,
+        backing: u64,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
+        let result = self.reserve_optional(bytes, fds, backing);
+        if matches!(result, Err(PhysicalRootError::Resource))
+            && self.archive_replay().is_some_and(|archive| archive.evict())
+        {
+            return self.reserve_optional(bytes, fds, backing);
+        }
+        result
+    }
+
+    pub(super) fn reserve_optional(
         self: &Arc<Self>,
         bytes: usize,
         fds: usize,
@@ -195,6 +241,25 @@ impl Drop for SlotCredit {
 pub(in crate::runtime) struct ResourceCredit {
     pub(super) bytes: ImageDescriptorReservation,
     slots: SlotCredit,
+}
+
+impl ResourceCredit {
+    pub(super) fn grow_optional_backing(&mut self, extra: u64) -> Result<(), PhysicalRootError> {
+        let resources = &self.slots.resources;
+        let mut usage = resources
+            .usage
+            .lock()
+            .map_err(|_| PhysicalRootError::Resource)?;
+        let backing = usage
+            .backing
+            .checked_add(extra)
+            .filter(|bytes| *bytes <= resources.limits.backing_bytes)
+            .ok_or(PhysicalRootError::Resource)?;
+        self.slots.backing += extra;
+        usage.backing = backing;
+        usage.peak_backing = usage.peak_backing.max(backing);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
