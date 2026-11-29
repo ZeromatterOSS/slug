@@ -1,0 +1,318 @@
+{
+  "source": "7ab10bd4ddbfe1bdc76c132f978f846b7075eb34",
+  "fixture": "wp1225-retained-gate-after-pid1-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Protected installed retained Build in baseline/candidate/candidate/baseline order after exact CrateInfo, with fresh NativeLink stores and identical four actions. A separate live replay uses the production verifier, alternating implementations against the same warm verifying NativeLink 1.7.1 store.",
+  "candidate": "One 256 KiB SHA worker in the existing two-reader window, selected for digests of at least 32 configured chunks. It receives one owned frame and acknowledges before the stream polls again. Closing the queue joins the worker on success, failure or cancellation. All protocol order, EOF, size and digest checks remain in force.",
+  "installed_sha256": {
+    "baseline": "88a92a65f62738aee56cb21672f77caf2a742b198187bc105cd80dce9c32eda4",
+    "candidate": "846bfe947fa3c27fe3410d5ea0e3528deebecd5f78726faadda5c280ec040ed0"
+  },
+  "restored_installed_sha256": "957a7790477a8c5644d00b936c38ce1171c73f4c6a7e18141fe54fddc55f345c",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "build_columns": [
+    "variant",
+    "monotonic_wall_ns",
+    "before_first_queue_ns",
+    "between_actions_ns",
+    "queued_through_worker_completion_ns",
+    "after_last_worker_ns",
+    "peak_rss_kib"
+  ],
+  "build_rows": [
+    [
+      "baseline",
+      9384938634,
+      6290507298,
+      1881127921,
+      1070009429,
+      143296606,
+      656972
+    ],
+    [
+      "candidate",
+      8667125192,
+      5927932187,
+      1742085933,
+      899828635,
+      97281147,
+      654592
+    ],
+    [
+      "candidate",
+      9361089556,
+      6496671569,
+      1804802450,
+      956235715,
+      103381702,
+      655472
+    ],
+    [
+      "baseline",
+      8979973250,
+      6111321566,
+      1725335746,
+      1043893282,
+      99424536,
+      653560
+    ]
+  ],
+  "build_pair_delta_candidate_minus_baseline_ns": [
+    -717813442,
+    381116306
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "live_replay_columns": [
+    "variant",
+    "tinyjson_ns",
+    "process_wrapper_ns",
+    "support_ns",
+    "probe_ns",
+    "sum_ns"
+  ],
+  "live_replay_closure_blobs": 392,
+  "live_replay_closure_bytes": 2426575346,
+  "live_replay_rows": [
+    [
+      "baseline",
+      439505775,
+      435560438,
+      439007272,
+      393346487,
+      1707419972
+    ],
+    [
+      "candidate",
+      433486820,
+      383835737,
+      385773306,
+      383392665,
+      1586488528
+    ],
+    [
+      "candidate",
+      433799462,
+      346985507,
+      428887831,
+      426463152,
+      1636135952
+    ],
+    [
+      "baseline",
+      565000777,
+      357432070,
+      390063443,
+      389773712,
+      1702270002
+    ],
+    [
+      "candidate",
+      433407930,
+      346973337,
+      385886345,
+      385311854,
+      1551579466
+    ],
+    [
+      "baseline",
+      479019016,
+      397529653,
+      398172336,
+      401311509,
+      1676032514
+    ],
+    [
+      "baseline",
+      441997654,
+      397308623,
+      392772294,
+      387562123,
+      1619640694
+    ],
+    [
+      "candidate",
+      395589645,
+      388706177,
+      430239577,
+      430995480,
+      1645530879
+    ]
+  ],
+  "live_replay_pair_delta_candidate_minus_baseline_ns": [
+    -120931444,
+    -66134050,
+    -124453048,
+    25890185
+  ],
+  "live_replay_mean_delta_ns": -71407089.25,
+  "validation": "17 exact readback tests passed, including hash mismatch, short/excess frames and joining a pending frame. Both installed images passed one-shot, retained, and contended startup.",
+  "decision": "Retire this handoff. The live phase saves 71 ms on average with one slower pair. Full Builds split directions and both queue timing and worker lifecycle vary. Keep the inline verifier and the current staging limits.",
+  "raw": {
+    "build_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.CJvClW/summary.json",
+      "bytes": 7693,
+      "sha256": "ff769cdd91fb3f773cdd622c0661317680f6f1f66ccd765e48b196e10b46c18d"
+    },
+    "build_lanes": {
+      "0-baseline": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/0-baseline/timeline.json",
+          "bytes": 1203,
+          "sha256": "56cabeb9a7a2f3f4758d746c59c7683363dff889070f923c5ee8a4a87d924f0b"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/0-baseline/sealed.json",
+          "bytes": 666,
+          "sha256": "f9f2b35349072bdb7a937de108dd90c11dab72a2e63d8bccd2e1403f1eab9308"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/0-baseline/rss-transitions.json",
+          "bytes": 43,
+          "sha256": "03c720986f704dac0a62ccec367529133b95136b30fedee40be5937b5c378172"
+        }
+      },
+      "1-candidate": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/1-candidate/timeline.json",
+          "bytes": 1203,
+          "sha256": "345139efb79b715e70e1540ed31ef8b8f97a2fdb8556d69ed26f7df902f90b5e"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/1-candidate/sealed.json",
+          "bytes": 666,
+          "sha256": "0b0506d6ce04341399084c0fd7cd22f820e8e4d68bc18ce1f0c54638f8b8d247"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/1-candidate/rss-transitions.json",
+          "bytes": 843,
+          "sha256": "fa17fb0b7e47a452896fad3d63bcd88e45f78891d1bf8b88a1af44d162d09c63"
+        }
+      },
+      "2-candidate": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/2-candidate/timeline.json",
+          "bytes": 1203,
+          "sha256": "64606929c1dd3988164b1c2447ac6670023f4764608fab4d0ab76a177eb94152"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/2-candidate/sealed.json",
+          "bytes": 666,
+          "sha256": "3d8dacafe2609a8caa0edca9f30a13ada4647337109e0ccc4fee366ef4d58d8e"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/2-candidate/rss-transitions.json",
+          "bytes": 1342,
+          "sha256": "3b97e05dcc6916c803ee169b9e6074e66062934cac2ea1a8070b944b6430f21c"
+        }
+      },
+      "3-baseline": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/3-baseline/timeline.json",
+          "bytes": 1203,
+          "sha256": "5efd9196bb36f3fa8d29c5c87f2b7b4d83e3fada5ae35f2c7bdfb74a38f43213"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/3-baseline/sealed.json",
+          "bytes": 666,
+          "sha256": "3bdd8f42824fce5f965531dc3624db181f76647c264a3d39c16c3cd7ce39b46d"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.CJvClW/3-baseline/rss-transitions.json",
+          "bytes": 2316,
+          "sha256": "91ec918d78324e07961edb35443ced4660da51d6b191c1b0c19fd5f841d2151d"
+        }
+      }
+    },
+    "live_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.GG2MUd/replay-summary.json",
+      "bytes": 1420,
+      "sha256": "89cc8d66c4101e2405044c4004adb1f7a0846adc006026124dad5a11f0ff12ed"
+    },
+    "tracked.patch": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/tracked.patch",
+      "bytes": 10095,
+      "sha256": "fa3f652a0c0ace56c222ab3e39521919b7955e380ec4a3cb208d83ec7b35f157"
+    },
+    "hash_worker.formatted.rs": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/hash_worker.formatted.rs",
+      "bytes": 5312,
+      "sha256": "bf9df4ec1735040bfa1a5c63b93cc941a50b25454ce808a1bdc746f995507822"
+    },
+    "cache-preflight.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/cache-preflight.tail",
+      "bytes": 57,
+      "sha256": "0ba35f7b3fc3b93667b6c95b23c20bb0c2acf48762b83a6ac1f95d107e6cf23f"
+    },
+    "cache-results.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/cache-results.tail",
+      "bytes": 2100,
+      "sha256": "424b03d6acec69736e3c14cc937b41fc8474d657b50791a251e442e2d979a2d2"
+    },
+    "comparison.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/comparison.tail",
+      "bytes": 428,
+      "sha256": "a8b2e335e04bd2d36566dfec65ebc670ffae7985ca4bd6f23f8424631c66437d"
+    },
+    "retained.py": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/retained.py",
+      "bytes": 12009,
+      "sha256": "ecfc83288ed065b53160d9d8fd0544deeb3429832680917b432ff250a08f46ad"
+    },
+    "cas_readback_trial.rs": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/cas_readback_trial.rs",
+      "bytes": 4058,
+      "sha256": "80ab8abd8b32077b070c2a475ae08af709162f93721753940d798b6274a9d274"
+    },
+    "run-live-replay.py": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/run-live-replay.py",
+      "bytes": 2879,
+      "sha256": "2a5ecbe234d433fdb37143dee776d471d5adedf2e6adb98583868d055115c1c7"
+    },
+    "closures-manifest.py": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/closures-manifest.py",
+      "bytes": 1603,
+      "sha256": "ff87b15789de344beabaa39ea5c3778c751384ae8c3058e50b18aeb641f714fb"
+    },
+    "qualification.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/qualification.tail",
+      "bytes": 154,
+      "sha256": "c1e9fd8ba88e8e611134beb7ca5684b83253dd7fd2a69eb9d616b846104b8d35"
+    },
+    "restored-build.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/restored-build.tail",
+      "bytes": 16384,
+      "sha256": "179543f96c22d5f0b7f4a6f7d6435c897305b5de6ee7621fdf593613b5181fd6"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "b660765ce6bd3cdbd7317f6d102a37b5fcf6bc3d71715d08f422d16a4d768db8"
+    },
+    "closure_manifests": {
+      "0": {
+        "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/closure-0.tsv",
+        "bytes": 7435,
+        "sha256": "64db70c436c33d30d5605d08e4c93d9c6e7b8b152d5c0ad50643dadc4f4eb96b"
+      },
+      "1": {
+        "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/closure-1.tsv",
+        "bytes": 7837,
+        "sha256": "a9e65084284f59d8cb94f4c9fd4f2dab789bc055479de67f5e6f88ddd1fe01e5"
+      },
+      "2": {
+        "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/closure-2.tsv",
+        "bytes": 7532,
+        "sha256": "8ce4fef59687b0727db5adb3539b577d04259db67255eab432a35fd75d51d5f2"
+      },
+      "3": {
+        "path": "/tmp/slug-wp425-parallel-readback-sha.CrZvkn/closure-3.tsv",
+        "bytes": 7611,
+        "sha256": "34716d1e16ead6db6650836925bd13fd19a3509593922aa39f2c0862be4ff95a"
+      }
+    }
+  }
+}
