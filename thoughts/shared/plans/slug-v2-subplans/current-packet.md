@@ -73,8 +73,9 @@ digest reads. [Root retry attribution][root-retry-attribution] measured
 1.951 s of configured-node analysis within 2.178 s of root compute.
 [Workspace identity][source-identity-repetition] measured 517 ms over 820 MB.
 All 57 content digests recurred across CrateInfo and Build in distinct state
-owners. Refresh the protected same-host retained Build gate before choosing
-the next reuse boundary.
+owners. Check which complete checksum-pinned Archive results can be retained
+across commands with fresh native admission. Preserve full history,
+source integrity and current Host and Execute observations.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -168,9 +169,10 @@ Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
 Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-Retained RSS passed at 0.641×–0.661×. Retained wall was 22.962–23.248 s
-versus 3.084–3.190 s. Slug spent 20.245–20.381 s before the first worker began.
-The 1.25× Build latency gate remains open.
+The [current paired gate][current-retained-gate] passed retained RSS at
+0.660×–0.667×. Slug took 10.502–10.925 s and Bazel took 2.853–3.146 s.
+First worker startup was at 7.760–8.118 s for Slug and 1.654–1.939 s for
+Bazel. The 1.25× Build latency gate remains open.
 
 ## Evidence and history
 
@@ -224,6 +226,7 @@ Full chronology is pinned to Git commit
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[current-retained-gate]: wp1225-current-retained-bazel-gate-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
