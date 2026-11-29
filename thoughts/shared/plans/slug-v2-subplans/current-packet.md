@@ -9,10 +9,10 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Compact frames][compact-frames] cut allocations by 52% in the `rules_rust` probe.
 [Sealed SHA][sealed-sha] saved 157 ms in paired Build and 159 ms to first queue.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Native recurrence][native-recurrence] matched 273 slots. Reprofile native
-progress, DICE retries and required CAS work before first queue.
+[Native recurrence][native-recurrence] matched 273 slots. Measure previously
+observed Archive digests on exact body reuse with fresh rooted checks.
 [Compact layout][compact-layout] saved 136 ms in paired Build.
-[Backing][backing-sample] measured 3.65 s before upload versus 0.33 s for Bazel.
+[O3 profile][prequeue-current] puts first upload at 3.51 s versus 0.32 s for Bazel.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 `21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
@@ -61,8 +61,8 @@ retirement and both manifests. [Phase profile][source-archive-phases].
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Current pre-queue][prequeue-current] spends 2.01–2.08 s in workspace retries,
-0.96–0.97 s in path retries, and 1.44–1.45 s in upload and readback.
+[Current pre-queue][prequeue-current] spends 1.83 s in workspace retries,
+0.96 s in path retries, and 1.50–1.65 s in upload and readback.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
@@ -152,9 +152,9 @@ The six-archive gate and authored General glob cquery passed. Activation,
 Rust REAPI and full Slug closure remain open under [readiness][readiness].
 Count verified shared address spaces once. CrateInfo RSS was 0.753×–1.118×
 Bazel (`1e87600ed`). Cold Build RSS was 0.591× and wall was 26.755/13.799 s
-(`c9ecdce9e189`). The [matched retained gate][current-retained-gate] passed
-RSS at 0.67×–0.82×. Slug took 7.363–7.443 s and Bazel 2.981–3.207 s.
-Build wall ratio was 2.30×–2.50× against a 1.25× ceiling.
+(`c9ecdce9e189`). The [matched retained runs][prequeue-current] passed RSS
+at 0.65×–0.82×. Slug took 6.971–7.056 s and Bazel 3.054–3.130 s.
+Build wall ratio was 2.25×–2.28× against a 1.25× ceiling.
 
 ## Evidence and history
 
@@ -207,7 +207,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
+[prequeue-current]: wp1225-current-o3-prequeue-2026-11-29.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json
@@ -236,7 +236,6 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
-[current-retained-gate]: wp1225-retained-gate-after-source-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

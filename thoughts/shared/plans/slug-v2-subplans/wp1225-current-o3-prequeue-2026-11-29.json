@@ -1,0 +1,814 @@
+{
+  "source": "a6b0668542bc16136ef6ab9d1e19c6332f024de3",
+  "prior": [
+    "wp1225-compact-source-frames-2026-11-29.json",
+    "wp1225-prequeue-after-source-2026-11-29.json"
+  ],
+  "binary_sha256": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "935d402faca4443876e41d1b7dc78830b9a5833c0b1e96b5015f12b4a1fdc357",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+    "slug_probe": "79dcfaee8d639531b10c0988761dad3a701f080fcc4334657a93623148431543",
+    "slug_restored": "2498ba4ab60d5774bd0943fb1f00b387445a013843d01d3a6722b998cbce7d60"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": {
+    "toolchain": "nightly-2025-09-14, release-symbols, Rust opt-level=3",
+    "expansion_opt_level": [
+      [
+        "installed_repository_qualification",
+        "3",
+        2
+      ],
+      [
+        "slug_bzlmod_v2",
+        "3",
+        2
+      ],
+      [
+        "slug_cli_v2",
+        "3",
+        2
+      ],
+      [
+        "slug_core_v2",
+        "3",
+        2
+      ]
+    ]
+  },
+  "scope": "Run stock pinned Bazel 9.2 and current O3 Slug in the retained ABBA order against separate empty NativeLink CAS and Action Caches. Require exact CrateInfo and all four verified remote actions and outputs. Then run two profiling-only Slug lanes with the same fixture. Attribute only the profiler lanes using disjoint wall intervals, and report parallel or nested counters separately. Preserve native backing digests, stock image sections, and bounded logs. Use repeated measured phase costs and change reasons to choose the next implementation target.",
+  "validation": "Exact CrateInfo, four ordered worker outputs, published probe, six sealed decoded XZ streams and one packed Source match. The stock loadable ELF matches after probe teardown.",
+  "rejected_attempt": "An earlier stock comparison was excluded after its Slug lane failed the retained XZ backing check. The rerun records both sealed inventories and verifies content by SHA-256.",
+  "statistics": {
+    "stock_wall_ratio": [
+      2.254533459636023,
+      2.282683421052607
+    ],
+    "stock_rss_ratio": [
+      0.8238692538923232,
+      0.6483773129462291
+    ],
+    "stock_prequeue_gap_ns": [
+      3245372645,
+      3219710656
+    ],
+    "stock_between_actions_gap_ns": [
+      629091071,
+      623570200
+    ],
+    "slug_before_upload_ns": [
+      3508542943,
+      3516150363
+    ],
+    "slug_upload_and_readback_ns": [
+      1646050786,
+      1502253686
+    ]
+  },
+  "stock_columns": [
+    "lane",
+    "build_ns",
+    "first_queue_ns",
+    "between_actions_ns",
+    "queue_to_worker_completed_ns",
+    "after_final_worker_ns",
+    "accounted_peak_rss_kib",
+    "verified_peak_rss_kib"
+  ],
+  "stock_lanes": [
+    [
+      "0-bazel",
+      3129767085,
+      1770696930,
+      410468589,
+      912859447,
+      35744379,
+      801064,
+      801064
+    ],
+    [
+      "1-slug",
+      7056164614,
+      5016069575,
+      1039559660,
+      901107391,
+      99429738,
+      659972,
+      659972
+    ],
+    [
+      "2-slug",
+      6970899352,
+      4936656766,
+      1029643683,
+      905531387,
+      99069036,
+      661848,
+      661848
+    ],
+    [
+      "3-bazel",
+      3053817839,
+      1716946110,
+      406073483,
+      896367182,
+      34432794,
+      1020776,
+      1020776
+    ]
+  ],
+  "bazel_columns": [
+    "lane",
+    "prime_fetch_events",
+    "build_fetch_events",
+    "before_upload_ns",
+    "upload_ns",
+    "queue_ns"
+  ],
+  "bazel_lanes": [
+    [
+      "0-bazel",
+      184,
+      0,
+      326867930,
+      1442533000,
+      1770696930
+    ],
+    [
+      "3-bazel",
+      184,
+      0,
+      322148110,
+      1393366000,
+      1716946110
+    ]
+  ],
+  "bazel_trace_digest_columns": [
+    "lane",
+    "command",
+    "compressed_bytes",
+    "sha256"
+  ],
+  "bazel_trace_digests": [
+    [
+      "0-bazel",
+      "Build",
+      17503,
+      "be32798231111b2c8114cb47b846b6ececf51dd680c47791b292182120c0f2b9"
+    ],
+    [
+      "0-bazel",
+      "CrateInfo",
+      26078,
+      "d2c4bc7866668dbaecd350e98334946d1cffc2c083c851bbfcd78497c931ab2b"
+    ],
+    [
+      "3-bazel",
+      "Build",
+      17412,
+      "3f632d6be9a096cae857569e41336670e73539a5dea77d0ddafdbc5a64ae52a9"
+    ],
+    [
+      "3-bazel",
+      "CrateInfo",
+      26095,
+      "cbd9c0fe988d4a144d7014bbc18cf8512e6a5d06e64879028351a16843db3289"
+    ]
+  ],
+  "probe_columns": [
+    "Server_ns",
+    "UploadLoop_ns",
+    "FirstReader_ns",
+    "UploadComplete_ns",
+    "ReadbackComplete_ns",
+    "ActionCache_ns",
+    "Execute_ns",
+    "first_queue_ns",
+    "build_ns",
+    "client_to_receive_ns",
+    "graph_ns",
+    "native_ns",
+    "other_before_upload_ns",
+    "upload_ns",
+    "required_verification_ns",
+    "certification_ac_dispatch_ns",
+    "execute_to_queue_ns"
+  ],
+  "probe_lanes": [
+    [
+      1479576,
+      3508542943,
+      3514403806,
+      4839868754,
+      5154593729,
+      5158852736,
+      5161481876,
+      5161647747,
+      7214143394,
+      1479576,
+      1072336949,
+      2177563133,
+      257163285,
+      1331325811,
+      314724975,
+      6888147,
+      165871
+    ],
+    [
+      1606546,
+      3516150363,
+      3522016056,
+      4701340586,
+      5018404049,
+      5023400519,
+      5025987539,
+      5026282550,
+      7067377353,
+      1606546,
+      1070423718,
+      2185046327,
+      259073772,
+      1185190223,
+      317063463,
+      7583490,
+      295011
+    ]
+  ],
+  "cohort_columns": [
+    "retries",
+    "graph_ns",
+    "native_ns"
+  ],
+  "retry_cohorts": {
+    "Repositories": [
+      [
+        56,
+        66302737,
+        339482360
+      ],
+      [
+        56,
+        65380359,
+        341328056
+      ]
+    ],
+    "Paths": [
+      [
+        406,
+        567303658,
+        391599328
+      ],
+      [
+        406,
+        565778966,
+        393049365
+      ]
+    ],
+    "Workspaces": [
+      [
+        156,
+        381010189,
+        1446481445
+      ],
+      [
+        156,
+        381432778,
+        1450668906
+      ]
+    ]
+  },
+  "path_shape_columns": [
+    "retries",
+    "requested",
+    "graph_ns",
+    "native_ns"
+  ],
+  "path_shapes": {
+    "Lstat": [
+      [
+        257,
+        346,
+        342371494,
+        29676471
+      ],
+      [
+        257,
+        346,
+        340040304,
+        30101216
+      ]
+    ],
+    "Digest": [
+      [
+        72,
+        72,
+        127389006,
+        352166231
+      ],
+      [
+        72,
+        72,
+        128533345,
+        353067771
+      ]
+    ],
+    "Bytes": [
+      [
+        59,
+        63,
+        60499323,
+        6773127
+      ],
+      [
+        59,
+        63,
+        60309364,
+        6877685
+      ]
+    ],
+    "Other": [
+      [
+        18,
+        35,
+        37043835,
+        2983499
+      ],
+      [
+        18,
+        35,
+        36895953,
+        3002693
+      ]
+    ]
+  },
+  "nested_columns": [
+    "calls",
+    "elapsed_ns",
+    "bytes"
+  ],
+  "nested_phases": {
+    "RootCompute": [
+      [
+        619,
+        1072336949,
+        0
+      ],
+      [
+        619,
+        1070423718,
+        0
+      ]
+    ],
+    "NativeProgress": [
+      [
+        618,
+        2177563133,
+        0
+      ],
+      [
+        618,
+        2185046327,
+        0
+      ]
+    ],
+    "AttemptInjectionRevision": [
+      [
+        619,
+        112731430,
+        0
+      ],
+      [
+        619,
+        111910009,
+        0
+      ]
+    ],
+    "IdleDrain": [
+      [
+        618,
+        30791433,
+        0
+      ],
+      [
+        618,
+        30725836,
+        0
+      ]
+    ],
+    "WorkspacePreflight": [
+      [
+        156,
+        3009302,
+        0
+      ],
+      [
+        156,
+        3029181,
+        0
+      ]
+    ],
+    "WorkspaceInitialize": [
+      [
+        57,
+        182462438,
+        0
+      ],
+      [
+        57,
+        181876687,
+        0
+      ]
+    ],
+    "WorkspaceSnapshot": [
+      [
+        4,
+        485649920,
+        0
+      ],
+      [
+        4,
+        489509124,
+        0
+      ]
+    ],
+    "SourceAcquire": [
+      [
+        4,
+        53852539,
+        0
+      ],
+      [
+        4,
+        55255453,
+        0
+      ]
+    ],
+    "SourceBootstrap": [
+      [
+        4,
+        13957345,
+        0
+      ],
+      [
+        4,
+        13781864,
+        0
+      ]
+    ],
+    "SourcePopulate": [
+      [
+        4,
+        301770855,
+        0
+      ],
+      [
+        4,
+        302658489,
+        0
+      ]
+    ],
+    "SourceFinalize": [
+      [
+        4,
+        114558106,
+        0
+      ],
+      [
+        4,
+        116275733,
+        0
+      ]
+    ],
+    "WorkspaceArchive": [
+      [
+        7,
+        401920294,
+        0
+      ],
+      [
+        7,
+        402662345,
+        0
+      ]
+    ],
+    "SourceArchiveVerify": [
+      [
+        4,
+        39882436,
+        0
+      ],
+      [
+        4,
+        40065027,
+        0
+      ]
+    ],
+    "SourceManifestWritable": [
+      [
+        4,
+        101558184,
+        0
+      ],
+      [
+        4,
+        101163702,
+        0
+      ]
+    ],
+    "SourceManifestFrozen": [
+      [
+        4,
+        99815610,
+        0
+      ],
+      [
+        4,
+        100298032,
+        0
+      ]
+    ],
+    "ArchiveContinuity": [
+      [
+        380,
+        102135161,
+        2362966940
+      ],
+      [
+        380,
+        104191277,
+        2362966940
+      ]
+    ],
+    "ArchiveAcceptedBody": [
+      [
+        164,
+        36390059,
+        819897448
+      ],
+      [
+        164,
+        36665614,
+        819897448
+      ]
+    ],
+    "ArchiveCapture": [
+      [
+        7,
+        100920943,
+        0
+      ],
+      [
+        7,
+        101446365,
+        0
+      ]
+    ],
+    "ArchiveVerify": [
+      [
+        7,
+        75466914,
+        0
+      ],
+      [
+        7,
+        75598273,
+        0
+      ]
+    ],
+    "ArchiveExtract": [
+      [
+        7,
+        152445493,
+        0
+      ],
+      [
+        7,
+        150343625,
+        0
+      ]
+    ],
+    "ArchiveSnapshot": [
+      [
+        7,
+        147336803,
+        0
+      ],
+      [
+        7,
+        149674314,
+        0
+      ]
+    ],
+    "WorkspaceExecute": [
+      [
+        25,
+        254138928,
+        0
+      ],
+      [
+        25,
+        249729579,
+        0
+      ]
+    ],
+    "WorkspaceFilesystem": [
+      [
+        123,
+        119111863,
+        0
+      ],
+      [
+        123,
+        123681289,
+        0
+      ]
+    ],
+    "FilesystemSnapshot": [
+      [
+        123,
+        109917367,
+        0
+      ],
+      [
+        123,
+        114488545,
+        0
+      ]
+    ],
+    "OutputClaims": [
+      [
+        1,
+        18281751,
+        0
+      ],
+      [
+        1,
+        18301001,
+        0
+      ]
+    ],
+    "TemplatePrepare": [
+      [
+        1,
+        60572226,
+        0
+      ],
+      [
+        1,
+        60837947,
+        0
+      ]
+    ],
+    "FindMissing": [
+      [
+        1,
+        390581,
+        0
+      ],
+      [
+        1,
+        269281,
+        0
+      ]
+    ],
+    "Inline": [
+      [
+        23,
+        93729305,
+        12381
+      ],
+      [
+        23,
+        102428921,
+        12381
+      ]
+    ],
+    "LocalReader": [
+      [
+        1,
+        4838999,
+        35
+      ],
+      [
+        1,
+        4851149,
+        35
+      ]
+    ],
+    "RootedReader": [
+      [
+        58,
+        1232685236,
+        606137617
+      ],
+      [
+        58,
+        1077839363,
+        606137617
+      ]
+    ],
+    "RequiredReadback": [
+      [
+        1,
+        314722665,
+        606150033
+      ],
+      [
+        1,
+        317061003,
+        606150033
+      ]
+    ],
+    "ActionCache": [
+      [
+        1,
+        130550,
+        0
+      ],
+      [
+        1,
+        205030,
+        0
+      ]
+    ]
+  },
+  "nesting": [
+    "Graph and native times partition separate owned parts of one command. A retry cohort charges the whole DICE root attempt to the native family that advances after it. The successful root is included in graph total.",
+    "Individual native and REAPI counters nest under the timeline phases. Bytes represent the exact offered closure or transferred payload for that site.",
+    "First queue comes from the NativeLink action record. Stock profiles are separate from the instrumented Slug lanes."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/stock/verified.json",
+      6408,
+      "bdf5c164ff883a607ccfac6db80d929f6eada76e3f4a28917d31393d893af826"
+    ],
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/probe/verified.json",
+      11651,
+      "32504314a70b405d2634533306e377d635176804293edf9f30947b297ec0dedb"
+    ],
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/bazel-phases.json",
+      1280,
+      "aad99c80fd32965ca53fd7f4c6307ba087d0182b24690432ad27d6165dd77512"
+    ],
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ],
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/comparison-contract.txt",
+      551,
+      "898ad15fe43deee8a62cfc2426cc349cbd0e55e12c9142f59d24c71a29b6de54"
+    ],
+    [
+      "/tmp/slug-wp425-current-o3-prequeue.3xsLV2/stock/retained-backing-failure.tail",
+      227,
+      "48ae185a277361df605988471e22bc83c9eea475ca278a4353d48d3cc9625914"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/1-slug/sealed.json",
+      862,
+      "dbd690bd9bd7ee2bd46a7bd01023112c1dacca2903e48f1e651c830fdccc402c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/1-slug/replay-sha.json",
+      775,
+      "bce00f2e9f593f2cfced0b157b2d31bc91fe3ed4f5faf78724941b172849e726"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/1-slug/packed-seals.json",
+      284,
+      "935bbbadd97b477b1d169c7e813cf7231e4a3af70e00ea43a85da94bc7ff3540"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/2-slug/sealed.json",
+      862,
+      "664058012eb28e14a4af8a7d4275f3e985eece61b3d42058859ed8b3396c1d4b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/2-slug/replay-sha.json",
+      775,
+      "f347d6222f022ccd46b088108e13dd7b989728566f0addc532abd0cffc106998"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.2GGVRo/2-slug/packed-seals.json",
+      284,
+      "a6b6e28984af91ad727f2514aee96a9addbfdde3e406189c69eca45b77b0b50b"
+    ]
+  ],
+  "decision": [
+    "The O3 stock retained wall ratio is 2.25–2.28× against the 1.25× Bazel gate. The RSS pairs pass. Slug reaches the first NativeLink queue 3.22–3.25 s later.",
+    "Bazel starts upload after 322–327 ms and records zero Build repository fetches. The Slug probes reach upload at 3.51–3.52 s. Upload and required readback take 1.50–1.65 s versus 1.39–1.44 s for Bazel upload.",
+    "Workspace retries take 1.83 s and path retries 0.96 s across the graph and native intervals. Ordered File reduces the total retry count from the prior profile's 669 to 618. The 72 singleton FileDigest retries spend 352–353 ms in native reads and 127–129 ms in graph work. The 257 Lstat retries spend 340–342 ms in graph work and 30 ms in native observations.",
+    "Measure exact earned Archive file digests that recur with the same admitted body from CrateInfo to Build. Require a new rooted frame and complete current backing comparison before reuse. The prior eager-seal and candidate path-window trials remain retired."
+  ]
+}
