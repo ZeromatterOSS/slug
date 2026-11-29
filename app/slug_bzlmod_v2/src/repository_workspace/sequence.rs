@@ -596,6 +596,24 @@ impl RepositoryWorkspaceTranscript {
             None => Err(RepositoryWorkspaceError::WrongIndex),
         }
     }
+
+    /// Bind an exact next request to this transcript's retained owners.
+    /// An exact replay returns `None` without rebinding its history.
+    #[doc(hidden)]
+    pub fn bind_next_request(
+        &self,
+        mut request: RepositoryWorkspaceRequest,
+    ) -> Result<Option<RepositoryWorkspaceRequest>, RepositoryWorkspaceError> {
+        if self.replay(&request)?.is_some() {
+            return Ok(None);
+        }
+        // Release the equal aliases while retaining the transcript's already
+        // charged reservation, predecessor bodies and descriptor guards.
+        request.reservation = self.reservation.clone();
+        request.predecessor = self.current().clone();
+        Ok(Some(request))
+    }
+
     fn visit_bodies(&self, visit: &mut impl FnMut(&RepositoryWorkspaceBody)) {
         let mut state_bodies = |state: &RepositoryWorkspaceState| {
             for entry in state.entries() {
@@ -815,21 +833,16 @@ impl RepositoryWorkspaceTranscript {
     }
     fn complete_with_budget(
         &self,
-        mut request: RepositoryWorkspaceRequest,
+        request: RepositoryWorkspaceRequest,
         mut result: RepositoryWorkspaceResult,
         mode: RepositoryWorkspaceMode,
         mut entries: Vec<RepositoryWorkspaceEntry>,
         budget: RepositoryWorkspaceRetentionLimits,
         process_body_limit: u64,
     ) -> Result<Self, RepositoryWorkspaceError> {
-        if self.replay(&request)?.is_some() {
-            return Err(RepositoryWorkspaceError::WrongIndex);
-        }
-        // Equality authenticates facts, not physical storage ownership. Transfer
-        // the already charged current owners before retaining this request;
-        // equal foreign predecessor bodies/descriptor guards must be released.
-        request.reservation = self.reservation.clone();
-        request.predecessor = self.current().clone();
+        let mut request = self
+            .bind_next_request(request)?
+            .ok_or(RepositoryWorkspaceError::WrongIndex)?;
         let (mut retention, refs, scratch) = self.completion_metadata(
             &request,
             &result,

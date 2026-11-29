@@ -66,9 +66,10 @@ both manifests and file, ordered distdir and HTTPS acquisition.
 [Pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
 [First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
-[Archive compares][archive-body-comparisons] and [origins][archive-emission] led
-to the [writer proof][archive-writer-proof]. Build saves 106 ms, queue 125 ms.
-Bind equal requests to their verified native predecessor. Keep rooted EOF.
+[Archive comparisons][archive-body-comparisons], [origins][archive-emission] and
+[writer proof][archive-writer-proof] led to [native binding][native-binding].
+The proof covers 158 matched files. Build saves 65 ms. Keep rooted EOF.
+Partition Source population and finalization next.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -217,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
 [archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
 [archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
+[native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

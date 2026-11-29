@@ -410,6 +410,45 @@ fn replay_requires_full_operation_index_predecessor_and_generation() {
 }
 
 #[test]
+fn exact_next_request_binds_to_retained_transcript_owners() {
+    let native = write(&transcript(), b"same").unwrap();
+    let published = write(&transcript(), b"same").unwrap();
+    let operation = RepositoryWorkspaceOperation::Read("out".into());
+    let published_request = published.request(operation.clone()).unwrap();
+    assert!(!Arc::ptr_eq(
+        native.reservation(),
+        published_request.reservation()
+    ));
+    assert!(!Arc::ptr_eq(
+        native.current(),
+        published_request.predecessor()
+    ));
+
+    let request = native
+        .bind_next_request(published_request)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(native.reservation(), request.reservation()));
+    assert!(Arc::ptr_eq(native.current(), request.predecessor()));
+    assert_eq!(request.index(), 1);
+    assert_eq!(request.operation(), &operation);
+    assert!(
+        native
+            .bind_next_request(published.records()[0].request().clone())
+            .unwrap()
+            .is_none()
+    );
+
+    let different = write(&transcript(), b"diff").unwrap();
+    assert_eq!(
+        native
+            .bind_next_request(different.request(operation).unwrap())
+            .unwrap_err(),
+        RepositoryWorkspaceError::ForeignPredecessor
+    );
+}
+
+#[test]
 fn equal_argv_new_index_is_a_new_sample_not_replay() {
     let initial = transcript();
     let first = initial.request(execute()).unwrap();

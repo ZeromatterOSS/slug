@@ -877,17 +877,16 @@ impl RepositoryWorkspaceCommand {
         }
         let slot = self.root_slot(request.reservation())?;
         self.compare_transcript(slot)?;
-        if self.roots[slot]
+        let Some(request) = self.roots[slot]
             .progress
             .as_ref()
             .unwrap()
             .transcript()
-            .replay(&request)
+            .bind_next_request(request)
             .map_err(PhysicalRootError::Protocol)?
-            .is_some()
-        {
+        else {
             return Ok(self);
-        }
+        };
         self.source_dependencies = self
             .source_dependencies
             .merge(sources.dependencies().owners(), &self.resources)?;
