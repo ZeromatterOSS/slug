@@ -61,7 +61,8 @@ puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 trials are at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill]
 saved 205 ms on average before first queue.
-[Upload commit][upload-commit] spends 465 of 474 ms waiting on the store.
+[Upload phases][upload-phases] put 463–516 ms before store close. Adjacent
+Source pairs offer at most 56–60 ms in the model. Keep uploads serial.
 [PID1 wakeups][native-child-exit] saved 207 ms before first queue.
 [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
@@ -79,16 +80,16 @@ Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
 [Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
 [Archive first reads][archive-first-digest] hash 794 MB. The [seal digest
-trial][seal-digest-trial] regressed CrateInfo. Measure Source upload and durable
-commit after the ACK fix.
+trial][seal-digest-trial] regressed CrateInfo. Attribute first-action work before
+the first verified upload.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
 syntax, global path caches and concurrent Archive batching.
 
-Prior receipts at `124b41411`. [XZ][xz-design], [six-archive
-gate][xz-receipt], [Archive attribution][frontier] and [Registration][registration].
+Prior receipts at `124b41411`. [XZ][xz-design], [six archives][xz-receipt],
+[Archive][frontier] and [Registration][registration].
 
 ## Outcome and compatibility
 
@@ -215,7 +216,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
 [readback-phases]: wp1225-required-readback-phases-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
-[upload-commit]: wp1225-upload-store-commit-attribution-2026-11-29.json
+[upload-phases]: wp1225-after-ack-source-upload-phases-2026-11-29.json
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json

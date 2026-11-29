@@ -1,0 +1,382 @@
+{
+  "source": "1e5597b3d0c286c7d877bdb93c8091dbfe0adb9f",
+  "prior": [
+    "wp1225-upload-store-commit-attribution-2026-11-29.json",
+    "wp1225-paired-source-uploads-2026-11-28.json",
+    "wp1225-retained-gate-after-ack-2026-11-29.json"
+  ],
+  "scope": "Two protected pinned SHA Rust Builds after exact CrateInfo on separate retained daemons. Each used fresh NativeLink 1.7.1 with fast and slow filesystem stores. Reader uploads enter the join only before first worker queue.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "instrumented_binary_sha256": "3f894c2a12b617be0d59da90a59f57fab8b6ea2019f6cab8863a46f176c2feee",
+  "worker_output_columns": [
+    "ordered artifact name",
+    "Slug Action digest",
+    "shared output digest"
+  ],
+  "worker_outputs": [
+    [
+      "libtinyjson-1317710085.rlib",
+      "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "process_wrapper",
+      "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ],
+    [
+      "libsupport-483290713.rlib",
+      "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "probe",
+      "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ]
+  ],
+  "retained_xz_backings_per_lane": 6,
+  "timing": "Pair each digest with both temp-to-content renames and retain the tier whose rename was observed last. Inotify stamps record userspace delivery. The handoff or last-write to close interval covers final store work and observer delivery, including but not isolating flush/sync. Producer timers partition begin-to-finish time and wait/read measure elapsed time.",
+  "phase_columns": [
+    "uploads",
+    "bytes",
+    "begin_to_finish_queue_ns",
+    "permit_wait_ns",
+    "read_ns",
+    "SHA_ns",
+    "allocation_ns",
+    "other_before_finish_queue_ns",
+    "finish_queue_to_verified_reply_ns",
+    "finish_queue_to_handoff_ns",
+    "handoff_to_last_write_if_later_ns",
+    "later_tier_handoff_or_last_write_to_close_ns",
+    "later_tier_close_to_rename_ns",
+    "last_rename_to_reply_ns",
+    "slow_tier_later_or_tied"
+  ],
+  "phase_buckets_start_inclusive_bytes": [
+    0,
+    4096,
+    65536,
+    1048576,
+    16777216
+  ],
+  "overlap_method": "Walk the first verified Action, Command, and Directory closure in upload order. It contains 95 nonempty digests on an empty store. Treat every nonreader and the one 35-byte local source as barriers. Limit each edge to the smaller of predecessor handoff-to-reply and successor begin-to-verified-finish. This zero-contention model uses observed times and is neither a speedup measurement nor proof that overlap would preserve the source custody policy.",
+  "lanes": {
+    "0-slug": {
+      "build_ns": 7962675686,
+      "first_queue_ns": 5952619791,
+      "accounted_peak_rss_kib": 651004,
+      "first_reader_begin_ns": 4424799120,
+      "reader_window_ns": 1197218550,
+      "later_reader_uploads_excluded": 9,
+      "store_observer": {
+        "events": 20245,
+        "max_read_batch_bytes": 1728
+      },
+      "phase_totals": [
+        59,
+        606137652,
+        591656340,
+        154843236,
+        194672659,
+        237954675,
+        2784977,
+        1400793,
+        526378691,
+        119870,
+        3797818,
+        516013934,
+        2640971,
+        3806098,
+        32
+      ],
+      "phases_by_size": [
+        [
+          9,
+          9023,
+          1007193,
+          117910,
+          868503,
+          5930,
+          3130,
+          11720,
+          29796786,
+          24870,
+          653982,
+          28031248,
+          496683,
+          590003,
+          6
+        ],
+        [
+          14,
+          226585,
+          1402176,
+          173841,
+          1084544,
+          112410,
+          9131,
+          22250,
+          61682039,
+          23140,
+          1424956,
+          58812895,
+          668394,
+          752654,
+          7
+        ],
+        [
+          10,
+          4508614,
+          5874882,
+          1435683,
+          2339076,
+          2040093,
+          36470,
+          23560,
+          52791402,
+          15650,
+          527823,
+          51246053,
+          368351,
+          633525,
+          6
+        ],
+        [
+          20,
+          118585324,
+          122772424,
+          32685523,
+          42151296,
+          47046224,
+          585770,
+          303611,
+          138900400,
+          41010,
+          910427,
+          135851146,
+          838532,
+          1259285,
+          10
+        ],
+        [
+          6,
+          482808106,
+          460599665,
+          120430279,
+          148229240,
+          188750018,
+          2150476,
+          1039652,
+          243208064,
+          15200,
+          280630,
+          242072592,
+          269011,
+          570631,
+          3
+        ]
+      ],
+      "adjacent_rooted_sources": {
+        "edges": 36,
+        "disjoint_in_order_pairs": 21,
+        "disjoint_in_order_ns": 40702658,
+        "best_disjoint_pairs": 18,
+        "best_disjoint_ns": 60289640,
+        "all_edges_ns": 67678429
+      }
+    },
+    "1-slug": {
+      "build_ns": 7860241977,
+      "first_queue_ns": 5796641079,
+      "accounted_peak_rss_kib": 656428,
+      "first_reader_begin_ns": 4325839956,
+      "reader_window_ns": 1145479384,
+      "later_reader_uploads_excluded": 9,
+      "store_observer": {
+        "events": 20250,
+        "max_read_batch_bytes": 2016
+      },
+      "phase_totals": [
+        59,
+        606137652,
+        583178050,
+        153752123,
+        187321086,
+        237879329,
+        2803983,
+        1421529,
+        473492693,
+        111000,
+        4342409,
+        462812421,
+        2656606,
+        3570257,
+        34
+      ],
+      "phases_by_size": [
+        [
+          9,
+          9023,
+          848254,
+          91672,
+          740652,
+          4200,
+          2090,
+          9640,
+          33390479,
+          19210,
+          785813,
+          31592871,
+          474583,
+          518002,
+          8
+        ],
+        [
+          14,
+          226585,
+          1491272,
+          142860,
+          1214262,
+          100240,
+          9510,
+          24400,
+          50169762,
+          20100,
+          1537929,
+          47100087,
+          684814,
+          826832,
+          7
+        ],
+        [
+          10,
+          4508614,
+          6087404,
+          1413612,
+          2576934,
+          2037568,
+          37120,
+          22170,
+          50792493,
+          16420,
+          493392,
+          49425396,
+          345892,
+          511393,
+          6
+        ],
+        [
+          20,
+          118585324,
+          119464650,
+          30303947,
+          41709920,
+          46572959,
+          585983,
+          291841,
+          131262240,
+          41790,
+          1214032,
+          127903435,
+          903765,
+          1199218,
+          11
+        ],
+        [
+          6,
+          482808106,
+          455286470,
+          121800032,
+          141079318,
+          189164362,
+          2169280,
+          1073478,
+          207877719,
+          13480,
+          311243,
+          206790632,
+          247552,
+          514812,
+          2
+        ]
+      ],
+      "adjacent_rooted_sources": {
+        "edges": 36,
+        "disjoint_in_order_pairs": 21,
+        "disjoint_in_order_ns": 34552361,
+        "best_disjoint_pairs": 18,
+        "best_disjoint_ns": 55519122,
+        "all_edges_ns": 61156312
+      }
+    }
+  },
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/summary.json",
+      5620,
+      "a5abbba10f723eb93029a21bbae544664a70078bf9944c900402213f85339a5b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/0-slug/measurement.json",
+      2271,
+      "b12b2d42f6188aab6505996e3194cfc229ad4e030eee7de054ef8ed6967e2f34"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/0-slug/timeline.json",
+      1203,
+      "976db4b09b6b6576dbd8aec2595aa014508a61fd735a55b8b76c39e334a4c9c2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/0-slug/upload-commit.json",
+      13790,
+      "46259cc84c55b899836b1c1a95c05af3bca2dcac207e50a36c355c533d2ba30d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/0-slug/upload-producer.json",
+      10731,
+      "d98ff3728ce68b7c64949542f43224c28fee4c0b476ff0d48acc0e11c71741d7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/1-slug/measurement.json",
+      2272,
+      "f85688b26a0f1a678b6a832522eb7fdb183f06a0eee55cb6901126c08d3010cb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/1-slug/timeline.json",
+      1203,
+      "ed3cdf4fbfb05c1e9c6f554d05322704f1b20ac2e3b62fb353d8d673a7f18d28"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/1-slug/upload-commit.json",
+      13785,
+      "467241d551cd18087d3ea91b15cdcd7763c4e54a6b8ff3c29289cf9943f4404e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.Bge2fG/1-slug/upload-producer.json",
+      10728,
+      "50c8abd50ab798dbd79b725b610afa8671db7ff170926388e3fddb2972bf3844"
+    ],
+    [
+      "/tmp/slug-wp425-after-ack-upload.snrBsx/restored-qualification.tail",
+      154,
+      "4dc1e1f855d804d2e4c23a4a8693d541b75ee61ff27b289eff5bbf0d91267c99"
+    ]
+  ],
+  "restored": {
+    "binary_sha256": "a070f65c36e0e4125f430406f0bbfb888f778db60d3030aa3c2c72a3c74c2785",
+    "reference_binary_sha256": "a070f65c36e0e4125f430406f0bbfb888f778db60d3030aa3c2c72a3c74c2785",
+    "rebuilt_elf_differing_sections": [],
+    "validation": [
+      "Offline locked release-symbols installed qualification CLI",
+      "Protected one-shot, retained daemon, and contended daemon"
+    ]
+  },
+  "decision": "Keep serial Source staging. The 21 in-order pairs offer 35–41 ms of modeled overlap and the best disjoint pairs offer 56–60 ms. Attribute the first action’s pre-upload interval on the protected retained command. Preserve native/source custody and exact first action inputs."
+}
