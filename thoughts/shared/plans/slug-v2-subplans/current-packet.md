@@ -65,10 +65,9 @@ saved 205 ms on average before first queue.
 saved 207 ms. [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 ms in finalizers. [Workspace retries][workspace-graph] take 530–536 ms.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
-[Native sealed capture][native-capture] lowered [verification][source-archive-phases]
-from 193–198 ms to 113–114 ms. Hash to EOF after all four seals and check frame
-and scope around extraction. Drop the FD before credit. Keep both Source manifests
-and original file, ordered distdir and HTTPS acquisition.
+[Native sealed capture][native-capture] cut [verification][source-archive-phases]
+to 113–114 ms. Hash to sealed EOF, check frame and scope, and drop FD before credit.
+Keep both manifests and original file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
 [Pre-upload][preupload-native] spends 2.76–2.79 s in native and 1.33–1.35 s in graph.
@@ -78,8 +77,9 @@ and original file, ordered distdir and HTTPS acquisition.
 [Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
 [Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
 [Retained overlap][retained-overlap] finds 568 ms on four fresh Sources with equal
-manifests. All 1,078 Build configured-analysis keys also evaluated in CrateInfo.
-Trace the repeated outcomes and DICE lookup states. Keep fresh inputs and Process checks.
+manifests. All 1,078 Build configured-analysis keys were [valid in CrateInfo][configured-outcomes].
+Changed dependencies triggered 2,049 evaluations, returning 969 pending results.
+Trace the first changed edges. Keep fresh inputs and Process checks.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -219,6 +219,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
 [native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
 [retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
+[configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

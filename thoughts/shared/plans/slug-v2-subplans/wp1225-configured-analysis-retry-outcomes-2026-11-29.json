@@ -1,0 +1,244 @@
+{
+  "source": "abe6d68d1790399b0f2e2fa8107f8e3e5b9d9fb1",
+  "prior": "7426156de4331093b38c955448923ba35a0a12eb",
+  "scope": "Two fresh protected NativeLink 1.7.1 lanes. Each retained daemon runs CrateInfo then Build with the four fixed actions. Exact typed outcome and DICE worker result are joined using the worker key index within each process.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "525364f60b400559ccbcea66d17504296a9ce07c2a6c85edad3f4502d805bc5f",
+    "rebuilt_stock": "774d15f2014cb3ca6ed3d074a805542435d5858ed8d4e11d236844e31eb09237"
+  },
+  "validation": "CrateInfo, publication, four ordered worker action/output digests and four Source manifest receipts match. Six sealed XZ backings and one packed Source are stable and their verified digests agree with prior qualification. Stock loadable ELF matches after instrumentation removal.",
+  "command_order": [
+    "CrateInfo",
+    "Build"
+  ],
+  "lookups": "compute is a direct DICE Compute lookup. The other outcomes follow a CheckDeps lookup. Hit and CheckDeps NoChange skip evaluation.",
+  "prime_activity": "Recorded as call counts and key counts. The strongest prior result for the exact process-local ID classifies Build. CrateInfo uses none because it is the first command.",
+  "rows_columns": [
+    "family",
+    "lookup",
+    "prime_activity",
+    "validity",
+    "outcome",
+    "calls",
+    "first_keys"
+  ],
+  "row_values": [
+    [
+      "observed",
+      "legacy"
+    ],
+    [
+      "compute",
+      "changed_deps",
+      "no_deps"
+    ],
+    [
+      "none",
+      "evaluated_transient_only",
+      "evaluated_valid"
+    ],
+    [
+      "valid",
+      "transient",
+      "transient_with_activation"
+    ],
+    [
+      "success",
+      "analysis_error",
+      "frontier_error",
+      "lstat",
+      "file_digest",
+      "other_path",
+      "mixed_path",
+      "workspace_reservation",
+      "workspace_operation",
+      "source_snapshot",
+      "repository",
+      "download",
+      "environment_bootstrap_elf",
+      "repository_process_filesystem",
+      "mixed_need"
+    ]
+  ],
+  "outcomes_per_lane": [
+    {
+      "calls_keys": [2847, 1239],
+      "lookups": {
+        "compute": 2820,
+        "changed_deps": 27
+      },
+      "validity": {
+        "valid": 1241,
+        "transient": 1606
+      },
+      "typed_outcomes": {
+        "success": 1241,
+        "lstat": 861,
+        "other_path": 304,
+        "mixed_path": 74,
+        "workspace_reservation": 58,
+        "workspace_operation": 154,
+        "source_snapshot": 6,
+        "repository": 68,
+        "environment_bootstrap_elf": 15,
+        "mixed_need": 66
+      },
+      "prime_activity": {
+        "none": [2847, 1239]
+      },
+      "rows": [
+        [0, 0, 0, 0, 0, 1239, 1125],
+        [0, 0, 0, 1, 3, 836, 106],
+        [0, 0, 0, 1, 5, 304, 2],
+        [0, 0, 0, 1, 6, 74, 0],
+        [0, 0, 0, 1, 7, 58, 4],
+        [0, 0, 0, 1, 8, 154, 0],
+        [0, 0, 0, 1, 9, 6, 0],
+        [0, 0, 0, 1, 10, 68, 2],
+        [0, 0, 0, 1, 12, 15, 0],
+        [0, 0, 0, 1, 14, 66, 0],
+        [0, 1, 0, 0, 0, 2, 0],
+        [0, 1, 0, 1, 3, 25, 0]
+      ]
+    },
+    {
+      "calls_keys": [2049, 1078],
+      "lookups": {
+        "changed_deps": 2049
+      },
+      "validity": {
+        "valid": 1080,
+        "transient": 969
+      },
+      "typed_outcomes": {
+        "success": 1080,
+        "lstat": 540,
+        "other_path": 90,
+        "mixed_path": 14,
+        "workspace_reservation": 58,
+        "workspace_operation": 157,
+        "source_snapshot": 6,
+        "repository": 57,
+        "mixed_need": 47
+      },
+      "prime_activity": {
+        "evaluated_valid": [2049, 1078]
+      },
+      "rows": [
+        [0, 1, 2, 0, 0, 1080, 973],
+        [0, 1, 2, 1, 3, 540, 97],
+        [0, 1, 2, 1, 5, 90, 0],
+        [0, 1, 2, 1, 6, 14, 0],
+        [0, 1, 2, 1, 7, 58, 8],
+        [0, 1, 2, 1, 8, 157, 0],
+        [0, 1, 2, 1, 9, 6, 0],
+        [0, 1, 2, 1, 10, 57, 0],
+        [0, 1, 2, 1, 14, 47, 0]
+      ]
+    }
+  ],
+  "decision": "Both lanes agree. All 1,078 Build keys produced a valid value in CrateInfo. Build starts all 2,049 evaluations after a changed dependency. Of 969 unresolved results, 540 need Lstat only. Trace the first changed edges and preserve pending work and source freshness.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/summary.json",
+      5979,
+      "4aafead9f66cdc7190995ee5ab52f6105dbf94668dc0226ba1694cbbdfb02245"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/measurement.json",
+      2411,
+      "ee1454472a41d8b172a7589ff47f8f65e1a54dd1ad136927d9d090e3bd0937d6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/timeline.json",
+      1203,
+      "0ebcc9bad429c62da06179a9595a082c1425756a11f6deb7170b0f51e5ec8aff"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/replay-sha.json",
+      775,
+      "398b7978ea24bfb414b70a49d57a2a07ffb9b8b7fc67c243d6f6c767f5632e3b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/packed-seals.json",
+      284,
+      "30962ec383e6b4adb0b3caf5e3474f739e0bad6f9942f9fd5a0f652d8cf38e68"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/retained-source-graph.json",
+      6971,
+      "9b2c1f70c5a6aa24afdc163061ff45d35ce383872891f0ac989deeb8eed7d3f3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/configured-outcomes.json",
+      382,
+      "c9e6645ede22347f650e57be4591ec4cef04bbd39c3816624c31528da23e9342"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/0-slug/nativelink.ready",
+      2060,
+      "ab3a91d07b3ba9e562040e9568b1dae326f6f71147c3b65952461f2825383055"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/measurement.json",
+      2411,
+      "6134126efb3d05d82b9e74cad49c5d5739dde894e210cd6d03d2ec1b44f44df9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/timeline.json",
+      1203,
+      "58c04825243f9e6f3fcba1bf2470e422846f8ec8df78b5a2f188477c0663401c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/replay-sha.json",
+      775,
+      "3429a881538cf7e8c3f1eb4adf3e1dddb004aa4441b6fcda14066cbe389df5a8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/packed-seals.json",
+      284,
+      "a926dcd770f586b7f5e3d7b41159b2d3c5548090314b3bb87a699c036bfc2caa"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/retained-source-graph.json",
+      6970,
+      "7fa0b6c5cbed19e926e9ad4b726317f48d0a1fc872bb708248b6c90c989dedc7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/configured-outcomes.json",
+      382,
+      "c9e6645ede22347f650e57be4591ec4cef04bbd39c3816624c31528da23e9342"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.wJ4NvB/1-slug/nativelink.ready",
+      2060,
+      "f647c82fd152d119112568d93155550f9750dd625126c0872e3f7a1d1e0c8dd1"
+    ],
+    [
+      "/tmp/slug-wp425-configured-outcomes.5RgTVH/probe-run.tail",
+      196,
+      "e26389b1c6e0c16a9c1b97c04069c9d167240d168b12878715553d941f8ddc69"
+    ],
+    [
+      "/tmp/slug-wp425-configured-outcomes.5RgTVH/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ]
+  ]
+}
