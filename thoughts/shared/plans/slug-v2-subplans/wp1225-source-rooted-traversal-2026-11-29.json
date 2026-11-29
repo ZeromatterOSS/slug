@@ -1,0 +1,183 @@
+{
+  "source": "c2e9fb2bdc0abb2bc498271cabcfd2125c528c9a",
+  "prior": "wp1225-source-populate-finalize-2026-11-29.json",
+  "scope": "Two protected retained Builds after exact CrateInfo and with fresh NativeLink 1.7.1. Counters distinguish the selected packed extraction from all eight rooted Source manifests.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "ec8210054f654bfe37599c9e80e17a6cd803b3c7eb5b899a98a1848cc1a1e0d0",
+    "probe": "9a7596ae3afb95fa6d3db7e92fa73d67408208463db57a49e0e7244b2f7727c6",
+    "stock_rebuild": "d039f1a9d2be7284d64f8881f043efc714f41d245b7754d6f3bfb310b60de2ab"
+  },
+  "validation": "Exact CrateInfo, four ordered action and output digests, published execution, six sealed XZ digests and the packed Source digest agree with pinned qualification. Restored loadable ELF matches.",
+  "lane_columns": [
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [7234014820, 5165602134, 658048],
+    [7196731066, 5173964243, 657740]
+  ],
+  "phase_columns": [
+    "calls",
+    "elapsed_ns",
+    "components_or_bytes"
+  ],
+  "phases": {
+    "SourcePackedExtract": [
+      [1, 154997721, 67196890],
+      [1, 158439844, 67196890]
+    ],
+    "SourcePackedEnsure": [
+      [4492, 24219392, 18500],
+      [4492, 24282173, 18500]
+    ],
+    "SourcePackedParent": [
+      [4492, 16373297, 17552],
+      [4492, 16323005, 17552]
+    ],
+    "SourcePackedOpenWrite": [
+      [3544, 11954496, 0],
+      [3544, 12023020, 0]
+    ],
+    "SourceInitialCapture": [
+      [4, 113531398, 249101647],
+      [4, 114026332, 249101647]
+    ],
+    "SourceFinalCapture": [
+      [4, 111566399, 249101647],
+      [4, 114490715, 249101647]
+    ],
+    "SourceScanDirectory": [
+      [18668, 65936258, 0],
+      [18668, 67305323, 0]
+    ],
+    "SourceScanParent": [
+      [16468, 59422906, 62196],
+      [16468, 60641624, 62196]
+    ],
+    "SourceScanFileStream": [
+      [8218, 215462985, 498203294],
+      [8218, 219574030, 498203294]
+    ]
+  },
+  "interpretation": [
+    "Packed directory creation takes 24 ms and parent lookups take 16 ms. The selected BCR parser prepares parents and then opens 3544 regular files. Parent counters also include paths for directories and symlinks.",
+    "Manifest parent work takes 59–61 ms across both captures. Directory counters include the parent opens and direct directory enumeration opens. Rooted file stream times can overlap across scoped helpers and cannot be subtracted from manifest wall time.",
+    "The third counter records traversed components for packed ensure and parent lookup sites, compressed input bytes for packed extract, and regular file bytes for scans."
+  ],
+  "decision": "Try passing the directory descriptor opened by rooted parent preparation into the same BCR regular-file create. Keep the existing single-link and opened/named frame checks, limits, modes, EOF and manifests. Study read-side traversal separately. The 1.25× Bazel gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/summary.json",
+      5980,
+      "5fd413a8ccd69bf2edde880dc8f9e458a5c13525ef93b0c647358686f499f4e0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/measurement.json",
+      2411,
+      "e39e6b70654386d092f121e88f4fd233ad049662806ecf8a670b7c9512751b5f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/timeline.json",
+      1203,
+      "c3124cd3c0f12c1f92aeb5e1e737aa85575a9c4544487e503be4a1648a84c3a3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/replay-sha.json",
+      775,
+      "c7ad3da2a74704e099d9c0d49c623208b80b42b6d12aadd9b4efadb1973027c2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/packed-seals.json",
+      284,
+      "03415b62cb47fdb60f8e8fb19bc0306a33744d52511f7597dfa19077dbde2663"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/preupload.json",
+      2354,
+      "7dce0b5ae36ae473c5fc4f4f8ca18eb0368847b68efd13e5a293a6baddf0fd4d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/build.window.json",
+      155,
+      "6c7eae4bd17b13f0f95ffa768d76c4d7405010dd65a0c76fc21f1c9d907a6fd7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/0-slug/nativelink.ready",
+      2060,
+      "ef958d38069d605132c28a960ece5bc34758ac035eaad360dc189bbe15a9e801"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/measurement.json",
+      2412,
+      "06f5ecd10152100cfcc2d3db2f40b829e2af7c597fab85474ce55a230045823d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/timeline.json",
+      1203,
+      "323d5e0f509eda1d10c8a418d95fb71238e795ebb1efd60e34155ee648e38483"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/replay-sha.json",
+      775,
+      "4e9186878a0f944c2fa6eb1a9bba9fe944cc07288c39d1a3b3d9b3285fb1316a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/packed-seals.json",
+      284,
+      "5775281a30da294d138e8175b5c115b4934d6cf87023043288f9db583f735d8b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/preupload.json",
+      2354,
+      "f14cfd0180948b94bc138abb022fba6cb0b11e95627e53725fe2d92d1b939af9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/build.window.json",
+      155,
+      "3e1ffa627ec7c4e7af0b1b0726cf37949e0dbf095fac1e1546d8e230f579a3b8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.OXEPki/1-slug/nativelink.ready",
+      2060,
+      "2533fb28264e153af9dd013990ce824b2dde11a0fa31c457ef9528a223ca2117"
+    ],
+    [
+      "/tmp/slug-wp425-source-traversal.1gVNnr/probe-run.tail",
+      198,
+      "e7d3b64a6b936a456a79fccb92853905fad745d106c3a9005798edfeda9cc0d3"
+    ],
+    [
+      "/tmp/slug-wp425-source-traversal.1gVNnr/probe-compile.tail",
+      16384,
+      "a877708b1bfb3a77f2bb857b6795a5aacbc19997fb6c43ad9a92cf8bbf9b42b2"
+    ],
+    [
+      "/tmp/slug-wp425-source-traversal.1gVNnr/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-traversal.1gVNnr/restored-build.tail",
+      16384,
+      "11325a84d60fb5ee7c565bd107a6d51b5f842790de921b71d0faeeeb8e8663bd"
+    ]
+  ]
+}

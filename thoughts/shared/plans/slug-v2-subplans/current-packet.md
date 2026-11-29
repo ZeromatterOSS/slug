@@ -68,7 +68,9 @@ both manifests, file, ordered distdir and HTTPS.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source phases][source-split] spend 154–158 ms in packed extraction and 225–229 ms
-in both manifests. Measure rooted traversal in extraction and small-file reads.
+in both manifests. [Rooted traversal][source-traversal] takes 40 ms in packed
+extraction and 59–61 ms in scan parent lookups. Fuse BCR regular-file creation
+with its parent walk, then assess the scan path.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -219,6 +221,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-split]: wp1225-source-populate-finalize-2026-11-29.json
+[source-traversal]: wp1225-source-rooted-traversal-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
