@@ -3889,7 +3889,7 @@ impl BuildCommandEvaluation {
         &self,
         owner: &ConfiguredTargetKey,
         action: usize,
-    ) -> Result<super::ActionPrerequisitePlan<'_>, Arc<str>> {
+    ) -> Result<super::ActionPrerequisitePlan, Arc<str>> {
         super::ActionPrerequisitePlan::new(&self.action_closure, owner, action)
     }
 
@@ -3897,7 +3897,7 @@ impl BuildCommandEvaluation {
     /// forest. This metadata view does not authorize execution or publication.
     pub fn requested_action_prerequisites(
         &self,
-    ) -> Result<super::RequestedActionPrerequisitePlan<'_>, Arc<str>> {
+    ) -> Result<super::RequestedActionPrerequisitePlan, Arc<str>> {
         super::RequestedActionPrerequisitePlan::new(
             &self.action_closure,
             self.requested_artifacts()?,

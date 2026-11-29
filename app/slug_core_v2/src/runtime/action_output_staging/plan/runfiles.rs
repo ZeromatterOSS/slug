@@ -9,7 +9,7 @@ pub(super) struct CoupledTree {
     manifest: ActionOutput,
 }
 
-fn producer(plan: &PreparedActionPlan<'_>, artifact: &AnalysisArtifact) -> io::Result<usize> {
+fn producer(plan: &PreparedActionPlan, artifact: &AnalysisArtifact) -> io::Result<usize> {
     let AnalysisArtifact::Derived { owner, output } = artifact else {
         return Err(io::Error::other("runfiles backing must be derived"));
     };
@@ -29,7 +29,7 @@ fn producer(plan: &PreparedActionPlan<'_>, artifact: &AnalysisArtifact) -> io::R
 }
 
 pub(super) fn expand_groups(
-    plan: &PreparedActionPlan<'_>,
+    plan: &PreparedActionPlan,
     inputs: Option<&crate::runtime::native_source_access::NativeActionChainInputs>,
     groups: &mut SmallMap<usize, SmallSet<ActionOutput>>,
 ) -> io::Result<Vec<CoupledTree>> {
@@ -112,7 +112,7 @@ pub(super) fn expand_groups(
 
 pub(super) fn stage_trees(
     owner: &ConfiguredOutputOwner,
-    plan: &PreparedActionPlan<'_>,
+    plan: &PreparedActionPlan,
     inputs: Option<&crate::runtime::native_source_access::NativeActionChainInputs>,
     trees: Vec<CoupledTree>,
     reserved: &SmallSet<&str>,

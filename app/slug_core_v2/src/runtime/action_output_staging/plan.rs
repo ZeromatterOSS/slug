@@ -82,7 +82,7 @@ impl ConfiguredOutputOwner {
     #[cfg(test)]
     pub(in crate::runtime) fn stage_planned_outputs(
         &self,
-        plan: &PreparedActionPlan<'_>,
+        plan: &PreparedActionPlan,
     ) -> io::Result<Vec<PlannedActionOutputStaging>> {
         self.stage_outputs_with_inputs(plan, None)
     }
@@ -94,12 +94,12 @@ impl ConfiguredOutputOwner {
         let plan = inputs
             .plan()
             .map_err(|error| io::Error::other(error.to_string()))?;
-        self.stage_outputs_with_inputs(&plan, Some(inputs))
+        self.stage_outputs_with_inputs(plan, Some(inputs))
     }
 
     fn stage_outputs_with_inputs(
         &self,
-        plan: &PreparedActionPlan<'_>,
+        plan: &PreparedActionPlan,
         inputs: Option<&crate::runtime::native_source_access::NativeActionChainInputs>,
     ) -> io::Result<Vec<PlannedActionOutputStaging>> {
         let mut groups: SmallMap<usize, SmallSet<ActionOutput>> = SmallMap::new();

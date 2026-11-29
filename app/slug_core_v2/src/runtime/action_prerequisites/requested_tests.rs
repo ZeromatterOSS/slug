@@ -98,7 +98,7 @@ alias(name = "source_alias", actual = ":input")
 empty(name = "empty")
 "#;
 
-fn action_outputs(plan: &RequestedActionPrerequisitePlan<'_>) -> Vec<Vec<String>> {
+fn action_outputs(plan: &RequestedActionPrerequisitePlan) -> Vec<Vec<String>> {
     plan.actions()
         .iter()
         .map(|step| {
@@ -112,7 +112,7 @@ fn action_outputs(plan: &RequestedActionPrerequisitePlan<'_>) -> Vec<Vec<String>
 }
 
 fn group_snapshot(
-    target: &crate::runtime::RequestedTargetArtifacts<'_>,
+    target: &crate::runtime::RequestedTargetArtifacts,
 ) -> Vec<(&'static str, bool, Vec<usize>)> {
     target
         .groups()

@@ -33,30 +33,30 @@ enum ActionSelection {
     Requested,
 }
 
-/// Borrowed action order with an explicit distinction between a selected action
+/// Immutable action order with an explicit distinction between a selected action
 /// and a complete requested-artifact forest. Neither conveys execution authority.
-#[derive(Debug)]
-pub enum PreparedActionPlan<'a> {
-    Selected(ActionPrerequisitePlan<'a>),
-    Requested(RequestedActionPrerequisitePlan<'a>),
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub enum PreparedActionPlan {
+    Selected(ActionPrerequisitePlan),
+    Requested(RequestedActionPrerequisitePlan),
 }
 
-impl<'a> PreparedActionPlan<'a> {
-    pub fn actions(&self) -> &[PlannedAction<'a>] {
+impl PreparedActionPlan {
+    pub fn actions(&self) -> &[PlannedAction] {
         match self {
             Self::Selected(plan) => plan.actions(),
             Self::Requested(plan) => plan.actions(),
         }
     }
 
-    pub fn requested(&self) -> Option<&RequestedActionPrerequisitePlan<'a>> {
+    pub fn requested(&self) -> Option<&RequestedActionPrerequisitePlan> {
         match self {
             Self::Selected(_) => None,
             Self::Requested(plan) => Some(plan),
         }
     }
 
-    pub fn selected_action(&self) -> Option<&'a slug_analysis_v2::ConfiguredAction> {
+    pub fn selected_action(&self) -> Option<&slug_analysis_v2::ConfiguredAction> {
         match self {
             Self::Selected(plan) => plan.actions().last().map(PlannedAction::action),
             Self::Requested(_) => None,
@@ -65,10 +65,7 @@ impl<'a> PreparedActionPlan<'a> {
 }
 
 impl ActionSelection {
-    fn plan<'a>(
-        &self,
-        build: &'a BuildCommandEvaluation,
-    ) -> Result<PreparedActionPlan<'a>, Arc<str>> {
+    fn plan(&self, build: &BuildCommandEvaluation) -> Result<PreparedActionPlan, Arc<str>> {
         match self {
             Self::Selected { owner, action } => build
                 .action_prerequisites(owner, *action)
@@ -80,6 +77,19 @@ impl ActionSelection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct ActionChainPlanningKey(ActionChainStagingKey);
+
+// Source demand advances independently from the analyzed build frontier.
+// Retain the pure selection and ordered source set across those retries.
+#[derive(Allocative)]
+struct PlannedActionChain {
+    evaluation: Arc<Result<BuildCommandEvaluation, BuildCommandError>>,
+    observations: PathObservationEpoch,
+    plan: Result<Arc<PreparedActionPlan>, Arc<str>>,
+    sources: SmallSet<AnalysisArtifact>,
+}
+
 /// Complete reachable source metadata, associated with the retained build frontier.
 /// Transport effects and producer results never enter this DICE-owned value.
 /// Requested preparation can retain a failed build; inspect `evaluation()` before
@@ -89,6 +99,7 @@ pub struct PreparedActionChainInputs {
     workspace: NormalizedAbsolutePath,
     evaluation: Arc<Result<BuildCommandEvaluation, BuildCommandError>>,
     selection: ActionSelection,
+    plan: Result<Arc<PreparedActionPlan>, Arc<str>>,
     sources: Arc<[Arc<ObservedSourceArtifactInput>]>,
     observations: PathObservationEpoch,
     certificate: SourceCertificate,
@@ -99,8 +110,8 @@ impl PreparedActionChainInputs {
         self.evaluation.as_ref().as_ref()
     }
 
-    pub fn plan(&self) -> Result<PreparedActionPlan<'_>, Arc<str>> {
-        self.selection.plan(self.evaluation().map_err(error)?)
+    pub fn plan(&self) -> Result<&PreparedActionPlan, Arc<str>> {
+        self.plan.as_deref().map_err(Arc::clone)
     }
 
     pub fn sources(&self) -> impl ExactSizeIterator<Item = &SourceArtifactInput> {
@@ -145,31 +156,75 @@ impl ActionChainStagingKey {
         &self,
         ctx: &mut DiceComputations<'_>,
     ) -> Result<PreparationOutcome<Arc<PreparedActionChainInputs>>, Arc<str>> {
-        let root = BuildCommandRootObservationKey::for_source_staging(self.build.clone())
+        let planned = match ctx
+            .compute(&ActionChainPlanningKey(self.clone()))
+            .await
+            .map_err(error)?
+        {
+            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
+            PreparationOutcome::Complete(result) => result?,
+        };
+        let mut observations = planned.observations.dupe();
+        let sources = match observe_declared_sources(
+            &self.build.workspace,
+            &planned.sources,
+            &mut observations,
+            ctx,
+        )
+        .await?
+        {
+            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
+            PreparationOutcome::Complete(sources) => sources,
+        };
+        let certificate = SourceCertificate::from_epoch(observations.dupe()).map_err(error)?;
+        let prepared = PreparedActionChainInputs {
+            workspace: self.build.workspace.dupe(),
+            evaluation: planned.evaluation.clone(),
+            selection: self.selection.clone(),
+            plan: planned.plan.clone(),
+            sources: sources.into(),
+            observations,
+            certificate,
+        };
+        // Pure preflight of all support ownership and physical topology before effects.
+        if let Ok(plan) = &prepared.plan {
+            for step in plan.actions() {
+                prepared.prepare_runfiles_action(step.action())?;
+                prepared.prepare_artifact_symlink(step.action())?;
+            }
+        }
+        Ok(PreparationOutcome::Complete(Arc::new(prepared)))
+    }
+}
+
+impl ActionChainPlanningKey {
+    async fn prepare(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+    ) -> Result<PreparationOutcome<Arc<PlannedActionChain>>, Arc<str>> {
+        let root = BuildCommandRootObservationKey::for_source_staging(self.0.build.clone())
             .ok_or_else(|| error("action chain staging requires an observed build root"))?;
         let terminal = match ctx.compute(&root).await.map_err(error)? {
             PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
             PreparationOutcome::Complete(result) => result.map_err(error)?,
         };
-        let mut observations =
+        let observations =
             checked_build_frontier(Some(terminal.observations()), terminal.source_certificate())?;
         let evaluation = terminal.result;
-        if matches!(self.selection, ActionSelection::Requested) && evaluation.is_err() {
-            let certificate = SourceCertificate::from_epoch(observations.dupe()).map_err(error)?;
-            return Ok(PreparationOutcome::Complete(Arc::new(
-                PreparedActionChainInputs {
-                    workspace: self.build.workspace.dupe(),
-                    evaluation,
-                    selection: self.selection.clone(),
-                    sources: Arc::from([]),
-                    observations,
-                    certificate,
-                },
-            )));
+        if let Err(failure) = evaluation.as_ref()
+            && matches!(self.0.selection, ActionSelection::Requested)
+        {
+            let plan = Err(error(failure));
+            return Ok(PreparationOutcome::Complete(Arc::new(PlannedActionChain {
+                evaluation,
+                observations,
+                plan,
+                sources: SmallSet::new(),
+            })));
         }
         let build = evaluation.as_ref().as_ref().map_err(error)?;
         // Validate the entire reachable plan before observing source content.
-        let plan = self.selection.plan(build)?;
+        let plan = self.0.selection.plan(build)?;
         let mut artifacts = SmallSet::new();
         if let Some(requested) = plan.requested() {
             for artifact in requested.selection().artifacts() {
@@ -192,33 +247,46 @@ impl ActionChainStagingKey {
                 }
             }
         }
-        drop(plan);
-        let sources = match observe_declared_sources(
-            &self.build.workspace,
-            &artifacts,
-            &mut observations,
-            ctx,
-        )
-        .await?
-        {
-            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
-            PreparationOutcome::Complete(sources) => sources,
-        };
-        let certificate = SourceCertificate::from_epoch(observations.dupe()).map_err(error)?;
-        let prepared = PreparedActionChainInputs {
-            workspace: self.build.workspace.dupe(),
+        Ok(PreparationOutcome::Complete(Arc::new(PlannedActionChain {
             evaluation,
-            selection: self.selection.clone(),
-            sources: sources.into(),
             observations,
-            certificate,
-        };
-        // Pure preflight of all support ownership and physical topology before effects.
-        for step in prepared.plan()?.actions() {
-            prepared.prepare_runfiles_action(step.action())?;
-            prepared.prepare_artifact_symlink(step.action())?;
+            plan: Ok(Arc::new(plan)),
+            sources: artifacts,
+        })))
+    }
+}
+
+impl fmt::Display for ActionChainPlanningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "action-chain-planning:{}:{:?}",
+            self.0.build, self.0.selection
+        )
+    }
+}
+
+#[async_trait]
+impl Key for ActionChainPlanningKey {
+    type Value = PreparationOutcome<Result<Arc<PlannedActionChain>, Arc<str>>>;
+
+    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        match self.prepare(ctx).await {
+            Ok(outcome) => outcome.map(Ok),
+            Err(error) => PreparationOutcome::Complete(Err(error)),
         }
-        Ok(PreparationOutcome::Complete(Arc::new(prepared)))
+    }
+
+    fn equality(x: &Self::Value, y: &Self::Value) -> bool {
+        // Preserve the validated build's exact observation owners upon recompute.
+        matches!((x, y), (PreparationOutcome::Complete(Ok(x)), PreparationOutcome::Complete(Ok(y)))
+            if Arc::ptr_eq(x, y) && x.plan.is_ok())
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        // Typed requested-build failures still own a diagnostic closure. They
+        // remain valid through this projection without cutting off changes.
+        matches!(value, PreparationOutcome::Complete(Ok(_)))
     }
 }
 

@@ -1,8 +1,10 @@
-//! Borrowed dependency planning over a validated configured closure. No execution.
+//! Dependency planning over a validated configured closure. No execution.
 
 use std::sync::Arc;
 
+use allocative::Allocative;
 use slug_analysis_v2::ConfiguredAction;
+use slug_analysis_v2::ConfiguredNodeResult;
 use slug_analysis_v2::ConfiguredTargetKey;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
@@ -22,7 +24,7 @@ type Coordinate = (usize, usize);
 
 /// A declared input and, for generated inputs, its producer in `actions()`.
 /// Artifact leaves are projection-owned; their retained depset graphs are not copied.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq, Allocative)]
 pub struct PlannedActionInput {
     artifact: AnalysisArtifact,
     producer: Option<usize>,
@@ -36,14 +38,15 @@ impl PlannedActionInput {
     }
 }
 
-#[derive(Debug)]
-pub struct PlannedAction<'a> {
-    action: &'a ConfiguredAction,
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub struct PlannedAction {
+    owner: Arc<ConfiguredNodeResult>,
+    ordinal: usize,
     inputs: Vec<PlannedActionInput>,
 }
-impl<'a> PlannedAction<'a> {
-    pub fn action(&self) -> &'a ConfiguredAction {
-        self.action
+impl PlannedAction {
+    pub fn action(&self) -> &ConfiguredAction {
+        &self.owner.actions()[self.ordinal]
     }
     pub fn inputs(&self) -> &[PlannedActionInput] {
         &self.inputs
@@ -51,18 +54,18 @@ impl<'a> PlannedAction<'a> {
 }
 
 /// Prerequisite-first declared action plan. The selected execution representative
-/// is last. This borrows a validated evaluation, not current execution authority.
-#[derive(Debug)]
-pub struct ActionPrerequisitePlan<'a> {
-    actions: Vec<PlannedAction<'a>>,
+/// is last. This metadata retains its action owners and carries no execution authority.
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub struct ActionPrerequisitePlan {
+    actions: Vec<PlannedAction>,
 }
-impl<'a> ActionPrerequisitePlan<'a> {
-    pub fn actions(&self) -> &[PlannedAction<'a>] {
+impl ActionPrerequisitePlan {
+    pub fn actions(&self) -> &[PlannedAction] {
         &self.actions
     }
 
     pub(super) fn new(
-        closure: &'a ValidatedActionClosure,
+        closure: &ValidatedActionClosure,
         selected_owner: &ConfiguredTargetKey,
         selected_action: usize,
     ) -> Result<Self, Arc<str>> {
@@ -89,21 +92,21 @@ impl<'a> ActionPrerequisitePlan<'a> {
 }
 
 /// One prerequisite forest for the complete ordinary requested artifact set.
-/// This borrowed view carries no source-read, execution or publication authority.
-#[derive(Debug)]
-pub struct RequestedActionPrerequisitePlan<'a> {
-    selection: super::RequestedArtifacts<'a>,
-    actions: Vec<PlannedAction<'a>>,
+/// This immutable plan carries no source-read, execution or publication authority.
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub struct RequestedActionPrerequisitePlan {
+    selection: super::RequestedArtifacts,
+    actions: Vec<PlannedAction>,
     artifact_producers: Vec<Option<usize>>,
 }
 
-impl<'a> RequestedActionPrerequisitePlan<'a> {
-    pub fn selection(&self) -> &super::RequestedArtifacts<'a> {
+impl RequestedActionPrerequisitePlan {
+    pub fn selection(&self) -> &super::RequestedArtifacts {
         &self.selection
     }
 
     /// Prerequisites precede consumers; shared producers appear only once.
-    pub fn actions(&self) -> &[PlannedAction<'a>] {
+    pub fn actions(&self) -> &[PlannedAction] {
         &self.actions
     }
 
@@ -114,8 +117,8 @@ impl<'a> RequestedActionPrerequisitePlan<'a> {
     }
 
     pub(super) fn new(
-        closure: &'a ValidatedActionClosure,
-        selection: super::RequestedArtifacts<'a>,
+        closure: &ValidatedActionClosure,
+        selection: super::RequestedArtifacts,
     ) -> Result<Self, Arc<str>> {
         let forest = plan_roots(closure, PlanRoots::Artifacts(selection.artifacts()))?;
         Ok(Self {
@@ -132,15 +135,15 @@ enum PlanRoots<'a> {
 }
 
 #[derive(Debug)]
-struct PlannedForest<'a> {
-    actions: Vec<PlannedAction<'a>>,
+struct PlannedForest {
+    actions: Vec<PlannedAction>,
     producers: Vec<Option<usize>>,
 }
 
-fn plan_roots<'a>(
-    closure: &'a ValidatedActionClosure,
+fn plan_roots(
+    closure: &ValidatedActionClosure,
     roots: PlanRoots<'_>,
-) -> Result<PlannedForest<'a>, Arc<str>> {
+) -> Result<PlannedForest, Arc<str>> {
     let owners = closure.owners();
     // One owner projection per node, using Analysis's artifact producer.
     let artifact_owners = owners
@@ -242,12 +245,12 @@ fn plan_roots<'a>(
     walk_prerequisites(closure, seeds, producer, complete_trees)
 }
 
-fn walk_prerequisites<'a>(
-    closure: &'a ValidatedActionClosure,
+fn walk_prerequisites(
+    closure: &ValidatedActionClosure,
     seeds: Vec<Option<Coordinate>>,
     producer: impl Fn(&AnalysisArtifact) -> Result<Option<Coordinate>, Arc<str>>,
     complete_trees: bool,
-) -> Result<PlannedForest<'a>, Arc<str>> {
+) -> Result<PlannedForest, Arc<str>> {
     type Inputs = Vec<(AnalysisArtifact, Option<Coordinate>)>;
     enum Visit {
         Enter(Coordinate),
@@ -358,7 +361,8 @@ fn walk_prerequisites<'a>(
                     .collect();
                 states.insert(coordinate, Some(actions.len()));
                 actions.push(PlannedAction {
-                    action: &owners[coordinate.0].actions()[coordinate.1],
+                    owner: owners[coordinate.0].clone(),
+                    ordinal: coordinate.1,
                     inputs,
                 });
             }

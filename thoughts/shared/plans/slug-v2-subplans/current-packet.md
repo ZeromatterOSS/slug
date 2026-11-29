@@ -65,10 +65,8 @@ On 96 inputs, singleton BatchReads fell from 60 to 28 (`d8c38c031`)
 then six (`4ef19b9b2`). Paired streams matched four worker results.
 Paired unary reads preserve the two-response and 1 MiB combined request
 bounds, sorted failures and Source checks. Reply bytes retire before streams.
-The public verifier saved 304 ms across four exact closures (`7ec6c504dd57`).
-Installed cold builds (26.649/26.667 s) and retained Build (22.770 s) published
-the exact worker `//pkg:probe` with zero external Source I/O
-(`bf97dd61472f`, `85546ae12dbb`).
+The verifier saved 304 ms (`7ec6c504dd57`). Cold and retained Builds
+published the exact probe (`bf97dd61472f`, `85546ae12dbb`).
 General owns its H1/H2 Registry pool through a weak transaction capability.
 Denial or expiry prevents fallback. Live H2 cancellation closed the held
 connection. The same runtime reused a fresh connection for two Registry files
@@ -79,19 +77,20 @@ release and distinct nested Host proc confinement (`63f755beb75d`,
 `67e975d54431`). Bash startup reads its own process group.
 Core retains both launcher descriptors in its runtime bank until drop.
 Managed Server checks the pinned directory, mount and namespace at admission
-and dispatch. The protected CLI qualification passed one-shot and retained
-cqueries, foreign-workspace refusal, two cold contenders and exact generation
-retirement. A live generic daemon kept its endpoint on the same output base.
-Both public cquery routes capture and admit bounded Starlark source. The
-protected CLI matched four pinned Rust CrateInfo rows per route with empty
-stderr. [Retained Builds][retained-build] matched the four worker outputs.
+and dispatch. The protected CLI passed foreign-root refusal, cold contention,
+generation retirement and Generic coexistence. Both routes capture bounded
+Starlark source and matched four pinned CrateInfo rows with empty stderr.
+[Retained Builds][retained-build] matched the four worker outputs.
 The managed daemon reuses sealed TAR bytes after fresh SHA verification
 of pinned XZ input. The same TAR parser, rooted writes and decoded limits
 apply on replay. Required bank reservations can evict parked and pending data.
 [Archive replay][archive-replay] retained six streams within the bank and
 cut the protected Build to 18.867 s, with matching cold output on both routes.
-Replay profiling found zero LZMA samples. Next isolate repeated action
-selection and body comparison within the remaining pre-worker latency.
+[Action planning][action-planning] retains the validated forest and ordered
+source set in DICE. Source checks and typed failure diagnostics still run.
+Retained Build took 16.825–16.889 s against 18.926–19.008 s with exact outputs.
+Next quantify repeated rooted content and digest reads before changing body
+comparison. The sampled range decodes all came from those reads.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +236,7 @@ Full chronology is pinned to Git commit
 [readiness]: bootstrap-readiness.md
 [retained-build]: wp1225-retained-rust-build-2026-11-28.json
 [archive-replay]: wp1225-decoded-archive-replay-2026-11-28.json
+[action-planning]: wp1225-action-planning-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

@@ -34,7 +34,7 @@ impl Binding {
     pub(super) fn prepare(
         input: &PlannedActionInput,
         sources: &HashMap<AnalysisArtifact, (usize, ReapiDigest)>,
-        plan: &PreparedActionPlan<'_>,
+        plan: &PreparedActionPlan,
     ) -> Result<Self, RemoteExecutionError> {
         if let AnalysisArtifact::Derived { output, .. } = input.artifact()
             && output.kind() == ActionOutputKind::RunfilesTree

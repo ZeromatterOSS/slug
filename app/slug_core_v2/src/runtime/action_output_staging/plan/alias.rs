@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn stage(
     owner: &ConfiguredOutputOwner,
-    plan: &PreparedActionPlan<'_>,
+    plan: &PreparedActionPlan,
     index: usize,
     inputs: Option<&crate::runtime::native_source_access::NativeActionChainInputs>,
     reserved: &SmallSet<&str>,

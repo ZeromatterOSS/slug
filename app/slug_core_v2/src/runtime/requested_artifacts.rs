@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use allocative::Allocative;
 use slug_analysis_v2::ConfiguredNodeKey;
 use slug_analysis_v2::ConfiguredNodeKind;
 use slug_analysis_v2::ConfiguredNodeResult;
@@ -24,30 +25,30 @@ const ORDINARY_GROUPS: [&str; 4] = [
     "temp_files_INTERNAL_",
 ];
 
-/// Request-local metadata borrowed from a build evaluation. This view neither
+/// Immutable metadata selected from a build evaluation. This view neither
 /// plans producers nor authorizes source reads, execution, or publication.
-#[derive(Debug)]
-pub struct RequestedArtifacts<'a> {
-    targets: Vec<RequestedTargetArtifacts<'a>>,
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub struct RequestedArtifacts {
+    targets: Vec<RequestedTargetArtifacts>,
     artifacts: Vec<AnalysisArtifact>,
 }
 
-#[derive(Debug)]
-pub struct RequestedTargetArtifacts<'a> {
-    pattern: &'a str,
-    analysis: &'a ConfiguredNodeResult,
+#[derive(Debug, Eq, PartialEq, Allocative)]
+pub struct RequestedTargetArtifacts {
+    pattern: Arc<str>,
+    analysis: Arc<ConfiguredNodeResult>,
     groups: Vec<RequestedOutputGroup>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq, Allocative)]
 pub struct RequestedOutputGroup {
     name: &'static str,
     artifact_indices: Vec<usize>,
 }
 
-impl RequestedArtifacts<'_> {
+impl RequestedArtifacts {
     /// Requested targets in command order, including repeated requests.
-    pub fn targets(&self) -> &[RequestedTargetArtifacts<'_>] {
+    pub fn targets(&self) -> &[RequestedTargetArtifacts] {
         &self.targets
     }
 
@@ -57,9 +58,9 @@ impl RequestedArtifacts<'_> {
     }
 }
 
-impl RequestedTargetArtifacts<'_> {
+impl RequestedTargetArtifacts {
     pub fn pattern(&self) -> &str {
-        self.pattern
+        &self.pattern
     }
 
     pub fn requested_target(&self) -> &ConfiguredNodeKey {
@@ -96,13 +97,13 @@ impl BuildCommandEvaluation {
     /// Loading-only results are not empty analyzed targets. Unsupported artifact
     /// kinds remain selected: the later execution planner must admit or reject
     /// them explicitly, rather than silently dropping hidden requirements.
-    pub fn requested_artifacts(&self) -> Result<RequestedArtifacts<'_>, Arc<str>> {
+    pub fn requested_artifacts(&self) -> Result<RequestedArtifacts, Arc<str>> {
         let mut artifacts = SmallMap::new();
         let mut targets = Vec::with_capacity(self.targets.len());
         for target in &*self.targets {
             let analysis = target
                 .analysis
-                .as_deref()
+                .as_ref()
                 .filter(|_| target.completion != BuildTargetCompletion::LoadedOnly)
                 .filter(|analysis| {
                     matches!(
@@ -120,8 +121,8 @@ impl BuildCommandEvaluation {
                     ))
                 })?;
             targets.push(RequestedTargetArtifacts {
-                pattern: &target.pattern,
-                analysis,
+                pattern: target.pattern.clone(),
+                analysis: analysis.clone(),
                 groups: select_groups(analysis.providers(), &mut artifacts)?,
             });
         }

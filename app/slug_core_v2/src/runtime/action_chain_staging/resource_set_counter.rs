@@ -38,6 +38,11 @@ impl PreparedActionChainInputs {
         let evaluation =
             super::super::resource_set_counter_support::instrument(original, &selected, &calls)?;
         let mut result = self.clone();
+        result.plan = Ok(Arc::new(
+            self.selection
+                .plan(&evaluation)
+                .map_err(|error| error.to_string())?,
+        ));
         result.evaluation = Arc::new(Ok(evaluation));
         if result != *self {
             return Err("counter changed prepared chain inputs".into());

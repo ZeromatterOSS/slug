@@ -133,7 +133,7 @@ fn paths(artifacts: &[AnalysisArtifact]) -> Vec<String> {
         .collect()
 }
 
-fn selected_paths(selection: &RequestedArtifacts<'_>, group: &RequestedOutputGroup) -> Vec<String> {
+fn selected_paths(selection: &RequestedArtifacts, group: &RequestedOutputGroup) -> Vec<String> {
     group
         .artifact_indices()
         .iter()

@@ -1,0 +1,92 @@
+{
+  "source_base": "204af73b5bf9f0669655c05aa60a14f9065cc49f",
+  "source_diff_sha256": "852a15ebe1c28a5a838266db01b70e9a60520ca443af71f3363c78d9deca54c3",
+  "pinned_before": "c9626bf73d48847971295eb8e6a42a35cf9c357c4350649718efd96dbe6cb308",
+  "installed_candidate": "44c6aaec77928ebc00451b4f76aaa65a0ca99696b003c039577189487323f689",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "retained Build after the exact CrateInfo prewarm, fresh NativeLink per lane",
+  "builds": [
+    {
+      "lane": "base-a",
+      "elapsed_ns": 18925505745,
+      "preworker_ns": 16124021551,
+      "rss_verified_peak_kib": 652740,
+      "rss_conservative_peak_kib": 652740,
+      "rss_unverified_samples": 1
+    },
+    {
+      "lane": "candidate-a",
+      "elapsed_ns": 16825230764,
+      "preworker_ns": 14218479548,
+      "rss_verified_peak_kib": 661364,
+      "rss_conservative_peak_kib": 661364,
+      "rss_unverified_samples": 1
+    },
+    {
+      "lane": "candidate-b",
+      "elapsed_ns": 16888905357,
+      "preworker_ns": 14190082298,
+      "rss_verified_peak_kib": 660580,
+      "rss_conservative_peak_kib": 660580,
+      "rss_unverified_samples": 2
+    },
+    {
+      "lane": "base-b",
+      "elapsed_ns": 19008067372,
+      "preworker_ns": 16130310196,
+      "rss_verified_peak_kib": 656152,
+      "rss_conservative_peak_kib": 656152,
+      "rss_unverified_samples": 0
+    }
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "probe_stdout": "rules_rust 0.73",
+  "core_controls": {
+    "passed": 68,
+    "existing_ignored": 1,
+    "same_baseline_failure": "requested_conflict_error_terminal_preserves_category_and_skips_publication",
+    "sha256": "1957268e4e594bc0c043c980d28b2f8e91f780cf522f1138e3d249cdd7c4abc6",
+    "baseline_failure_sha256": "0876960c732e73dab65de186b8a18b7b6b8d3eace0547e46d7b95fe17c821592"
+  },
+  "reapi_preflight": {
+    "passed": 3,
+    "sha256": "729dee0c9826ec8ba665d64a1d6f95c272a0294372712a5380a373f247c06e04"
+  },
+  "protected_fixture_sha256": "a5e62349e3451921b35d2d636729a563d6ccfb09d115d36d8d843543ed851e44",
+  "measurement_sha256": "580eacf53f6f7c1d05330d21d695de2b8ec21f6638fd4de63d8911e21a30a473",
+  "measurement_root": "/run/media/system/Colossus/dev/.bp.znjpxr",
+  "profile": {
+    "samples": 453,
+    "sample_frequency_hz": 49,
+    "first_worker_ms": 15129.617135,
+    "stacks_with_action_planning": 0,
+    "baseline_action_selection_arc_hash_samples": 28,
+    "candidate_action_selection_arc_hash_samples": 0,
+    "baseline_range_decodes": {
+      "rooted_contents_read": 14,
+      "owned_digest_read": 7
+    },
+    "candidate_range_decodes": {
+      "rooted_contents_read": 18,
+      "owned_digest_read": 5
+    },
+    "sha256": "64dae2444b1f8e208afc5385e69a7a70cf13b44bd713f19673bd56d120b2c101"
+  }
+}

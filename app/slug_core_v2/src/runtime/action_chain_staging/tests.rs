@@ -77,6 +77,7 @@ fn requested_staging_certifies_group_only_sources_and_keeps_selection_identity()
     let first = workspace.prepare(&["//:forest"]);
     let prepared = first.terminal_for_test();
     let plan = prepared.plan().unwrap();
+    assert!(std::ptr::eq(plan, prepared.plan().unwrap()));
     assert!(plan.selected_action().is_none());
     let requested = plan.requested().unwrap();
     assert_eq!(requested.selection().targets()[0].pattern(), "//:forest");

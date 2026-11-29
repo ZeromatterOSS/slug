@@ -67,7 +67,7 @@ impl PreparedActionChainInputs {
 
     pub(in crate::runtime) fn artifact_symlink_target(
         &self,
-        plan: &PreparedActionPlan<'_>,
+        plan: &PreparedActionPlan,
         index: usize,
     ) -> Result<(String, Option<usize>), Arc<str>> {
         let step = &plan.actions()[index];
