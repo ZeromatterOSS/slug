@@ -14,8 +14,8 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
-[Cargo/Bazel packages][helper-packaging] pass the retained Rust fixture.
-Profile retained Workspace and Path retries.
+[Helper packages][helper-packaging] pass retained Rust.
+Trace Lstat retry edges.
 
 [CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -43,10 +43,10 @@ from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Native progres
 took 3.36 s. [Digest window][source-digest-window] saved 276 ms.
 [Path retries][native-retry-cohorts] spent 688 ms in graph. Batching and Lstat
 trials at `f8e5368b4`, lines 75–78.
-[CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill] saved 205 ms.
+[CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
+[SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests. [Phase profile][source-archive-phases].
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
@@ -57,8 +57,8 @@ retirement and both manifests. [Phase profile][source-archive-phases].
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Current pre-queue][prequeue-current] spends 1.83 s in workspace retries,
-0.96 s in path retries, and 1.50–1.65 s in upload and readback.
+[Retries][packaged-retries] spend 1.80–1.85 s in Workspace and 0.96 s in Path.
+Lstat graph work is 337 ms. Hash reuse regressed.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
@@ -145,9 +145,9 @@ final review precedes activation.
 Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
 closure [remain open][readiness]. Count shared address spaces once.
 CrateInfo RSS was 0.75×–1.12× (`1e87600ed`). [Fresh-daemon Build][cold-build]
-passed at 1.10×–1.12× wall and 0.62×–0.63× RSS. [Build after CrateInfo][prequeue-current]
-kept both daemons, passing RSS at 0.65×–0.82×. Wall was 2.25×–2.28× vs 1.25×.
-[One-target query][startup-query] measures CLI latency separately.
+passed at 1.10×–1.12× wall and 0.62×–0.63× RSS. [Retained Build][prequeue-current]
+kept both CrateInfo daemons with empty CAS/AC. RSS was 0.65×–0.82×.
+Wall was 2.25×–2.28× vs 1.25×. [Query][startup-query] measures launch separately.
 
 ## Evidence and history
 
@@ -214,6 +214,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [helper-packaging]: wp1225-helper-packaging-2026-11-29.json
+[packaged-retries]: wp1225-packaged-retries-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
