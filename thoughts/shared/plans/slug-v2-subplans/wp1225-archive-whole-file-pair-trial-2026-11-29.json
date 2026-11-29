@@ -1,0 +1,132 @@
+{
+  "source": "f8e5368b4bda3c74dcde50b5afa2afad1016263d",
+  "scope": "Two protected pinned SHA retained Builds with the same candidate, an end-to-end Archive owner probe and a second trace of actual paired file comparison work. All lanes use the exact CrateInfo prime and fresh verifying NativeLink 1.7.1.",
+  "baseline_receipts": [
+    "wp1225-archive-finalizer-phases-2026-11-29.json",
+    "wp1225-archive-seal-proof-phases-2026-11-29.json"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "candidate": "One scoped helper compares the next file of at least 4 MiB while the original frozen Archive owner compares the current large file. Both use the existing serial packed decoder inside a pair. Results wait for their sorted slot and rooted frame recheck. Optional resource admission, helper join and cancellation preserve the original native envelope.",
+  "columns": [
+    "lane",
+    "total_build_ns",
+    "first_queue_ns",
+    "first_worker_ns",
+    "longest_post_reap_seal_ns"
+  ],
+  "rows": [
+    [
+      "baseline_1",
+      8981400471,
+      6043245681,
+      6241339001,
+      168072765
+    ],
+    [
+      "baseline_2",
+      8959188621,
+      6008568978,
+      6207137050,
+      162013926
+    ],
+    [
+      "candidate",
+      9273612381,
+      6383860799,
+      6518400677,
+      183142646
+    ],
+    [
+      "candidate_pair_trace",
+      9480097044,
+      6647593611,
+      6780622750,
+      186338587
+    ]
+  ],
+  "pair_count": 11,
+  "pair_bytes": 788941424,
+  "pair_wall_ns": 173233804,
+  "paired_imbalance_ns": 49140757,
+  "outside_paired_phases_ns": 13104783,
+  "ordered_model_ns": {
+    "2": 184461261,
+    "4": 156942664,
+    "8": 145288238,
+    "16": 137468288,
+    "22": 137468288
+  },
+  "ideal_unrestricted_two_lane_ns": 136982620,
+  "decision": [
+    "Retired. Both phases ran on the same ordinal 53 and missed the preregistered 25 ms phase improvement. The candidate only received this screening gate, so no ABBA timing or complete acceptance tests are claimed.",
+    "Eleven actual pairs cover about 789 MB. Summed slow sides nearly account for pair wall time. The model uses measured per-file durations from the two-lane experiment, allows ordered dispatch and retirement, and keeps measured unpaired time. It assumes free scheduling and omits directory fences and changes in memory contention.",
+    "The ordered model reaches about 137.5 ms with 16 slots, versus 162 ms for the faster incumbent measurement. This does not justify a larger concurrency mechanism for the measured seal. Restore the existing checked body lookahead. Attribute the older 345.7 ms across 56 NeedRepository advances next."
+  ],
+  "restored_installed_sha256": "dab28f5839111e2572c5618db456dd20a6cea89b6abd7af48ab1a70161593284",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "raw": {
+    "candidate_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.3LYIIH/summary.json",
+      "bytes": 2457,
+      "sha256": "e21796bddf1a61576c18ed63ab217b8c118a3c6e2ab948d3913faa9cd366e751"
+    },
+    "candidate_phases": {
+      "path": "/run/media/system/Colossus/dev/.bp.3LYIIH/retained/archive-finalizer.json",
+      "bytes": 7964,
+      "sha256": "4977fd95b661094b2eacb7281213506c71358916f59b4a831819f2bee574c6a5"
+    },
+    "candidate_pair_trace_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.LHx0BE/summary.json",
+      "bytes": 2481,
+      "sha256": "f3dc803822fd949210309ca8fdcfa1fd9e218df3b66552224692b31840258c16"
+    },
+    "candidate_pair_trace_phases": {
+      "path": "/run/media/system/Colossus/dev/.bp.LHx0BE/retained/archive-finalizer.json",
+      "bytes": 7967,
+      "sha256": "80797cfce0942533fcabfa8b315c2a03a4ec251049a3ee966b4b3d2741383d8f"
+    },
+    "file_pairs": {
+      "path": "/run/media/system/Colossus/dev/.bp.LHx0BE/retained/file-pairs.json",
+      "bytes": 1103,
+      "sha256": "bbb19f7904e4bfadcf13c5465c7ff785583b106592036c9cae17dabb462503f7"
+    },
+    "design": {
+      "path": "/tmp/slug-wp425-archive-file-pair.dsuoWv/acceptance.txt",
+      "bytes": 586,
+      "sha256": "584194a15d3676b29fadfe1d282746184c0407fc80771e7ba1aee6a0ee6188cd"
+    },
+    "draft": {
+      "path": "/tmp/slug-wp425-archive-file-pair.dsuoWv/candidate.patch",
+      "bytes": 12355,
+      "sha256": "ddc318297c2d8418fe6efea81452a8b3307819eb22cea526d06168c1bebed7bb"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-archive-file-pair.dsuoWv/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "63fc98f656cc2b40635289f60b85f5c63fbceb4b696c9835a4ce05354a1598d6"
+    }
+  }
+}

@@ -72,14 +72,13 @@ in native progress.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
-puts 688 ms of graph compute in 406 path retries. [Input batching][declared-source-trial] cut
-digest retries from 72 to 11 and missed timing. [Lstat suffixes][lstat-suffixes]
-found 73 consecutive child demands worth 68 ms of graph time.
+puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
+continuation trials are indexed at `f8e5368b4`, lines 75–78.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
 refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Upload commit][upload-commit] puts 465 of 474 ms before the later store closes.
-[PID1 wakeups][native-child-exit] advanced first queue 207 ms. One [frozen
-seal][archive-proof] compared 820 MB in 161 ms. Test bounded whole-file overlap.
+[PID1 wakeups][native-child-exit] advanced first queue 207 ms. [Archive file
+pairs][archive-pair-trial] missed seal timing. Attribute the 56 NeedRepository advances.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -228,13 +227,11 @@ Full chronology is pinned to Git commit
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
-[declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
-[lstat-suffixes]: wp1225-anchored-lstat-suffixes-2026-11-29.json
 [readback-phases]: wp1225-required-readback-phases-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
 [upload-commit]: wp1225-upload-store-commit-attribution-2026-11-29.json
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
-[archive-proof]: wp1225-archive-seal-proof-phases-2026-11-29.json
+[archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
