@@ -3,18 +3,23 @@ use std::io::Write;
 use super::*;
 use crate::runtime::repository_root_io::RootIoLimits;
 
-fn regular(root: &Path, path: &str, size: u64, first: u8) -> Entry {
+fn regular(root: &Path, path: &str, size: u64, first: u8) -> WalkEntry {
     let path_on_disk = root.join(path);
     std::fs::create_dir_all(path_on_disk.parent().unwrap()).unwrap();
     let mut file = File::create(path_on_disk).unwrap();
     file.write_all(&[first]).unwrap();
     file.set_len(size).unwrap();
-    Entry::new(
-        CompactString::new(path),
-        0o644,
-        Node::File(FileContentDigest::new([0; 32], size).unwrap()),
-    )
-    .unwrap()
+    let root = File::open(root).unwrap();
+    let source = RootIo::new(&root, limits()).unwrap();
+    WalkEntry {
+        entry: Entry::new(
+            CompactString::new(path),
+            0o644,
+            Node::File(FileContentDigest::new([0; 32], size).unwrap()),
+        )
+        .unwrap(),
+        frame: (&source.lstat(Path::new(path)).unwrap()).into(),
+    }
 }
 
 fn limits() -> RootIoLimits {

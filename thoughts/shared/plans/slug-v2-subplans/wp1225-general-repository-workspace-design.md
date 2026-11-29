@@ -3050,6 +3050,12 @@ slot. Both manifests keep complete rooted reads, SHA-256, EOF and discovery
 frames. Host/copy captures use the serial walk. Admission or spawn refusal
 keeps serial service. [Protected receipt](wp1225-source-digest-window-acceptance-2026-11-29.json).
 
+[Compact Source frames](wp1225-compact-source-frames-2026-11-29.json) keep each
+path with its rooted metadata through one sort. The walk projects exact-length
+columns under existing admission and builds names directly into CompactString.
+Source and Archive certificates share the same nine-field metadata predicate.
+Both manifests fully verify rooted frames and file digests.
+
 ### Bounded actual XZ decoder allocations
 
 Implementation status: independent design/source/final review ACCEPT;

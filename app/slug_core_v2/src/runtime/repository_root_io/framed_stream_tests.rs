@@ -18,6 +18,40 @@ fn limits() -> RootIoLimits {
 }
 
 #[test]
+fn compact_frame_retains_each_field_used_in_rooted_freshness() {
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(fixture.path().join("data"), b"body").unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let stat = io.lstat(Path::new("data")).unwrap();
+    let frame = RootedFrame::from(&stat);
+    io.verify_regular_frame(Path::new("data"), &frame, &|| true)
+        .unwrap();
+    let changes: [fn(&mut libc::stat); 9] = [
+        |stat| stat.st_dev ^= 1,
+        |stat| stat.st_ino ^= 1,
+        |stat| stat.st_nlink ^= 1,
+        |stat| stat.st_mode ^= 1,
+        |stat| stat.st_size ^= 1,
+        |stat| stat.st_mtime ^= 1,
+        |stat| stat.st_mtime_nsec ^= 1,
+        |stat| stat.st_ctime ^= 1,
+        |stat| stat.st_ctime_nsec ^= 1,
+    ];
+    for change in changes {
+        let mut changed = stat;
+        change(&mut changed);
+        assert!(!frame.matches(&changed));
+        assert!(!unchanged(&stat, &changed));
+    }
+    let mut read = stat;
+    read.st_atime ^= 1;
+    read.st_atime_nsec ^= 1;
+    assert!(frame.matches(&read));
+    assert!(std::mem::size_of::<RootedFrame>() < std::mem::size_of::<libc::stat>());
+}
+
+#[test]
 fn contents_and_required_digest_streams_preserve_all_facts_before_zero_sha_gate() {
     let fixture = tempfile::tempdir().unwrap();
     let root = File::open(fixture.path()).unwrap();

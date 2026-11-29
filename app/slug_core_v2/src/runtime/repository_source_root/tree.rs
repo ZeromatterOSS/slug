@@ -3,24 +3,34 @@
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
+use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_ENTRIES;
+use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_NAMES;
+
 use super::*;
 use crate::runtime::repository_root_io::DigestParent;
+use crate::runtime::repository_root_io::RootedFrame;
 
 #[path = "tree/digest_window.rs"]
 mod digest_window;
 
 pub(in crate::runtime::repository_physical_root) struct CapturedTree {
     entries: Vec<Entry>,
-    stats: Vec<libc::stat>,
+    frames: Vec<RootedFrame>,
     _credit: ResourceCredit,
 }
+
+struct WalkEntry {
+    entry: Entry,
+    frame: RootedFrame,
+}
+
 pub(super) struct RegularFileFrames {
-    frames: Vec<(usize, libc::stat)>,
+    frames: Vec<(usize, RootedFrame)>,
     _credit: ResourceCredit,
 }
 
 impl RegularFileFrames {
-    pub(super) fn get(&self, entry: usize) -> Option<&libc::stat> {
+    pub(super) fn get(&self, entry: usize) -> Option<&RootedFrame> {
         let index = self
             .frames
             .binary_search_by_key(&entry, |(index, _)| *index)
@@ -34,13 +44,7 @@ impl CapturedTree {
         &self.entries
     }
     pub(super) fn same_host_capture(&self, other: &Self) -> bool {
-        self.entries == other.entries
-            && self.stats.len() == other.stats.len()
-            && self
-                .stats
-                .iter()
-                .zip(&other.stats)
-                .all(|(a, b)| crate::runtime::repository_root_io::unchanged(a, b))
+        self.entries == other.entries && self.frames == other.frames
     }
     pub(super) fn retain_regular_frames(
         &self,
@@ -55,21 +59,21 @@ impl CapturedTree {
             return None;
         }
         let allocation = count
-            .checked_mul(std::mem::size_of::<(usize, libc::stat)>())?
+            .checked_mul(std::mem::size_of::<(usize, RootedFrame)>())?
             .checked_add(64)?;
         // The complete capture remains paid during fitting and copying. A
         // refused table leaves the sealed owner and ordinary observation intact.
         let credit = resources.reserve(allocation, 0, 0).ok()?;
-        let mut frames = Vec::new();
-        frames.try_reserve_exact(count).ok()?;
-        if frames.capacity() != count {
-            return None;
-        }
-        frames.extend(self.entries.iter().zip(&self.stats).enumerate().filter_map(
-            |(index, (entry, frame))| {
-                matches!(entry.node(), Node::File(_)).then_some((index, *frame))
-            },
-        ));
+        let mut frames = walk_storage(count).ok()?;
+        frames.extend(
+            self.entries
+                .iter()
+                .zip(&self.frames)
+                .enumerate()
+                .filter_map(|(index, (entry, frame))| {
+                    matches!(entry.node(), Node::File(_)).then_some((index, *frame))
+                }),
+        );
         Some(RegularFileFrames {
             frames,
             _credit: credit,
@@ -87,6 +91,17 @@ impl CapturedTree {
         Ok((state, credit))
     }
 }
+
+fn walk_storage<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count)
+        .map_err(|_| PhysicalRootError::Resource)?;
+    if rows.capacity() != count {
+        return Err(PhysicalRootError::Resource);
+    }
+    Ok(rows)
+}
+
 pub(super) fn capture(
     source: &RootIo<'_>,
     reservation: &Arc<Reservation>,
@@ -144,27 +159,20 @@ fn capture_tree(
     // three temporary FDs). Ordinary copying uses one output FD instead.
     // Lookahead workers reserve their own descriptors.
     let _scratch = resources.reserve(2 * IO_SCRATCH, 8, 0)?;
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(8192)
-        .map_err(|_| PhysicalRootError::Resource)?;
-    let mut stats = Vec::new();
-    stats
-        .try_reserve_exact(8192)
-        .map_err(|_| PhysicalRootError::Resource)?;
+    let mut walk = walk_storage(REPOSITORY_SOURCE_SNAPSHOT_ENTRIES)?;
     let root = source.root_stat()?;
     if root.st_mode & libc::S_IFMT != libc::S_IFDIR {
         return Err(PhysicalRootError::Snapshot);
     }
-    entries.push(
-        Entry::new(
+    walk.push(WalkEntry {
+        entry: Entry::new(
             CompactString::new(""),
             (root.st_mode & 0o7777) as u16,
             Node::Directory,
         )
         .map_err(PhysicalRootError::Protocol)?,
-    );
-    stats.push(root);
+        frame: (&root).into(),
+    });
     let running = || active() && scope.check().is_ok();
     let native_running = native.map(|active| move || active() && scope.check().is_ok());
     let mut digest_window = native_running
@@ -174,32 +182,36 @@ fn capture_tree(
     let mut total = 0u64;
     let mut names = 0usize;
     let mut index = 0;
-    while index < entries.len() {
+    while index < walk.len() {
         check(scope, active)?;
-        let framed = stats[index];
-        match entries[index].node() {
+        let framed = walk[index].frame;
+        match walk[index].entry.node() {
             Node::Directory => {
-                // Reading this directory appends to the same entry vector.
-                let path = entries[index].path().to_owned();
+                // Reading this directory appends to the same walk.
+                let path = CompactString::try_new(walk[index].entry.path())
+                    .map_err(|_| PhysicalRootError::Resource)?;
                 if let Some(target) = destination {
-                    target.ensure_directory(Path::new(&path), 0o755)?;
+                    target.ensure_directory(Path::new(path.as_str()), 0o755)?;
                 }
-                source.read_directory(Path::new(&path), &running, |name, stat| {
-                    if entries.len() == 8192 {
+                source.read_directory(Path::new(path.as_str()), &running, |name, stat| {
+                    if walk.len() == REPOSITORY_SOURCE_SNAPSHOT_ENTRIES {
                         return Err(io::Error::other("source entry limit"));
                     }
                     let name = name
                         .to_str()
                         .ok_or_else(|| io::Error::other("source path is not UTF-8"))?;
-                    let joined = if path.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{path}/{name}")
-                    };
+                    let length = path.len() + usize::from(!path.is_empty()) + name.len();
                     names = names
-                        .checked_add(joined.len())
-                        .filter(|n| *n <= 1024 * 1024)
+                        .checked_add(length)
+                        .filter(|n| *n <= REPOSITORY_SOURCE_SNAPSHOT_NAMES)
                         .ok_or_else(|| io::Error::other("source path limit"))?;
+                    let mut joined =
+                        CompactString::try_with_capacity(length).map_err(io::Error::other)?;
+                    if !path.is_empty() {
+                        joined.push_str(&path);
+                        joined.push('/');
+                    }
+                    joined.push_str(name);
                     let node = match stat.st_mode & libc::S_IFMT {
                         libc::S_IFDIR => Node::Directory,
                         libc::S_IFREG
@@ -221,15 +233,11 @@ fn capture_tree(
                         }
                         _ => return Err(io::Error::other("source kind or hardlink refused")),
                     };
-                    entries.push(
-                        Entry::new(
-                            CompactString::new(joined),
-                            (stat.st_mode & 0o7777) as u16,
-                            node,
-                        )
-                        .map_err(|_| io::Error::other("source path refused"))?,
-                    );
-                    stats.push(*stat);
+                    walk.push(WalkEntry {
+                        entry: Entry::new(joined, (stat.st_mode & 0o7777) as u16, node)
+                            .map_err(|_| io::Error::other("source path refused"))?,
+                        frame: stat.into(),
+                    });
                     Ok(())
                 })?;
             }
@@ -238,9 +246,9 @@ fn capture_tree(
                     .as_mut()
                     .zip(native_running.as_ref())
                     .and_then(|(window, running)| {
-                        window.read(source, &entries, index, resources, running)
+                        window.read(source, &walk, index, resources, running)
                     });
-                let path = Path::new(entries[index].path());
+                let path = Path::new(walk[index].entry.path());
                 let mut output = destination
                     .map(|d| {
                         d.open_write_regular(
@@ -254,7 +262,7 @@ fn capture_tree(
                     None if native.is_some() => {
                         let parent = path.parent().ok_or(PhysicalRootError::Snapshot)?;
                         if !digest_parent.as_ref().is_some_and(|(previous, _)| {
-                            Path::new(entries[*previous].path()).parent() == Some(parent)
+                            Path::new(walk[*previous].entry.path()).parent() == Some(parent)
                         }) {
                             drop(digest_parent.take());
                             let opened = source.open_digest_parent(parent, &running)?;
@@ -278,33 +286,32 @@ fn capture_tree(
                         Ok(())
                     })?,
                 };
-                if !super::super::seal::unchanged(&framed, &captured.metadata) {
+                if !framed.matches(&captured.metadata) {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                stats[index] = captured.metadata;
                 if let (Some(target), Some(file)) = (destination, output.as_ref()) {
-                    target.chmod_regular(file, (framed.st_mode & 0o7777) as u32)?;
+                    target.chmod_regular(file, (framed.mode & 0o7777) as u32)?;
                 }
-                entries[index].replace_node(Node::File(
-                    FileContentDigest::new(captured.digest, framed.st_size as u64)
+                walk[index].entry.replace_node(Node::File(
+                    FileContentDigest::new(captured.digest, framed.size as u64)
                         .ok_or(PhysicalRootError::Snapshot)?,
                 ));
             }
             Node::Link(_) => {
-                let entry = &mut entries[index];
+                let entry = &mut walk[index].entry;
                 let path = Path::new(entry.path());
                 let mut buffer = [0u8; 257];
                 let target = source.read_link(path, &mut buffer)?;
                 let target =
                     std::str::from_utf8(target).map_err(|_| PhysicalRootError::Snapshot)?;
                 names = add(names, target.len())?;
-                if names > 1024 * 1024 {
+                if names > REPOSITORY_SOURCE_SNAPSHOT_NAMES {
                     return Err(PhysicalRootError::Resource);
                 }
                 if let Some(destination) = destination {
                     destination.symlink_relative(path, Path::new(target))?;
                 }
-                if !super::super::seal::unchanged(&framed, &source.lstat(path)?) {
+                if !framed.matches(&source.lstat(path)?) {
                     return Err(PhysicalRootError::Snapshot);
                 }
                 entry.replace_node(Node::Link(CompactString::new(target)));
@@ -314,7 +321,7 @@ fn capture_tree(
     }
     drop(digest_parent);
     if let Some(target) = destination {
-        for entry in entries.iter().rev() {
+        for WalkEntry { entry, .. } in walk.iter().rev() {
             if matches!(entry.node(), Node::Directory) {
                 target.set_mode(Path::new(entry.path()), entry.mode() as u32)?;
             }
@@ -322,24 +329,19 @@ fn capture_tree(
     }
     // Preserve canonical path/frame association for the Local Host rewalk and
     // the native sealed owner. Frames never enter the semantic Source state.
-    let mut order = Vec::new();
-    order
-        .try_reserve_exact(entries.len())
-        .map_err(|_| PhysicalRootError::Resource)?;
-    order.extend(0..entries.len());
-    order.sort_unstable_by(|a, b| entries[*a].path().cmp(entries[*b].path()));
-    let mut ordered_stats = Vec::new();
-    ordered_stats
-        .try_reserve_exact(stats.len())
-        .map_err(|_| PhysicalRootError::Resource)?;
-    ordered_stats.extend(order.into_iter().map(|index| stats[index]));
-    entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
+    walk.sort_unstable_by(|a, b| a.entry.path().cmp(b.entry.path()));
+    let mut entries = walk_storage(walk.len())?;
+    let mut frames = walk_storage(walk.len())?;
+    for WalkEntry { entry, frame } in walk {
+        entries.push(entry);
+        frames.push(frame);
+    }
     State::retained_storage_bytes_for(reservation, &entries)
         .map_err(PhysicalRootError::Protocol)?;
     check(scope, active)?;
     Ok(CapturedTree {
         entries,
-        stats: ordered_stats,
+        frames,
         _credit: credit,
     })
 }

@@ -11,6 +11,7 @@ use slug_bzlmod_v2::RepositorySourceSnapshotState as State;
 use slug_workspace_v2::FileContentDigest;
 
 use super::*;
+use crate::runtime::repository_root_io::RootedFrame;
 #[path = "repository_source_root/input.rs"]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod input;
@@ -69,7 +70,10 @@ impl<'a> SealedSourceObservation<'a> {
     pub(in crate::runtime) fn certificate(&self) -> &PathObservationEpoch {
         self.certificate
     }
-    pub(in crate::runtime) fn file(&self, path: &Path) -> Option<(FileContentDigest, &libc::stat)> {
+    pub(in crate::runtime) fn file(
+        &self,
+        path: &Path,
+    ) -> Option<(FileContentDigest, &RootedFrame)> {
         let frames = self.root.verification_frames.as_ref()?;
         let path = path.to_str()?;
         let entries = self.root.state.entries();

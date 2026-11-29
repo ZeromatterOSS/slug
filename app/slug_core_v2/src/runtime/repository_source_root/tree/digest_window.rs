@@ -40,7 +40,7 @@ impl DigestWindow {
     pub(super) fn read(
         &mut self,
         source: &RootIo<'_>,
-        entries: &[Entry],
+        walk: &[WalkEntry],
         index: usize,
         resources: &Arc<RepositoryRootResources>,
         running: &(dyn Fn() -> bool + Sync),
@@ -52,8 +52,8 @@ impl DigestWindow {
                     // The digest is from the complete read. Refresh the named
                     // association when the original walk reaches this slot.
                     source.verify_regular_frame(
-                        Path::new(entries[index].path()),
-                        &captured.metadata,
+                        Path::new(walk[index].entry.path()),
+                        &RootedFrame::from(&captured.metadata),
                         running,
                     )?;
                     Ok(captured)
@@ -62,15 +62,15 @@ impl DigestWindow {
         }
         if self.width == 0
             || self.ready.iter().any(Option::is_some)
-            || !large_regular(&entries[index])
+            || !large_regular(&walk[index].entry)
         {
             return None;
         }
 
         // The walk has already framed at most 8192 entries. Look only into
         // that admitted suffix. All workers join before the walk can append
-        // to the entry vector, handle another error, or leave this root.
-        let mut candidates = (index + 1..entries.len()).filter(|&i| large_regular(&entries[i]));
+        // to the walk, handle another error, or leave this root.
+        let mut candidates = (index + 1..walk.len()).filter(|&i| large_regular(&walk[i].entry));
         let targets: [Option<usize>; HELPERS] = std::array::from_fn(|lane| {
             if lane < self.width {
                 candidates.next()
@@ -93,7 +93,7 @@ impl DigestWindow {
         thread::scope(|threads| {
             let handles = targets.map(|target| {
                 let index = target?;
-                let path = Path::new(entries[index].path());
+                let path = Path::new(walk[index].entry.path());
                 let stop = &stop;
                 thread::Builder::new()
                     .stack_size(WORKER_STACK_BYTES)
@@ -109,7 +109,7 @@ impl DigestWindow {
             if handles.iter().all(Option::is_none) {
                 return None;
             }
-            let current = source.digest_file(Path::new(entries[index].path()), running);
+            let current = source.digest_file(Path::new(walk[index].entry.path()), running);
             if current.is_err() {
                 stop.store(true, Relaxed);
             }

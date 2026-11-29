@@ -1,0 +1,324 @@
+{
+  "source": "94f1e86e77bccaa0226c3d94162ff3f5d113aec8",
+  "prior": [
+    "wp1225-sealed-candidate-sha-2026-11-29.json",
+    "wp1225-source-manifest-phases-2026-11-29.json"
+  ],
+  "scope": "Two alternating orders of installed Slug. Each daemon runs exact CrateInfo followed by retained Build against empty NativeLink 1.7.1 stores.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "935d402faca4443876e41d1b7dc78830b9a5833c0b1e96b5015f12b4a1fdc357",
+    "baseline": "1fb6023307ab91f49a874976b1d1021add0191ad75481d328821b6fffddb0c23"
+  },
+  "candidate_code_diff_sha256": "b198ad5f5b7e0bac0f8c035dddd6cd8e6305d0cca8777ba12d24db5df484d016",
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "profile": {
+    "cargo": "release-symbols",
+    "effective_units": [
+      [
+        "installed_repository_qualification",
+        "3",
+        2
+      ],
+      [
+        "slug_bzlmod_v2",
+        "3",
+        2
+      ],
+      [
+        "slug_cli_v2",
+        "3",
+        2
+      ],
+      [
+        "slug_core_v2",
+        "3",
+        2
+      ]
+    ],
+    "layout_probe": "-O (Rust opt-level 3)"
+  },
+  "source_anchors": {
+    "zabel": [
+      "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+      "src/repo/manifest.zig",
+      "Immutable sorted rows and slice-bound validation. Concept only."
+    ],
+    "bazel": [
+      "8220c6198837d5c13d53fea211cf3282aa12408a",
+      "lib/skyframe/DirectoryListingValue.java",
+      "lib/actions/FileContentsProxy.java",
+      "lib/skyframe/FileFunctionTest.java"
+    ]
+  },
+  "contract": [
+    "Slug-native layout only. Walk rows own one Entry and exact device, inode, link count, mode, size, mtime and ctime including nanoseconds.",
+    "Keep both fresh complete manifests, rooted descriptor and path refresh, byte/digest checks, exact canonical ordering, and all existing caps.",
+    "One sort keeps the path/frame association. Fallibly allocate exact projection columns under the original 8 MiB admission. Directory names build directly into CompactString."
+  ],
+  "allocation_probe": {
+    "scope": "Allocator-counted standalone optimized shaping control with prebuilt breadth-first paths and distinct synthetic inode values. Names come from SHA-verified archives and regular counts match the native manifest profile. Excludes IO and digest work.",
+    "columns": [
+      "alloc_calls",
+      "realloc_calls",
+      "requested_bytes",
+      "peak_live_requested_bytes",
+      "returned_live_requested_bytes"
+    ],
+    "bytes": {
+      "Entry": 80,
+      "stat": 144,
+      "RootedFrame": 72,
+      "WalkEntry": 152,
+      "old_retained_file_row": 152,
+      "compact_retained_file_row": 80
+    },
+    "rows": {
+      "3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43": [
+        109,
+        [
+          183,
+          117,
+          1863456,
+          1854850,
+          674330
+        ],
+        [
+          74,
+          0,
+          1265026,
+          1265026,
+          19842
+        ]
+      ],
+      "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2": [
+        4494,
+        [
+          8689,
+          4950,
+          3313219,
+          2764265,
+          1548665
+        ],
+        [
+          4195,
+          0,
+          2174441,
+          2174441,
+          929257
+        ]
+      ]
+    }
+  },
+  "lanes_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11135970959,
+      7031843568,
+      5035732312,
+      655436
+    ],
+    [
+      "candidate",
+      11035871494,
+      6990615848,
+      4943729686,
+      664228
+    ],
+    [
+      "candidate",
+      11051805072,
+      7087553621,
+      4969392490,
+      657852
+    ],
+    [
+      "baseline",
+      11200611404,
+      7077276063,
+      5022913765,
+      658100
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11195296365,
+      7151691404,
+      5126977113,
+      657764
+    ],
+    [
+      "baseline",
+      11287358190,
+      7183064629,
+      5140059082,
+      657780
+    ],
+    [
+      "baseline",
+      11286679477,
+      7189178211,
+      5140977725,
+      658508
+    ],
+    [
+      "candidate",
+      11215217487,
+      7188599759,
+      5157816456,
+      656344
+    ]
+  ],
+  "pairs_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      100099465,
+      41227720,
+      141327185,
+      92002626,
+      1.0134139717684107
+    ],
+    [
+      148806332,
+      -10277558,
+      138528774,
+      53521275,
+      0.9996231575748367
+    ],
+    [
+      92061825,
+      31373225,
+      123435050,
+      13081969,
+      0.9999756757578522
+    ],
+    [
+      71461990,
+      578452,
+      72040442,
+      -16838731,
+      0.9967137832797779
+    ]
+  ],
+  "mean": [
+    103107403,
+    15725459.75,
+    118832862.75,
+    35441784.75,
+    1.0024316470952193
+  ],
+  "wall_ratio_columns": [
+    "Build_candidate_to_baseline",
+    "combined_candidate_to_baseline"
+  ],
+  "wall_ratios": {
+    "abba": [
+      0.9978063718495945,
+      0.9923212904762797
+    ],
+    "baab": [
+      0.9977768482375573,
+      0.9947091969931056
+    ]
+  },
+  "tests": {
+    "slug_bzlmod_v2": 64,
+    "slug_loading_v2": 27,
+    "slug_core_v2": 71,
+    "native": 2
+  },
+  "decision_rule": "Accept exact rooted observations and unchanged CrateInfo, action/worker digests and lifetime gates. Require one canonical sort and a strict reduction in requested traversal and retained frame storage without extra path allocation, holding old and new lists through projection. Measure protected ABBA and BAAB. Reject if either order regresses mean Build or combined wall by more than 1.5%, or if mean accounted peak RSS is up more than 1% across all four paired lanes. Timing within this range supports nonregression only. Record the full sample variation, physical cap and still-open Bazel gate.",
+  "passes_paired_nonregression_rule": true,
+  "decision": "Adopt the compact frames and canonical walk. The Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/abba/trial-receipt.json",
+      7735,
+      "985c77894bd198c58c425f164c7666448a3c87afd0da424285c214d8418692b8"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/baab/trial-receipt.json",
+      7725,
+      "fbbbe69de224b2aeaef24ae96b1c29679b430f24494305a18cd42ad31e7e0e70"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/shape.tail",
+      373,
+      "687843fcef4b3b57c419d8f2a359292040993aa4f641dae9f4dd830441b991be"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/frame.rs",
+      949,
+      "a88207b167a6f4ebdd62ea19b6377debb90d9336688f4c2964bdad3029967ad5"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/shape.rs",
+      5421,
+      "2d7473af195f1bf02dca8601fe716048a505901881ef19e8eb20c9369408b865"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/pinned-paths.py",
+      1244,
+      "07724868a2603f7206d4aed8d4141fcda8e19a87b9194b914058098040cb4f08"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/qualification.tail",
+      156,
+      "94ad06cfdfd9f81ebf4a3480a605d389e3109c08a14afbe8cb2104de16979997"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/observer-check.tail",
+      16384,
+      "495ffe6c382b14d56db3396b5e00d13ebf6aac924ad7016ee18913b1c35b02d0"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/slug_bzlmod_v2-tests.tail",
+      7963,
+      "722a4bcabc141a663d8f7018672ff2a03d32e9377c0684a8c14c48970fda28dd"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/slug_loading_v2-tests.tail",
+      4164,
+      "97f14dcdfada33e745e7d8dc2b6422999fcd94dd120b5ad9a9fbb2a65d8949e5"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/slug_core_v2-tests.tail",
+      9808,
+      "f2ba9beb39fd9f4224dded6fd45ff7acfd19607755b3cb42c1ed4d22923d3223"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/native.tail",
+      407,
+      "2f440940bad4df95f97f1b041cc8e76b7e780b91633c8a7c0a5d60873fe77d6b"
+    ],
+    [
+      "/tmp/slug-wp425-compact-frames.hVGIQD/decision-rule.txt",
+      597,
+      "a8125b26946d668f156947f7fc0fb1b63c31c5940c3ba1fa27506c902d78a432"
+    ]
+  ]
+}

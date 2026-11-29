@@ -7,15 +7,17 @@ use slug_bzlmod_v2::RepositoryWorkspaceNode;
 
 use super::archive_digests::ArchiveFileEvidence;
 use super::*;
+use crate::runtime::repository_root_io::RootedFrame;
+pub(super) use crate::runtime::repository_root_io::unchanged;
 
 /// Frame from a complete canonical byte comparison on the read-only original
 /// backing after reap. The owning receipt table binds it to its exact member.
 #[derive(Clone, Copy)]
-pub(in crate::runtime) struct ArchiveFileFrame(libc::stat);
+pub(in crate::runtime) struct ArchiveFileFrame(RootedFrame);
 
 impl ArchiveFileFrame {
     pub(in crate::runtime) fn matches(&self, actual: &libc::stat) -> bool {
-        unchanged(&self.0, actual)
+        self.0.matches(actual)
     }
 }
 
@@ -256,7 +258,7 @@ fn verify_impl(
                 {
                     receipts.insert(
                         index,
-                        ArchiveFileEvidence::Sealed(ArchiveFileFrame(captured)),
+                        ArchiveFileEvidence::Sealed(ArchiveFileFrame((&captured).into())),
                         resources,
                     );
                 }
@@ -287,18 +289,6 @@ fn same_kind(expected: &RepositoryWorkspaceNode, actual: &libc::stat) -> bool {
         }
         RepositoryWorkspaceNode::Link(_) => actual.st_mode & libc::S_IFMT == libc::S_IFLNK,
     }
-}
-
-pub(super) fn unchanged(a: &libc::stat, b: &libc::stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_mode == b.st_mode
-        && a.st_nlink == b.st_nlink
-        && a.st_size == b.st_size
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
 }
 
 #[cfg(test)]

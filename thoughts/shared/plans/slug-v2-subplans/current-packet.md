@@ -6,17 +6,17 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
+[Compact frames][compact-frames] cut allocations by 52% in the `rules_rust` probe.
 [Sealed SHA][sealed-sha] saved 157 ms in paired Build and 159 ms to first queue.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Native recurrence][native-recurrence] matched 273 slots. Measure compact Source
-manifest frames and one canonical ordering while preserving rooted checks.
+[Native recurrence][native-recurrence] matched 273 slots. Reprofile native
+progress, DICE retries and required CAS work before first queue.
 [Compact layout][compact-layout] saved 136 ms in paired Build.
-[Backing][backing-sample] measured 3.65 s before upload versus Bazel’s 0.33 s.
-[Retained gate][current-retained-gate] has a 3.51–3.87 s pre-queue gap.
+[Backing][backing-sample] measured 3.65 s before upload versus 0.33 s for Bazel.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 `21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
-Loading input and glob order, and rooted FD identity and search checks.
+Loading input/glob order, and rooted FD identity and search checks.
 
 Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
 ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
@@ -210,6 +210,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
+[compact-frames]: wp1225-compact-source-frames-2026-11-29.json
 [native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json

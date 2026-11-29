@@ -2,13 +2,14 @@
 //! grants no exemption: only the sealed carrier in the batch owner selects it.
 use super::*;
 use crate::runtime::repository_physical_root::ArchiveFileFrame;
+use crate::runtime::repository_root_io::RootedFrame;
 
 /// Private construction requires a complete verified file payload read. The
 /// rooted owner separately proves the backing that can retain the witness.
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct ArchiveDigestReceipt {
     digest: FileContentDigest,
-    frame: libc::stat,
+    frame: RootedFrame,
 }
 
 impl ArchiveDigestReceipt {
@@ -21,7 +22,7 @@ impl ArchiveDigestReceipt {
         digest: FileContentDigest,
         frame: &libc::stat,
     ) -> bool {
-        self.digest == digest && unchanged(&self.frame, frame)
+        self.digest == digest && self.frame.matches(frame)
     }
 }
 
@@ -180,7 +181,7 @@ pub(super) fn verify_with_frame(
             .ok_or(RootedObservationError::Bound)?;
             let receipt = ArchiveDigestReceipt {
                 digest,
-                frame: metadata,
+                frame: (&metadata).into(),
             };
             (
                 PathObservationResult::FileDigest(PathOperationResult::Present(digest)),
@@ -223,7 +224,7 @@ pub(super) fn verify_prior_digest(
 pub(super) fn verify_prior_frame(
     root: &RootIo<'_>,
     path: &Path,
-    frame: &libc::stat,
+    frame: &RootedFrame,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), RootedObservationError> {

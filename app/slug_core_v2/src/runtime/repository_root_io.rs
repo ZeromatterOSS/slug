@@ -68,6 +68,39 @@ pub(super) struct FileCapture {
     pub digest: [u8; 32],
 }
 
+/// The exact metadata compared by rooted reads. Immutability and file contents
+/// remain properties of the owning capture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RootedFrame {
+    device: libc::dev_t,
+    inode: libc::ino_t,
+    links: libc::nlink_t,
+    pub(super) mode: libc::mode_t,
+    pub(super) size: libc::off_t,
+    modified: (libc::time_t, libc::c_long),
+    changed: (libc::time_t, libc::c_long),
+}
+
+impl From<&libc::stat> for RootedFrame {
+    fn from(stat: &libc::stat) -> Self {
+        Self {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+            links: stat.st_nlink,
+            mode: stat.st_mode,
+            size: stat.st_size,
+            modified: (stat.st_mtime, stat.st_mtime_nsec),
+            changed: (stat.st_ctime, stat.st_ctime_nsec),
+        }
+    }
+}
+
+impl RootedFrame {
+    pub(super) fn matches(&self, stat: &libc::stat) -> bool {
+        *self == Self::from(stat)
+    }
+}
+
 /// A borrowed IO adapter, never a retained capability in a semantic value.
 pub(super) struct RootIo<'root> {
     root: &'root File,
@@ -324,16 +357,16 @@ impl<'root> RootIo<'root> {
     pub(super) fn verify_regular_frame(
         &self,
         relative: &Path,
-        expected: &libc::stat,
+        expected: &RootedFrame,
         active: &dyn Fn() -> bool,
     ) -> io::Result<()> {
         check_active(active)?;
         let file = self.open_read_regular(relative)?;
         let opened = self.check_regular(&file)?;
         self.admit_file_size(u64::try_from(opened.st_size).map_err(|_| limit())?)?;
-        if !unchanged(expected, &opened)
-            || !unchanged(expected, &self.lstat(relative)?)
-            || !unchanged(expected, &self.check_regular(&file)?)
+        if !expected.matches(&opened)
+            || !expected.matches(&self.lstat(relative)?)
+            || !expected.matches(&self.check_regular(&file)?)
         {
             return Err(stale());
         }
@@ -750,15 +783,7 @@ impl<'root> RootIo<'root> {
 }
 
 pub(super) fn unchanged(before: &libc::stat, after: &libc::stat) -> bool {
-    before.st_dev == after.st_dev
-        && before.st_ino == after.st_ino
-        && before.st_mode == after.st_mode
-        && before.st_nlink == after.st_nlink
-        && before.st_size == after.st_size
-        && before.st_mtime == after.st_mtime
-        && before.st_mtime_nsec == after.st_mtime_nsec
-        && before.st_ctime == after.st_ctime
-        && before.st_ctime_nsec == after.st_ctime_nsec
+    RootedFrame::from(before).matches(after)
 }
 
 fn checked_mode(mode: u32) -> io::Result<u32> {

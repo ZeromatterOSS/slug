@@ -217,7 +217,11 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
     let target = tempfile::tempdir().unwrap();
     let reservation = reservation(source.path());
     std::fs::create_dir(source.path().join("dir")).unwrap();
-    std::fs::write(source.path().join("dir/body"), b"source body").unwrap();
+    let long_path = "dir/long-file-name-with-multibyte-食";
+    let members = ["dir/body", long_path, "last"];
+    for path in members {
+        std::fs::write(source.path().join(path), b"source body").unwrap();
+    }
     std::fs::set_permissions(
         source.path().join("dir"),
         std::fs::Permissions::from_mode(0o555),
@@ -245,6 +249,36 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
         tree::capture(&target_io, &reservation, None, &resources, &scope, &|| true).unwrap();
     assert!(first.same_host_capture(&second));
     assert_eq!(first.entries(), output.entries());
+    assert_eq!(
+        first
+            .entries()
+            .iter()
+            .map(Entry::path)
+            .filter(|path| matches!(*path, "" | "dir" | "last" | "link") || path.starts_with("dir/"))
+            .collect::<Vec<_>>(),
+        ["", "dir", "dir/body", long_path, "last", "link"]
+    );
+    let before_frames = resources.snapshot().retained_bytes;
+    let frames = first.retain_regular_frames(&resources).unwrap();
+    let mut regulars = 0;
+    for (index, entry) in first.entries().iter().enumerate() {
+        if matches!(entry.node(), Node::File(_)) {
+            regulars += 1;
+            source_io
+                .verify_regular_frame(Path::new(entry.path()), frames.get(index).unwrap(), &|| {
+                    true
+                })
+                .unwrap();
+        } else {
+            assert!(frames.get(index).is_none());
+        }
+    }
+    assert_eq!(
+        resources.snapshot().retained_bytes - before_frames,
+        64 + regulars * std::mem::size_of::<(usize, RootedFrame)>()
+    );
+    drop(frames);
+    assert_eq!(resources.snapshot().retained_bytes, before_frames);
     assert_eq!(
         std::fs::read_link(target.path().join("link")).unwrap(),
         Path::new("dir/body")

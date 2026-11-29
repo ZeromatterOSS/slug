@@ -28,6 +28,7 @@ use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::RootIo;
+use crate::runtime::repository_root_io::unchanged;
 
 mod owned;
 pub(in crate::runtime) use owned::ArchiveDigestReceipt;
@@ -426,18 +427,6 @@ fn lstat_value(stat: &libc::stat) -> PathLstat {
         stat.st_ino as i64,
         (stat.st_mode & 0o777) as i32,
     )
-}
-
-fn unchanged(a: &libc::stat, b: &libc::stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_mode == b.st_mode
-        && a.st_nlink == b.st_nlink
-        && a.st_size == b.st_size
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
 }
 
 fn io_result<T>(error: io::Error) -> Result<PathOperationResult<T>, RootedObservationError> {
