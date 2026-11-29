@@ -1,0 +1,76 @@
+{
+  "source": "a045d331248175d69573548bdc3a39185ce837b9",
+  "scope": "One protected retained SHA-pinned Rust Build after exact CrateInfo. This counts actual ordinary vacant-cache spawns from observed MODULE registration directly to package inventory and pairs each with its actual graph lookup outcome.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9315973209,
+  "first_worker_ns": 6510338281,
+  "rows": {
+    "Absent": {
+      "answered": 10751,
+      "check_deps": 0,
+      "compute": 327,
+      "graph_match": 10424,
+      "rejected": 0,
+      "spawns": 10751
+    },
+    "NoBatch": {
+      "answered": 0,
+      "check_deps": 0,
+      "compute": 0,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 0
+    },
+    "OfferedUnmatched": {
+      "answered": 52,
+      "check_deps": 52,
+      "compute": 0,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 52
+    },
+    "UnavailableMatch": {
+      "answered": 0,
+      "check_deps": 0,
+      "compute": 0,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 0
+    }
+  },
+  "interpretation": [
+    "Of 10,803 spawns, 10,751 were absent from the candidate IDs offered to the current batch. Ordinary lookup found 10,424 exact graph matches and 327 fresh evaluations in that group.",
+    "The remaining 52 IDs were offered and had no batch match. All 52 went through dependency checks. Verify any retry hints at the requested live revision. A graph match by the time a worker runs does not establish that it was ready earlier in that revision.",
+    "The temporary DICE probe was removed from the checkout before this receipt."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.GIlz3s/summary.json",
+      "sha256": "20052d94da33c8622793c9829418e854179ff7ad8166206839c4fe36f0402812"
+    },
+    "instrumentation": {
+      "path": "/tmp/slug-wp425-package-membership.nKoxYB/instrument.py",
+      "sha256": "87f09c6f8f9da4be7b67d010409f6d0de6738b8293ae697d1fdd722be1998253"
+    },
+    "installed_probe_sha256": "39d69aa13e807552807081af125e12588c326bd898fe333d6ef67d6c0a271e65"
+  }
+}
