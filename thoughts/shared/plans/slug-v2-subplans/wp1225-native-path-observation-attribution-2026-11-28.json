@@ -1,0 +1,158 @@
+{
+  "source": "6de027c9c4d8eb46893948f0a83b14e56b845d56",
+  "scope": "Completed protected SHA-pinned Rust Build on the CrateInfo-primed retained runtime. The materializer subphases count only synchronous calls from NeedPath.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "wall_ns": 10873129545,
+  "first_worker_ns": 7977377770,
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "process_cpu_ns",
+    "rows"
+  ],
+  "phase_rows": {
+    "RootCompute": [
+      670,
+      2165889612,
+      2188450638,
+      0
+    ],
+    "NeedPath": [
+      406,
+      592804449,
+      591831843,
+      516
+    ],
+    "SelectUnobserved": [
+      406,
+      206600,
+      207320,
+      516
+    ],
+    "CapturePaths": [
+      406,
+      560188095,
+      559356833,
+      516
+    ],
+    "Materializer": [
+      406,
+      559315741,
+      558486503,
+      516
+    ],
+    "NativeAdmission": [
+      406,
+      7285820,
+      7248389,
+      0
+    ],
+    "HostObservation": [
+      406,
+      506840,
+      504180,
+      0
+    ],
+    "PhysicalObservation": [
+      406,
+      549592724,
+      548818484,
+      0
+    ],
+    "SourceObservation": [
+      406,
+      1238495,
+      1235010,
+      0
+    ],
+    "RepackNative": [
+      406,
+      104990,
+      101370,
+      516
+    ],
+    "ConstructEpoch": [
+      406,
+      144391,
+      142140,
+      516
+    ],
+    "MergeEpoch": [
+      406,
+      31931694,
+      31844270,
+      613480
+    ]
+  },
+  "interpretation": [
+    "Outer timings include nested spans. RootCompute is reported separately from NeedPath.",
+    "All 406 batches captured 516 previously unobserved demands. MergeEpoch rows count existing left-side facts presented to the assigning union, with repeats across batches.",
+    "PhysicalObservation includes owner and backing checks, rooted operations, batch epoch assembly and association rechecks."
+  ],
+  "next": "Attribute physical observation to backing attestation, owned-body verification and other rooted operations. Keep fresh origin, frame, quota, codec and association checks.",
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4641178,
+      389042688
+    ],
+    [
+      1,
+      4641179,
+      21228544
+    ],
+    [
+      1,
+      4641180,
+      41669120
+    ],
+    [
+      1,
+      4641181,
+      7398400
+    ],
+    [
+      1,
+      4641182,
+      194702336
+    ],
+    [
+      1,
+      4641183,
+      166473728
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.H4L8cA/summary.json",
+      "sha256": "0cde43846a06d177647634cd93cefc09b109276e16cd341b35dd206f1be26b62"
+    },
+    "probe_cli_sha256": "c14bd1ad1d6dcb6d85786e967d55889e31014e697f79065b6f6b4617234b37f7",
+    "probe_patch_sha256": "2ff72503c341d77c84bbe1b18faac28415c6861b8f7d1410ccbe912473ce692c",
+    "clean_cli_sha256": "fbb96868a74ee76213fd7ed4fc82e21d1fe71b0060ef747f9660c4d06aa3c003",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "protected_startup_sha256": "019e96cdaed10df168d242c7f001eebec7937c8cc3e8adc52717c4317f3617cb"
+  }
+}
