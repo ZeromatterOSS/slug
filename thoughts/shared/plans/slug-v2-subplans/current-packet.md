@@ -76,9 +76,10 @@ repeated in distinct owners. [Pinned Archive reuse][pinned-archive-reuse]
 carried two digests from accepted frozen roots after [complete content
 proof][pinned-archive-proof] on fresh native captures. It avoided hashing
 819.9 MB and brought the first worker forward
-501–530 ms in the retained pairs. Inspect which
-dependencies dominate configured-node retry time and where successful DICE
-work can survive fresh observation revisions.
+501–530 ms in the retained pairs. [Configured retries][configured-retries] spent
+921 ms awaiting toolchain resolution across overlapping calls. Resolver bodies
+occupied 119 ms. Attribute the gap to DICE lookup, dependency checks and worker
+scheduling before changing reuse.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -229,6 +230,7 @@ Full chronology is pinned to Git commit
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[configured-retries]: wp1225-configured-retry-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
 [pinned-archive-proof]: wp1225-pinned-archive-content-proof-2026-11-28.json
 [current-retained-gate]: wp1225-current-retained-bazel-gate-2026-11-28.json

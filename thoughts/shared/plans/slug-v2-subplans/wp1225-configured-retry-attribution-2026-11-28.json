@@ -1,0 +1,243 @@
+{
+  "source": "ee5f3227aa840068a5946e1354b7285ac394f668",
+  "scope": "Protected retained pinned Rust Build after matching CrateInfo on the same daemon. Rows measure caller waits and actual analysis and Loading key bodies.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "build_wall_ns": 10143756087,
+  "first_worker_ns": 7317447342,
+  "columns": [
+    "calls",
+    "wall_total_ns",
+    "wall_union_ns",
+    "needs",
+    "errors",
+    "peak_active"
+  ],
+  "rows": {
+    "AttributePrepare": [
+      1334,
+      40228483,
+      40219863,
+      0,
+      0,
+      2
+    ],
+    "ConditionPrepare": [
+      2542,
+      69759745,
+      52859396,
+      0,
+      0,
+      48
+    ],
+    "DeclaredDependencies": [
+      276,
+      2469161,
+      2469161,
+      0,
+      0,
+      1
+    ],
+    "ExecGroupContexts": [
+      257,
+      371646640,
+      371293170,
+      0,
+      0,
+      3
+    ],
+    "ExecutionCandidates": [
+      276,
+      16577991,
+      16577991,
+      0,
+      0,
+      1
+    ],
+    "ExternalInventoryCompute": [
+      266,
+      92054234,
+      73732034,
+      197,
+      0,
+      15
+    ],
+    "ExternalPackageWait": [
+      8802,
+      185953289,
+      76496299,
+      197,
+      0,
+      62
+    ],
+    "NodeCompute": [
+      2049,
+      3709447502,
+      1422166605,
+      969,
+      0,
+      72
+    ],
+    "PrepareDependencyKeys": [
+      276,
+      28316061,
+      28316061,
+      0,
+      0,
+      1
+    ],
+    "RequestedNode": [
+      583,
+      1440702886,
+      1440702886,
+      0,
+      0,
+      1
+    ],
+    "ResolutionCompute": [
+      482,
+      118818349,
+      118818349,
+      475,
+      0,
+      2
+    ],
+    "ResolutionRegistrations": [
+      475,
+      10852486,
+      10852486,
+      0,
+      0,
+      1
+    ],
+    "ResolutionWait": [
+      769,
+      937107013,
+      920507185,
+      0,
+      0,
+      18
+    ],
+    "RootInventoryCompute": [
+      1,
+      1780,
+      1780,
+      0,
+      0,
+      1
+    ],
+    "RootPackageWait": [
+      1299,
+      4166380,
+      4166380,
+      0,
+      0,
+      1
+    ],
+    "SourceFile": [
+      176,
+      1067964857,
+      102266599,
+      0,
+      0,
+      54
+    ],
+    "StarlarkChildren": [
+      171,
+      652196937,
+      276959644,
+      0,
+      0,
+      6
+    ],
+    "StarlarkEvaluate": [
+      92,
+      171760602,
+      171760602,
+      0,
+      0,
+      1
+    ],
+    "StarlarkFinish": [
+      92,
+      172931864,
+      172931864,
+      0,
+      0,
+      1
+    ]
+  },
+  "interpretation": [
+    "The sum counts concurrent and nested intervals. The union collapses overlap within one site, and different sites still overlap. Peak active covers the daemon lifetime including CrateInfo.",
+    "Need and error counts are classified on return for node and resolver bodies and package waits and inventory. The remaining rows record intervals only. Interval ends include cancellation.",
+    "The resolver-await union takes 921 ms and actual resolver bodies occupy 119 ms. Most observed resolver body exits return Need. Measure engine lookup, dependency verification and worker scheduling before selecting further reuse.",
+    "Package inventories, selector preparation and Starlark evaluation each occupy smaller unions. The receipt does not show which resolver dependencies DICE validated or how much successful work it retained."
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4635300,
+      41669120
+    ],
+    [
+      1,
+      4641405,
+      7398400
+    ],
+    [
+      1,
+      4641406,
+      194702336
+    ],
+    [
+      1,
+      4641407,
+      166473728
+    ],
+    [
+      1,
+      4667435,
+      389042688
+    ],
+    [
+      1,
+      4667436,
+      21228544
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.OeKbp0/summary.json",
+      "sha256": "04c61ea264123e7497f7d2e8cb02c7c1d648be4a41b78caf8886c58d2245c6f0"
+    },
+    "probe_cli_sha256": "8358f8d665be2e79435648225da40a2f4cbc236f6f5f030cd0fc33d66fa5b1c6",
+    "probe_script_sha256": "d9726b4d7364802e0c53863c31b152f937d5d48a33b37e293bdc4d3a9bf7c716",
+    "restored_cli_sha256": "e20c4c1265c2c505df50197dfab91ca5cebed9aa9baa9d51338fb9bb1b172e51",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-configured-retry-attribution.8DIXmc/restored-qualification.tail",
+      "sha256": "60a25e88bdde8d8ab0f0c1c333bf4cde88fdb2d28db804e537d17d43ecf9501e"
+    }
+  }
+}
