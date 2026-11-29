@@ -1,0 +1,226 @@
+{
+  "source": "4f42c456c9b91cba82e776c572c3810223822fec",
+  "scope": "Matched protected retained Build after exact CrateInfo, fresh NativeLink per lane. Worker timestamps come from successful action cache records for the registered worker on the same host clock as the Build window.",
+  "binary_sha256": {
+    "slug": "386fbb4747c9cc51d8c258c3e6888d7f7d9a0bab6934a45d04a72f2f92a88e44",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "named_worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_slug_lane": 6,
+  "columns": [
+    "lane",
+    "monotonic_build_ns",
+    "before_first_queue_ns",
+    "between_actions_ns",
+    "queued_through_worker_completion_ns",
+    "after_last_worker_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib"
+  ],
+  "rows": [
+    [
+      "0-bazel",
+      3253796065,
+      1919548141,
+      417102879,
+      880506494,
+      36641071,
+      793004,
+      793004
+    ],
+    [
+      "1-slug",
+      9376183912,
+      6372704222,
+      1997167631,
+      914548465,
+      91765594,
+      654304,
+      654304
+    ],
+    [
+      "2-slug",
+      9268838108,
+      6306015304,
+      1954007783,
+      872507035,
+      136310056,
+      657804,
+      657804
+    ],
+    [
+      "3-bazel",
+      3082255754,
+      1767398444,
+      402276451,
+      874090531,
+      38492218,
+      808648,
+      808648
+    ]
+  ],
+  "paired_gate": [
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.8250954597959153,
+      "wall_pass": false,
+      "wall_ratio": 2.881613882583634
+    },
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.813461481386215,
+      "wall_pass": false,
+      "wall_ratio": 3.007160614745015
+    }
+  ],
+  "paired_excess_before_first_queue_ns": [
+    4453156081,
+    4538616860
+  ],
+  "paired_excess_between_actions_ns": [
+    1580064752,
+    1551731332
+  ],
+  "direct_worker_output_dependencies": {
+    "libtinyjson-1317710085.rlib": [],
+    "process_wrapper": [
+      "libtinyjson-1317710085.rlib"
+    ],
+    "libsupport-483290713.rlib": [
+      "process_wrapper"
+    ],
+    "probe": [
+      "libsupport-483290713.rlib",
+      "process_wrapper"
+    ]
+  },
+  "closure_columns": [
+    "named_action",
+    "distinct_required_blobs",
+    "summed_bytes"
+  ],
+  "closure_rows": {
+    "slug": [
+      [
+        "libtinyjson-1317710085.rlib",
+        96,
+        606150033
+      ],
+      [
+        "process_wrapper",
+        101,
+        606565832
+      ],
+      [
+        "libsupport-483290713.rlib",
+        97,
+        606927268
+      ],
+      [
+        "probe",
+        98,
+        606932213
+      ]
+    ],
+    "bazel": [
+      [
+        "libtinyjson-1317710085.rlib",
+        96,
+        606149377
+      ],
+      [
+        "process_wrapper",
+        101,
+        606564979
+      ],
+      [
+        "libsupport-483290713.rlib",
+        97,
+        606926564
+      ],
+      [
+        "probe",
+        98,
+        606931341
+      ]
+    ]
+  },
+  "common_file_bytes_across_all_four_actions_both_tools": 606085983,
+  "slug_unique_closure_bytes_across_all_actions": 607462486,
+  "slug_closure_bytes_summed_per_action": 2426575346,
+  "historical_readback": {
+    "receipt": "wp1225-first-execute-action-staging-2026-11-29.json",
+    "pre_first_execute": {
+      "bytes": 606150033,
+      "calls": 1,
+      "digests": 96,
+      "wall_ns": 437209357
+    },
+    "later_actions": {
+      "bytes": 1820425313,
+      "calls": 3,
+      "digests": 296,
+      "wall_ns": 1411936779
+    }
+  },
+  "interpretation": [
+    "NativeLink worker completion to next queue excludes its recorded worker lifecycle. This interval includes client staging and other effects. The four remote actions form a real prerequisite chain in both tools.",
+    "The current executed Action, Command and Directory digests determine the declared closures. Data payload sizes come from the authenticated metadata and the matching CAS keys. This census establishes neither network transfer counts for Bazel nor a current client span breakdown.",
+    "The previously protected Slug sample verified 1.82 billion CAS bytes for the three later actions in 1.41 s. Its required closure bytes agree with the current census. Keep fresh verification on each action, its EOF/size/SHA and failure order. Assess receiver buffer reuse before considering a scheduling change."
+  ],
+  "raw": {
+    "protected_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.Leeufv/summary.json",
+      "sha256": "7d474a5c1d0a724f0c6576427a3ba7337ac829833f98cc23dd9e2fa0574219d4"
+    },
+    "timelines": [
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.Leeufv/0-bazel/timeline.json",
+        "sha256": "e4aef905e3e2afc241be657c910e65acd2bbf16bf432a535c0319814fb5672b3"
+      },
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.Leeufv/1-slug/timeline.json",
+        "sha256": "dd1aca1fdde7486f1de76c1b6e45ce4b424dcb99eacf03f97e6568746c2f70c1"
+      },
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.Leeufv/2-slug/timeline.json",
+        "sha256": "139e1f70f5407088b9eac90c6b0f354a4147133cbb3875b4e22fe96a8a550f40"
+      },
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.Leeufv/3-bazel/timeline.json",
+        "sha256": "5944b2aeea2d50a619784056d417928a188330d914e06ff629554960d1d3a505"
+      }
+    ],
+    "closure_census": {
+      "path": "/tmp/slug-wp425-retained-critical-path.NA6swn/closures.json",
+      "sha256": "dbbb946027ae246ebbe23c6e5fffabddcd913e9c5d8ff23e85f9b53492c3a104"
+    },
+    "runner": {
+      "path": "/tmp/slug-wp425-retained-critical-path.NA6swn/retained.py",
+      "sha256": "3a7bfb4865690c876c297edcd4844bd134ea8212595642128400aa4d04cc7e64"
+    },
+    "census_tool": {
+      "path": "/tmp/slug-wp425-retained-critical-path.NA6swn/closures.py",
+      "sha256": "52c14a5d20930c1d9f6054cbbfd620ba622f6be8d4b9cc6a892ed1bfad3bb2b7"
+    }
+  }
+}

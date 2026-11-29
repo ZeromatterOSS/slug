@@ -78,9 +78,10 @@ first worker 342 ms on average and kept full byte and frame checks.
 [Batch membership][package-membership] found 10,424 exact graph matches on
 keys absent from the batch. [Retry hints][retry-hint-trial] retired after
 cutting spawns from 10,803 to 379 and missing the timing gate.
-[Source digest window][source-digest-window] advanced the first worker 276 ms
-with both complete framed manifests. Compare retained preparation against Bazel
-before first Execute to locate the remaining critical-path gap.
+[Source digest window][source-digest-window] advanced the first worker 276 ms.
+The [matched timeline][current-retained-gate] places 4.5 s of excess before
+first queue and 1.6 s between actions. Test ByteStream receive buffer reuse
+with complete per-action verification and existing frame limits.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -174,9 +175,9 @@ Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
 Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-The [paired retained gate][current-retained-gate] passed RSS at 0.807×–0.808×.
-Slug took 9.713–9.878 s and Bazel took 3.158–3.299 s. The 1.25× Build latency
-gate remains open at 2.99×–3.08×.
+The [paired retained gate][current-retained-gate] passed RSS at 0.813×–0.825×.
+Slug took 9.269–9.376 s and Bazel took 3.082–3.254 s. The 1.25× Build latency
+gate remains open at 2.88×–3.01×.
 
 ## Evidence and history
 
@@ -235,7 +236,7 @@ Full chronology is pinned to Git commit
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
-[current-retained-gate]: wp1225-retained-bazel-after-registration-2026-11-28.json
+[current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
