@@ -16,13 +16,23 @@ use super::*;
 struct ResultComputes {
     #[allocative(skip)]
     count: AtomicUsize,
+    #[allocative(skip)]
+    checks: AtomicUsize,
 }
 impl DiceEventListener for ResultComputes {
     fn event(&self, event: DiceEvent) {
-        if matches!(event, DiceEvent::ComputeStarted { key_type }
-            if key_type == "RepositoryMaterializationResultKey")
-        {
-            self.count.fetch_add(1, Ordering::Relaxed);
+        match event {
+            DiceEvent::ComputeStarted {
+                key_type: "RepositoryMaterializationResultKey",
+            } => {
+                self.count.fetch_add(1, Ordering::Relaxed);
+            }
+            DiceEvent::CheckDepsStarted {
+                key_type: "RepositoryMaterializationResultKey",
+            } => {
+                self.checks.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
         }
     }
 }
@@ -75,7 +85,18 @@ async fn publish(
     tx: DiceTransaction,
     value: RepositoryMaterializationResultEpoch,
 ) -> DiceTransaction {
+    publish_with_mode(tx, value, None).await
+}
+
+async fn publish_with_mode(
+    tx: DiceTransaction,
+    value: RepositoryMaterializationResultEpoch,
+    staged: Option<&mut SmallSet<CanonicalRepoName>>,
+) -> DiceTransaction {
     let mut updater = tx.into_updater();
+    if let Some(staged) = staged {
+        value.inject_active_inputs(&mut updater, staged).unwrap();
+    }
     updater
         .changed_to([(
             RepositoryMaterializationResultEpochKey {
@@ -113,10 +134,16 @@ fn need(value: &Outcome, expected: &Arc<RepositoryMaterializationRequest>) {
 
 #[tokio::test]
 async fn completed_result_a_stays_cached_across_unrelated_b_and_retained_publication() {
+    unrelated_updates(false).await;
+    unrelated_updates(true).await;
+}
+
+async fn unrelated_updates(scoped: bool) {
+    let mut staged = scoped.then(SmallSet::new);
     let (tx, counter) = fixture().await;
     let a = request("a+");
     let b = request("b+");
-    let mut tx = publish(tx, epoch([local(a.clone())])).await;
+    let mut tx = publish_with_mode(tx, epoch([local(a.clone())]), staged.as_mut()).await;
     let first = query(&mut tx, &a).await;
     assert!(matches!(&first, SourcePreparationOutcome::Complete(result) if result.is_ok()));
     let initial = counter.count.load(Ordering::Relaxed);
@@ -132,7 +159,8 @@ async fn completed_result_a_stays_cached_across_unrelated_b_and_retained_publica
         ],
         vec![local(a.clone())],
     ] {
-        tx = publish(tx, epoch(entries)).await;
+        tx = publish_with_mode(tx, epoch(entries), staged.as_mut()).await;
+        let checks = counter.checks.load(Ordering::Relaxed);
         assert!(RepositoryMaterializationResultKey::equality(
             &first,
             &query(&mut tx, &a).await
@@ -142,6 +170,7 @@ async fn completed_result_a_stays_cached_across_unrelated_b_and_retained_publica
             initial,
             "unrelated B must not recompute completed A"
         );
+        assert_eq!(counter.checks.load(Ordering::Relaxed) == checks, scoped);
     }
     let mut generated = (*request("retained+")).clone();
     generated.kind = RepositoryMaterializationKind::GeneratedFileEffects(
@@ -178,7 +207,8 @@ async fn completed_result_a_stays_cached_across_unrelated_b_and_retained_publica
             .len(),
         1
     );
-    tx = publish(tx, with_inventory).await;
+    tx = publish_with_mode(tx, with_inventory, staged.as_mut()).await;
+    let checks = counter.checks.load(Ordering::Relaxed);
     assert!(RepositoryMaterializationResultKey::equality(
         &first,
         &query(&mut tx, &a).await
@@ -188,6 +218,7 @@ async fn completed_result_a_stays_cached_across_unrelated_b_and_retained_publica
         initial,
         "retained inventory is not A's current result"
     );
+    assert_eq!(counter.checks.load(Ordering::Relaxed) == checks, scoped);
     need(&query(&mut tx, &retired).await, &retired);
 }
 
@@ -227,6 +258,66 @@ async fn result_selection_absence_foreign_workspace_and_full_request_conflict_pr
     assert!(
         matches!(query(&mut tx, &a).await, SourcePreparationOutcome::Complete(result) if result.is_ok())
     );
+}
+
+#[tokio::test]
+async fn scoped_absence_and_conflict_shadow_the_legacy_result_and_keep_old_revisions() {
+    let (tx, _) = fixture().await;
+    let a = request("a+");
+    let legacy = epoch([local(a.clone())]);
+    let mut tx = publish(tx, legacy.clone()).await;
+    let earlier = query(&mut tx, &a).await;
+    assert!(matches!(&earlier, SourcePreparationOutcome::Complete(result) if result.is_ok()));
+
+    let mut staged = SmallSet::new();
+    let mut historical = tx.clone();
+    // Leave the legacy A installed throughout. Scoped absence and a different
+    // full request in A's slot must never fall back to the old result.
+    let mut update = tx.into_updater();
+    epoch([])
+        .inject_active_inputs(&mut update, &mut staged)
+        .unwrap();
+    let mut tx = update.commit().await;
+    need(&query(&mut tx, &a).await, &a);
+    for change_spec in [false, true] {
+        let mut changed = a.as_ref().clone();
+        if change_spec {
+            changed.repo_spec.rule_id.rule_name = "other".into();
+        } else {
+            changed.kind = RepositoryMaterializationKind::Local {
+                logical_root: NormalizedAbsolutePath::new("/other").unwrap(),
+            };
+        }
+        let mut update = tx.into_updater();
+        epoch([local(Arc::new(changed))])
+            .inject_active_inputs(&mut update, &mut staged)
+            .unwrap();
+        tx = update.commit().await;
+        need(&query(&mut tx, &a).await, &a);
+    }
+    let mut update = tx.into_updater();
+    legacy
+        .inject_active_inputs(&mut update, &mut staged)
+        .unwrap();
+    let mut active = update.commit().await;
+    assert!(RepositoryMaterializationResultKey::equality(
+        &earlier,
+        &query(&mut active, &a).await
+    ));
+    let mut update = active.clone().into_updater();
+    epoch([])
+        .inject_active_inputs(&mut update, &mut staged)
+        .unwrap();
+    let mut current = update.commit().await;
+    need(&query(&mut current, &a).await, &a);
+    assert!(RepositoryMaterializationResultKey::equality(
+        &earlier,
+        &query(&mut active, &a).await
+    ));
+    assert!(RepositoryMaterializationResultKey::equality(
+        &earlier,
+        &query(&mut historical, &a).await
+    ));
 }
 
 #[tokio::test]

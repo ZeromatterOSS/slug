@@ -68,9 +68,15 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 accounted for 1,895 downstream invalidations, down from 109,348. In the original
 A/B fixture, B's reservation and completion leave A outside dependency checks.
 Core retains the full epoch for native admission and revokes slots atomically.
-Materialization results account for 96% of remaining invalidations. Publish them
-per canonical repository, preserving full request equality, selected worksets,
-restoration and retained physical ownership.
+[Scoped materialization inputs][scoped-materialization] publish the active
+association per repository and leave Core's complete workset and retained
+physical ownership intact. Result-driven invalidations fell from 99,660 to 207.
+Mean retained Build wall fell from 13.136 s to 11.519 s with four matching
+worker outputs. Failed publication restores accepted slots and clears the
+provisional workset.
+Attribute the remaining pre-worker wall on a completed pinned retained Build.
+Separate DICE active work and waits, native Source and Host work, and staging
+before choosing the next change.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -215,6 +221,7 @@ Full chronology is pinned to Git commit
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
+[scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

@@ -1,4 +1,7 @@
 //! Pure protocol metadata fixtures; these values create no native root or grant.
+use dice::DetectCycles;
+use dice::Dice;
+
 use super::*;
 use crate::HostSelectedExtensionOwner;
 use crate::RepoRuleId;
@@ -74,8 +77,6 @@ fn entry(request: Arc<RepositoryMaterializationRequest>) -> RepositoryMaterializ
 
 #[tokio::test]
 async fn materialization_projection_returns_actual_bound_row_and_preserves_absence_and_errors() {
-    use dice::DetectCycles;
-    use dice::Dice;
     let request = request();
     let expected = Arc::new(request.as_ref().clone());
     assert!(!Arc::ptr_eq(&request, &expected));
@@ -140,6 +141,91 @@ async fn materialization_projection_returns_actual_bound_row_and_preserves_absen
             request
         ),
         Err(RepositoryWorkspaceError::ForeignReservation)
+    );
+}
+
+#[tokio::test]
+async fn scoped_materialization_observation_uses_the_current_exact_association() {
+    use starlark_map::small_set::SmallSet;
+
+    let selected = request();
+    let expected = Arc::new(selected.as_ref().clone());
+    let context = command_context(7);
+    let epoch =
+        RepositoryMaterializationResultEpoch::new(workspace(), [entry(selected.clone())]).unwrap();
+    let empty = RepositoryMaterializationResultEpoch::new(workspace(), []).unwrap();
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let mut staged = SmallSet::new();
+    let mut updater = dice.updater();
+    updater
+        .changed_to([(
+            RepositoryMaterializationResultEpochKey {
+                workspace: workspace(),
+            },
+            epoch.clone(),
+        )])
+        .unwrap();
+    epoch
+        .inject_active_inputs(&mut updater, &mut staged)
+        .unwrap();
+    let mut active = updater.commit().await;
+    let observation = RepositoryMaterializationObservation::observe(
+        &mut active,
+        context.clone(),
+        expected.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(Arc::ptr_eq(
+        &observation.entry().unwrap().request,
+        &selected
+    ));
+    let error = RepositoryMaterializationObservation::observe(
+        &mut active,
+        command_context(8),
+        expected.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&RepositoryWorkspaceError::ForeignReservation)
+    );
+
+    let mut conflict = selected.as_ref().clone();
+    conflict.kind = RepositoryMaterializationKind::Immutable;
+    let conflicting = RepositoryMaterializationResultEpoch::new(
+        workspace(),
+        [RepositoryMaterializationEpochEntry {
+            request: Arc::new(conflict),
+            result: RepositoryMaterializationResult::SpecError("different selected request".into()),
+        }],
+    )
+    .unwrap();
+    let mut updater = active.into_updater();
+    conflicting
+        .inject_active_inputs(&mut updater, &mut staged)
+        .unwrap();
+    let mut tx = updater.commit().await;
+    let error =
+        RepositoryMaterializationObservation::observe(&mut tx, context.clone(), expected.clone())
+            .await
+            .unwrap_err();
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&RepositoryWorkspaceError::ReplayConflict)
+    );
+    let mut updater = tx.into_updater();
+    empty
+        .inject_active_inputs(&mut updater, &mut staged)
+        .unwrap();
+    let mut tx = updater.commit().await;
+    assert!(
+        RepositoryMaterializationObservation::observe(&mut tx, context, expected)
+            .await
+            .unwrap()
+            .entry()
+            .is_none()
     );
 }
 

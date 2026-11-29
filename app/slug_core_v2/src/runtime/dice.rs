@@ -503,6 +503,8 @@ fn read_file_observations(
 mod guest_namespace;
 #[path = "input_image_bridge.rs"]
 mod input_image_bridge;
+#[path = "materialization_inputs.rs"]
+mod materialization_inputs;
 #[path = "path_inputs.rs"]
 mod path_inputs;
 #[path = "repository_workspace_driver.rs"]
@@ -1186,6 +1188,7 @@ struct NativeDemandCommand<'a> {
     filesystem_progress: super::repository_filesystem_progress::RepositoryFilesystemProgress,
     path_observations: PathObservationEpoch,
     path_input_ledger: path_inputs::NativePathInputLedger,
+    materialization_input_ledger: materialization_inputs::NativeMaterializationInputLedger,
     workspace_input_ledger: repository_workspace_inputs::NativeWorkspaceInputLedger,
     repository_environment_frontier: slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     download_results:
@@ -6956,6 +6959,10 @@ impl WorkspaceRuntime {
                 path_input_ledger: path_inputs::NativePathInputLedger::new(
                     &prior.path_observations,
                 ),
+                materialization_input_ledger:
+                    materialization_inputs::NativeMaterializationInputLedger::new(
+                        &prior.repository_results,
+                    ),
                 workspace_input_ledger: Default::default(),
                 prior,
                 reusable_requests: preflight
@@ -8460,6 +8467,7 @@ impl NativeDemandCommand<'_> {
             self.repository_results.clone(),
             self.path_observations.clone(),
             &self.path_input_ledger,
+            &self.materialization_input_ledger,
             &self.repository_environment_frontier,
             &self.prior.repository_environment_frontier,
         )
@@ -8885,6 +8893,7 @@ impl NativeDemandCommand<'_> {
                         prior.repository_results,
                         prior.path_observations,
                         &self.path_input_ledger,
+                        &self.materialization_input_ledger,
                         &prior.repository_environment_frontier,
                         &self.repository_environment_frontier,
                     )
@@ -9771,6 +9780,7 @@ fn prepare_selected_native_demand_snapshot(
         snapshot.repository_results.clone(),
         snapshot.path_observations.clone(),
         &command.path_input_ledger,
+        &command.materialization_input_ledger,
         &snapshot.repository_environment_frontier,
         &command.prior.repository_environment_frontier,
     )
@@ -9927,6 +9937,7 @@ fn inject_native_demand_snapshot(
     repository_results: RepositoryMaterializationResultEpoch,
     path_observations: PathObservationEpoch,
     path_input_ledger: &path_inputs::NativePathInputLedger,
+    materialization_input_ledger: &materialization_inputs::NativeMaterializationInputLedger,
     repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     replaced_repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
 ) -> anyhow::Result<()> {
@@ -10007,6 +10018,9 @@ fn inject_native_demand_snapshot(
             inputs.request.runtime_sources.dupe(),
         )])
         .context("injecting runtime source declaration input")?;
+    materialization_input_ledger
+        .inject(updater, &workspace, &repository_results)
+        .context("injecting active repository materialization results")?;
     updater
         .changed_to(vec![(
             RepositoryMaterializationResultEpochKey { workspace },
@@ -12775,11 +12789,15 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
         let normalized = NormalizedAbsolutePath::new(root.clone()).unwrap();
+        fs::create_dir(root.join("accepted")).unwrap();
+        fs::create_dir(root.join("rejected")).unwrap();
+        let accepted_request = local_native_request(&normalized, "accepted+", "accepted");
+        let rejected_request = local_native_request(&normalized, "rejected+", "rejected");
         let runtime = test_runtime(&root).unwrap();
         let accepted_plan = synthetic_plan(
             130,
             &normalized,
-            [],
+            [accepted_request.clone()],
             [],
             Ok(SyntheticCommandValue::Build("accepted".into())),
         );
@@ -12800,7 +12818,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         let rejected_plan = synthetic_plan(
             131,
             &normalized,
-            [],
+            [accepted_request.clone(), rejected_request.clone()],
             [],
             Ok(SyntheticCommandValue::Build("must-not-publish".into())),
         );
@@ -12821,6 +12839,31 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             ]
         );
         assert_current_native_snapshot(&runtime, &before);
+        runtime.runtime.block_on(async {
+            let mut transaction = runtime.dice.updater().existing_state().await;
+            let epoch = slug_bzlmod_v2::RepositoryWorkspaceEpoch::fresh(
+                normalized.clone(),
+                1,
+                repository_workspace_retention_limits().unwrap(),
+            )
+            .unwrap();
+            let context =
+                slug_bzlmod_v2::RepositoryWorkspaceContext::from_epoch(&epoch, &normalized)
+                    .unwrap();
+            for (request, present) in [(accepted_request, true), (rejected_request, false)] {
+                let observed = slug_bzlmod_v2::RepositoryMaterializationObservation::observe(
+                    &mut transaction,
+                    context.clone(),
+                    request.clone(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    observed.entry().map(|entry| &entry.request),
+                    present.then_some(&request)
+                );
+            }
+        });
         let mut reopened = NativeDemandAbortGuard::new(
             runtime
                 .begin_native_demand_command()

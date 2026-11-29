@@ -1335,44 +1335,30 @@ are neither self-time nor successful-command evidence.
 
 ### Per-request materialization result cutoff
 
-The bounded original Rust attribution records no CapturedSourceSnapshotKey
-activity, so that Analysis candidate is deferred. It reaches the ordinary
-RepositoryMaterializationResultKey (2072 compute starts in this stopped prefix).
-These counts establish reachability only. The producer previously read the
-whole result epoch while selecting one exact request association. The accepted
-actual-key causal regression is RED on unrelated B publication and GREEN with
-the request-bound cutoff, including retained-only inventory refusal.
+Native worksets publish one DICE result input per workspace and canonical
+repository. A tracked workspace mode selects this transport even for empty
+worksets. Standalone epoch publishers keep the opaque entry projections.
+Slots retain the actual selected request Arc and complete result. Every lookup
+compares the full request, including General history and Source bindings.
+Result equality includes path policy and observation instance.
 
-Use a private result-entry ProjectionKey derived through compute_opaque from the
-actual RepositoryMaterializationResultEpochKey. Its identity retains the full
-request; hashing may reuse workspace/repository identity as the existing result
-key does. Select only the actual current entry when the epoch workspace and
-full request match. Missing injection, foreign workspace, absent association or
-same-id/full-request conflict retain the existing parent Need behavior. Never
-resurrect a retained generated entry or construct a reduced epoch. The selected
-value retains the actual request Arc and complete result; structural equality,
-General history, Source bindings, path policy and observation instance remain.
-Debug/Display expose only the existing static/repository identity metadata.
+Ordinary missing or mismatched associations return the existing invalid Need.
+Generation-bound transport and materialization errors keep their generation
+read. Contextual lookup validates the workspace, command lease and limits and
+reports a conflicting association. Both readers select current rows. Retained
+generated inventory belongs to native physical custody.
 
-This is a Slug-native DICE dependency cutoff with unchanged repository behavior.
-Keep the existing context-bound public materialization projection separate:
-this producer also serves Disabled and standalone acquisition without a fresh
-Workspace context. Add no policy/context/native owner or admission edge. The
-parent result key keeps Need invalidity and its existing Local/Immutable/error
-conversion. Generation-bound transport/materialization errors still observe the
-current generation and retry when it changes. Core retains full current-epoch
-association and native authority checks before effects.
+Core stages active rows and exact removals with the complete workset in one
+updater. The command's ledger starts with accepted slots and records each staged
+slot. Acceptance keeps the selected workset, restoration reinstates the accepted
+workset, and committed historical reads keep their revision. This Slug-native
+change preserves native admission, clocks, resource caps and Disabled policy.
 
-The [result-cutoff receipt](wp1225-materialization-cutoff-acceptance-2026-11-08.json)
-records actual-key RED/GREEN, owner/dependent compilation, protected native
-admission and original compiler checks. Same-input ABBA stopped probes show
-fewer result computations but variable prefixes and unchanged work-deadline
-refusal; command latency and equivalent RSS remain unproved. Preserve all
-clocks, caps, original fixtures and default Disabled policy. Attribute remaining
-module/dependency work before further generic changes. Registration batching
-would additionally need an explicit resource decision because Core initializes
-new reservations before later operations; more simultaneous Archive backings
-must not bypass the existing bank or choose caller-specific pruning.
+The [scoped result receipt](wp1225-scoped-materialization-inputs-2026-11-28.json) records
+the causal control, native rollback and completed pinned builds. The
+[original projection receipt](wp1225-materialization-cutoff-acceptance-2026-11-08.json)
+and the earlier contract at `ca0abdb59`, lines 1336–1377, retain the stopped
+prefix and the independent registration batching constraints.
 
 ### Bounded observation-union attribution
 

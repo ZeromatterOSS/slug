@@ -2,6 +2,8 @@
 use dice::DiceProjectionComputations;
 use dice::ProjectionKey;
 
+use super::materialization_inputs::RepositoryMaterializationResultInputKey;
+use super::materialization_inputs::RepositoryMaterializationResultInputModeKey;
 use super::*;
 use crate::RepositoryWorkspaceContext;
 use crate::RepositoryWorkspaceError;
@@ -29,9 +31,30 @@ fn validate_request(
 pub struct RepositoryMaterializationObservation {
     context: Arc<RepositoryWorkspaceContext>,
     request: Arc<RepositoryMaterializationRequest>,
-    entry: Option<RepositoryMaterializationEpochEntry>,
+    entry: Option<Arc<RepositoryMaterializationEpochEntry>>,
 }
 impl RepositoryMaterializationObservation {
+    pub async fn observe(
+        ctx: &mut DiceComputations<'_>,
+        context: Arc<RepositoryWorkspaceContext>,
+        request: Arc<RepositoryMaterializationRequest>,
+    ) -> anyhow::Result<Arc<Self>> {
+        if RepositoryMaterializationResultInputModeKey::scoped(ctx, context.workspace()).await? {
+            validate_request(&context, &request)?;
+            let entry = ctx
+                .compute(&RepositoryMaterializationResultInputKey(request.id.clone()))
+                .await?;
+            return Ok(Self::from_entry(context, request, entry)?);
+        }
+        let epoch = ctx
+            .compute_opaque(&RepositoryMaterializationResultEpochKey {
+                workspace: context.workspace().dupe(),
+            })
+            .await?;
+        let projection = RepositoryMaterializationProjection::new(context, request)?;
+        Ok(ctx.projection(&epoch, &projection)??)
+    }
+
     pub fn from_epoch(
         epoch: &RepositoryMaterializationResultEpoch,
         context: Arc<RepositoryWorkspaceContext>,
@@ -41,8 +64,18 @@ impl RepositoryMaterializationObservation {
         if epoch.workspace() != context.workspace() {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
-        let entry = epoch.entry_for_repository(&request.id.canonical_repo);
-        if let Some(entry) = entry {
+        let entry = epoch
+            .entry_for_repository(&request.id.canonical_repo)
+            .map(|entry| Arc::new(entry.clone()));
+        Self::from_entry(context, request, entry)
+    }
+
+    fn from_entry(
+        context: Arc<RepositoryWorkspaceContext>,
+        request: Arc<RepositoryMaterializationRequest>,
+        entry: Option<Arc<RepositoryMaterializationEpochEntry>>,
+    ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
+        if let Some(entry) = &entry {
             if entry.request.id.workspace != request.id.workspace
                 || entry.request.id.canonical_repo != request.id.canonical_repo
                 || entry.request.as_ref() != request.as_ref()
@@ -54,7 +87,7 @@ impl RepositoryMaterializationObservation {
         Ok(Arc::new(Self {
             context,
             request,
-            entry: entry.cloned(),
+            entry,
         }))
     }
     pub fn context(&self) -> &Arc<RepositoryWorkspaceContext> {
@@ -64,7 +97,7 @@ impl RepositoryMaterializationObservation {
         &self.request
     }
     pub fn entry(&self) -> Option<&RepositoryMaterializationEpochEntry> {
-        self.entry.as_ref()
+        self.entry.as_deref()
     }
 }
 impl fmt::Debug for RepositoryMaterializationObservation {

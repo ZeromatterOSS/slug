@@ -1,8 +1,6 @@
 //! Exact tracked rows for contextual access. Opaque epochs never escape here.
 use slug_bzlmod_v2::RepositoryMaterializationObservation;
-use slug_bzlmod_v2::RepositoryMaterializationProjection;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
-use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpochKey;
 use slug_bzlmod_v2::RepositorySourceSnapshotObservation;
 use slug_bzlmod_v2::RepositorySourceSnapshotProjection;
@@ -33,15 +31,7 @@ pub(super) async fn materialized(
     context: Arc<RepositoryWorkspaceContext>,
     request: Arc<RepositoryMaterializationRequest>,
 ) -> Result<Arc<RepositoryMaterializationObservation>, String> {
-    let epoch = ctx
-        .compute_opaque(&RepositoryMaterializationResultEpochKey {
-            workspace: context.workspace().clone(),
-        })
+    RepositoryMaterializationObservation::observe(ctx, context, request)
         .await
-        .map_err(|e| e.to_string())?;
-    let projection =
-        RepositoryMaterializationProjection::new(context, request).map_err(|e| e.to_string())?;
-    ctx.projection(&epoch, &projection)
-        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }

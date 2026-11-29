@@ -7,6 +7,7 @@
  * source tree. You may select the license that applies to you.
  */
 
+mod materialization_inputs;
 mod materialization_projection;
 mod materialization_result_entry_projection;
 pub(crate) mod workspace_identity;
@@ -6183,23 +6184,10 @@ impl Key for RepositoryMaterializationResultKey {
     >;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        let epoch = match ctx
-            .compute_opaque(&RepositoryMaterializationResultEpochKey {
-                workspace: self.request.id.workspace.dupe(),
-            })
+        let entry = match RepositoryMaterializationResultEntryProjection::new(self.request.dupe())
+            .observe(ctx)
             .await
         {
-            Ok(epoch) => epoch,
-            Err(_) => {
-                return SourcePreparationOutcome::Need(SourcePreparationNeeds::repository(
-                    (*self.request).clone(),
-                ));
-            }
-        };
-        let entry = match ctx.projection(
-            &epoch,
-            &RepositoryMaterializationResultEntryProjection::new(self.request.dupe()),
-        ) {
             Ok(Some(entry)) => entry,
             Ok(None) | Err(_) => {
                 return SourcePreparationOutcome::Need(SourcePreparationNeeds::repository(

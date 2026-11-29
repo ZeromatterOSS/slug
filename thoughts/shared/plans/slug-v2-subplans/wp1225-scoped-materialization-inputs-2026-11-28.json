@@ -1,0 +1,209 @@
+{
+  "source_baseline": "ca0abdb59",
+  "compatibility": "Slug-native DICE custody for exact active materialization associations",
+  "checks": [
+    "Twenty exact nonignored tests across Bzlmod, Loading and Core.",
+    "Unrelated addition, replacement, removal and retained-only publication leave A outside scoped dependency validation. The legacy control records A dependency checks.",
+    "Scoped absence, a changed spec or kind and retained-only workset entries never resurrect old associations. Historical revisions still resolve their exact entries.",
+    "Contextual reads keep the actual selected request and refuse conflicting rows and foreign command leases. Ordinary reads preserve Need and generation-bound retry.",
+    "Failed selected publication restores the accepted A slot and clears provisional B on the actual native command driver.",
+    "Protected one-shot, retained and contended startup passed before measurement and after probe removal.",
+    "Every retained lane matched the pinned CrateInfo prewarm and four worker outputs. Each retained daemon kept its six sealed archive backings."
+  ],
+  "fanout": {
+    "columns": [
+      "attempted",
+      "effective",
+      "reverse_changed"
+    ],
+    "baseline_result_reverse_changed": 99660,
+    "candidate_result_reverse_changed": 207,
+    "baseline_total_reverse_changed": 103349,
+    "candidate_total": [
+      1468542,
+      1623,
+      3748
+    ],
+    "candidate_rows": {
+      "execute_epoch": [
+        671,
+        2,
+        0
+      ],
+      "filesystem_epoch": [
+        671,
+        2,
+        0
+      ],
+      "materialization_mode": [
+        671,
+        0,
+        0
+      ],
+      "materialization_results": [
+        671,
+        57,
+        0
+      ],
+      "materialization_slot": [
+        47641,
+        114,
+        207
+      ],
+      "other": [
+        95284,
+        6,
+        0
+      ],
+      "path_cell": [
+        1295749,
+        960,
+        1223
+      ],
+      "path_epoch": [
+        0,
+        0,
+        0
+      ],
+      "path_mode": [
+        1342,
+        0,
+        0
+      ],
+      "registry": [
+        0,
+        0,
+        0
+      ],
+      "repo_owner_inputs": [
+        0,
+        0,
+        0
+      ],
+      "scratch_elf": [
+        0,
+        0,
+        0
+      ],
+      "selected_download": [
+        0,
+        0,
+        0
+      ],
+      "source_snapshot_epoch": [
+        671,
+        6,
+        290
+      ],
+      "workspace_context": [
+        671,
+        2,
+        19
+      ],
+      "workspace_epoch": [
+        671,
+        205,
+        0
+      ],
+      "workspace_transcript": [
+        23829,
+        269,
+        2009
+      ]
+    },
+    "method": "Downstream invalidations count against the first causing injected update in ordinary transaction order.",
+    "instrumented_cli_sha256": "c08119e62286e52f6c44fa2dcf2fd361b39fc71780f066716fc634744e93d2b1",
+    "raw": {
+      "path": "/run/media/system/Colossus/dev/.bp.igieo2/summary.json",
+      "sha256": "4cd365e76535652319159b616f9d58cf04e5afa428a2f24acbb8a7abf4428450"
+    },
+    "probe_patch_sha256": "8026219a85c769010161281622655655723c683d69941f97ce00310c79e48c18"
+  },
+  "retained_build_abba": {
+    "columns": [
+      "lane",
+      "wall_ns",
+      "preworker_ns",
+      "verified_rss_kib",
+      "accounted_rss_kib",
+      "unverified_samples"
+    ],
+    "rows": [
+      [
+        "base-a",
+        13202225180,
+        10456006537,
+        661752,
+        661752,
+        2
+      ],
+      [
+        "candidate-a",
+        11403378297,
+        8631758387,
+        655964,
+        1219608,
+        2
+      ],
+      [
+        "candidate-b",
+        11634774684,
+        8885685940,
+        653068,
+        653068,
+        1
+      ],
+      [
+        "base-b",
+        13069128861,
+        10013219571,
+        658180,
+        1224520,
+        1
+      ]
+    ],
+    "mean_wall_ns": {
+      "base": 13135677020.5,
+      "candidate": 11519076490.5
+    },
+    "mean_preworker_ns": {
+      "base": 10234613054,
+      "candidate": 8758722163.5
+    },
+    "rss_note": "One baseline lane and one candidate lane had higher conservative RSS peaks with incomplete shared-address-space comparisons. Their verified peaks were 658,180 and 655,964 KiB.",
+    "baseline_cli_sha256": "d58afee4516ffb57fb09fa9ce32c77e4ec7340629cc83b8f40204a9f9d806d81",
+    "candidate_cli_sha256": "b0f67c20ac8c81ccd87a149a631bf91d1168d58c1ef6d4731c89ed3bad1cc301",
+    "rebuilt_cli_sha256": "4ac18deeadb1dc6e681cfa06c6930f31da2f2e4c984c07f768e1133fb5c96383",
+    "rebuilt_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "protected_startup_sha256": "40a4000d4d4eec1d94826df99cf746961c7f93a021e3e1782e0ce47e055c1c9a",
+    "rebuilt_startup_sha256": "0a3499242991a42782d6566b5e74f35df50a1b17f8b9315379b2b8d5105b089e",
+    "raw": {
+      "path": "/run/media/system/Colossus/dev/.bp.kmzp0A/summary.json",
+      "sha256": "3d047a7bdd818e1243d2d1a68c1eaceb91f1603e0298a0e6ba2f9184e9e5cf53"
+    }
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "status": "The 1.25× Bazel retained Build latency gate remains open."
+}

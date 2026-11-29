@@ -3,6 +3,8 @@
 use dice::DiceProjectionComputations;
 use dice::ProjectionKey;
 
+use super::materialization_inputs::RepositoryMaterializationResultInputKey;
+use super::materialization_inputs::RepositoryMaterializationResultInputModeKey;
 use super::*;
 
 #[derive(Clone, PartialEq, Eq, Allocative)]
@@ -13,6 +15,28 @@ pub(super) struct RepositoryMaterializationResultEntryProjection {
 impl RepositoryMaterializationResultEntryProjection {
     pub(super) fn new(request: Arc<RepositoryMaterializationRequest>) -> Self {
         Self { request }
+    }
+
+    pub(super) async fn observe(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+    ) -> anyhow::Result<Option<Arc<RepositoryMaterializationEpochEntry>>> {
+        if RepositoryMaterializationResultInputModeKey::scoped(ctx, &self.request.id.workspace)
+            .await?
+        {
+            let entry = ctx
+                .compute(&RepositoryMaterializationResultInputKey(
+                    self.request.id.clone(),
+                ))
+                .await?;
+            return Ok(entry.filter(|entry| entry.request == self.request));
+        }
+        let epoch = ctx
+            .compute_opaque(&RepositoryMaterializationResultEpochKey {
+                workspace: self.request.id.workspace.dupe(),
+            })
+            .await?;
+        Ok(ctx.projection(&epoch, self)?)
     }
 
     fn select(
