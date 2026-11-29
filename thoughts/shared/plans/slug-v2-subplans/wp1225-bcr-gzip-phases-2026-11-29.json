@@ -1,0 +1,176 @@
+{
+  "source": "5b331f88674c5ad0a94aa3aed464f837ab2f8979",
+  "prior": [
+    "wp1225-native-sealed-capture-acceptance-2026-11-29.json",
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-rust-gzip-backend-acceptance-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Rust Builds after exact CrateInfo on the pinned fixture. Each has four ordered verified worker Actions and artifacts and six unchanged sealed XZ backings. Both start with empty NativeLink caches.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "reference_sha256": "bf6e956206ae024a5ed31b730da2b800bcaa02607a340f92ea1e1eb96e8207b3",
+  "traced_sha256": "02de606858d9d5a23c0103ed099683dc58c638c567e577656899630f175af835",
+  "restored_sha256": "90ff4a6ee348fbe0091547212054417b3afbe3c83d6a4bf77c6167b054de0bf2",
+  "restored_elf_differences": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "lane_columns": [
+    "lane",
+    "pid",
+    "build_ns",
+    "accounted_peak_rss_kib"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      709665,
+      8958993887,
+      655532
+    ],
+    [
+      "1-slug",
+      711079,
+      9230459977,
+      657400
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "requested",
+    "received",
+    "eofs"
+  ],
+  "phases": {
+    "0-slug": {
+      "CodecInit": [
+        4,
+        21411,
+        0,
+        0,
+        0
+      ],
+      "CompressedFD": [
+        11087,
+        6135326,
+        90824704,
+        90773418,
+        4
+      ],
+      "DecodeRead": [
+        28055,
+        306302322,
+        611204379,
+        252917760,
+        4
+      ],
+      "CountedTarRead": [
+        28055,
+        313395305,
+        611204379,
+        252917760,
+        4
+      ],
+      "TarExact": [
+        18144,
+        316137399,
+        252899840,
+        252899840,
+        0
+      ],
+      "TarTail": [
+        4,
+        12441,
+        0,
+        17920,
+        4
+      ]
+    },
+    "1-slug": {
+      "CodecInit": [
+        4,
+        20500,
+        0,
+        0,
+        0
+      ],
+      "CompressedFD": [
+        11087,
+        6151439,
+        90824704,
+        90773418,
+        4
+      ],
+      "DecodeRead": [
+        28055,
+        306074622,
+        611204379,
+        252917760,
+        4
+      ],
+      "CountedTarRead": [
+        28055,
+        313186381,
+        611204379,
+        252917760,
+        4
+      ],
+      "TarExact": [
+        18144,
+        315941911,
+        252899840,
+        252899840,
+        0
+      ],
+      "TarTail": [
+        4,
+        12350,
+        0,
+        17920,
+        4
+      ]
+    }
+  },
+  "counted_read_minus_decoder_wall_ns": {
+    "0-slug": 7092983,
+    "1-slug": 7111759
+  },
+  "interpretation": [
+    "Timers nest. CountedTarRead wraps the existing quota and cancellation checks plus the same decoder read. Its difference from DecodeRead includes inner timer overhead. CompressedFD includes the initial header read and remains mostly nested in DecodeRead.",
+    "Each Build reads 90.8 MB compressed and delivers 252.9 MB of TAR data. The decoder call takes 306 ms. Compressed reads total 6.1 ms, the counted-read residual is 7.1 ms, and parser framing around counted reads is about 3 ms. All four gzip streams reach both compressed and decoded EOF.",
+    "Retain the streaming decoder, bounds and full Source acceptance. Buffer and quota micro-tuning target a small fraction of the measured work. Partition current ActionInputStage across preparation and the three between-action gaps to choose the next runtime change."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.jRDXOV/summary.json",
+      4150,
+      "28594797970dddf2b794afb2fd23e5183842405d4cd2f9967a127e714fa011db"
+    ],
+    [
+      "/tmp/slug-wp425-bcr-gzip-phases.2Ciliq/instrument.py",
+      4863,
+      "5f8012db218e6db42f48571e8893d74253f166766986063bed5d2b0dbbd2050f"
+    ],
+    [
+      "/tmp/slug-wp425-bcr-gzip-phases.2Ciliq/restored-qualification.tail",
+      154,
+      "b5ebb76046a158a91ddae504f9b1da329727f5399fd0f3d8c84da5d8d80a3815"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.jRDXOV/0-slug/native-phases.json",
+      560,
+      "f189c2f3e0d65cb2db130401c54edaf83a405011c3812579b251fadd0d771d70"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.jRDXOV/1-slug/native-phases.json",
+      560,
+      "6a1dc2b6209e371c8dac4702198bb8e0a390eb908bd0d34e81b25b1e55415f2e"
+    ]
+  ]
+}

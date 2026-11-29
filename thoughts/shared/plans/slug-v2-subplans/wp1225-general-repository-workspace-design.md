@@ -2387,14 +2387,13 @@ Legacy generated plans/transcripts/materialization also remain checksum-pinned;
 Loading refuses omission outside a command-fresh workspace instead of weakening
 those old owners. This declared boundary is independent of repository identity.
 
-The closed Core capture owner binds the full request, exact root/resources and
-original scope. Always compute actual SHA, exact EOF and stable single-link FD/
-frame before extraction; expected Some adds its comparison. Keep no outstanding
-writer or public digest/file constructor. Extraction checks that same capture
-and reports its actual digest only after complete physical success and closure.
-Fresh commands recapture even at the same URL; within-command exact replay uses
-the already accepted digest/tree without reacquisition. Full state/history,
-predecessor, body, custody, source observations and Need invalidity stay intact.
+The Core Workspace owner binds the request, root, bank and scope. Its shared
+[compressed capture](wp1225-native-sealed-capture-acceptance-2026-11-29.json)
+verifies actual SHA and EOF on an anonymous FD after all four seals. A supplied
+expectation must match. Extraction rechecks frame and scope and publishes only
+after physical success and FD closure. Fresh commands recapture the same URL.
+Exact within-command replay uses the accepted digest and tree. Keep full state,
+predecessor, body, custody, source observation and Need checks.
 
 Keep128MiB compressed capture,512MiB/call and1GiB/invocation decoded, every Source
 attempt/byte/buffer counter and all root/metadata/FD/backing/work/cleanup caps.

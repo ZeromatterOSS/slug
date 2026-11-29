@@ -80,9 +80,9 @@ compressed capture verification. The [local replay][sealed-capture] led to
 FD to EOF after all four seals, then rechecks seal, frame and scope before and
 after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
-Verification fell to 113–114 ms. Earlier retained timings were mixed. Both pairs
-improved on the exact qualified image. Break down the 302–303 ms of BCR TAR
-reads into gzip decode, quota checks and parser consumption.
+Verification fell to 113–114 ms. Both qualified Build pairs improved after an
+earlier mixed run. [BCR reads][bcr-gzip] spent 306 ms in gzip and 7 ms in counted
+read overhead. Partition `ActionInputStage` before first queue and between actions.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -232,6 +232,7 @@ Full chronology is pinned to Git commit
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [sealed-capture]: wp1225-sealed-compressed-capture-replay-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
+[bcr-gzip]: wp1225-bcr-gzip-phases-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
