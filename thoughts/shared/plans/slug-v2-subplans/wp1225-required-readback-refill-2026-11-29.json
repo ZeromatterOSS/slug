@@ -1,0 +1,137 @@
+{
+  "base": "852818146de2bdd908506823b84f41465fe3ef67",
+  "toolchain": "nightly-2025-09-14, locked offline release-symbols",
+  "scope": "Protected pinned SHA Rust Build following the exact CrateInfo prime on each retained daemon. Fresh NativeLink 1.7.1 in each baseline/candidate/candidate/baseline lane. External Bazel pins the four output digests. Work and stores are independent between lanes.",
+  "change": "Refill up to two ByteStream reads across verified positions, with at most eight active or completed-unreported results. Stop refills at the first failed read or the first unverified or failed small digest. Retain per-read framing and EOF/size/SHA, sorted refusal, and original Source ownership and deadline.",
+  "baseline_sha256": "c29ad45a7924f195f497221015cd71b3b49cf9adb5e2c4011aa2af66b7dfa711",
+  "candidate_sha256": "5027b6e7f1cbf00558479760501310ce5343a2038516e7326bd7918185723839",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_columns": [
+    "name",
+    "action_digest",
+    "output_digest"
+  ],
+  "identical_worker_rows": [
+    [
+      "libsupport-483290713.rlib",
+      "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "columns": [
+    "lane",
+    "build_ns",
+    "before_first_queue_ns",
+    "gap_1_ns",
+    "gap_2_ns",
+    "gap_3_ns",
+    "queued_through_worker_completion_ns",
+    "after_last_worker_ns",
+    "accounted_peak_kib"
+  ],
+  "rows": [
+    [
+      "base-a",
+      9523651280,
+      6554200235,
+      672851262,
+      648014158,
+      561266079,
+      942495417,
+      144826109,
+      655020
+    ],
+    [
+      "candidate-a",
+      9237594765,
+      6340183533,
+      534902989,
+      646799984,
+      592541468,
+      1020881373,
+      102287668,
+      652836
+    ],
+    [
+      "candidate-b",
+      9270590730,
+      6371234571,
+      608805100,
+      588239692,
+      575260783,
+      977461827,
+      149590387,
+      650076
+    ],
+    [
+      "base-b",
+      9295739986,
+      6566766233,
+      568436826,
+      590438690,
+      550085347,
+      911261457,
+      108752803,
+      659252
+    ]
+  ],
+  "candidate_mean_delta_ns": {
+    "build": -155602886,
+    "before_first_queue": -204774182,
+    "between_actions": -22271173
+  },
+  "validation": {
+    "cache_owner": "15 exact required read tests. Refill, bounded live reads and queued results, oldest failure, batch barriers, cancellation, and request limits.",
+    "direct_dependent": "Fresh supervised NativeLink held-EOF test. Original deadline retired readback without publication. EOF retry on the same runtime published the result.",
+    "installed": "One-shot, retained daemon and contended generation qualification."
+  },
+  "interpretation": "Both pairs reached the first worker queue sooner and improved wall time. Worker lifecycle and inter-action gaps varied. The receipt measures whole-phase deltas and does not time CAS readback alone. The matched Bazel wall gate remains open.",
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.aGgVDA/summary.json",
+      "bytes": 2484,
+      "sha256": "fab32f4f9562f159b1ccfdea29c3c44b60ada6a9d87c7ea10d3b605a90e50c6e"
+    },
+    "timeline.json": {
+      "path": "/tmp/slug-wp425-readback-refill.PYgXL9/timeline.json",
+      "bytes": 1496,
+      "sha256": "e602b9e79fb35394b41ac3494051ba384be6e43256c141ed5256635eff717de7"
+    },
+    "preflight.tail": {
+      "path": "/tmp/slug-wp425-readback-refill.PYgXL9/preflight.tail",
+      "bytes": 57,
+      "sha256": "eeccc490ea06d18e2bbf2ec8d86d13c40febc52f5efb0edfa48fa03edee3d438"
+    },
+    "tests.tail": {
+      "path": "/tmp/slug-wp425-readback-refill.PYgXL9/tests.tail",
+      "bytes": 3442,
+      "sha256": "0ccfd8b313312912d56279e28f6a9652ad2a2ebf8d63eb6543d237117ac14e4b"
+    },
+    "test-0.stdout": {
+      "path": "/tmp/slug-wp425-readback-refill.PYgXL9/test-0.stdout",
+      "bytes": 242,
+      "sha256": "54a55c7d6c51dc3b73617e295dbdce4372560165bde735accdd5c7db0027b511"
+    },
+    "qualification.tail": {
+      "path": "/tmp/slug-wp425-readback-refill.PYgXL9/qualification.tail",
+      "bytes": 154,
+      "sha256": "6aef840666688ce8fe3b35fe7643068f731fe21964b3189f54c155891bf762e3"
+    }
+  }
+}

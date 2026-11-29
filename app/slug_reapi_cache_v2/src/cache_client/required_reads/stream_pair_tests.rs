@@ -6,6 +6,7 @@ use std::task::Context;
 use std::task::Poll;
 
 use futures::FutureExt;
+use futures::task::AtomicWaker;
 
 use super::*;
 
@@ -15,6 +16,7 @@ struct StreamGate {
     returned: AtomicBool,
     dropped: AtomicBool,
     error: Option<&'static str>,
+    waker: AtomicWaker,
 }
 
 impl StreamGate {
@@ -25,7 +27,13 @@ impl StreamGate {
             returned: AtomicBool::new(false),
             dropped: AtomicBool::new(false),
             error,
+            waker: AtomicWaker::new(),
         }
+    }
+
+    fn release(&self) {
+        self.released.store(true, SeqCst);
+        self.waker.wake();
     }
 }
 
@@ -34,8 +42,9 @@ struct ControlledRead<'a>(&'a StreamGate);
 impl Future for ControlledRead<'_> {
     type Output = Result<(), CacheError>;
 
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let gate = self.0;
+        gate.waker.register(context.waker());
         gate.polled.store(true, SeqCst);
         if !gate.released.load(SeqCst) {
             return Poll::Pending;
@@ -153,7 +162,7 @@ fn pair_overlaps_across_a_verified_small_and_delivers_oldest_error() {
     assert!(gates[1].returned.load(SeqCst));
     assert!(!gates[2].polled.load(SeqCst));
 
-    gates[0].released.store(true, SeqCst);
+    gates[0].release();
     let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
         panic!("the older failure must end the pair");
     };
@@ -183,7 +192,7 @@ fn older_failure_and_parent_cancellation_drop_both_inflight_reads() {
         if parent_cancelled {
             drop(task);
         } else {
-            gates[0].released.store(true, SeqCst);
+            gates[0].release();
             assert!(matches!(
                 task.as_mut().poll(&mut context),
                 Poll::Ready(Err(_))
@@ -217,7 +226,7 @@ fn small_failures_and_unchecked_small_digests_stop_pairing() {
         assert!(gates[0].polled.load(SeqCst));
         assert!(!gates[1].polled.load(SeqCst));
 
-        gates[0].released.store(true, SeqCst);
+        gates[0].release();
         if gap_missing {
             let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
                 panic!("the known gap refusal must remain visible in order");
@@ -255,7 +264,7 @@ fn source_refusal_at_the_sorted_gap_retires_the_newer_read() {
     assert!(task.as_mut().poll(&mut context).is_pending());
     assert!(gates[1].polled.load(SeqCst));
 
-    gates[0].released.store(true, SeqCst);
+    gates[0].release();
     let Poll::Ready(Err(CacheError::Source(message))) = task.as_mut().poll(&mut context) else {
         panic!("the ordered Source check must refuse before accepting the newer read");
     };
@@ -270,6 +279,56 @@ fn pair_is_bounded_by_both_request_names() {
     assert!(BatchLimits::new(1024, exact_instance_bytes).pair_streams);
     assert!(!BatchLimits::new(1024, exact_instance_bytes + 1).pair_streams);
     assert!(!BatchLimits::new(1024, usize::MAX).pair_streams);
+}
+
+#[test]
+fn releases_a_reader_before_ordered_delivery_and_stops_at_window_bound() {
+    let required = super::tests::sized_digests([2048; STREAM_WINDOW + 2]);
+    let gates: [_; STREAM_WINDOW + 2] = std::array::from_fn(|i| StreamGate::new(i > 0, None));
+    let mut next = required.iter().zip(gates.iter());
+    let mut task = Box::pin(verify_required_in_order(
+        &required,
+        BatchLimits::new(1024, 0),
+        || Ok(()),
+        |_, _| -> std::future::Ready<Result<proto::BatchReadBlobsResponse, CacheError>> {
+            panic!("stream-only fixture")
+        },
+        |digest| {
+            let (expected, gate) = next.next().unwrap();
+            assert_eq!(digest, expected);
+            assert!(
+                gates
+                    .iter()
+                    .filter(|gate| { gate.polled.load(SeqCst) && !gate.dropped.load(SeqCst) })
+                    .count()
+                    < STREAM_READERS
+            );
+            ControlledRead(gate)
+        },
+    ));
+    let mut context = Context::from_waker(futures::task::noop_waker_ref());
+    assert!(task.as_mut().poll(&mut context).is_pending());
+    assert!(gates[0].polled.load(SeqCst) && !gates[0].returned.load(SeqCst));
+    assert!(
+        gates[1..STREAM_WINDOW]
+            .iter()
+            .all(|gate| gate.returned.load(SeqCst) && gate.dropped.load(SeqCst))
+    );
+    assert!(
+        gates[STREAM_WINDOW..]
+            .iter()
+            .all(|gate| !gate.polled.load(SeqCst))
+    );
+    gates[0].release();
+    assert!(matches!(
+        task.as_mut().poll(&mut context),
+        Poll::Ready(Ok(()))
+    ));
+    assert!(
+        gates
+            .iter()
+            .all(|gate| gate.returned.load(SeqCst) && gate.dropped.load(SeqCst))
+    );
 }
 
 #[test]
@@ -308,10 +367,10 @@ fn paired_batches_defer_newer_transport_and_member_failures_past_older_stream() 
             assert!(batches[0].polled.load(SeqCst));
             assert!(batches[1].returned.load(SeqCst));
             assert!(!stream.polled.load(SeqCst));
-            batches[0].released.store(true, SeqCst);
+            batches[0].release();
             assert!(task.as_mut().poll(&mut context).is_pending());
             assert!(stream.polled.load(SeqCst));
-            stream.released.store(true, SeqCst);
+            stream.release();
             let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
                 panic!("the sorted failure must end verification");
             };
@@ -371,7 +430,7 @@ fn paired_batches_retire_on_parent_cancel_older_failure_and_source_refusal() {
         if parent_cancelled {
             drop(task);
         } else {
-            batches[0].released.store(true, SeqCst);
+            batches[0].release();
             let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
                 panic!("the older failure must retire the newer batch");
             };

@@ -66,20 +66,18 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-Earlier preparation receipts are indexed at `03ccf8134`, lines 69–84.
-Archive identity and registration receipts are indexed at `25b3ae369`,
-lines 70–75. [First Execute timing][first-execute] places 3.36 s in native
-progress. [Raw replay][source-gzip] lost the XZ cohort under the backing
-limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
-Earlier staging and registration trials are indexed at `c2e11c01d`, lines 68–82.
+Prior preparation, Archive and registration trials are indexed at
+`852818146`, lines 69–75. [First Execute timing][first-execute] places 3.36 s
+in native progress.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. [Input batching][declared-source-trial] cut
 digest retries from 72 to 11 and missed timing. [Lstat suffixes][lstat-suffixes]
 found 73 consecutive child demands worth 68 ms of graph time.
-[CAS readback][readback-phases] spends 946 ms hashing 2.43 GB of streams. Test
-keeping two readers busy within fixed response limits and sorted failures.
+[CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
+refills][readback-refill] reached the first queue 205 ms sooner on average.
+Trace the [upload reply wait][upload-reply] against backend write and commit.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -231,8 +229,8 @@ Full chronology is pinned to Git commit
 [declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
 [lstat-suffixes]: wp1225-anchored-lstat-suffixes-2026-11-29.json
 [readback-phases]: wp1225-required-readback-phases-2026-11-29.json
-[gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
-[source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
+[readback-refill]: wp1225-required-readback-refill-2026-11-29.json
+[upload-reply]: wp1225-source-bytestream-attribution-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml

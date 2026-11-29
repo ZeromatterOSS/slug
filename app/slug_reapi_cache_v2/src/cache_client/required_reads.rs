@@ -1,10 +1,14 @@
 //! Bounded, ordered CAS verification for one action's complete input closure.
 use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 
+use futures::FutureExt;
+use futures::StreamExt;
 use futures::future::Either;
 use futures::future::select;
+use futures::stream::FuturesUnordered;
 use prost::Message;
 use sha2::Digest as _;
 use sha2::Sha256;
@@ -25,6 +29,8 @@ use super::verify_download;
 
 // Resource separator, blobs prefix, digest, size, and protobuf/gRPC framing.
 const STREAM_REQUEST_OVERHEAD: usize = 128;
+const STREAM_READERS: usize = 2;
+const STREAM_WINDOW: usize = 8;
 
 struct BatchLimits {
     response_bytes: u64,
@@ -97,7 +103,7 @@ impl BatchLimits {
         })
     }
 
-    fn next_pair_stream<'a>(
+    fn next_stream<'a>(
         &self,
         remaining: impl Iterator<Item = &'a ReapiDigest>,
         last_batched: Option<&ReapiDigest>,
@@ -200,26 +206,24 @@ where
     while let Some(digest) = remaining.next() {
         active(&mut check_active)?;
         if !limits.batches(digest) {
-            let second = limits.next_pair_stream(
-                remaining.clone(),
-                last_batched,
-                deferred.as_ref().map(|(failed, _)| *failed),
-                &mut check_active,
-            )?;
+            let mut planned = remaining.clone();
+            let mut lookahead = |check_active: &mut _| {
+                limits.next_stream(
+                    &mut planned,
+                    last_batched,
+                    deferred.as_ref().map(|(failed, _)| *failed),
+                    check_active,
+                )
+            };
+            let second = lookahead(&mut check_active)?;
             if let Some(second) = second {
-                verify_stream_pair(read_stream(digest), read_stream(second), || {
-                    // Deliver the second outcome only after the original
-                    // sorted checks on the verified gap and second digest.
-                    loop {
-                        let next = remaining
-                            .next()
-                            .expect("second stream is in the same cursor");
-                        active(&mut check_active)?;
-                        if next == second {
-                            return Ok(());
-                        }
-                    }
-                })
+                verify_stream_window(
+                    [digest, second],
+                    &mut remaining,
+                    lookahead,
+                    &mut check_active,
+                    &mut read_stream,
+                )
                 .await?;
             } else {
                 read_stream(digest).await?;
@@ -285,25 +289,61 @@ where
     Ok(())
 }
 
-async fn verify_stream_pair(
-    first: impl Future<Output = Result<(), CacheError>>,
-    second: impl Future<Output = Result<(), CacheError>>,
-    between: impl FnOnce() -> Result<(), CacheError>,
-) -> Result<(), CacheError> {
-    // Each existing verifier keeps its own 4 MiB encoded frame cap. Both
-    // futures live here so an error or scope cancellation drops pending reads.
-    futures::pin_mut!(first, second);
-    match select(first, second).await {
-        Either::Left((result, second)) => {
+async fn verify_stream_window<'a, Active, Read>(
+    initial: [&'a ReapiDigest; STREAM_READERS],
+    remaining: &mut impl Iterator<Item = &'a ReapiDigest>,
+    mut lookahead: impl FnMut(&mut Active) -> Result<Option<&'a ReapiDigest>, CacheError>,
+    check_active: &mut Active,
+    read_stream: &mut impl FnMut(&'a ReapiDigest) -> Read,
+) -> Result<(), CacheError>
+where
+    Active: FnMut() -> io::Result<()>,
+    Read: Future<Output = Result<(), CacheError>>,
+{
+    // Both read futures stay in this scope and keep their own frame caps.
+    // Completed reads keep only their outcome until the sorted cursor arrives.
+    let mut checked = initial[0];
+    let mut initial = initial.into_iter();
+    let mut check_position = |digest, check_active: &mut Active| -> Result<(), CacheError> {
+        while checked != digest {
+            checked = remaining.next().expect("stream is in the same cursor");
+            active(check_active)?;
+        }
+        Ok(())
+    };
+    let mut in_flight = FuturesUnordered::new();
+    let mut ordered = VecDeque::<(_, Option<Result<(), CacheError>>)>::with_capacity(STREAM_WINDOW);
+    let mut accepted = 0;
+    let mut dispatch = true;
+    loop {
+        while let Some((digest, result)) = ordered.front_mut() {
+            check_position(*digest, check_active)?;
+            let Some(result) = result.take() else { break };
             result?;
-            between()?;
-            second.await
+            ordered.pop_front();
+            accepted += 1;
         }
-        Either::Right((result, first)) => {
-            first.await?;
-            between()?;
-            result
+        while dispatch && in_flight.len() < STREAM_READERS && ordered.len() < STREAM_WINDOW {
+            let next = match initial.next() {
+                Some(digest) => Some(digest),
+                None => lookahead(check_active)?,
+            };
+            let Some(digest) = next else {
+                dispatch = false;
+                break;
+            };
+            if ordered.is_empty() {
+                check_position(digest, check_active)?;
+            }
+            let index = accepted + ordered.len();
+            ordered.push_back((digest, None));
+            in_flight.push(read_stream(digest).map(move |result| (index, result)));
         }
+        let Some((index, result)) = in_flight.next().await else {
+            return Ok(());
+        };
+        dispatch &= result.is_ok();
+        ordered[index - accepted].1 = Some(result);
     }
 }
 
@@ -413,7 +453,7 @@ mod tests {
 
     use super::*;
 
-    fn sized_digests(sizes: impl IntoIterator<Item = u64>) -> BTreeSet<ReapiDigest> {
+    pub(super) fn sized_digests(sizes: impl IntoIterator<Item = u64>) -> BTreeSet<ReapiDigest> {
         sizes
             .into_iter()
             .enumerate()
