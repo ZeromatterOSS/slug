@@ -59,6 +59,9 @@ url = { workspace = true }
 xz2 = { workspace = true }
 lzma-sys = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+lz4_flex = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true }

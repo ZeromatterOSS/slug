@@ -2400,6 +2400,11 @@ The optional [decoded XZ owner](wp1225-sparse-xz-replay-2026-11-29.json) leaves
 zero spans sparse. It prepays the full logical recording, fixes length before
 sealing, and refunds unallocated backing after sealing. Logical caps and TAR
 validation still count every byte, and replay reads from the same sealed FD.
+[Packed Source replay](wp1225-native-packed-source-replay-2026-11-29.json)
+uses one optional sealed BCR entry under the same bank and logical caps. A hit
+requires the current verified compressed input and runs the full parser and
+both Source manifests. Miss recording joins its one encoder before publication.
+Pressure invalidates pending publication and evicts packed residency before XZ.
 Exact within-command replay uses the accepted digest and tree. Keep full state,
 predecessor, body, custody, source observation and Need checks.
 

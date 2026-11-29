@@ -574,14 +574,43 @@ impl SourceRootInput {
                 });
                 let compressed = archive.archive.as_ref().expect("live compressed capture");
                 let file = compressed.verified_file(scope, active)?;
-                crate::runtime::repository_archive_realize::extract_selected_bcr_at(
-                    file,
-                    &io,
-                    archive.plan.strip_prefix.as_deref(),
-                    &running,
-                    Some(scope),
-                )
-                .map_err(PhysicalRootError::Mutation)?;
+                use crate::runtime::repository_archive_realize as realize;
+                let prefix = archive.plan.strip_prefix.as_deref();
+                let replay = self.resources.archive_replay();
+                let digest = compressed.digest();
+                let mut recorded = None;
+                let parsed = if let Some(packed) = replay
+                    .as_ref()
+                    .and_then(|owner| owner.packed_source(&digest))
+                {
+                    realize::extract_selected_bcr_stream_at(
+                        packed.reader(scope)?,
+                        &io,
+                        prefix,
+                        &running,
+                        Some(scope),
+                    )
+                } else if let Some(attempt) = replay
+                    .as_ref()
+                    .and_then(|owner| owner.record_source(digest, compressed.len()))
+                {
+                    let decoder = realize::open_bcr_decoder(file, Some(scope))
+                        .map_err(PhysicalRootError::Mutation)?;
+                    let (result, packed) = attempt.read(decoder, &running, |reader| {
+                        realize::extract_selected_bcr_stream_at(
+                            reader,
+                            &io,
+                            prefix,
+                            &running,
+                            Some(scope),
+                        )
+                    });
+                    recorded = packed.map(|tar| (attempt, tar));
+                    result
+                } else {
+                    realize::extract_selected_bcr_at(file, &io, prefix, &running, Some(scope))
+                };
+                parsed.map_err(PhysicalRootError::Mutation)?;
                 compressed.verified_file(scope, active)?;
                 for (entry, capture) in archive.plan.overlays.iter().zip(&archive.overlays) {
                     place_capture(capture, &io, &entry.destination, 0o755, scope, active)?;
@@ -610,7 +639,11 @@ impl SourceRootInput {
                 if let Some(span) = populate_span {
                     span.finish();
                 }
-                builder.capture(scope, active)
+                let captured = builder.capture(scope, active)?;
+                if let Some((attempt, tar)) = recorded {
+                    attempt.publish(tar);
+                }
+                Ok(captured)
             }
         }?;
         if let Input::Archive(archive) = &mut self.input {

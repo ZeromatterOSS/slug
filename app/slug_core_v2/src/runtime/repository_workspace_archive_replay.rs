@@ -1,4 +1,4 @@
-//! Optional replay of verified XZ conversion bytes. The TAR parser and rooted
+//! Optional replay of verified archive conversion bytes. The TAR parser and rooted
 //! writer still run for each command and charge every decoded byte.
 use std::fs::File;
 use std::io;
@@ -19,9 +19,15 @@ use super::super::arc_bytes;
 use super::super::resources::ResourceCredit;
 
 const BACKING_STEP: u64 = 64 * 1024;
+// A joined encoder costs more than streaming a small compressed Source.
+const MIN_PACKED_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 const SEALS: i32 = libc::F_SEAL_SEAL | libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
 use crate::runtime::repository_generated_archive::AGGREGATE_DECODED_LIMIT;
 use crate::runtime::repository_generated_archive::CALL_DECODED_LIMIT;
+
+#[path = "repository_workspace_packed_source.rs"]
+mod packed;
+use packed::PackedTar;
 
 pub(in crate::runtime) struct ArchiveReplay {
     state: Mutex<Parked>,
@@ -35,6 +41,14 @@ struct Parked {
     logical_backing: u64,
     recording: Option<(u64, DecodedTar)>,
     next_recording: u64,
+    packed: Option<PackedEntry>,
+    packed_recording: Option<(u64, bool)>,
+}
+
+struct PackedEntry {
+    digest: [u8; 32],
+    compressed_bytes: u64,
+    tar: Arc<PackedTar>,
 }
 
 impl ArchiveReplay {
@@ -43,7 +57,7 @@ impl ArchiveReplay {
     ) -> Result<usize, PhysicalRootError> {
         // Budget the entry vector and index, each retained Arc allocation,
         // and one extra owner for the synchronous recording or replay borrow.
-        let entry = 128 + arc_bytes::<DecodedTar>()?;
+        let entry = 128 + arc_bytes::<DecodedTar>()?.max(arc_bytes::<PackedTar>()?);
         max_entries
             .checked_add(1)
             .and_then(|count| count.checked_mul(entry))
@@ -61,11 +75,62 @@ impl ArchiveReplay {
                 logical_backing: 0,
                 recording: None,
                 next_recording: 0,
+                packed: None,
+                packed_recording: None,
             }),
             max_entries,
             resources,
             _entries: entries,
         }
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn evict_packed(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if let Some((_, publish)) = &mut state.packed_recording {
+            *publish = false;
+        }
+        state.packed.take().is_some()
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn packed_source(
+        &self,
+        digest: &[u8; 32],
+    ) -> Option<Arc<PackedTar>> {
+        let state = self.state.lock().ok()?;
+        let entry = state
+            .packed
+            .as_ref()
+            .filter(|entry| &entry.digest == digest)?;
+        Some(entry.tar.clone())
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn record_source(
+        &self,
+        digest: [u8; 32],
+        compressed_bytes: u64,
+    ) -> Option<PackedAttempt<'_>> {
+        let mut state = self.state.lock().ok()?;
+        if compressed_bytes < MIN_PACKED_SOURCE_BYTES
+            || state.packed_recording.is_some()
+            || state.entries.len() >= self.max_entries
+            || state
+                .packed
+                .as_ref()
+                .is_some_and(|entry| entry.compressed_bytes >= compressed_bytes)
+        {
+            return None;
+        }
+        let index = state.next_recording.checked_add(1)?;
+        state.next_recording = index;
+        state.packed_recording = Some((index, true));
+        Some(PackedAttempt {
+            owner: self,
+            index,
+            digest,
+            compressed_bytes,
+        })
     }
 
     pub(in crate::runtime::repository_physical_root) fn evict(&self) -> bool {
@@ -124,8 +189,63 @@ impl ArchiveReplay {
         else {
             return;
         };
+        if state.packed.as_ref().is_some_and(|entry| {
+            state.entries.len() + 1 == self.max_entries
+                || logical_backing + entry.tar.logical_backing() > AGGREGATE_DECODED_LIMIT
+        }) {
+            state.packed = None;
+        }
         state.entries.insert(digest, Arc::new(tar));
         state.logical_backing = logical_backing;
+    }
+}
+
+pub(in crate::runtime::repository_physical_root) struct PackedAttempt<'a> {
+    owner: &'a ArchiveReplay,
+    index: u64,
+    digest: [u8; 32],
+    compressed_bytes: u64,
+}
+
+impl PackedAttempt<'_> {
+    pub(in crate::runtime::repository_physical_root) fn read<R, T, E>(
+        &self,
+        decoder: R,
+        active: &(dyn Fn() -> bool + Sync),
+        use_reader: impl FnOnce(&mut dyn Read) -> Result<T, E>,
+    ) -> (Result<T, E>, Option<PackedTar>)
+    where
+        R: Read,
+    {
+        packed::record(&self.owner.resources, decoder, active, use_reader)
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn publish(self, tar: PackedTar) {
+        let Ok(mut state) = self.owner.state.lock() else {
+            return;
+        };
+        if state.packed_recording == Some((self.index, true))
+            && state.entries.len() < self.owner.max_entries
+            && state.logical_backing + tar.logical_backing() <= AGGREGATE_DECODED_LIMIT
+        {
+            state.packed = Some(PackedEntry {
+                digest: self.digest,
+                compressed_bytes: self.compressed_bytes,
+                tar: Arc::new(tar),
+            });
+        }
+    }
+}
+
+impl Drop for PackedAttempt<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.owner.state.lock()
+            && state
+                .packed_recording
+                .is_some_and(|(index, _)| index == self.index)
+        {
+            state.packed_recording = None;
+        }
     }
 }
 
@@ -383,6 +503,111 @@ mod tests {
         assert!(owner.evict());
         assert!(resources.snapshot().backing_bytes > 0);
         drop(stored);
+        assert_eq!(resources.snapshot().backing_bytes, 0);
+        assert_eq!(resources.snapshot().native_fds, 0);
+    }
+
+    #[test]
+    fn required_backing_evicts_packed_source_before_xz() {
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(1024 * 1024, 8, 2 * BACKING_STEP).unwrap(),
+        )
+        .unwrap();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let mut writer = owner.record().unwrap();
+        writer.record(b"decoded XZ TAR");
+        writer.publish([1; 32]);
+        let attempt = owner
+            .record_source([2; 32], MIN_PACKED_SOURCE_BYTES)
+            .unwrap();
+        let body = vec![17; BACKING_STEP as usize + 13];
+        let (result, tar) = attempt.read(body.as_slice(), &|| true, |reader| {
+            let mut parsed = Vec::new();
+            reader.read_to_end(&mut parsed)?;
+            assert_eq!(parsed, body);
+            Ok::<_, io::Error>(())
+        });
+        result.unwrap();
+        let Some(tar) = tar else {
+            assert!(!std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1));
+            return;
+        };
+        attempt.publish(tar);
+        let packed = owner.packed_source(&[2; 32]).unwrap();
+        let scope = crate::runtime::repository_physical_root::tests::scope();
+        let mut decoded = Vec::new();
+        packed
+            .reader(&scope)
+            .unwrap()
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, body);
+        drop(packed);
+        let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
+        assert!(owner.packed_source(&[2; 32]).is_none());
+        assert!(owner.get(&[1; 32]).is_some());
+        drop(required);
+        assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
+    }
+
+    #[test]
+    fn packed_source_retires_on_incomplete_parse_and_backing_refusal() {
+        let resources = bank();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let body = vec![17; BACKING_STEP as usize + 3];
+        let attempt = owner
+            .record_source([3; 32], MIN_PACKED_SOURCE_BYTES)
+            .unwrap();
+        let (result, tar) = attempt.read(body.as_slice(), &|| true, |reader| {
+            reader.read_exact(&mut [0u8; 10])
+        });
+        result.unwrap();
+        assert!(tar.is_none());
+        drop(attempt);
+        assert_eq!(resources.snapshot().native_fds, 0);
+
+        let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
+        let attempt = owner
+            .record_source([3; 32], MIN_PACKED_SOURCE_BYTES)
+            .unwrap();
+        let (result, tar) = attempt.read(body.as_slice(), &|| true, |reader| {
+            let mut parsed = Vec::new();
+            reader.read_to_end(&mut parsed)?;
+            assert_eq!(parsed, body);
+            Ok::<_, io::Error>(())
+        });
+        result.unwrap();
+        assert!(tar.is_none());
+        drop(attempt);
+        assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
+        assert_eq!(resources.snapshot().native_fds, 0);
+        drop(required);
+    }
+
+    #[test]
+    fn packed_source_cannot_publish_after_pressure_invalidates_attempt() {
+        let resources = bank();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let attempt = owner
+            .record_source([4; 32], MIN_PACKED_SOURCE_BYTES)
+            .unwrap();
+        let body = [19u8; 4096];
+        let (result, tar) = attempt.read(body.as_slice(), &|| true, |reader| {
+            io::copy(reader, &mut io::sink())
+        });
+        assert_eq!(result.unwrap(), body.len() as u64);
+        let Some(tar) = tar else {
+            assert!(!std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1));
+            return;
+        };
+        assert!(!owner.evict_packed());
+        assert!(
+            owner
+                .record_source([5; 32], 2 * MIN_PACKED_SOURCE_BYTES)
+                .is_none()
+        );
+        attempt.publish(tar);
+        assert!(owner.packed_source(&[4; 32]).is_none());
         assert_eq!(resources.snapshot().backing_bytes, 0);
         assert_eq!(resources.snapshot().native_fds, 0);
     }

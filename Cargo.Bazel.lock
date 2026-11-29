@@ -1,5 +1,5 @@
 {
-  "checksum": "5f876a2a5b4d077226b6f8c97eed879b7ac8ea5659fa665868df8b0fe59c3284",
+  "checksum": "de04df7a6e7b5abfba148af021df88006595b218406693fe0a734ed5a46b516a",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -22163,6 +22163,12 @@
             }
           ],
           "selects": {
+            "cfg(target_os = \"linux\")": [
+              {
+                "id": "lz4_flex 0.14.0",
+                "target": "lz4_flex"
+              }
+            ],
             "cfg(unix)": [
               {
                 "id": "libc 0.2.189",

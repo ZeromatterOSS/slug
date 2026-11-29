@@ -154,11 +154,16 @@ impl RepositoryRootResources {
         fds: usize,
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
-        let result = self.reserve_optional(bytes, fds, backing);
+        let mut result = self.reserve_optional(bytes, fds, backing);
         if matches!(result, Err(PhysicalRootError::Resource))
-            && self.archive_replay().is_some_and(|archive| archive.evict())
+            && let Some(archive) = self.archive_replay()
         {
-            return self.reserve_optional(bytes, fds, backing);
+            if archive.evict_packed() {
+                result = self.reserve_optional(bytes, fds, backing);
+            }
+            if matches!(result, Err(PhysicalRootError::Resource)) && archive.evict() {
+                result = self.reserve_optional(bytes, fds, backing);
+            }
         }
         result
     }

@@ -29,7 +29,8 @@ mod destination;
 use destination::Destination;
 
 const BLOCK: usize = 512;
-const DECOMPRESSED_LIMIT: u64 = 256 * 1024 * 1024;
+pub(super) const DECOMPRESSED_LIMIT: u64 = 256 * 1024 * 1024;
+pub(super) const PARSER_BUFFER_BYTES: usize = 64 * 1024 + 1024;
 const PAYLOAD_LIMIT: u64 = 256 * 1024 * 1024;
 const ENTRY_LIMIT: u64 = 64 * 1024 * 1024;
 const HEADER_LIMIT: usize = 8192;
@@ -174,15 +175,59 @@ fn extract_to(
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<(), ArchiveMaterializationError> {
+    let decoder = open_bcr_decoder(capture, scope)?;
+    extract_bcr_stream(decoder, root, strip_prefix, active, scope)
+}
+
+pub(super) fn open_bcr_decoder(
+    capture: &File,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<impl Read + use<>, ArchiveMaterializationError> {
     let mut capture = capture
         .try_clone()
         .map_err(|error| materialization(format!("opening verified archive capture: {error}")))?;
     capture
         .seek(SeekFrom::Start(0))
         .map_err(|error| materialization(format!("seeking verified archive capture: {error}")))?;
-    let _parser_buffer_credit =
-        source_service::buffer(scope, 64 * 1024 + 1024).map_err(materialization)?;
+    let parser_credit =
+        source_service::buffer(scope, PARSER_BUFFER_BYTES).map_err(materialization)?;
     let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
+    Ok(BcrDecode {
+        decoder,
+        _parser_credit: parser_credit,
+    })
+}
+
+struct BcrDecode<R> {
+    decoder: R,
+    _parser_credit: Option<crate::runtime::dice::source_service::SourceBufferReservation>,
+}
+
+impl<R: Read> Read for BcrDecode<R> {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        self.decoder.read(output)
+    }
+}
+
+/// The caller owns the parser scratch credit as part of the admitted stream.
+#[cfg(target_os = "linux")]
+pub(super) fn extract_selected_bcr_stream_at(
+    decoder: impl Read,
+    root: &super::repository_root_io::RootIo<'_>,
+    strip_prefix: Option<&str>,
+    active: &dyn Fn() -> bool,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<(), ArchiveMaterializationError> {
+    extract_bcr_stream(decoder, root, strip_prefix, active, scope)
+}
+
+fn extract_bcr_stream(
+    decoder: impl Read,
+    root: &impl Destination,
+    strip_prefix: Option<&str>,
+    active: &dyn Fn() -> bool,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<(), ArchiveMaterializationError> {
     let mut tar = BoundedTarReader::new(decoder, active, scope);
     let mut namespace = BTreeMap::<String, EntryKind>::new();
     let mut symlinks = Vec::new();

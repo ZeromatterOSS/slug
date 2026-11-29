@@ -3541,6 +3541,7 @@ dependencies = [
  "libc",
  "liblzma",
  "liblzma-sys",
+ "lz4_flex",
  "nix 0.30.1",
  "regex",
  "rustls",

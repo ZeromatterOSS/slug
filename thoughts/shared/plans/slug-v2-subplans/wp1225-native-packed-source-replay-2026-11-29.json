@@ -1,0 +1,71 @@
+{
+  "source": "961f4f820430749cd8e8fafac969af7bb3406210",
+  "prior": ["wp1225-sparse-xz-replay-2026-11-29.json", "wp1225-packed-source-streaming-model-2026-11-29.json"],
+  "scope": "Protected pinned retained Rust Build after exact CrateInfo in ABBA with fresh NativeLink 1.7.1. A separate probe observes two final-candidate Build peaks, actual gzip decode and complete independent SHA verification of the six XZ streams and the single packed Source.",
+  "contract": "Keep one optional packed BCR entry in the current native archive owner. Prefer the larger compressed candidate, use one scoped encoder and two 64 KiB slabs, then join before returning. Required pressure invalidates provisional publication and evicts packed residency before XZ. Both modes keep fresh compressed SHA checks and scope, complete BCR TAR parsing and both Source manifests, exact logical caps and the shared bank.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"base": "a2bc962cb64a1227ace9d990df071a9f490563ef4f8ec42c4507bfb670a6995f", "candidate": "6f986987e7842525f369be2dbd0c8c62ee0609283ac31ddaaf4994eec69578e0", "probe": "8dec4389206bfcd93682260981243942adce71ae4470463ce28f2e9f329015a2"},
+  "locks_sha256": {"Cargo.lock": "5a8587071eef4f1a8b66d26f7396094d644f09d5a98f0c077bbd4f7984eec56e", "Cargo.Bazel.lock": "7f6e26f02a76783d889704551f5c448fa43d80d350df8097887213be5f1263e9", "MODULE.bazel.lock": "bcdda78dd82aab5fd7ab1796985a78322b50178dceed7669c1b20173c2634302"},
+  "restored_elf_sections": ".note.gnu.build-id, .strtab, .symtab",
+  "validation": ["18 focused Archive tests with native-probe-observer", "6 replay tests with one CPU available", "2 rooted BCR archive tests", "Protected one-shot, retained and contended installed startup", "Pinned Bazel resolves checked lz4_flex 0.14.0 through crate-universe under lockfile_mode=error"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "abba_columns": ["lane", "CrateInfo_ns", "Build_ns", "first_queue_ns", "accounted_peak_RSS_KiB"],
+  "abba": [
+    ["0-baseline", 11450593051, 8044458047, 5987491416, 654196],
+    ["1-candidate", 11547355311, 7845821565, 5735956420, 651076],
+    ["2-candidate", 11493960544, 7775931760, 5747552600, 656980],
+    ["3-baseline", 11453987946, 8004563678, 5869640927, 659720]
+  ],
+  "pair_columns": ["combined_change_ns", "Build_change_ns", "first_queue_change_ns", "accounted_peak_RSS_ratio"],
+  "pairs": [
+    [-101874222, -198636482, -251534996, 0.9952307871035592],
+    [-188659320, -228631918, -122088327, 0.9958467228521191]
+  ],
+  "mean_combined_reduction_ns": 145266771,
+  "mean_accounted_RSS_ratio": 0.9955400497444281,
+  "backing_columns": ["lane", "CrateInfo_peak_bytes", "Build_peak_bytes", "Build_headroom_bytes", "largest_Source_CrateInfo_extract_ns", "largest_Source_Build_extract_ns", "CrateInfo_inflate_ns"],
+  "backing": [
+    ["0-slug", 6962044928, 8578494464, 11440128, 382073758, 164509687, 260614209],
+    ["1-slug", 6962044928, 8578494464, 11440128, 376741976, 160011548, 257112093]
+  ],
+  "largest_Source": {"compressed_sha256": "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2", "decoded_bytes": 224337920, "decoded_sha256": "a4be017cc742b9f7205ec024b16bd5183e5ef2166dce692e67a86be70f7b1c32", "packed_bytes": 101047814},
+  "timing_guard_passed": true,
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/summary.json", 7819, "685f4ad9835af55284314da443f56e45b0114cd50d504bd7113f1eb4fc0e03d6"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/summary.json", 5981, "f9a423d6f6521feda0cb98042dad6d30216ea46862eb6ed953f31000c069f00f"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/0-baseline/timeline.json", 1203, "243d32e58f6944bff03d7afb645dd40e3af140e496f7c7cd36a9d1f9e4be14ec"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/0-baseline/sealed.json", 862, "ecf26c3e2ccf35cf3a32883738ec12b2e61dd47ad4d5f4a05900741d66cae664"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/0-baseline/packed-seals.json", 34, "b75e2f7af74e52d0c150c47374fec7843369b09d1c5f0a2709a6c9209e0b8138"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/1-candidate/timeline.json", 1203, "5fa5457d3ec39044cec018cf40492b53f0f42feadd77e0f7139292cdb6568bc2"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/1-candidate/sealed.json", 862, "b05a001522cab34aad011605525d41a2c627979642c6bf5be473118132232f31"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/1-candidate/packed-seals.json", 178, "8353bdcd65a387ead2400b1c003db228b7c60ed1f028296ee5851c7f9f24ed98"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/2-candidate/timeline.json", 1203, "7807f45cee5b4d7da59a0c8bf43bb78eec9a77e0ba8aaebc701c227fdc1b7934"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/2-candidate/sealed.json", 862, "69e7a53116ff3294476948b9e62cb4544efebdddac7929dcdf31112418205ba1"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/2-candidate/packed-seals.json", 178, "33a8656c376038184fc60357d7035075fc463b2755dd3cffc602fe806b9a36a1"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/3-baseline/timeline.json", 1203, "755d6c3ac706a0716c381ecce7710cb1af7c187b45e52f3487e062a68a295e83"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/3-baseline/sealed.json", 862, "9588342d45103db323da613cfea2985923b9d7519163a2d1e14b4e2e0ce8e73b"],
+    ["/run/media/system/Colossus/dev/.bp.e2vkCS/3-baseline/packed-seals.json", 34, "b75e2f7af74e52d0c150c47374fec7843369b09d1c5f0a2709a6c9209e0b8138"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/0-slug/immutable-overlap.json", 4287, "57d651a751162abfde9a7fe1f5e8935a877b9032c9b7f745a9d088b8e614b44f"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/0-slug/packed-seals.json", 284, "48ef95ab1b7e8d4e955f49387ea68088ce9ef7a699c96b07f7067defab558b04"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/0-slug/replay-sha.json", 775, "31b588c4c80d3eaf5ca644ca443039a27de51378f6e7cc98124591169f74a48d"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/0-slug/timeline.json", 1203, "26632de4b84487aa69167f0937a16de2dead5cd206a2941c1a515ba41d4ed3aa"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/1-slug/immutable-overlap.json", 4286, "c051a36dda6a8e4071d078d5fdaec493404b3e75a558ce3eb1d9c1b54d0cba1a"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/1-slug/packed-seals.json", 284, "93e8923f130960533d1fafa200b2bd335051bb39fc76ac62e5a7c345512ab08c"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/1-slug/replay-sha.json", 775, "2408e8b2afbb1046d75f5f8d81063836681133eaa8a600f97828205b609d882d"],
+    ["/run/media/system/Colossus/dev/.bp.otwvPo/1-slug/timeline.json", 1203, "e82416c152b6b7d69b4a7373bc7b7431d9d016a702a47c35a7d2cadd9ad28478"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/owned-final.tail", 16384, "9f92b2c73170fa0eefbbc6c2744e1da41259cd73a42c15dade490304515363fb"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/single-cpu.tail", 928, "40778bafc6de43ea5de3a5aefa4d5ac9a881ac970226188123bb420316b7eb16"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/rooted-focused.tail", 391, "2c50e2bedc3b6c40dc08b51bbde9a86b0ef8cd41e5a9d8a9f5861b1e91e7d96b"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/qualification.tail", 154, "2d896ed2d1211c7e1cbf250c41b17c0c5fd2cd2002218a368f522d605970d878"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/restored-elf.tail", 68, "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/bazel-locked-direct.tail", 1396, "08ec5e0a70aa3c5f3f60c12342953caaf3e3cb2337babff2509d53dc5cf251f1"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/acceptance-criteria.json", 593, "588dd3889609d51e974cb9a96b9086c24b51d73472b197ebbbb5194ed8193d22"],
+    ["/tmp/slug-wp425-native-packed.hRMeoQ/source-diff.sha256", 65, "deb5953363f3f26ebc747bc6638b71c28f500c4590e50442af509fe02e411e7a"]
+  ]
+}

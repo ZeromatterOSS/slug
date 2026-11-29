@@ -97,6 +97,10 @@ impl CompressedCapture {
         self.digest
     }
 
+    pub(super) fn len(&self) -> u64 {
+        self.frame.len()
+    }
+
     #[cfg(all(test, feature = "native-probe-observer"))]
     pub(super) fn backing_bytes_for_probe(&self) -> u64 {
         self.backing.storage.backing_bytes_for_probe()
