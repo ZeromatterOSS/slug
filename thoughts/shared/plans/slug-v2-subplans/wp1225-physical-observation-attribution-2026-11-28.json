@@ -1,0 +1,253 @@
+{
+  "source": "8b38db0af6ac96d051ddbf54ecc90ccb5fd9368d",
+  "scope": "Protected SHA-pinned Rust Build after CrateInfo on the same retained runtime. Backing and file probes include only synchronous native NeedPath calls.",
+  "wall_ns": 11097090880,
+  "first_worker_ns": 8295803664,
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "columns": [
+    "calls",
+    "wall_ns",
+    "process_cpu_ns",
+    "items"
+  ],
+  "rows": {
+    "RootCompute": [
+      670,
+      2180493392,
+      2197774915,
+      0
+    ],
+    "NeedPath": [
+      406,
+      594052839,
+      593220476,
+      516
+    ],
+    "SelectUnobserved": [
+      406,
+      194840,
+      196160,
+      516
+    ],
+    "CapturePaths": [
+      406,
+      561659669,
+      560951100,
+      516
+    ],
+    "Materializer": [
+      406,
+      560781778,
+      560030970,
+      516
+    ],
+    "NativeAdmission": [
+      406,
+      7209197,
+      7205229,
+      0
+    ],
+    "HostObservation": [
+      406,
+      505333,
+      494690,
+      0
+    ],
+    "PhysicalObservation": [
+      406,
+      551147358,
+      550417243,
+      0
+    ],
+    "SourceObservation": [
+      406,
+      1270876,
+      1265549,
+      0
+    ],
+    "RepackNative": [
+      406,
+      109011,
+      106750,
+      516
+    ],
+    "ConstructEpoch": [
+      406,
+      143600,
+      142160,
+      516
+    ],
+    "MergeEpoch": [
+      406,
+      31709038,
+      31636066,
+      613480
+    ],
+    "BackingBefore": [
+      385,
+      1344566,
+      1334390,
+      0
+    ],
+    "BackingAfter": [
+      385,
+      449573,
+      450939,
+      0
+    ],
+    "SealedGeneralBatch": [
+      385,
+      548330314,
+      547617584,
+      448
+    ],
+    "OwnedRawBytes": [
+      61,
+      917014,
+      910300,
+      121412
+    ],
+    "OwnedPackedBytes": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "OwnedRawDigest": [
+      4,
+      52110,
+      52080,
+      4108
+    ],
+    "OwnedPackedDigest": [
+      56,
+      544121090,
+      543431915,
+      794211606
+    ],
+    "OwnedComparison": [
+      12218,
+      201306363,
+      201077730,
+      794337126
+    ],
+    "PriorDigest": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "OrdinaryLstat": [
+      361,
+      2118369,
+      2116178,
+      0
+    ],
+    "OrdinaryLink": [
+      2,
+      14840,
+      14850,
+      0
+    ],
+    "OrdinaryDirectory": [
+      7,
+      304762,
+      298930,
+      0
+    ],
+    "OrdinaryBytes": [
+      12,
+      278332,
+      278380,
+      0
+    ],
+    "OrdinaryDigest": [
+      9,
+      190311,
+      190170,
+      0
+    ],
+    "MixedPhysicalEpoch": [
+      406,
+      307570,
+      304670,
+      0
+    ],
+    "PhysicalOwnerRecheck": [
+      406,
+      178450,
+      171830,
+      0
+    ]
+  },
+  "interpretation": [
+    "Packed digest spans include complete rooted reading, SHA-256 and owned-body comparison. OwnedComparison measures comparison on actual chunks.",
+    "Items count logical bytes for owned comparisons and digest work. Demand, epoch and batch spans count rows. Ordinary rooted operations include General and Source.",
+    "The reader verified unique labels and exact record size against the installed binary. The earlier capture with duplicate labels is excluded."
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4606803,
+      389042688
+    ],
+    [
+      1,
+      4606804,
+      21228544
+    ],
+    [
+      1,
+      4606805,
+      41669120
+    ],
+    [
+      1,
+      4606806,
+      7398400
+    ],
+    [
+      1,
+      4606807,
+      194702336
+    ],
+    [
+      1,
+      4606808,
+      166473728
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.uOdJzx/summary.json",
+      "sha256": "575de1c65f8cffe003edcc61cb80045fb16a5f93bec11bdbc330ba294f40de7d"
+    },
+    "probe_cli_sha256": "dc5b2400d286a9c60b09f8863bdb98ebd3d8274c76f39d0eb11ee8fd55a1972b",
+    "probe_patch_sha256": "2ed402c0dd714368c66a6b6deb032ec1201d50e8507e03985dad87a66faf654b",
+    "clean_cli_sha256": "d21dbdaca1598cc0aa3c7343ea9e4c33faeac2c8b97e4bf58cce167d6c91f498",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "protected_startup_sha256": "fd0cbf319579052ef3afbd487762d1e58d643d2b437cdce5f2ec209ad7d6643b"
+  }
+}

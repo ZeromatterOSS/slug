@@ -66,16 +66,15 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-[Pre-worker attribution][preworker] and the [reader buffer][reader-buffer] and
-[paired upload][paired-uploads] comparisons retain serial Source staging.
-[BCR Source attribution][bcr-source-population] measured 525 ms of extraction
-with 416 ms in gzip reads and 79 ms in the two compressed-input checks.
-The [decoded buffer comparison][bcr-decoded-buffer] kept the streaming parser
-after mixed paired Build results and an 8 ms traced extraction difference.
-[Native path attribution][native-path-attribution] measured 550 ms of
-physical-root observation across 406 NeedPath batches and 32 ms for epoch
-merging. Measure backing attestation, owned-body verification and other
-rooted operations within physical observation before selecting a change.
+Prior Source staging, BCR extraction and native path receipts are indexed in
+this manifest at `8b38db0af`.
+[Physical observation attribution][physical-observation] assigns 544 of
+551 ms to 56 packed-file digest reads over 794 MB. Test bounded exact digest
+receipts from the complete post-reap read-only Archive seal. Preserve
+full tree comparison, fresh rooted frames, current associations, ordinary
+capture fallback and the first observation's decoded-byte charge.
+Accept only exact outputs with a combined seal and digest-read saving of at
+least 100 ms and repeatable retained pre-worker improvement.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -221,13 +220,8 @@ Full chronology is pinned to Git commit
 [readiness]: bootstrap-readiness.md
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
-[preworker]: wp1225-post-split-preworker-attribution-2026-11-28.json
-[reader-buffer]: wp1225-async-reader-buffer-reuse-2026-11-28.json
-[paired-uploads]: wp1225-paired-source-uploads-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[bcr-source-population]: wp1225-bcr-source-population-2026-11-28.json
-[bcr-decoded-buffer]: wp1225-bcr-decoded-buffer-2026-11-28.json
-[native-path-attribution]: wp1225-native-path-observation-attribution-2026-11-28.json
+[physical-observation]: wp1225-physical-observation-attribution-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
