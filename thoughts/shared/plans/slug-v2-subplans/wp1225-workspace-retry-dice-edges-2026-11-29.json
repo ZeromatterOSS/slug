@@ -1,0 +1,195 @@
+{
+  "source": "ba55d2f085857cacdcb14075d8be3bce0b5e8a30",
+  "prior": ["wp1225-prequeue-after-source-2026-11-29.json", "wp1225-configured-analysis-changed-edges-2026-11-29.json"],
+  "scope": "Two protected retained Slug Builds after pinned CrateInfo. Fresh NativeLink 1.7.1 per Build. Bounded typed DICE evaluations indexed by actual native retry outcome.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "probe": "8e36e311dd456d835cf112e58b1c540e2cf5e569bf66e6d3d6e2a4c1c4dc5479",
+    "stock_rebuild": "42ed21ec294ee66526ccf141fbe73fc1f192e8d4bb7705f122f9aa92350900f4"
+  },
+  "validation": "CrateInfo, all four ordered actions and worker outputs, publication, six sealed XZ hashes and the decoded packed Source hash match. The restored stock loadable ELF matches.",
+  "lane_columns": ["build_ns", "first_queue_ns", "completed_evaluations"],
+  "lanes": [
+    [7154166294, 5055743902, 12571],
+    [7252691785, 5142001706, 12571]
+  ],
+  "attempt_columns": ["retries", "root_wall_ns", "completed_evaluations"],
+  "family_columns": ["evaluations", "poll_ns", "changed_evaluations", "changed_poll_ns", "changed_to_valid_evaluations", "changed_to_valid_poll_ns"],
+  "edge_columns": ["parent", "first_changed_child", "evaluations", "poll_ns", "valid_parent_evaluations", "valid_parent_poll_ns"],
+  "cohorts": [
+    {
+      "operation": {
+        "attempts": [148, 237787502, 2061],
+        "totals": [2061, 176919689, 1348, 161059063, 10, 3442732],
+        "parent_eval_by_poll": [
+          ["selected_effect_observed", 159, 93573333, 159, 93573333, 0, 0],
+          ["other", 418, 36207010, 289, 34804596, 0, 0],
+          ["configured_analysis", 243, 14627280, 243, 14627280, 0, 0],
+          ["bzl_module", 281, 10515525, 276, 10457964, 10, 3442732],
+          ["package_inventory", 47, 10360321, 18, 1904360, 0, 0]
+        ],
+        "changed_edges_by_poll": [
+          ["selected_effect_observed", "workspace_context_input", 159, 93573333, 0, 0],
+          ["other", "canonical_route", 95, 34580866, 0, 0],
+          ["configured_analysis", "configured_analysis", 54, 9286939, 0, 0],
+          ["bzl_module", "bzl_module", 234, 8392125, 5, 1836627],
+          ["configured_analysis", "toolchain", 102, 4475936, 0, 0]
+        ],
+        "valid_parent_edges_by_poll": [
+          ["bzl_module", "bzl_module", 234, 8392125, 5, 1836627],
+          ["bzl_module", "canonical_route", 42, 2065839, 5, 1606105]
+        ]
+      },
+      "reservation": {
+        "attempts": [55, 193331058, 1471],
+        "totals": [1471, 136274997, 887, 119258025, 444, 93600238],
+        "parent_eval_by_poll": [
+          ["bzl_module", 294, 68541772, 282, 65845302, 205, 63679742],
+          ["other", 316, 21821082, 184, 20630227, 76, 3551014],
+          ["package_inventory", 67, 21050340, 19, 11403041, 14, 10856729],
+          ["configured_analysis", 143, 15517410, 143, 15517410, 67, 12009617],
+          ["host_inventory", 73, 2179900, 73, 2179900, 65, 2155509]
+        ],
+        "changed_edges_by_poll": [
+          ["bzl_module", "bzl_module", 242, 59267454, 177, 57273955],
+          ["other", "canonical_route", 49, 17775826, 1, 782763],
+          ["package_inventory", "bzl_module", 16, 9933995, 12, 9545243],
+          ["configured_analysis", "captured_source_snapshot", 60, 6592037, 54, 6549267],
+          ["bzl_module", "canonical_route", 40, 6577848, 28, 6405787]
+        ],
+        "valid_parent_edges_by_poll": [
+          ["bzl_module", "bzl_module", 242, 59267454, 177, 57273955],
+          ["package_inventory", "bzl_module", 16, 9933995, 12, 9545243],
+          ["configured_analysis", "captured_source_snapshot", 60, 6592037, 54, 6549267],
+          ["bzl_module", "canonical_route", 40, 6577848, 28, 6405787]
+        ]
+      },
+      "source": {
+        "attempts": [4, 3549433, 41],
+        "totals": [41, 2195448, 29, 2063818, 0, 0],
+        "parent_eval_by_poll": [
+          ["other", 7, 856053, 7, 856053, 0, 0],
+          ["configured_analysis", 6, 589003, 6, 589003, 0, 0],
+          ["selected_effect_observed", 4, 441712, 4, 441712, 0, 0],
+          ["build_root", 12, 131630, 0, 0, 0, 0],
+          ["bzl_module", 3, 81310, 3, 81310, 0, 0]
+        ],
+        "changed_edges_by_poll": [
+          ["other", "canonical_route", 3, 852363, 0, 0],
+          ["selected_effect_observed", "workspace_context_input", 4, 441712, 0, 0],
+          ["configured_analysis", "configured_analysis", 2, 283601, 0, 0],
+          ["configured_analysis", "other", 1, 175831, 0, 0],
+          ["configured_analysis", "toolchain", 3, 129571, 0, 0]
+        ],
+        "valid_parent_edges_by_poll": []
+      }
+    },
+    {
+      "operation": {
+        "attempts": [148, 236007265, 2061],
+        "totals": [2061, 175689579, 1348, 159938800, 10, 3385933],
+        "parent_eval_by_poll": [
+          ["selected_effect_observed", 159, 92556768, 159, 92556768, 0, 0],
+          ["other", 418, 37087951, 289, 35712129, 0, 0],
+          ["configured_analysis", 243, 14203824, 243, 14203824, 0, 0],
+          ["package_inventory", 47, 10327863, 18, 1833787, 0, 0],
+          ["bzl_module", 281, 10173512, 276, 10101862, 10, 3385933]
+        ],
+        "changed_edges_by_poll": [
+          ["selected_effect_observed", "workspace_context_input", 159, 92556768, 0, 0],
+          ["other", "canonical_route", 95, 35482037, 0, 0],
+          ["configured_analysis", "configured_analysis", 54, 9019976, 0, 0],
+          ["bzl_module", "bzl_module", 234, 8067033, 5, 1799367],
+          ["configured_analysis", "toolchain", 102, 4336615, 0, 0]
+        ],
+        "valid_parent_edges_by_poll": [
+          ["bzl_module", "bzl_module", 234, 8067033, 5, 1799367],
+          ["bzl_module", "canonical_route", 42, 2034829, 5, 1586566]
+        ]
+      },
+      "reservation": {
+        "attempts": [55, 192301728, 1471],
+        "totals": [1471, 135331981, 887, 118233388, 444, 92177508],
+        "parent_eval_by_poll": [
+          ["bzl_module", 294, 67739394, 282, 65037685, 205, 62911846],
+          ["other", 316, 22280016, 184, 21118600, 76, 3502354],
+          ["package_inventory", 67, 20783541, 19, 11025566, 14, 10475063],
+          ["configured_analysis", 143, 15396768, 143, 15396768, 67, 11927164],
+          ["host_inventory", 73, 2023797, 73, 2023797, 65, 2002197]
+        ],
+        "changed_edges_by_poll": [
+          ["bzl_module", "bzl_module", 242, 58506040, 177, 56552261],
+          ["other", "canonical_route", 49, 18262749, 1, 730493],
+          ["package_inventory", "bzl_module", 16, 9598249, 12, 9206917],
+          ["bzl_module", "canonical_route", 40, 6531645, 28, 6359585],
+          ["configured_analysis", "configured_analysis", 27, 6521133, 13, 5501291]
+        ],
+        "valid_parent_edges_by_poll": [
+          ["bzl_module", "bzl_module", 242, 58506040, 177, 56552261],
+          ["package_inventory", "bzl_module", 16, 9598249, 12, 9206917],
+          ["configured_analysis", "captured_source_snapshot", 60, 6468153, 54, 6425873],
+          ["bzl_module", "canonical_route", 40, 6531645, 28, 6359585]
+        ]
+      },
+      "source": {
+        "attempts": [4, 3514633, 41],
+        "totals": [41, 2164659, 29, 2034149, 0, 0],
+        "parent_eval_by_poll": [
+          ["other", 7, 845024, 7, 845024, 0, 0],
+          ["configured_analysis", 6, 587992, 6, 587992, 0, 0],
+          ["selected_effect_observed", 4, 425962, 4, 425962, 0, 0],
+          ["build_root", 12, 130510, 0, 0, 0, 0],
+          ["bzl_module", 3, 82441, 3, 82441, 0, 0]
+        ],
+        "changed_edges_by_poll": [
+          ["other", "canonical_route", 3, 841274, 0, 0],
+          ["selected_effect_observed", "workspace_context_input", 4, 425962, 0, 0],
+          ["configured_analysis", "configured_analysis", 2, 283102, 0, 0],
+          ["configured_analysis", "other", 1, 179780, 0, 0],
+          ["configured_analysis", "toolchain", 3, 125110, 0, 0]
+        ],
+        "valid_parent_edges_by_poll": []
+      }
+    }
+  ],
+  "interpretation": ["Edge data records the first changed child selected by DICE dependency checking for each completed parent evaluation. Fresh evaluations, no-dependency rechecks and changed-child rechecks remain distinct in raw rows.", "A valid parent is a DICE-valid result. This alone does not imply that its value is stable across revisions. Poll intervals can nest or overlap and are not additive command wall time.", "The command associates attempts with the successful native frontier. Any mixed reservation, Source, or operation frontier has its own cohort."],
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/summary.json", 5980, "932ab60460afd79d2463c01ccb309ef076da29ff1aaf702b2a6ceb83b00ca354"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/measurement.json", 2411, "5c6d53be5b572b817d8ce31a00550e796b4fb3d31d8a453b03349d9dc053ca6d"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/timeline.json", 1203, "063d5916c8a5ca93e8efb50b4098c5de7fcdb6d91316bedf99422bbffbc848d2"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/replay-sha.json", 775, "9846ea6f20ac11b520ebafe2dd37b2a769a93f8380a81a7d6287340dd130f48b"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/packed-seals.json", 284, "cb7415d53d490ec920354b8fd20bc5ae1a229b5df13f29b4da53b78fc98d6b9f"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/build.window.json", 155, "628dfd6d5d888090be142e818a2c97ab008f4ee586a9dba08209a59af00edc9e"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-summary.json", 1246, "7bf462a32112cf1fd857e5fdb409cbb5af9bae16290d55754b62ada0bb4cb822"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-index.json", 215, "13de8d80fbf5bee83c263a04b97df197b597a9bc1b7e92acb3a39f7fca36565e"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/nativelink.ready", 2060, "4bb37ca1459ff9e69f4de0eef6fc60b366d846849945c56e65dab2ed48d52667"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-edges-operation-0.json", 917, "377c287e42efd58bce1b22d4dc38bf470fe2876c3619c94875279bd4c14a248e"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-edges-other-0.json", 1663, "f6dcf3dc2b5280bb5f9b55ebb7bb4ce930c6a91e6f013e754e158d81469b55f4"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-edges-reservation-0.json", 1326, "073c869ad3ce9f35112e653755634985f5d8cf9df6d47b6666fe333bfbb493e6"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-edges-source-0.json", 338, "a1d41e06d9f85619e0b20727b5cf5e0cbf8ed8de9c8d7789040f51a1f666d416"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/0-slug/retry-edges-terminal-0.json", 95, "b4d06fd6da6440708b687e4095d509e3d4a1e1865759dd2a24e6fc8b9f8ad266"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/measurement.json", 2412, "1ea58ad1e7b05951f68d37389631b4487ad46ba331fbdfe5dc16721516170340"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/timeline.json", 1203, "1ed360404e37fd9aed6661358ca1d9bf5753f4060ef2463e0dae3e1c6400ad22"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/replay-sha.json", 775, "8791be9d6d74238d48f28fd53e034680a3c60c1123ee5a6b592e484640a99759"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/packed-seals.json", 284, "19f929583aefaa3591f1563a117e9f57548d152c09f87fb331d9e5512a49f2ea"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/build.window.json", 155, "2c9c2e5b5ffc7af3ba065bf4e400ae40d4ad2ed311f79d1f85c485e76b9619a2"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-summary.json", 1246, "d9815de988878ddec37d3187c72216ab0fd207cf5348bfb8a41f927986406c01"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-index.json", 215, "13de8d80fbf5bee83c263a04b97df197b597a9bc1b7e92acb3a39f7fca36565e"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/nativelink.ready", 2060, "19ebd2f52802e95fda8687ab8d941a13558240bc298e83366caa06566a8fd01d"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-edges-operation-0.json", 917, "030011a792a470d6dab4dca585b547f62cc42f9c24eeb34a3f93dcf3bed5f1d2"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-edges-other-0.json", 1663, "9c00be6a82261a7c8e339a7340dce0bc110826f7234853e67d77605fc20cd114"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-edges-reservation-0.json", 1326, "0de255f905e3112306eceb5eb962cb3fae9581b92174a096b328af1d8e6bf7cf"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-edges-source-0.json", 338, "12e13862b2ece536c7b45eb8bae13195262bba41a14add134590b3ad049fceeb"],
+    ["/run/media/system/Colossus/dev/.bp.LRFAXg/1-slug/retry-edges-terminal-0.json", 95, "0b4c44ba3bc931914eb1d5e8e0285baff28801f10af23b59b491760bb115e0e6"],
+    ["/tmp/slug-wp425-workspace-retry-edges.1ZIODN/probe-compile.tail", 16384, "62a957e5a014fb013f209a39567c4e18bd7f41b49c7736fb302d8ab404c3bab4"],
+    ["/tmp/slug-wp425-workspace-retry-edges.1ZIODN/probe-run.tail", 198, "2979fe65a19ddb17fe98641361be50bc0c36e16944a7ed86da602f584754f70e"],
+    ["/tmp/slug-wp425-workspace-retry-edges.1ZIODN/restored-build.tail", 16384, "72243da0fa5c25ff355655cbb62219120e6ce425969094aa415a0b4ae73453e1"],
+    ["/tmp/slug-wp425-workspace-retry-edges.1ZIODN/rebuilt-elf-differences.tail", 35, "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"]
+  ],
+  "decision": ["Workspace graph time is 192–193 ms in 55 reservation retries, 3.5 ms in four Source retries and 236–238 ms in 148 operation retries.", "The leading operation edge is selected effect observation after a workspace-context check. All 159 results are transient and their accumulated worker poll time is 92.6–93.6 ms. The input holds the workspace, command lease and limits. The edge identifies a failed version check on that dependency.", "Bzl module edges lead reservation recomputation. Of 242 Bzl-to-Bzl changed-edge evaluations per lane, 177 produce a DICE-valid value. Their value stability needs a separate witness.", "Partition reusable rule and input preparation from ordered invocation replay inside the selected-effect owner. Preserve the exact context, typed Need results, authentication, effects and observation order. The stock wall-time gate remains open."]
+}

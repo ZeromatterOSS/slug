@@ -69,7 +69,8 @@ both manifests, file, ordered distdir and HTTPS.
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
 [Latest retained gate][current-retained-gate] has 3.51–3.87 s excess before first
-queue. Trace changed DICE edges on workspace reservation, Source and operation retries.
+queue. [Workspace DICE edges][workspace-edges] show 159 transient selected-effect
+recomputes. Partition rule preparation and ordered invocation replay there.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -211,6 +212,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
+[workspace-edges]: wp1225-workspace-retry-dice-edges-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
