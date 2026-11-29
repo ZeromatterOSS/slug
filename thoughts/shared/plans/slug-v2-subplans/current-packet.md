@@ -74,12 +74,12 @@ from 323 to 45 ms and advanced the first worker by 320 ms on average. [Verified 
 first worker by 223 ms and saved 61 ms combined on the protected paired run.
 DICE publishes exact activation on consumption. Loading uses ordinary ordered
 requests for misses and preserves transient Needs. [First Execute timing][first-execute]
-places 3.36 s in native progress, including 2.52 s in Workspace and 970 ms
-in Source bootstrap. [Gzip trial][source-gzip] rejected raw replay after 193 MiB
-of backing pressure displaced the XZ cohort and the largest gzip entry.
+places 3.36 s in native progress. [Raw replay][source-gzip] lost the XZ cohort
+under the existing backing limit.
 [Rust gzip decoding][gzip-backend] advanced the first worker 199 ms
-and saved 337 ms combined. Source and generated archives share one
-charged decoder. Attribute action staging before the first Execute.
+and saved 337 ms combined. [Action staging][action-staging] spent 1.23 s on
+58 Source uploads before the first Execute. Measure blocking reads, digesting
+and RPC backpressure before choosing a change.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -230,6 +230,7 @@ Full chronology is pinned to Git commit
 [registration-accumulator]: wp1225-registration-observation-accumulator-2026-11-28.json
 [resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
+[action-staging]: wp1225-first-execute-action-staging-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json

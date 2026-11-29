@@ -1,0 +1,70 @@
+{
+  "source": "80078ba023991aeb3d1862680626852fb13f334b",
+  "scope": "Protected retained Rust Build after exact CrateInfo. Spans began before entry to the first remote action path. The NativeLink action timestamps establish first worker startup.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [1, 4639615, 7398400],
+    [1, 4641627, 166473728],
+    [1, 4667586, 389042688],
+    [1, 4667587, 21228544],
+    [1, 4667588, 41669120],
+    [1, 4667589, 194702336]
+  ],
+  "build_wall_ns": 9807532095,
+  "first_worker_ns": 6992474742,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "digests",
+    "bytes"
+  ],
+  "pre_remote": {
+    "ActionInputStage": [110, 1854916027, 0, 0],
+    "BindInputs": [1, 286712, 0, 0],
+    "FindMissing": [1, 41248139, 96, 606150033],
+    "LocalAlias": [105, 15490, 0, 0],
+    "LocalRunfiles": [4, 580, 0, 0],
+    "OpenAndUploadSource": [58, 1229163314, 58, 606137617],
+    "OpenSource": [58, 2016458, 58, 606137617],
+    "ReadbackFence": [1, 437210787, 96, 606150033],
+    "UploadInline": [23, 143612732, 36, 12381],
+    "UploadLocal": [1, 2938302, 1, 35],
+    "VerifyReadback": [1, 437209357, 96, 606150033]
+  },
+  "interpretation": [
+    "Nested rows overlap. OpenSource is nested in OpenAndUploadSource. VerifyReadback is nested in ReadbackFence, which includes the source-reader drain.",
+    "58 Source uploads handled 606,137,617 bytes. Descriptor opening took 2 ms. Required CAS readback took 437 ms and the fence overhead was under 1 ms.",
+    "Resolve Source upload cost into blocking reads, digest work and ByteStream backpressure while preserving the current 64 KiB buffer, exact EOF and SHA-256, ordered errors and retirement. Reuse the prior negative receipts for paired uploads and buffer reuse before selecting another candidate."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.vDaMRA/summary.json",
+      "sha256": "9bbae6f91fa6927d1a9be8f2013a0c388af5a335208304f8753d415282d0c308"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-locked-action-stage.OWPvdB/restored-qualification.tail",
+      "sha256": "3b6223162ef736b3a0ebf9872271e083750b95dbfca1ee385b682871a9c72d6a"
+    },
+    "probe_cli_sha256": "552b7941f28f8d61658aedb5b60298503719113b7fd6f0d31c46b61b3865321b",
+    "probe_patches_sha256": "f0064ecc5e6319e91a69db12305e3d5ddefba3e86f4454439e2cca0f9bf07352",
+    "restored_sections": []
+  }
+}
