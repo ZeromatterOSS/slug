@@ -1,0 +1,130 @@
+{
+  "source": "f58b95242eb44234f1fec0762a6a09b2b4fa7137",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm with fresh NativeLink",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "rows": {
+    "columns": [
+      "site",
+      "completed_frames",
+      "delivered_bytes",
+      "chunks",
+      "compared_packed_bytes",
+      "thread_cpu_ns_sum",
+      "wall_span_ns_sum"
+    ],
+    "values": [
+      [
+        "final_seal",
+        383,
+        820118138,
+        12852,
+        819893053,
+        257277086,
+        257755634
+      ],
+      [
+        "owned_bytes",
+        88,
+        142616,
+        87,
+        0,
+        723229,
+        745564
+      ],
+      [
+        "owned_digest",
+        96,
+        794252686,
+        12194,
+        794211606,
+        557591447,
+        558378304
+      ],
+      [
+        "routed_owned",
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "snapshot_comparison",
+        469,
+        820165830,
+        12937,
+        819893053,
+        253640216,
+        254175827
+      ],
+      [
+        "snapshot_continuity",
+        843,
+        4822587694,
+        74236,
+        0,
+        264481076,
+        264962430
+      ]
+    ],
+    "zero_in_all_sites": [
+      "short_interior_chunks",
+      "unaligned_chunks",
+      "repeated_packed_block_intersections",
+      "invalid_clocks"
+    ],
+    "sum_thread_cpu_ns": 1333713054,
+    "sum_elapsed_span_ns": 1336017759
+  },
+  "counters_only": {
+    "same_counts_as_timed_probe": true,
+    "command_elapsed_ns": 17361754344,
+    "installed_sha256": "d0f329b7df97098675164f435a1a14973e54ac896c7445380ef1434de341cb8c",
+    "patch_sha256": "79f5e96322bd2497fc20a33abda17a5f6067264169e67b51c9f434761ba1a867",
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.72JJF0",
+    "summary_sha256": "c0f181f355f7fc51d4818d3bceb8130e21eb6f99866fd0084c57aaa791fc1278"
+  },
+  "timed_counters": {
+    "command_elapsed_ns": 16853979026,
+    "installed_sha256": "fbf509f259751dcdcd40367c323c385ab7995b4ebef8796f6e5150c9b71f715f",
+    "patch_sha256": "d32b5b92ac5b20414693517c695d30a23a1388a2d26b4dc8eda8ab404db8ae17",
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.Qzajm2",
+    "summary_sha256": "3f53dffed4040ca33bc2994a6582b20821ab040e611088215f3531ea9c5bf2c9"
+  },
+  "production_profile": {
+    "installed_sha256": "44c6aaec77928ebc00451b4f76aaa65a0ca99696b003c039577189487323f689",
+    "sample_frequency_hz": 39,
+    "max_stack_bytes": 4096,
+    "preworker_samples": 352,
+    "body_range_decode_samples": 13,
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.2XZe2w",
+    "summary_sha256": "910239cb759964a40e74152d095aa33f19c3d5ccbfd1dd0cfabf58c3179c8b19"
+  },
+  "interpretation": "Temporary scalar probes measured actual delivered chunks between two authenticated snapshots of the same retained daemon. Site span clocks include framed streaming and the site's callback work. Their sums do not measure elapsed Build time. The packed-block intersection counter is an upper bound for repeated compressed-block decoding. Snapshot continuity verifies the frame and consumes the complete stream without comparing its bytes.",
+  "probe_retirement": {
+    "source": "Both temporary patches reversed before the final build",
+    "restored_protected_cli_sha256": "6fc03729b03dc2cf49bc724ee0afbc21415f1f7470d364dd7fa4c0d19925e58a",
+    "probe_symbol_absent": true,
+    "protected_startup_passed": true,
+    "startup_log_sha256": "739bf96af220750adcddff5c23310577b2f7ccb89d689e5bf270d0518e19dd94"
+  }
+}

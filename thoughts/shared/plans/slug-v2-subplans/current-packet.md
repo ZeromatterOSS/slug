@@ -81,16 +81,16 @@ and dispatch. The protected CLI passed foreign-root refusal, cold contention,
 generation retirement and Generic coexistence. Both routes capture bounded
 Starlark source and matched four pinned CrateInfo rows with empty stderr.
 [Retained Builds][retained-build] matched the four worker outputs.
-The managed daemon reuses sealed TAR bytes after fresh SHA verification
-of pinned XZ input. The same TAR parser, rooted writes and decoded limits
-apply on replay. Required bank reservations can evict parked and pending data.
-[Archive replay][archive-replay] retained six streams within the bank and
-cut the protected Build to 18.867 s, with matching cold output on both routes.
+Managed daemons reverify pinned XZ before replaying sealed TAR with the same
+parser, rooted writes and limits. Bank reservations can evict recordings.
+[Archive replay][archive-replay] retained six streams and cut the protected
+Build to 18.867 s. Both cold routes matched the pinned outputs.
 [Action planning][action-planning] retains the validated forest and ordered
 source set in DICE. Source checks and typed failure diagnostics still run.
 Retained Build took 16.825–16.889 s against 18.926–19.008 s with exact outputs.
-Next quantify repeated rooted content and digest reads before changing body
-comparison. The sampled range decodes all came from those reads.
+[Rooted reads][rooted-work] used 1.334 s of thread CPU. Both runs delivered
+aligned chunks with zero repeated block intersections. Time archive dispatch
+and DICE preparation next on the same retained route.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +237,7 @@ Full chronology is pinned to Git commit
 [retained-build]: wp1225-retained-rust-build-2026-11-28.json
 [archive-replay]: wp1225-decoded-archive-replay-2026-11-28.json
 [action-planning]: wp1225-action-planning-2026-11-28.json
+[rooted-work]: wp1225-rooted-read-work-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
