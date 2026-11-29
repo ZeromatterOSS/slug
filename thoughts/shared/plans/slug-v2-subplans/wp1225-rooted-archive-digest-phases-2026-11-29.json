@@ -1,0 +1,175 @@
+{
+  "source": "92b3ae629c26f2e2613d0310acc786bcb01f26f8",
+  "prior": [
+    "wp1225-native-frontier-width-2026-11-29.json",
+    "wp1225-sealed-archive-frames-2026-11-28.json",
+    "wp1225-required-sha-backends-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Rust Builds per probe after exact CrateInfo on fresh verifying NativeLink stores. All four ordered worker Action/output digests, the published probe and six unchanged sealed XZ backings match.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "reference": "5c5cdfba1f57b6b08a3a5acb7ff926afe227c4bab913a337063462a8de933bc3",
+    "read_probe": "02970b30b7b3d0268eac3d50e37b8ce29bd5b20de4f3ccd2110d10eac8b64788",
+    "seal_probe": "e83da4aee44651a6eb16283bcf94c5cf5e8c6aafc9e5d9e73be6ae4eac1bb443",
+    "restored": "b3ed6909929e673c8aa6cd13d01d7f4973ffc22c992379034f1e860169a13e1b"
+  },
+  "restored_elf_differences": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "lane_columns": [
+    "probe/lane",
+    "retained_pid",
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [
+      "reads/0-slug",
+      759663,
+      7893230620,
+      5836559099,
+      655256
+    ],
+    [
+      "reads/1-slug",
+      761018,
+      7771697673,
+      5784423733,
+      655352
+    ],
+    [
+      "seal/0-slug",
+      763999,
+      8035031905,
+      5788957883,
+      658828
+    ],
+    [
+      "seal/1-slug",
+      765314,
+      7885830518,
+      5722434534,
+      655136
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "present",
+    "logical_digest_bytes"
+  ],
+  "phases_by_lane": {
+    "reads/0-slug": {
+      "NeedPath:ArchiveFrozenFrame": [56, 346684984, 56, 794211606],
+      "NeedPath:ArchiveBodyCompare": [4, 48420, 4, 4108],
+      "NeedPath:SourceFramesRead": [9, 182590, 9, 59414],
+      "NeedPath:Host": [3, 29540, 3, 134],
+      "Other:ArchiveReceipt": [504, 4758147, 504, 7147904454],
+      "Other:ArchiveBodyCompare": [36, 254781, 36, 36972],
+      "Other:SourceCertificate": [81, 661845, 81, 534726],
+      "Other:Host": [27, 80522, 27, 1206]
+    },
+    "reads/1-slug": {
+      "NeedPath:ArchiveFrozenFrame": [56, 354722260, 56, 794211606],
+      "NeedPath:ArchiveBodyCompare": [4, 49740, 4, 4108],
+      "NeedPath:SourceFramesRead": [9, 191390, 9, 59414],
+      "NeedPath:Host": [3, 29800, 3, 134],
+      "Other:ArchiveReceipt": [504, 4709771, 504, 7147904454],
+      "Other:ArchiveBodyCompare": [36, 249272, 36, 36972],
+      "Other:SourceCertificate": [81, 646691, 81, 534726],
+      "Other:Host": [27, 77230, 27, 1206]
+    },
+    "seal/0-slug": {
+      "NeedPath:ArchiveFrozenFrame": [56, 355984754, 56, 794211606],
+      "NeedPath:ArchiveBodyCompare": [4, 47990, 4, 4108],
+      "NeedPath:SourceFramesRead": [9, 177782, 9, 59414],
+      "NeedPath:Host": [3, 9721901, 3, 134],
+      "Other:ArchiveReceipt": [504, 4729503, 504, 7147904454],
+      "Other:ArchiveBodyCompare": [36, 252350, 36, 36972],
+      "Other:SourceCertificate": [81, 660275, 81, 534726],
+      "Other:Host": [27, 83830, 27, 1206],
+      "Other:ArchiveSealAll": [272, 167090788, 272, 820020502],
+      "Other:ArchiveSealEligible": [159, 166081583, 159, 819893053],
+      "Other:ArchiveSealRetained": [159, 166099853, 159, 819893053]
+    },
+    "seal/1-slug": {
+      "NeedPath:ArchiveFrozenFrame": [56, 340431805, 56, 794211606],
+      "NeedPath:ArchiveBodyCompare": [4, 45720, 4, 4108],
+      "NeedPath:SourceFramesRead": [9, 176050, 9, 59414],
+      "NeedPath:Host": [3, 29150, 3, 134],
+      "Other:ArchiveReceipt": [504, 4802289, 504, 7147904454],
+      "Other:ArchiveBodyCompare": [36, 254382, 36, 36972],
+      "Other:SourceCertificate": [81, 666093, 81, 534726],
+      "Other:Host": [27, 78721, 27, 1206],
+      "Other:ArchiveSealAll": [272, 157050003, 272, 820020502],
+      "Other:ArchiveSealEligible": [159, 156018887, 159, 819893053],
+      "Other:ArchiveSealRetained": [159, 156038197, 159, 819893053]
+    }
+  },
+  "seal_first_digest_candidate": {
+    "retained_frames": 159,
+    "retained_bytes": 819893053,
+    "demanded_bytes": 794211606,
+    "additional_hash_bytes_if_all_frames": 25681447
+  },
+  "interpretation": [
+    "Ordinary Source and Host first reads make up little of the recurring cost. NeedPath reads 56 frozen Archive members in full, about 794 MB and 347–355 ms in the first probe. The 504 subsequent Archive receipt checks return 7.15 GB of logical digest lengths without rereading the payload.",
+    "The complete frozen seals compare 272 files covering 820020502 bytes. They retain 159 packed-file frames covering 819893053 bytes. Hashing every retained frame would add 25681447 bytes, about 3.2 percent, versus today's first reads.",
+    "Test computing SHA-256 in the same complete frozen comparison for the already admitted packed members. Bind the actual digest to the exact root, path and sealed frame. Preserve current scope checks, the first read's decoded-history charge, and the complete fallback when evidence or budget is absent. Use a protected equal-output Build comparison before accepting this design."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.FXXr52/summary.json",
+      4152,
+      "352d8d1fb0e4e57246b38cdb32e8959c7b90a1e6c81c1b3dc0a15310e27feb0f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FXXr52/0-slug/native-phases.json",
+      774,
+      "ccf6de3a291871344a72538acdc63905ca83075f244e160f7b4014498028fc7d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FXXr52/1-slug/native-phases.json",
+      774,
+      "cd4e497ba5ffb109a6e37bd6c60fdd8e0bea4119b464c27382ce71c4e739d6e9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.oPBocG/summary.json",
+      4154,
+      "08dfc8ecc3e5a94aed4b532cc79caacb862da070dabb24670538bc0e172b2580"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.oPBocG/0-slug/native-phases.json",
+      1098,
+      "bbd961235cb119c92be18fdf077a0d788a9e1ad3e4578e8689b098e3d0e2d9f2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.oPBocG/1-slug/native-phases.json",
+      1096,
+      "b93a7ddb384d4631b2c6bb22dbca41b4beb636506d154e23b806e3718886039e"
+    ],
+    [
+      "/tmp/slug-wp425-rooted-digest-phases.Jpuqlu/instrument.py",
+      5461,
+      "e26b3fa1989bb197145887650c778e320cd1362e16d2465712245fe0f3b83513"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-archive-digest-geometry.dd6MJe/instrument.py",
+      7795,
+      "93fb3c147fd8075c2f96f63c6e271a146cbd48697e9c6764775adf6fb3176d4f"
+    ],
+    [
+      "/tmp/slug-wp425-sealed-archive-digest-geometry.dd6MJe/restored-qualification.tail",
+      154,
+      "4ee5d73a4e6ad910fd48882b31b950d1d685e22d295a5b2acb584feebfd6a0ba"
+    ]
+  ]
+}

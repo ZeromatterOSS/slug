@@ -19,10 +19,9 @@ operands, source, ordered loads and consumed globs. Registration retains warm
 reuse with current observations. Query certifies Host cycles through live DICE.
 Rooted observations retain descriptor identity, search access and source checks.
 
-Protected `eb76f6abf` matched four ordered Rust actions and argv on both routes
-against same-host Bazel 9.2 in native configuration domains. ActionKey
-projection is deferred. Build forwards ordered distdirs. Frozen FileWrite passed
-with selected builtin prerequisites. Conditional spill passed at `ad344eef7`.
+Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
+ActionKey projection remains deferred. Build forwards ordered distdirs. Frozen
+FileWrite passed with builtin prerequisites, as did conditional spill at `ad344eef7`.
 Sealed Archive and Source certificates reuse actual digests after fresh
 descriptor, path and scope checks. Ordinary reads and mismatches hash bytes.
 Original FDs returned `EROFS`, live writers blocked sealing with `EBUSY`, and
@@ -78,8 +77,9 @@ and original file, ordered distdir and HTTPS acquisition remain required.
 Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved
-0.85–1.44 s. [Ready frontiers][native-frontier-width] offer at most 24 ms of
-ideal overlap. Attribute rooted FileDigest reads by backing and seal evidence.
+0.85–1.44 s. [Ready frontiers][native-frontier-width] offer 24 ms of ideal
+overlap. [First Archive digests][archive-first-digest] reread 794 MB. Test
+SHA-256 in the complete frozen comparison with the same first-read history debit.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -173,7 +173,7 @@ against the 1.25× ceiling.
 
 ## Evidence and history
 
-Rust, Archive and publication receipts are at `7f99dd867`, lines 9–76.
+Earlier receipts are at `7f99dd867`, lines 9–76.
 [Archive writer][archive-writes] and [attribution][attribution].
 
 - [Glob][glob] covers fact custody, Source context and A/B/A restoration.
@@ -232,6 +232,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
 [native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
+[archive-first-digest]: wp1225-rooted-archive-digest-phases-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json
