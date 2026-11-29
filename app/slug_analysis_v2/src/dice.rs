@@ -724,8 +724,8 @@ async fn compute_configured_package_input(
             }
         }
         ConfiguredAnalysisMode::Observed => {
-            match ctx
-                .compute(&HostPackageInventoryObservationKey::new(workspace, package))
+            match HostPackageInventoryObservationKey::new(workspace, package)
+                .compute_semantic(ctx)
                 .await
             {
                 Ok(LoadingPreparationOutcome::Need(need)) => LoadingPreparationOutcome::Need(need),
@@ -737,8 +737,8 @@ async fn compute_configured_package_input(
                 ))) => {
                     analysis_semantic_complete(Err(AnalysisError::message(format!("{error:?}"))))
                 }
-                Ok(LoadingPreparationOutcome::Complete(Ok(observed))) => {
-                    analysis_semantic_complete(Ok(observed.result().dupe()))
+                Ok(LoadingPreparationOutcome::Complete(Ok(inventory))) => {
+                    analysis_semantic_complete(Ok(inventory))
                 }
                 Err(error) => analysis_semantic_complete(Err(AnalysisError::message(format!(
                     "{context}: {error}"

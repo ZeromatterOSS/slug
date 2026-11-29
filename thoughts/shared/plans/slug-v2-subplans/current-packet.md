@@ -13,11 +13,11 @@ and the Archive exact/+1 envelope passed. Protected `21f271d4b` passed native
 confinement, ten NativeLink and 57 CLI provenance rows. [Stage 8][stage8]
 matched four CrateInfo cases per route.
 
-Core rechecks sources before publishing a fresh REAPI failure with empty stdout
-and at most 1 MiB of inline or verified CAS stderr. Loading preserves exact
-operands, source, ordered loads and consumed globs. Registration retains warm
-reuse with current observations. Query certifies Host cycles through live DICE.
-Rooted observations retain descriptor identity, search access and source checks.
+Core rechecks sources before REAPI failures with empty stdout and at most 1 MiB
+of inline or verified CAS stderr. Loading preserves operands, source, ordered
+loads and consumed globs. Registration reuses results with current observations.
+Query certifies Host cycles in live DICE. Rooted observations check descriptor
+identity, search access and source.
 
 Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
 ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
@@ -42,10 +42,9 @@ access. Held H2 cancellation closed the connection. Prior transport and exact
 publication evidence is at `abf266471`, lines 54–71.
 [NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
 Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
-`67e975d54431`). Both launcher descriptors remain charged until drop.
-Managed admission and dispatch attest directory, mount and namespace. Protected
-foreign-root refusal, contention, retirement and Generic coexistence passed.
-Earlier checks are at `41dfe1c8f`, lines 54–79.
+`67e975d54431`). Launcher FDs stay charged until drop. Admission and dispatch
+attest directory, mount and namespace. Refusal, contention, retirement and
+Generic coexistence checks are at `41dfe1c8f`, lines 54–79.
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
@@ -64,8 +63,8 @@ spends 364 ms in finalizers. [Workspace retries][workspace-graph] take 530–536
 [Native sealed capture][native-capture] cut [verification][source-archive-phases]
 to 113–114 ms. Hash to sealed EOF, check frame and scope, and drop FD before credit.
 Keep both manifests and original file, ordered distdir and HTTPS acquisition.
-[Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
-[Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
+[Staging][action-staging] measured 1.26 s of CAS readback between actions.
+[Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Pre-upload][preupload-native] spends 2.76–2.79 s in native and 1.33–1.35 s in graph.
 [Ready width][native-frontier-width], [first reads][first-read-cost] and
 [eager seals][seal-digest-trial] receipts.
@@ -75,9 +74,10 @@ Keep both manifests and original file, ordered distdir and HTTPS acquisition.
 [Retained overlap][retained-overlap] finds 568 ms on four fresh Sources with equal
 manifests. All 1,078 Build configured-analysis keys were [valid in CrateInfo][configured-outcomes].
 Changed dependencies triggered 2,049 evaluations, returning 969 pending results.
-[Package inventory][configured-edges] caused 2,016 of those first changes, 1,867
-with valid results. Trial a payload projection with the observed producer in
-the command closure. Keep fresh inputs and Process checks.
+[Package inventory][configured-edges] triggered 2,016 first changes, 1,867 valid.
+[Payload projection][package-projection] saves 283 ms in Build, 280 ms before
+first queue. Current observations stay in the activation closure. Repartition
+the remaining pre-queue work. Keep fresh inputs and Process checks.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -165,7 +165,7 @@ Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
 Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-The [retained gate][current-retained-gate] passed RSS at 0.647×–0.653×.
+The [last matched retained gate][current-retained-gate] passed RSS at 0.647×–0.653×.
 Slug took 7.973–8.004 s and Bazel 3.102–3.555 s. Build latency is 2.25×–2.57×
 against the 1.25× ceiling.
 
@@ -219,6 +219,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
+[package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

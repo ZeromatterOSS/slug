@@ -15,11 +15,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use allocative::Allocative;
 use dice::ActivationData;
 use dice::ActivationKind;
 use dice::ActivationTracker;
+use dice::CancellationContext;
 use dice::DetectCycles;
 use dice::Dice;
+use dice::DiceComputations;
+use dice::DiceNodeId;
 use dice::DiceTransaction;
 use dice::DynKey;
 use dice::Key;
@@ -62,6 +66,7 @@ use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationEpochKey;
+use slug_workspace_v2::PathObservationKey;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
@@ -183,6 +188,7 @@ fn canonical_package_context_resolves_repository_aware_label_matrix() {
 
 #[derive(Debug)]
 struct TrackedActivation {
+    node: DiceNodeId,
     key: String,
     kind: ActivationKind,
     batch: Option<EventBatch>,
@@ -230,6 +236,7 @@ impl ActivationTracker for InventoryTracker {
 
     fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {
         self.activations.lock().unwrap().push(TrackedActivation {
+            node: activation.node(),
             key: key.to_string(),
             kind: activation.kind(),
             batch: activation
@@ -1080,4 +1087,124 @@ async fn root_package_result_restores_across_a_b_a_epochs() {
     .await;
     let restored = restored_tx.compute(&key).await.unwrap();
     assert!(HostPackageInventoryKey::equality(&a, &restored));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct InventoryResultConsumer(HostPackageInventoryObservationKey);
+
+impl std::fmt::Display for InventoryResultConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("inventory-result-consumer")
+    }
+}
+
+#[async_trait::async_trait]
+impl Key for InventoryResultConsumer {
+    type Value = SourcePreparationOutcome<
+        Result<Arc<HostPackageInventory>, crate::HostPackageInventoryObservationError>,
+    >;
+
+    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        self.0.compute_semantic(ctx).await.unwrap()
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        left.complete_eq(right)
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_complete()
+    }
+}
+
+#[tokio::test]
+async fn projected_inventory_reuses_payload_and_keeps_current_observation_dependencies() {
+    fn complete(value: <InventoryResultConsumer as Key>::Value) -> Arc<HostPackageInventory> {
+        let SourcePreparationOutcome::Complete(Ok(value)) = value else {
+            panic!("expected a complete package inventory: {value:?}");
+        };
+        value
+    }
+
+    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let tracker = Arc::new(InventoryTracker::default());
+    let key = InventoryResultConsumer(HostPackageInventoryObservationKey::new(
+        workspace(),
+        package("", "pkg"),
+    ));
+    let build_path = EpochBuilder::demand(
+        "/workspace/pkg/BUILD.bazel",
+        PathObservationOperation::Lstat,
+    );
+
+    let mut initial = transaction_on(
+        &dice,
+        ROOT_MODULE,
+        EpochBuilder::root(ROOT_MODULE, BUILD_A, 70),
+        Some(tracker.dupe()),
+    )
+    .await;
+    let first = complete(initial.compute(&key).await.unwrap());
+    tracker.take();
+
+    let refreshed_epoch = EpochBuilder::root(ROOT_MODULE, BUILD_A, 71);
+    let mut refreshed = transaction_on(
+        &dice,
+        ROOT_MODULE,
+        refreshed_epoch.dupe(),
+        Some(tracker.dupe()),
+    )
+    .await;
+    assert!(Arc::ptr_eq(
+        &first,
+        &complete(refreshed.compute(&key).await.unwrap())
+    ));
+    let rows = tracker.take();
+    let activation = |key: &dyn ToString| {
+        let key = key.to_string();
+        rows.iter().find(|row| row.key == key).unwrap()
+    };
+    let consumer = activation(&key);
+    let observed = activation(&key.0);
+    assert_eq!(consumer.kind, ActivationKind::Reused);
+    assert_eq!(observed.kind, ActivationKind::Evaluated);
+    let path = activation(&PathObservationKey::new(build_path.dupe()));
+    let closure = refreshed.activation_closure([consumer.node]).await.unwrap();
+    let position = |id| {
+        closure
+            .nodes()
+            .iter()
+            .position(|node| node.node() == id)
+            .unwrap()
+    };
+    assert!(position(path.node) < position(observed.node));
+    assert!(position(observed.node) < position(consumer.node));
+    let fresh_value = refreshed.compute(&key.0).await.unwrap();
+    let fresh = complete_observed(&fresh_value).observations();
+    assert!(Arc::ptr_eq(
+        fresh.get(&build_path).unwrap(),
+        refreshed_epoch.get(&build_path).unwrap(),
+    ));
+
+    let mut revoked = transaction_on(
+        &dice,
+        ROOT_MODULE,
+        PathObservationEpoch::empty(),
+        Some(tracker.dupe()),
+    )
+    .await;
+    let pending = revoked.compute(&key).await.unwrap();
+    assert!(matches!(pending, SourcePreparationOutcome::Need(_)));
+    assert!(!InventoryResultConsumer::validity(&pending));
+
+    let mut edited = transaction_on(
+        &dice,
+        ROOT_MODULE,
+        EpochBuilder::root(ROOT_MODULE, BUILD_B, 72),
+        Some(tracker.dupe()),
+    )
+    .await;
+    let changed = complete(edited.compute(&key).await.unwrap());
+    assert_eq!(changed.loaded().unwrap().targets[0].name, "b");
+    assert_ne!(first, changed);
 }

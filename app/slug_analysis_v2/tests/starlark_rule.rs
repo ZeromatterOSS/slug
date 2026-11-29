@@ -8,6 +8,7 @@
  */
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::hash::Hash;
@@ -3598,6 +3599,7 @@ optional_target = rule(implementation = _first, attrs = {{"marker": attr.string(
 #[derive(Default)]
 struct ToolchainRegistrationTracker {
     dependencies: Mutex<Vec<(ConfiguredNodeAnalysisObservationKey, Vec<String>)>>,
+    observed_nodes: Mutex<HashMap<DiceNodeId, String>>,
     families: Mutex<Vec<&'static str>>,
 }
 
@@ -3632,7 +3634,7 @@ impl ActivationTracker for ToolchainRegistrationTracker {
         true
     }
 
-    fn key_activated_rich(&self, key: &DynKey, _activation: RichActivation<'_>) {
+    fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {
         let family = if key
             .downcast_ref::<ConfiguredNodeAnalysisObservationKey>()
             .is_some()
@@ -3675,6 +3677,10 @@ impl ActivationTracker for ToolchainRegistrationTracker {
         } else {
             return;
         };
+        self.observed_nodes
+            .lock()
+            .unwrap()
+            .insert(activation.node(), key.to_string());
         self.families.lock().unwrap().push(family);
     }
 }
@@ -3760,11 +3766,49 @@ async fn observed_toolchain_closure_depends_on_both_sources_and_families_once() 
         Some("selected")
     );
     let dependencies = tracker.dependencies(&key);
-    let registrations = dependencies
+    assert_eq!(
+        dependencies
+            .iter()
+            .map(String::as_str)
+            .filter(|dependency| matches!(
+                *dependency,
+                "command-registration-result" | "module-registration-result"
+            ))
+            .collect::<Vec<_>>(),
+        [
+            "command-registration-result",
+            "module-registration-result",
+            "command-registration-result",
+            "module-registration-result",
+        ],
+    );
+    let observed_nodes = tracker.observed_nodes.lock().unwrap().clone();
+    let root_name = key.to_string();
+    let root = observed_nodes
         .iter()
-        .filter(|dependency| dependency.contains("registration-expansion:"))
+        .find_map(|(node, name)| (name == &root_name).then_some(*node))
+        .unwrap();
+    let closure = transaction.activation_closure([root]).await.unwrap();
+    let node = |id| {
+        closure
+            .nodes()
+            .iter()
+            .find(|node| node.node() == id)
+            .unwrap()
+    };
+    let registrations = node(root)
+        .dependencies()
+        .iter()
+        .filter_map(|dependency| {
+            let [producer] = node(*dependency).dependencies() else {
+                return None;
+            };
+            observed_nodes
+                .get(producer)
+                .filter(|name| name.contains("registration-expansion:"))
+        })
         .collect::<Vec<_>>();
-    assert_eq!(registrations.len(), 4, "{dependencies:#?}");
+    assert_eq!(registrations.len(), 4, "{registrations:#?}");
     assert!(registrations[0].starts_with("observed-command-registration-expansion:"));
     assert!(registrations[0].ends_with(":execution-platforms"));
     assert!(registrations[1].starts_with("observed-module-registration-expansion:"));

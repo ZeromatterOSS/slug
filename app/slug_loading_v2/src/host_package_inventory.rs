@@ -17,7 +17,9 @@ use allocative::Allocative;
 use async_trait::async_trait;
 use dice::CancellationContext;
 use dice::DiceComputations;
+use dice::DiceProjectionComputations;
 use dice::Key;
+use dice::ProjectionKey;
 use dupe::Dupe;
 use slug_bzlmod_v2::HostRepositorySourceRoute;
 use slug_bzlmod_v2::SourcePreparationOutcome;
@@ -160,6 +162,10 @@ impl fmt::Display for HostPackageInventoryKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub struct HostPackageInventoryObservationKey(HostPackageInventoryKey);
 
+type SemanticInventory = SourcePreparationOutcome<
+    Result<Arc<HostPackageInventory>, HostPackageInventoryObservationError>,
+>;
+
 impl HostPackageInventoryObservationKey {
     pub fn new(workspace: NormalizedAbsolutePath, package: PackageIdentifier) -> Self {
         Self(HostPackageInventoryKey::new(workspace, package))
@@ -171,6 +177,54 @@ impl HostPackageInventoryObservationKey {
 
     pub fn package(&self) -> &PackageIdentifier {
         self.0.package()
+    }
+
+    /// Read the package result while keeping the current observed producer in
+    /// the activation closure for path validation and evaluation events.
+    pub async fn compute_semantic(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+    ) -> anyhow::Result<SemanticInventory> {
+        let observed = ctx.compute_opaque(self).await?;
+        Ok(ctx.projection(&observed, &HostPackageInventoryResultProjection)?)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
+struct HostPackageInventoryResultProjection;
+
+impl fmt::Display for HostPackageInventoryResultProjection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("host-package-inventory-result")
+    }
+}
+
+impl ProjectionKey for HostPackageInventoryResultProjection {
+    type DeriveFromKey = HostPackageInventoryObservationKey;
+    type Value = SemanticInventory;
+
+    fn compute(
+        &self,
+        observed: &<Self::DeriveFromKey as Key>::Value,
+        _: &DiceProjectionComputations,
+    ) -> Self::Value {
+        match observed {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need.dupe()),
+            SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(
+                result
+                    .as_ref()
+                    .map(|observed| observed.result().dupe())
+                    .map_err(Dupe::dupe),
+            ),
+        }
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        left.complete_eq(right)
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_complete()
     }
 }
 
