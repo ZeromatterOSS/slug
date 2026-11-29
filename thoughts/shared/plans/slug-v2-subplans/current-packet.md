@@ -80,8 +80,8 @@ keys absent from the batch. [Retry hints][retry-hint-trial] retired after
 cutting spawns from 10,803 to 379 and missing the timing gate.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
-first queue and 1.6 s between actions. Test ByteStream receive buffer reuse
-with complete per-action verification and existing frame limits.
+first queue and 1.6 s between actions. [Buffer reuse][receive-trial] slowed
+Build. Attribute native retries before first queue.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +237,7 @@ Full chronology is pinned to Git commit
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
+[receive-trial]: wp1225-bytestream-receive-buffer-trial-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
