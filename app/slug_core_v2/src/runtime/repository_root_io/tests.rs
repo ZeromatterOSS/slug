@@ -415,6 +415,39 @@ fn lexical_paths_special_modes_and_hardlinks_refuse_without_truncation() {
 }
 
 #[test]
+fn parent_digest_rechecks_the_full_name_after_reading() {
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().join("parent");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("first"), b"first").unwrap();
+    fs::write(directory.join("second"), b"second").unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let parent = io
+        .open_digest_parent(Path::new("parent"), &|| true)
+        .unwrap();
+
+    let first = parent
+        .digest_file(Path::new("parent/first"), &|| true)
+        .unwrap();
+    assert_eq!(first.digest, <[u8; 32]>::from(Sha256::digest(b"first")));
+    let second = parent
+        .digest_file(Path::new("parent/second"), &|| true)
+        .unwrap();
+    assert_eq!(second.digest, <[u8; 32]>::from(Sha256::digest(b"second")));
+
+    fs::rename(&directory, fixture.path().join("moved")).unwrap();
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("second"), b"second").unwrap();
+    assert!(
+        parent
+            .digest_file(Path::new("parent/second"), &|| true)
+            .is_err()
+    );
+    assert_eq!(read(&io, "parent/second"), b"second");
+}
+
+#[test]
 fn capture_rejects_mutation_after_actual_bytes_and_digest() {
     let fixture = tempfile::tempdir().unwrap();
     fs::write(fixture.path().join("data"), b"first").unwrap();

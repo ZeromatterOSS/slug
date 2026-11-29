@@ -67,8 +67,8 @@ both manifests, file, ordered distdir and HTTPS.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
-[Source phases][source-split], [traversal][source-traversal] and [BCR create][source-create].
-Scan parent lookups take 59–61 ms. Assess reuse with fresh checks through EOF.
+[Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
+Refresh matched Bazel timing before choosing the next critical-path change.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -217,9 +217,8 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
 [archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
-[source-split]: wp1225-source-populate-finalize-2026-11-29.json
-[source-traversal]: wp1225-source-rooted-traversal-2026-11-29.json
 [source-create]: wp1225-source-fused-parent-create-2026-11-29.json
+[source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

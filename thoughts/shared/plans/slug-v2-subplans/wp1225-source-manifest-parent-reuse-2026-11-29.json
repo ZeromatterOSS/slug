@@ -1,0 +1,363 @@
+{
+  "source": "255b07a1d489b390782b29d5da87d201c63ac1b8",
+  "prior": "wp1225-source-fused-parent-create-2026-11-29.json",
+  "scope": "Protected retained instrumented ABBA with fresh NativeLink 1.7.1 per lane. Qualify the stock candidate separately and compare the rebuilt loadable ELF.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe_baseline": "8e96a28bb6ce2298b25767b939f6122fa5399eeab7c36b21459e282ee3979da8",
+    "probe_candidate": "84f37f381ab46200fe3ef0e93e706ef85261469541e6410da6cd418985decb86",
+    "stock_candidate": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "stock_rebuild": "caf6976b1942517b29cf6e2d2ca0b0ec2d85452d6cb265137e427642efed5ee4"
+  },
+  "changed_tracked_sha256": "571488a6c5ba7dac4ff71c6f3fd11363c3de796f81596eae8db587a0b69cc303",
+  "contract": [
+    "A native capture holds one opened parent within its existing descriptor reservation. It associates the parent with an existing manifest path and retires it before opening another.",
+    "A digest uses nofollow regular-file admission and reads the actual bytes through EOF. It still compares the opened frame to a fresh full rooted name, the discovery frame and the current scope.",
+    "The ordinary copy and the separately credited digest window retain their existing entry points. Both Source manifests capture all regular bytes."
+  ],
+  "lane_columns": [
+    "variant",
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [
+      "baseline",
+      7336740640,
+      5299257229,
+      651592
+    ],
+    [
+      "candidate",
+      7328990930,
+      5273071137,
+      664592
+    ],
+    [
+      "candidate",
+      7365453180,
+      5319951408,
+      662300
+    ],
+    [
+      "baseline",
+      7310443167,
+      5297594112,
+      654968
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "elapsed_ns",
+    "components_or_bytes"
+  ],
+  "phases": {
+    "SourceInitialCapture": [
+      [4, 117818189, 249101647],
+      [4, 105158177, 249101647],
+      [4, 104310623, 249101647],
+      [4, 114877376, 249101647]
+    ],
+    "SourceFinalCapture": [
+      [4, 116339031, 249101647],
+      [4, 102916268, 249101647],
+      [4, 102845759, 249101647],
+      [4, 114027963, 249101647]
+    ],
+    "SourceScanParent": [
+      [16468, 59973795, 62196],
+      [8276, 29941515, 31156],
+      [8276, 29840380, 31156],
+      [16468, 60370593, 62196]
+    ],
+    "SourceScanDirectory": [
+      [18668, 66649145, 0],
+      [12576, 45866358, 0],
+      [12576, 45749764, 0],
+      [18668, 67017030, 0]
+    ],
+    "SourceScanFileStream": [
+      [8218, 228910755, 498203294],
+      [8218, 226061511, 498203294],
+      [8218, 223147322, 498203294],
+      [8218, 224540524, 498203294]
+    ],
+    "SourceNativeSmallFile": [
+      [8192, 123700633, 80860004],
+      [8192, 100354217, 80860004],
+      [8192, 100504754, 80860004],
+      [8192, 122274968, 80860004]
+    ],
+    "SourceNativeLargeFile": [
+      [26, 83640455, 417343290],
+      [26, 81625478, 417343290],
+      [26, 80594793, 417343290],
+      [26, 80434932, 417343290]
+    ],
+    "SourcePackedExtract": [
+      [1, 150849185, 67196890],
+      [1, 147290721, 67196890],
+      [1, 147500322, 67196890],
+      [1, 148097515, 67196890]
+    ],
+    "SourcePackedParent": [
+      [948, 3275781, 3405],
+      [948, 3228092, 3405],
+      [948, 3215791, 3405],
+      [948, 3253654, 3405]
+    ]
+  },
+  "pair_columns": [
+    "manifest_saved_ns",
+    "scan_parent_saved_ns",
+    "scan_parent_calls_removed",
+    "scan_directory_opens_removed",
+    "build_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      26082775,
+      30032280,
+      8192,
+      6092,
+      7749710,
+      26186092,
+      1.019951135066115
+    ],
+    [
+      21748957,
+      30530213,
+      8192,
+      6092,
+      -55010013,
+      -22357296,
+      1.0111944400337116
+    ]
+  ],
+  "validation": "Exact CrateInfo, four ordered actions and worker outputs, published output, sealed XZ and packed Source digests match. The restored candidate loadable ELF matches.",
+  "tests": {
+    "focused": 19,
+    "installed": [
+      "one-shot",
+      "retained",
+      "contended"
+    ]
+  },
+  "decision": "Accept the single-parent scope after both manifest pairs improve. Refresh matched Bazel and Slug timing before choosing the next hotspot. The 1.25× gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/summary.json",
+      12077,
+      "44279fc0d9617f3e218b23e58761da088c7451fa9137b23fc4136b1d3f6eb404"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/measurement.json",
+      2413,
+      "fc2762e006d1c71c338bb07903c56b2a7d4eaf76ab87ed7a7e7ccbe7ebcb5deb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/timeline.json",
+      1203,
+      "11ee6d9d4aa0f35bd4bc35b008617e41c7a0158b8d41961aa2c7812ab9cc2f6d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/replay-sha.json",
+      775,
+      "5b3335f0a17aaff334a68e47f82fe3acbd1884a4ae6356ecb834d24ed91084c2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/packed-seals.json",
+      284,
+      "19e1bb5fe66fe0bb804a487ecd816d2103c73c007e1c9c9d140afe0e6e1dd482"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/preupload.json",
+      2351,
+      "dba02140cd75134f295647feeace35cc79f47eb5cdb662a50678565b8d335960"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/build.window.json",
+      155,
+      "b6b9215b63306eda13e095c15b4f893c061072303affcb9e31b8d646ddf521cd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/0-baseline/nativelink.ready",
+      2060,
+      "772b768e1243b19d4a70481ea40e5d15744639a45cd91b183ce6443e1907ee3f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/measurement.json",
+      2411,
+      "3187fba5c0b07d9ccf2e0d8769a927ca7541655de1d5d7d50faa496ca0b5af38"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/timeline.json",
+      1203,
+      "1bbd12b330d010cfeb0355bd0f60a8fab660aee491ac3f7d946810c0b72bca75"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/replay-sha.json",
+      775,
+      "66db2d5befc6ed6dbcea30995f3911b1b52abe3563ccfed44ea3224c01be088f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/packed-seals.json",
+      284,
+      "715fa595b12795f809be35972db4fc5394e8dee03b1b850a66bbc0dc19473cab"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/preupload.json",
+      2350,
+      "181fe410366e8531e6f7727ef194b40d641e28bfce1e77aa384cee8edc29497d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/build.window.json",
+      155,
+      "87494deb48de30b6a2aba5f1ec3a127f30acfc9c045d8a0b59673720413709dd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/1-candidate/nativelink.ready",
+      2060,
+      "e6d2f8c62bfb553e4aaf03c50519459a408e5020f29d53e999e5e729eaea3ce6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/measurement.json",
+      2412,
+      "ecde3712f547547f3daf1738ab81b7b64473d47f119eea6e0a27a130b752615e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/timeline.json",
+      1203,
+      "a388d933f137f99e8cba884ab51450efe86f125fb14a5af0ee0b568b69c0ad77"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/replay-sha.json",
+      775,
+      "8ca2a5a8a744dd63446062be25696d9bf89e4f88042cf12c6b64d2cf2cd407c0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/packed-seals.json",
+      284,
+      "727b82a28fe3525445ee94d3e38950343eedb6f9234a76c677a7297c3b5ca471"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/preupload.json",
+      2350,
+      "8671aa5d16373a1a4c502b87f827d4c19302210b0018a62cbb4d26f6ae68eac5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/build.window.json",
+      155,
+      "19cb0105d4400cbc8a55ae73765d24e8dc8f4f1b145591ddf6ca4c9d0e8c1dcb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/2-candidate/nativelink.ready",
+      2060,
+      "792151556c7cdfa14f389d4fd48f713cd6149bbd76da6c9cdd97707cb2f5d1a1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/measurement.json",
+      2412,
+      "36ecfa0d283a0a6f16a56cc07ef0ba98866689023224e4787cccae3990156031"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/timeline.json",
+      1203,
+      "1e644a9633d8701ff31456c02dc249f3716a9043001bb2eed841c76a853655e6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/replay-sha.json",
+      775,
+      "3a376a62ec353205b1050ed5d55ad99c479071ae25498bc4ce66a0115d7a137a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/packed-seals.json",
+      284,
+      "c0c50cda573693d0dce7e44270ed3525bd614098b505c900c7cf22d542d64ed4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/preupload.json",
+      2351,
+      "63c5e0a05afc30512c9f8698cea67299c311ec4707dd7f8e7b0f59cfbd45adfa"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/build.window.json",
+      155,
+      "6d9564117d4d7d12881be57adcb36e636199c2dc1a31f3d72083ad61674f4a55"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.mE2yMV/3-baseline/nativelink.ready",
+      2060,
+      "0fb9f5d0dc9549437928816df2a371a0cd420546ecb875fd9f5ffc73163bc208"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/proof/probe-run.tail",
+      432,
+      "94f17f7876bb3d8cb30760f4095b0a88979fd3195aeacb474455cae94ed1f89f"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/proof/probe-compile.tail",
+      16384,
+      "29de213e4180653b982283b68fbc0d77d23fbfe99d40cc2f37ef3e92d211e7c0"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/tests.tail",
+      2378,
+      "b8cfb1f9eb0c7b5a62e4ef45385cc9838378fff3e8a385a862a5fd38e00c27c3"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/test-preflight.tail",
+      57,
+      "1aa0f65043f4d294ab708966376c5924af58ed3626de1257b3ad1d6bf954b945"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/qualification.tail",
+      156,
+      "073ca3222b684d86baad8983d8468ebecd21055f416d043deac56d43fff561bf"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/proof/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/build.tail",
+      16384,
+      "ca96fc7ebf9e2834171fa0e549d7663f2867136a77cfa5c73e446d1344322ec6"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-digest.fCmbl2/proof/restored-build.tail",
+      16384,
+      "09ed19e23e9d1060233fa690e669044593ebbe5b6892f90cb20fdfb2b642c1ea"
+    ]
+  ]
+}

@@ -75,6 +75,24 @@ pub(super) struct RootIo<'root> {
     limits: RootIoLimits,
 }
 
+/// An opened directory used only to start a digest on this root. The full
+/// path still resolves afresh after EOF before any digest leaves this owner.
+pub(super) struct DigestParent<'io, 'root> {
+    source: &'io RootIo<'root>,
+    directory: File,
+}
+
+impl DigestParent<'_, '_> {
+    pub(super) fn digest_file(
+        &self,
+        relative: &Path,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<FileCapture> {
+        self.source
+            .read_file_digest(relative, active, Some(&self.directory), |_| Ok(()))
+    }
+}
+
 impl<'root> RootIo<'root> {
     pub fn new(root: &'root File, limits: RootIoLimits) -> io::Result<Self> {
         let limits = limits.validate()?;
@@ -287,10 +305,14 @@ impl<'root> RootIo<'root> {
     /// reader must retain the backing lease and reserve its descriptor credit.
     pub fn open_read_regular(&self, relative: &Path) -> io::Result<File> {
         let (parent, name) = self.parent(relative)?;
-        self.check_regular_metadata(&linux::lstat(&parent, name)?)?;
-        let file = linux::open_regular(&parent, name, false, None)?;
+        self.open_read_regular_at(&parent, name)
+    }
+
+    fn open_read_regular_at(&self, parent: &File, name: &Path) -> io::Result<File> {
+        self.check_regular_metadata(&linux::lstat(parent, name)?)?;
+        let file = linux::open_regular(parent, name, false, None)?;
         let opened = self.check_regular(&file)?;
-        if !unchanged(&opened, &linux::lstat(&parent, name)?) {
+        if !unchanged(&opened, &linux::lstat(parent, name)?) {
             return Err(stale());
         }
         Ok(file)
@@ -341,7 +363,30 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
-        let (metadata, digest) = self.read_file_kernel::<true>(relative, active, capture)?;
+        self.read_file_digest(relative, active, None, capture)
+    }
+
+    pub(super) fn open_digest_parent(
+        &self,
+        relative: &Path,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<DigestParent<'_, 'root>> {
+        check_active(active)?;
+        Ok(DigestParent {
+            source: self,
+            directory: self.directory(relative)?,
+        })
+    }
+
+    fn read_file_digest(
+        &self,
+        relative: &Path,
+        active: &dyn Fn() -> bool,
+        parent: Option<&File>,
+        capture: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<FileCapture> {
+        let (metadata, digest) =
+            self.read_file_kernel::<true>(relative, active, parent, capture)?;
         Ok(FileCapture {
             metadata,
             digest: digest.ok_or_else(|| invalid("required rooted digest was not derived"))?,
@@ -356,7 +401,7 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<libc::stat> {
-        self.read_file_kernel::<false>(relative, active, capture)
+        self.read_file_kernel::<false>(relative, active, None, capture)
             .map(|(metadata, _)| metadata)
     }
 
@@ -364,10 +409,16 @@ impl<'root> RootIo<'root> {
         &self,
         relative: &Path,
         active: &dyn Fn() -> bool,
+        parent: Option<&File>,
         mut capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<(libc::stat, Option<[u8; 32]>)> {
         check_active(active)?;
-        let mut file = self.open_read_regular(relative)?;
+        let mut file = if let Some(parent) = parent {
+            let (_, name) = self.split_parent(relative)?;
+            self.open_read_regular_at(parent, name)?
+        } else {
+            self.open_read_regular(relative)?
+        };
         let before = self.check_regular(&file)?;
         let mut remaining = u64::try_from(before.st_size).map_err(|_| limit())?;
         self.admit_file_size(remaining)?;

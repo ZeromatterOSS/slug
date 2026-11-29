@@ -4,6 +4,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
 use super::*;
+use crate::runtime::repository_root_io::DigestParent;
 
 #[path = "tree/digest_window.rs"]
 mod digest_window;
@@ -140,6 +141,9 @@ fn capture_tree(
     };
     check(scope, active)?;
     let credit = resources.reserve(8 * 1024 * 1024, 0, 0)?;
+    // The native scan can hold one parent alongside a rooted read (up to
+    // three temporary FDs). Ordinary copying uses one output FD instead.
+    // Lookahead workers reserve their own descriptors.
     let _scratch = resources.reserve(2 * IO_SCRATCH, 8, 0)?;
     let mut entries = Vec::new();
     entries
@@ -167,6 +171,7 @@ fn capture_tree(
     let mut digest_window = native_running
         .as_ref()
         .map(|_| digest_window::DigestWindow::new());
+    let mut digest_parent: Option<(usize, DigestParent<'_, '_>)> = None;
     let mut total = 0u64;
     let mut names = 0usize;
     let mut index = 0;
@@ -236,8 +241,7 @@ fn capture_tree(
                     .and_then(|(window, running)| {
                         window.read(source, &entries, index, resources, running)
                     });
-                let entry = &mut entries[index];
-                let path = Path::new(entry.path());
+                let path = Path::new(entries[index].path());
                 let mut output = destination
                     .map(|d| {
                         d.open_write_regular(
@@ -248,6 +252,21 @@ fn capture_tree(
                     .transpose()?;
                 let captured = match ahead {
                     Some(capture) => capture?,
+                    None if native.is_some() => {
+                        let parent = path.parent().ok_or(PhysicalRootError::Snapshot)?;
+                        if !digest_parent.as_ref().is_some_and(|(previous, _)| {
+                            Path::new(entries[*previous].path()).parent() == Some(parent)
+                        }) {
+                            drop(digest_parent.take());
+                            let opened = source.open_digest_parent(parent, &running)?;
+                            digest_parent = Some((index, opened));
+                        }
+                        digest_parent
+                            .as_ref()
+                            .unwrap()
+                            .1
+                            .digest_file(path, &running)?
+                    }
                     None => source.read_file(path, &running, |bytes| {
                         if let Some(file) = &mut output {
                             crate::runtime::repository_io::source_service::write_counted(
@@ -267,7 +286,7 @@ fn capture_tree(
                 if let (Some(target), Some(file)) = (destination, output.as_ref()) {
                     target.chmod_regular(file, (framed.st_mode & 0o7777) as u32)?;
                 }
-                entry.replace_node(Node::File(
+                entries[index].replace_node(Node::File(
                     FileContentDigest::new(captured.digest, framed.st_size as u64)
                         .ok_or(PhysicalRootError::Snapshot)?,
                 ));
@@ -294,6 +313,7 @@ fn capture_tree(
         }
         index += 1;
     }
+    drop(digest_parent);
     if let Some(target) = destination {
         for entry in entries.iter().rev() {
             if matches!(entry.node(), Node::Directory) {
