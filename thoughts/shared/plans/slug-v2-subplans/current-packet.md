@@ -74,9 +74,12 @@ physical ownership intact. Result-driven invalidations fell from 99,660 to 207.
 Mean retained Build wall fell from 13.136 s to 11.519 s with four matching
 worker outputs. Failed publication restores accepted slots and clears the
 provisional workset.
-Attribute the remaining pre-worker wall on a completed pinned retained Build.
-Separate DICE active work and waits, native Source and Host work, and staging
-before choosing the next change.
+[Pre-worker attribution][preworker] measured 2.22 s of root compute and
+3.57 s of native progress. The first remote action opened and uploaded 58
+rooted sources in 1.73 s for 606 MB. Source archive population took 0.59 s.
+Try reusing the existing charged 64 KiB buffer across async reader jobs.
+Keep one blocking owner, the current bank, verified EOF and SHA, and the
+original deadline and reader drain. Recheck protected same-input Builds.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -222,6 +225,7 @@ Full chronology is pinned to Git commit
 [readiness]: bootstrap-readiness.md
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
+[preworker]: wp1225-post-split-preworker-attribution-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

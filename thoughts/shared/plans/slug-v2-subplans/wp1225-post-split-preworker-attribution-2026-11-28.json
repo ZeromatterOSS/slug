@@ -1,0 +1,383 @@
+{
+  "source": [
+    [
+      "SourceSnapshot",
+      4,
+      1046417832,
+      1016639643
+    ],
+    [
+      "SourceInputCapture",
+      4,
+      88583955,
+      88406420
+    ],
+    [
+      "SourceInitialMount",
+      4,
+      14356376,
+      1044771
+    ],
+    [
+      "SourcePopulation",
+      4,
+      761675757,
+      759771398
+    ],
+    [
+      "SourceArchivePopulation",
+      4,
+      594427546,
+      592688094
+    ],
+    [
+      "SourceManifestWritable",
+      4,
+      164980712,
+      164672784
+    ],
+    [
+      "SourceFinalization",
+      4,
+      180276198,
+      165733504
+    ],
+    [
+      "SourceManifestFrozen",
+      4,
+      164349717,
+      163905005
+    ],
+    [
+      "SourceStateBuild",
+      4,
+      1332985,
+      1331320
+    ]
+  ],
+  "scope": "Three protected completed Rust Builds with exact retained CrateInfo prewarm and fresh NativeLink",
+  "runs": [
+    {
+      "scope": "preparation and DICE",
+      "wall_ns": 11693735051,
+      "first_worker_ns": 8742715166,
+      "verified_rss_kib": 658476,
+      "accounted_rss_kib": 1225140,
+      "raw": {
+        "path": "/run/media/system/Colossus/dev/.bp.Dme6x7/summary.json",
+        "sha256": "1c72a27ce41c8dbe4cea9025b1fb1ec6a6c41d6cc6bd6b463c1589f2ed6ed686"
+      },
+      "probe_cli_sha256": "54dcef4cfa34b0f2f6eb7965a935c57fa6313a2a97a3b9e309f4bcd8771e276d",
+      "probe_patch_sha256": "a5273cfbccbbf4b9bd9dc870df6763c3678f1924c5d5cf1f34862473a3078677",
+      "clean_cli_sha256": "c36bfd19d0a752e09d3b7818074df8e764c9bdf7f9ca9d2e27d41186fa172afa",
+      "protected_startup_sha256": "520e2226b975a61fa46775e46091de9bef0e64cf6c3c60b6c6098ca9fa3659fc"
+    },
+    {
+      "scope": "workspace progress",
+      "wall_ns": 12164741929,
+      "first_worker_ns": 9230422129,
+      "verified_rss_kib": 653344,
+      "accounted_rss_kib": 653344,
+      "raw": {
+        "path": "/run/media/system/Colossus/dev/.bp.f31Gxu/summary.json",
+        "sha256": "b946614d3f628043d6a0955dc339cea9923de1522e08e7151eb6a71ef4085aa2"
+      },
+      "probe_cli_sha256": "bc33ff84bff2bcd56cd7ca7bd79b90c386973aa4a385123f331e5c8526c68869",
+      "probe_patch_sha256": "93ece856ce6382ad87f5b5e23dbfcce1811c7626259e3feda9fe6d33226c75c2",
+      "clean_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+      "protected_startup_sha256": "9d1e1a65c31a6f638986a01ea40238a2891eb9ebb7916757dc942f423dd9584a"
+    },
+    {
+      "scope": "source and transport",
+      "wall_ns": 11857545787,
+      "first_worker_ns": 9071950685,
+      "verified_rss_kib": 659776,
+      "accounted_rss_kib": 659776,
+      "raw": {
+        "path": "/run/media/system/Colossus/dev/.bp.MLg5ji/summary.json",
+        "sha256": "a08f8cc7edea0a6ac46bf6ca7fdeb4f86daa0ef69fa984c3ee4550d2662f9bb5"
+      },
+      "probe_cli_sha256": "f98ba2b07aa92ba3225ae9abdd373dd876be78ea1017817ad92ef9e9a034ac09",
+      "probe_patch_sha256": "f9ac04d7cebab5f053392f6fa2003d2c03f9d706702a830f40d8caa310d308d8",
+      "clean_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+      "protected_startup_sha256": "c60100e84d05cdfcd9dc479c4b5ec6ee8159f2746a66b001d96a7baa0b92d694"
+    }
+  ],
+  "phase_columns": [
+    "site",
+    "calls",
+    "wall_ns",
+    "process_cpu_ns"
+  ],
+  "preparation": [
+    [
+      "RootCompute",
+      670,
+      2220901384,
+      2246667815
+    ],
+    [
+      "AttemptInjectionRevision",
+      670,
+      681960049,
+      678804030
+    ],
+    [
+      "NativeProgress",
+      669,
+      3571110137,
+      2815529862
+    ],
+    [
+      "WorkspaceProgress",
+      207,
+      2516220521,
+      1930904631
+    ],
+    [
+      "NeedPath",
+      406,
+      607997467,
+      607102247
+    ],
+    [
+      "NeedRepository",
+      56,
+      445914862,
+      276414344
+    ],
+    [
+      "TerminalComplete",
+      1,
+      5091448404,
+      1855310733
+    ],
+    [
+      "ActionInputStage",
+      121,
+      3670487948,
+      1747582896
+    ]
+  ],
+  "dice": {
+    "columns": [
+      "calls",
+      "polls",
+      "ready",
+      "active_poll_wall_ns",
+      "changed_edges",
+      "completed_elapsed_ns",
+      "completed_pending_ns"
+    ],
+    "rows": {
+      "worker": [
+        71796,
+        220240,
+        71796,
+        1896228006,
+        0,
+        23725927856,
+        21829699850
+      ],
+      "dependency_validation": [
+        7016,
+        19168,
+        7016,
+        18707502,
+        0,
+        4930333231,
+        4911625729
+      ],
+      "evaluation": [
+        13506,
+        74154,
+        13506,
+        1759486336,
+        0,
+        15817235610,
+        14057749274
+      ],
+      "direct_module_edge": [
+        4345,
+        7371,
+        4345,
+        351212,
+        1068,
+        268351042,
+        267999830
+      ],
+      "actor_lookup": [
+        71796,
+        143557,
+        71796,
+        6850024,
+        0,
+        1791056115,
+        1784206091
+      ],
+      "publish_unchanged": [
+        292,
+        584,
+        292,
+        31190,
+        0,
+        74706818,
+        74675628
+      ]
+    },
+    "raw": {
+      "path": "/run/media/system/Colossus/dev/.bp.Dme6x7/retained/dice-work.json",
+      "sha256": "4a60f781fe47271a719ed3419feaa10e65a0810740055f9795064d0699956447"
+    }
+  },
+  "workspace": [
+    [
+      "WorkspacePreflight",
+      207,
+      4119579,
+      4105170
+    ],
+    [
+      "ReserveAndInitialize",
+      57,
+      184103069,
+      20415207
+    ],
+    [
+      "SourceSnapshot",
+      4,
+      1054029431,
+      1024034724
+    ],
+    [
+      "OperationArchive",
+      7,
+      681158804,
+      679755125
+    ],
+    [
+      "OperationExecute",
+      25,
+      405519284,
+      19495363
+    ],
+    [
+      "OperationFile",
+      111,
+      129401911,
+      129173044
+    ],
+    [
+      "FilesystemSnapshot",
+      123,
+      121636757,
+      121441025
+    ],
+    [
+      "ApplyRequestAdmission",
+      130,
+      1696713,
+      1693220
+    ],
+    [
+      "ApplyComparePredecessor",
+      130,
+      57780,
+      56980
+    ],
+    [
+      "ApplyPublish",
+      130,
+      5279316,
+      5268588
+    ]
+  ],
+  "transport_columns": [
+    "site",
+    "calls",
+    "wall_ns",
+    "digests",
+    "bytes"
+  ],
+  "first_remote_path": [
+    [
+      "before_remote:ActionInputStage",
+      110,
+      2362749820,
+      0,
+      0
+    ],
+    [
+      "before_remote:BindInputs",
+      1,
+      200350,
+      0,
+      0
+    ],
+    [
+      "before_remote:FindMissing",
+      1,
+      41247660,
+      96,
+      606150033
+    ],
+    [
+      "before_remote:OpenAndUploadSource",
+      58,
+      1732572277,
+      58,
+      606137617
+    ],
+    [
+      "before_remote:UploadInline",
+      23,
+      185265308,
+      36,
+      12381
+    ],
+    [
+      "before_remote:UploadLocal",
+      1,
+      3038482,
+      1,
+      35
+    ],
+    [
+      "before_remote:VerifyReadback",
+      1,
+      399540531,
+      96,
+      606150033
+    ]
+  ],
+  "interpretation": [
+    "Child spans overlap their parents. TerminalComplete and whole-chain staging include periods after the first worker. Pre-remote staging counts spans started before entry to the first remote execution path. Worker startup uses NativeLink action metadata.",
+    "DICE pending totals overlap nested futures. Dependency validation had 7,016 entries and 18.7 ms active polling compared with 213,492 and 894 ms in the earlier unsplit trace.",
+    "Source archive population is the largest measured Source snapshot leaf. Writable and frozen complete manifest scans account for about 165 ms each.",
+    "The grounded upload cohort comes from actual staging before the first remote action. All three runs matched four worker outputs and retained the same six sealed archive backings. The first run included an unverified conservative RSS peak."
+  ],
+  "next": {
+    "candidate": "Reuse the existing charged 64 KiB async-reader allocation and credit across blocking reads.",
+    "custody": "Keep one reader and buffer owner in each outstanding blocking job. Retire bytes, credit and ownership before reporting drained. Keep exact EOF, SHA, descriptor and deadline checks and existing bank limits.",
+    "gate": "Check partial consumption, EOF, cancellation and bank retirement. Compare protected same-input ABBA with exact output and archive witnesses. Select any further upload change from the measured outcome."
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ]
+}
