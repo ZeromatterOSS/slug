@@ -1,0 +1,98 @@
+{
+  "source": "50b126b4ea2fbb6a3da52807ec97794110453081",
+  "scope": "Protected pinned Rust Build after matching CrateInfo on the same retained daemon. All four worker outputs and six unchanged sealed archive backings verified.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "build_ns": 9840871091,
+  "first_worker_ns": 7019833006,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "items"
+  ],
+  "rows": {
+    "ApplySingle": [2552, 415492, 0],
+    "ApplyWildcard": [12662, 44118137, 0],
+    "HostInventoryCheck": [271, 224762246, 0],
+    "HostInventoryEvaluate": [267, 92060171, 0],
+    "HostInventoryGraphMatch": [2335, 0, 0],
+    "HostInventoryWorker": [2606, 496481561, 0],
+    "PackageAwait": [14270, 203802529, 0],
+    "PackageCheck": [93, 50873715, 0],
+    "PackageComplete": [13934, 0, 337423],
+    "PackageError": [0, 0, 0],
+    "PackageEvaluate": [525, 209079181, 0],
+    "PackageGraphMatch": [13937, 0, 0],
+    "PackageIntern": [14270, 28672494, 0],
+    "PackageLiveHit": [10, 0, 0],
+    "PackageLiveSpawn": [14315, 0, 0],
+    "PackageLiveWait": [0, 0, 0],
+    "PackageNeed": [336, 0, 0],
+    "PackageOuter": [14270, 218730637, 0],
+    "PackageWorker": [14463, 312510206, 0],
+    "ReadyRoutes": [12948, 0, 0],
+    "RegistrationMerge": [27341, 44243677, 0],
+    "RouteAwait": [13430, 142813204, 0],
+    "RouteCheck": [674, 73140964, 0],
+    "RouteComplete": [12948, 0, 2623086],
+    "RouteError": [0, 0, 0],
+    "RouteEvaluate": [667, 183297161, 0],
+    "RouteGraphMatch": [13519, 0, 0],
+    "RouteIntern": [13430, 2955241, 0],
+    "RouteLiveHit": [471, 0, 0],
+    "RouteLiveSpawn": [13470, 0, 0],
+    "RouteLiveWait": [0, 0, 0],
+    "RouteNeed": [482, 0, 0],
+    "RouteOuter": [13430, 175640208, 0],
+    "RouteWorker": [14193, 308927206, 0]
+  },
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [1, 4641478, 389042688],
+    [1, 4670472, 21228544],
+    [1, 4670473, 41669120],
+    [1, 4670474, 7398400],
+    [1, 4670475, 194702336],
+    [1, 4670476, 166473728]
+  ],
+  "recording": [
+    "Outer, Await and returned-outcome rows come from registration expansion. Await includes key construction, routing and suspension. PackageOuter starts after route selection. Intern and live-task rows are scoped to the observed MODULE expansion parent. Live rows include dependency verification calls, while Intern counts direct typed requests.",
+    "Worker, Check, Evaluate and GraphMatch cover the named DICE worker types across Build. Workers can overlap. GraphMatch is an exact verified value at the requested revision. Package workers with CheckDeps may reuse the value or evaluate, so those counts overlap.",
+    "Match accounted for 13,519 route and 13,937 inventory workers. Direct registration awaited route and package outcomes for 347 ms combined. Typed key routing used 32 ms within those intervals. Package wildcard selection used 44 ms.",
+    "The evidence favors investigating a bounded DICE lookup batch for the previous complete registration dependencies. Preserve exact per-revision Matches, original activation on consumption, ordinary ordered requests on misses, and no prefetch of unverified source work."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.R08tpV/summary.json",
+      "sha256": "7850cd4f1f42c745d3f0a4553de45beec7cea8d50a5957c1a4723a211c357800"
+    },
+    "probe_cli_sha256": "261773351db87cf6e1fc83418dd52585cda4d878f365daa6a288bee1c9b7172b",
+    "probe_source_sha256": "2e8ec917f3a606410998f02e5bce8e22eb2c5f58496f9a36c3b3799ffc885e7f",
+    "restored_cli_sha256": "84c1b597a631a19ed4894b035669f4de6ddfa45dc12cfb3a214ea4ca00cfcd98",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-registration-reuse.07uMOi/restored-qualification.tail",
+      "sha256": "5c08c4625b3416d6a12ebbdb8cf35b18ebb1c3256d521351056698d43bf85794"
+    }
+  }
+}
