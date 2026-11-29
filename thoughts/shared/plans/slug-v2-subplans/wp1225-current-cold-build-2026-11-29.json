@@ -1,0 +1,231 @@
+{
+  "source": "eae98d09f94ca896226c1103c75385735a3a230f",
+  "profile": [
+    [
+      "installed_repository_qualification",
+      "3",
+      2
+    ],
+    [
+      "slug_bzlmod_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_cli_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_core_v2",
+      "3",
+      2
+    ]
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "935d402faca4443876e41d1b7dc78830b9a5833c0b1e96b5015f12b4a1fdc357",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "scope": "Bazel/Slug/Slug/Bazel direct Build on a fresh output base and daemon for every lane. Both installed executables use the qualified pinned local source inventory with warm operating-system caches and no CrateInfo prime. NativeLink CAS and Action Cache start empty.",
+  "validation": "Four ordered worker outputs and the published probe match the retained fixture. Slug repeats its four qualified action digests. The authenticated daemon identities are distinct across lanes.",
+  "columns": [
+    "lane",
+    "first_authenticated_daemon_sample_ns",
+    "first_queue_ns",
+    "build_ns",
+    "accounted_peak_kib",
+    "verified_peak_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      527104421,
+      12147764574,
+      13619380580,
+      1012532,
+      1012532
+    ],
+    [
+      "1-slug",
+      10696052,
+      13257465012,
+      15220761642,
+      634612,
+      634612
+    ],
+    [
+      "2-slug",
+      5526981,
+      13314583034,
+      15334962086,
+      631624,
+      631624
+    ],
+    [
+      "3-bazel",
+      399040532,
+      12563279970,
+      13920762543,
+      1012992,
+      1012992
+    ]
+  ],
+  "pair_columns": [
+    "Build_wall_ratio",
+    "RSS_ratio_using_verified_Bazel_peak",
+    "Slug_minus_Bazel_first_queue_ns"
+  ],
+  "pairs": [
+    [
+      1.117581049489991,
+      0.6267574753192986,
+      1109700438
+    ],
+    [
+      1.1015892296583367,
+      0.6235231867576447,
+      751303064
+    ]
+  ],
+  "fetch_columns": [
+    "lane",
+    "Bazel_repository_fetch_events",
+    "compressed_trace_sha256",
+    "trace_bytes"
+  ],
+  "bazel_cold_fetch": [
+    [
+      "0-bazel",
+      184,
+      "3fa3bfb43e0d58201109bb7e22cc1d80a6373897bed2f5c12cf685e36ba9a390",
+      39689
+    ],
+    [
+      "3-bazel",
+      184,
+      "50ea448c433b54e4d7da8c75d8ae0bdb82794ac6db347349644111b6813f993f",
+      39761
+    ]
+  ],
+  "bazel_retained_fetch": [
+    0,
+    0
+  ],
+  "authentication_boundary": "The startup sample is the first authenticated daemon generation observed during Build. Slug samples the installed socket peer. Bazel samples its pinned Java image and server metadata. This is a readiness observation with a 5 ms sampling interval.",
+  "zabel": {
+    "commit": "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+    "sources": [
+      "src/main.zig",
+      "src/cli.zig",
+      "src/repo/persisted_archive_source_realization_cache.zig"
+    ],
+    "findings": [
+      "Ordinary commands execute on the CLI process with invocation-owned allocation. Watch mode has a separate session path.",
+      "A persisted archive leaf requires complete digest validation per process. Same-process restores compare a listed-tree stamp and use complete validation after changes."
+    ]
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/summary.json",
+      7923,
+      "5be41f5de8e22792e1a6398d41740b3237e8084a9afea7c6e1e65970aff16c56"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/0-bazel/measurement.json",
+      1518,
+      "72156681875b6a329e73fbc54a45cbb7dbfe163df23c11d6ad7bdc613668ad3a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/0-bazel/build.window.json",
+      155,
+      "5e08db7b94e524f4dcb2fbd919f1d30fcf374f304ba66a989929599943fbe9bd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/0-bazel/timeline.json",
+      1240,
+      "a85f88ef26bbc7bbfef92a2d1a38433b9289a178c86ea0b6368493430ab8fe8b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/0-bazel/nativelink.ready",
+      2060,
+      "919185fac5d3d169f6511b115b81a14bf3aa95e940b8a52ced401a5ded4b7a01"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/1-slug/measurement.json",
+      1515,
+      "e075933332e0725074047a62692f405e4a15dab193ead18c625eb3e5b76e5b31"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/1-slug/build.window.json",
+      155,
+      "c937ac9062f59d7a326d8e7bee0ff3fb86c519329fc5b2d683155727a9d2dae4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/1-slug/timeline.json",
+      1240,
+      "f6a09989691d7b956aa92efd0dcf260ce944526c045e20257ce4120b944511b8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/1-slug/nativelink.ready",
+      2060,
+      "5684d62e7057c2c394673257fef6ebd716d369875ef7349e373f7417d820a824"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/2-slug/measurement.json",
+      1513,
+      "9b6ab5469c6bfa64e87db54665aaa2154741e4a3f21b57bbf08566fcad58523e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/2-slug/build.window.json",
+      155,
+      "8b620c81a5b9ae6f94a46d1bc75d323a898e92770b87ce9d83944cf14561f101"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/2-slug/timeline.json",
+      1240,
+      "e215c86096f4531d781e3a658057ef464fd250b5f9b12c851a11e75c3b4651a5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/2-slug/nativelink.ready",
+      2060,
+      "58c6dffda13237cab1c9c70f627b47d9432a95b7e91a90be3c2885d4ef798b69"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/3-bazel/measurement.json",
+      1518,
+      "30a93a87e6737a9c037134b40b1099548188917d490f52f94c166f2ff3375e9a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/3-bazel/build.window.json",
+      155,
+      "b6c00b8ebac68ed644f73b1541a19e5a01cf433c0cd312a13e90686ad5bc82a7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/3-bazel/timeline.json",
+      1240,
+      "1d0774951d6db82b06a5bf2d1fc7cf95502e33cf2156b8d50d24bf3d852f3860"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qdKkl3/3-bazel/nativelink.ready",
+      2060,
+      "7ac63a0ec3929414500a2f2cfec838212a2abca08718add605fbe9a262e6a39a"
+    ],
+    [
+      "/tmp/slug-wp425-archive-earned-digests.CvcFDX/cold/comparison.tail",
+      440,
+      "7ad21f52c13f028107d865701ea2573f95f443b32500f1875af8e0bc61b93a12"
+    ],
+    [
+      "/tmp/slug-wp425-archive-earned-digests.CvcFDX/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ]
+  ]
+}

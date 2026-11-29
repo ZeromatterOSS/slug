@@ -13,7 +13,7 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Archive digests][earned-digests] recur across Builds. CrateInfo earns zero.
 [Compact layout][compact-layout] saved 136 ms in paired Build.
 [O3 profile][prequeue-current] puts first upload at 3.51 s versus 0.32 s for Bazel.
-Compare cold direct Build and review Zabel's startup.
+Measure Archive placement from verified retained manifests under fresh roots.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 `21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
@@ -151,9 +151,9 @@ final review precedes activation.
 
 The six-archive gate and authored General glob cquery passed. Activation,
 Rust REAPI and full Slug closure remain open under [readiness][readiness].
-Count verified shared address spaces once. CrateInfo RSS was 0.753×–1.118×
-Bazel (`1e87600ed`). Cold Build RSS was 0.591× and wall was 26.755/13.799 s
-(`c9ecdce9e189`). The [matched retained runs][prequeue-current] passed RSS
+Count shared address spaces once. CrateInfo RSS was 0.75×–1.12× (`1e87600ed`).
+[Cold Build][cold-build] passed at 1.10×–1.12× wall and 0.62×–0.63× RSS.
+The [matched retained runs][prequeue-current] passed RSS
 at 0.65×–0.82×. Slug took 6.971–7.056 s and Bazel 3.054–3.130 s.
 Build wall ratio was 2.25×–2.28× against a 1.25× ceiling.
 
@@ -214,8 +214,8 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json
 [native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
 [earned-digests]: wp1225-archive-earned-digests-2026-11-29.json
+[cold-build]: wp1225-current-cold-build-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
-[backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
