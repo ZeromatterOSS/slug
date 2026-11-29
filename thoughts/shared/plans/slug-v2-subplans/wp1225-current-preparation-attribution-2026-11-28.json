@@ -319,5 +319,69 @@
       ]
     ]
   },
-  "qualification": "Nested intervals overlap their parents. Process CPU includes daemon threads. Digest and byte counts include repetitions across actions. Both probes retired before default binary rebuild and installed startup qualification."
+  "qualification": "Nested intervals overlap their parents. Process CPU includes daemon threads. Digest and byte counts include repetitions across actions. Both probes retired before default binary rebuild and installed startup qualification.",
+  "cpu_sample": {
+    "scope": "Authenticated retained Slug daemon from Build start through the last observation before first completed staging call",
+    "event": "cycles:u",
+    "frequency_hz": 199,
+    "window_ns": 11092422843,
+    "stage_observation_gap_ns": 51353927,
+    "build_wall_ns": 15494265934,
+    "samples": 2276,
+    "estimated_user_cycles": 37738375209,
+    "lost_samples": 0,
+    "columns": [
+      "symbol",
+      "sample_count",
+      "percent_of_weighted_cycles"
+    ],
+    "top_symbols": [
+      [
+        "sha2::sha256::x86::digest_blocks",
+        247,
+        14.85
+      ],
+      [
+        "slug_bzlmod_v2::repository_workspace::body::codec::decode",
+        170,
+        9.78
+      ],
+      [
+        "__memmove_avx512_unaligned_erms",
+        102,
+        5.37
+      ],
+      [
+        "miniz_oxide::inflate::core::decompress",
+        85,
+        5.09
+      ],
+      [
+        "<slug_workspace_v2::path_observation::NormalizedAbsolutePath as core::cmp::Ord>::cmp",
+        25,
+        2.24
+      ],
+      [
+        "__memcmp_evex_movbe",
+        45,
+        2.19
+      ],
+      [
+        "<alloc::sync::Arc<T,A> as core::hash::Hash>::hash",
+        32,
+        2.1
+      ],
+      [
+        "<std::path::PathBuf as core::hash::Hash>::hash",
+        32,
+        1.74
+      ]
+    ],
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.hVLRRh",
+    "summary_sha256": "37da40d5903a9bd3f1180bf9b4c6c5836b38fe8cefeb3580aa8f06217bf3bb78",
+    "window_sha256": "03cfcd2f38c68853eaee8f80f85ca95d2e62c880789f034f208a5442bb387325",
+    "raw_perf_sha256": "8ffb6796349d393b7867b01f428bd975b8a58f63928c840cf8c88bb5c7696df2",
+    "raw_perf_bytes": 514396,
+    "qualification": "Exclusive symbol shares mix root computation and native progress. Caller counts and elapsed cost require separate attribution."
+  }
 }
