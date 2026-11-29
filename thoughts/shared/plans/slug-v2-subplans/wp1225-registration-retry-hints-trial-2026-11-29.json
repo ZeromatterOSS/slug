@@ -1,0 +1,176 @@
+{
+  "baseline_source": "c2a66c6354069e7facab396c1ad8708bacfa6fec",
+  "scope": "Protected ABBA on the pinned retained Rust Build with four exact outputs and six unchanged sealed XZ backings in each lane. A separate protected candidate probe counts actual registration package workers.",
+  "candidate": "Store up to 128 eligible DICE key IDs per parent from a sealed retry, with at most four parent rows per command. Use the latest drained candidates first in the existing exact-version batch. Keep graph values, activation and request order with their existing owners.",
+  "thresholds": {
+    "min_mean_first_worker_saving_ns": 100000000,
+    "min_mean_combined_saving_ns": 0,
+    "max_mean_verified_rss_ratio": 1.02,
+    "max_explicit_ordinary_package_spawns": 5000,
+    "max_keys_per_batch": 128
+  },
+  "paired_savings_columns": [
+    "preworker_ns",
+    "prime_elapsed_ns",
+    "elapsed_ns"
+  ],
+  "paired_savings_ns": [
+    [
+      92288702,
+      -289383261,
+      33919152
+    ],
+    [
+      -7984329,
+      -4131336,
+      20668947
+    ]
+  ],
+  "mean_first_saving_ns": 42152186.5,
+  "mean_combined_saving_ns": -119463249,
+  "mean_verified_rss_ratio": 0.9935465675199471,
+  "pass": false,
+  "columns": [
+    "lane",
+    "first_worker_ns",
+    "prime_ns",
+    "build_ns",
+    "verified_peak_kib"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      6789353432,
+      11619796499,
+      9612259897,
+      662092
+    ],
+    [
+      "candidate-a",
+      6697064730,
+      11909179760,
+      9578340745,
+      656248
+    ],
+    [
+      "candidate-b",
+      6641373895,
+      11773060874,
+      9319023790,
+      654228
+    ],
+    [
+      "base-b",
+      6633389566,
+      11768929538,
+      9339692737,
+      656896
+    ]
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "ordinary_package_spawns": {
+    "baseline": 10803,
+    "candidate": 379
+  },
+  "ordinary_package_graph_matches": {
+    "baseline": 10424,
+    "candidate": 0
+  },
+  "candidate_miss_rows": {
+    "NoBatch": {
+      "answered": 0,
+      "check_deps": 0,
+      "compute": 0,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 0
+    },
+    "Absent": {
+      "answered": 47,
+      "check_deps": 1,
+      "compute": 46,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 47
+    },
+    "OfferedUnmatched": {
+      "answered": 332,
+      "check_deps": 51,
+      "compute": 281,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 332
+    },
+    "UnavailableMatch": {
+      "answered": 0,
+      "check_deps": 0,
+      "compute": 0,
+      "graph_match": 0,
+      "rejected": 0,
+      "spawns": 0
+    }
+  },
+  "hint_ownership": {
+    "promotions": 669,
+    "captures_discarded_live": 0,
+    "batches_using_recent_candidates": 458,
+    "recent_candidate_ids_offered_with_repeats": 27580
+  },
+  "decision": "Retired after the protected timing gate. Exact graph-match workers fell by 10,424. Both measured Build walls improved by less than 35 ms. The first-worker mean fell 42 ms and combined CrateInfo plus Build rose 119 ms.",
+  "focused_dice_tests": 3,
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "baseline_cli_sha256": "4abb7fbde1c03b69a9f8d6dea25b21fd125d857a3c055c8b8cbfa7debf83a6dc",
+  "candidate_cli_sha256": "a2dca08c222b65071aa0a0483d01156239dd3b79e1b54062bff36a2742106311",
+  "raw": {
+    "paired": {
+      "path": "/run/media/system/Colossus/dev/.bp.bqFYOn/summary.json",
+      "sha256": "e8b02f1f1edf55a3ebe23c029d5a1916cf74053f84a40f0b558d620b4aa2a5d2"
+    },
+    "trace": {
+      "path": "/run/media/system/Colossus/dev/.bp.JPddKP/summary.json",
+      "sha256": "bb169a0119e98c949ef3bdef1c821564ca1b90166f11bde75325eefd0a4fc900"
+    },
+    "candidate_patch": {
+      "path": "/tmp/slug-wp425-retry-hints.1rO5d6/candidate.patch",
+      "sha256": "549206bc777f1ae69dafcbfae64069eedaf6fab470e3d66f13fd8d951dfa3ef5"
+    },
+    "candidate_module": {
+      "path": "/tmp/slug-wp425-retry-hints.1rO5d6/candidate-retry-hints.rs",
+      "sha256": "523f45c58644a2bfdf61d2e6be43950c1c3b50e6bb5e66844400edad11b2fdc3"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-retry-hints.1rO5d6/qualification.tail",
+      "sha256": "e8ab6004665fd773cc7568470585b0769babcc26a8c3cbc4185574188e438c1c"
+    },
+    "tests": {
+      "path": "/tmp/slug-wp425-retry-hints.1rO5d6/dice-tests.tail",
+      "sha256": "911c131f8d4ba715c3da44b67ac87f667743eeac769458cf97649dc8ef36e434"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-retry-hints.1rO5d6/restored-qualification.tail",
+      "sha256": "423afc6f5e05617a0aca12651b769984ccb2174e20669756cb88ab062d12b2c5"
+    }
+  }
+}

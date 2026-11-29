@@ -258,7 +258,7 @@
     ]
   },
   "interpretation": [
-    "The MODULE registration key evaluated 459 times. Its 414 ms evaluation time includes 181 ms polling this key and 233 ms outside polls. Route awaits are nested inside Package awaits where route selection is necessary.",
+    "The MODULE registration key evaluated 459 times. Its 414 ms evaluation time includes 181 ms polling this key and 233 ms outside polls. Package-await timing begins after canonical route selection. Both sites fall inside MODULE evaluation for its own requests.",
     "The exact-version batch was available for every one of 460 registration dependency checks. The registration parent consumed 12,940 route matches and 3,512 package matches inline. It still spawned 10,803 package workers. The build-wide package-worker count includes 10,425 graph matches and can include work outside registration.",
     "The 458 MODULE toolchain Needs still revisit 15,096 completed prefix rows. Actual batch consumption stays cheap, about 13 ms across route and package matches. Measure the ordinary package misses against the actual candidate set to confirm why they used a worker."
   ],
