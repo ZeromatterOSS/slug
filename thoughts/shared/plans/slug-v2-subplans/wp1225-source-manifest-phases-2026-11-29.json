@@ -1,0 +1,152 @@
+{
+  "source": "1161397dff6c92febd25453b0acaa762d55860ee",
+  "scope": "Protected retained SHA-pinned Rust Build after exact CrateInfo, with fresh NativeLink. Fixed counters cover only synchronous native Source manifest tree capture.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 10239455939,
+  "first_worker_ns": 7269813219,
+  "rows": {
+    "frozen:CanonicalOrder": {
+      "calls": 4,
+      "units": 5209,
+      "wall_ns": 1650096
+    },
+    "frozen:DirectoryOpen": {
+      "calls": 9318,
+      "units": 35872,
+      "wall_ns": 33456029
+    },
+    "frozen:FileOpen": {
+      "calls": 4109,
+      "units": 0,
+      "wall_ns": 21896327
+    },
+    "frozen:FileRead": {
+      "calls": 4109,
+      "units": 249101647,
+      "wall_ns": 109503428
+    },
+    "frozen:FinishFrame": {
+      "calls": 4109,
+      "units": 0,
+      "wall_ns": 18668105
+    },
+    "frozen:Hash": {
+      "calls": 7569,
+      "units": 249101647,
+      "wall_ns": 97126815
+    },
+    "frozen:Link": {
+      "calls": 0,
+      "units": 0,
+      "wall_ns": 0
+    },
+    "frozen:Listed": {
+      "calls": 1100,
+      "units": 0,
+      "wall_ns": 10616218
+    },
+    "frozen:Manifest": {
+      "calls": 4,
+      "units": 0,
+      "wall_ns": 164821717
+    },
+    "writable:CanonicalOrder": {
+      "calls": 4,
+      "units": 5209,
+      "wall_ns": 1741187
+    },
+    "writable:DirectoryOpen": {
+      "calls": 9318,
+      "units": 35872,
+      "wall_ns": 33766744
+    },
+    "writable:FileOpen": {
+      "calls": 4109,
+      "units": 0,
+      "wall_ns": 21574466
+    },
+    "writable:FileRead": {
+      "calls": 4109,
+      "units": 249101647,
+      "wall_ns": 111375009
+    },
+    "writable:FinishFrame": {
+      "calls": 4109,
+      "units": 0,
+      "wall_ns": 19332447
+    },
+    "writable:Hash": {
+      "calls": 7569,
+      "units": 249101647,
+      "wall_ns": 96902969
+    },
+    "writable:Link": {
+      "calls": 0,
+      "units": 0,
+      "wall_ns": 0
+    },
+    "writable:Listed": {
+      "calls": 1100,
+      "units": 0,
+      "wall_ns": 12304801
+    },
+    "writable:Manifest": {
+      "calls": 4,
+      "units": 0,
+      "wall_ns": 168843571
+    }
+  },
+  "across_both_manifests": {
+    "manifest_ns": 333665288,
+    "directory_open_ns": 67222773,
+    "regular_open_and_final_frame_ns": 81471345,
+    "payload_read_ns": 220878437,
+    "sha_update_ns": 194029784,
+    "hashed_bytes": 498203294,
+    "regular_files": 8218
+  },
+  "interpretation": [
+    "DirectoryOpen nests inside directory listing and file and link frame work. FileRead includes actual EOF-bounded payload chunks, callbacks, and SHA update spans. The finish frame contains the excess read, current descriptor and fresh named-frame validation, along with digest finalization.",
+    "DirectoryOpen units are path components traversed. FileRead and Hash units are payload bytes. CanonicalOrder units count tree entries sorted and checked.",
+    "Hashing occupies 194 of 334 ms. Rooted directory opens total 67 ms, including work nested in other spans. The next candidate needs file-size and whole-file independence evidence for bounded exact digest work. Keep both complete manifests, actual SHA-256 and current Source and frame checks."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.T947rf/summary.json",
+      "sha256": "6ffe5e8e0ae232de7a3f5b5de7db1468dae59e21158408419381184cacc673c3"
+    },
+    "instrument": {
+      "path": "/tmp/slug-wp425-source-manifest-phases.VMlWVe/instrument.py",
+      "sha256": "f1980354e5d8473ec9c3da68430af146133c089f4b0961218c66d5b191eda413"
+    },
+    "probe_sha256": "b36925b5aff57abb4730fe52f22967e580cfd93830c142b661c46a2aa2c47dce",
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-source-manifest-phases.VMlWVe/restored-qualification.tail",
+      "sha256": "c399697ad144b7cfb241ce77c15722b130df4c731f8bd38bb79449de59eb3574"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
