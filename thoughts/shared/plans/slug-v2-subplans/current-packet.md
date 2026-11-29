@@ -79,9 +79,10 @@ Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
 [Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
 [Pre-upload timing][preupload-native] puts 2.76–2.79 s in native progress and
-1.33–1.35 s in graph work. [Archive first reads][archive-first-digest] hash
-794 MB. The [seal digest trial][seal-digest-trial] regressed CrateInfo. Separate
-read, SHA and scope costs in these first reads.
+1.33–1.35 s in graph work. [First Archive reads][first-read-cost] spend 309 ms
+on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed
+CrateInfo. Compare repeated immutable Source and Archive work across CrateInfo
+and Build under the current backing bank and fresh process requirements.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -228,7 +229,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
 [native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
-[archive-first-digest]: wp1225-rooted-archive-digest-phases-2026-11-29.json
+[first-read-cost]: wp1225-frozen-archive-first-read-cost-2026-11-29.json
 [seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
 [preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json

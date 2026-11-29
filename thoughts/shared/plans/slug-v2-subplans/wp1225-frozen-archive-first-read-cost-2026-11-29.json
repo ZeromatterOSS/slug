@@ -1,0 +1,50 @@
+{
+  "source": "1e5c16c153bd0cbdc0d7982a7423134cd3457fa7",
+  "prior": ["wp1225-rooted-archive-digest-phases-2026-11-29.json", "wp1225-seal-carried-digest-trial-2026-11-29.json", "wp1225-preupload-native-partition-2026-11-29.json"],
+  "scope": "Two protected retained Rust Builds after exact CrateInfo with fresh NativeLink 1.7.1. Probe only first Archive FileDigest requests with an authenticated frozen frame. Counters are Build deltas and exclude digest receipt hits and ordinary files.",
+  "clock": "All spans sum monotonic elapsed time. Owner encloses Kernel, which encloses all other phases. Capture covers the existing callback for each exact chunk, including decoded-history debit. PayloadRead times the existing read call. HashUpdate times the same SHA-256 update.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"probe": "f06453ef00d46d2a1f4d01a287fccccfdc513e831750eb4b49cd43fade917caf", "restored": "7ce7f5434cdc120105c64fcae345754a104154f8bc956872691539f0366f3e12", "reference": "7ce7f5434cdc120105c64fcae345754a104154f8bc956872691539f0366f3e12"},
+  "restored_validation": ["Offline locked installed CLI rebuild", "Protected one-shot, retained and contended startup"],
+  "worker_output_columns": ["ordered artifact name", "Slug Action digest", "shared output digest"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "lane_columns": ["lane", "build_wall_ns", "first_worker_queue_ns", "accounted_peak_RSS_KiB", "other_kernel_ns"],
+  "lanes": [
+    ["0-slug", 7963108571, 5884659909, 658200, 1482637],
+    ["1-slug", 7866627929, 5819313872, 662460, 1482487]
+  ],
+  "phase_columns": ["lane_0_calls", "lane_0_bytes", "lane_0_wall_ns", "lane_1_calls", "lane_1_bytes", "lane_1_wall_ns"],
+  "phases": {
+    "Capture": [12154, 794211606, 1334946, 12154, 794211606, 1322014],
+    "EofAndFinalFrame": [56, 0, 303750, 56, 0, 273022],
+    "Finalize": [56, 0, 5260, 56, 0, 5210],
+    "HashUpdate": [12154, 794211606, 308608221, 12154, 794211606, 308638049],
+    "Kernel": [56, 0, 342939679, 56, 0, 351552186],
+    "OpenInitialFrame": [56, 0, 309033, 56, 0, 303020],
+    "Owner": [56, 794211606, 343431691, 56, 794211606, 351995987],
+    "PayloadRead": [12154, 794211606, 30895832, 12154, 794211606, 39528384]
+  },
+  "findings": [
+    "All 56 first logical observations deliver 794,211,606 bytes and retire after exact EOF and frame checks. SHA-256 updates take 308.6 ms in both runs. Payload reads take 30.9–39.5 ms and the scope callback takes 1.3 ms.",
+    "Retain the lazy complete read and the existing rooted proof. Removing every read syscall and buffer copy could affect at most the measured read interval under otherwise equal work. Leave the current history debit and authentication in place.",
+    "Compare exact immutable Source and Archive work between CrateInfo and Build before changing retention. Account for existing backing charges and require fresh process observations and current scoped Source checks."
+  ],
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/summary.json", 5490, "b7b4dbfbf5383c8118d233052ba36fb0490f6364548389700909a9c9a1a6ebe0"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/0-slug/first-frozen-read.json", 575, "9f1dacd259d325fa5004b631d55ee842a8f5186d26d452f12473e45add659f14"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/0-slug/measurement.json", 2215, "cb5174c49b69ebd67c9e52a75b642d6772714cdfabba9563f724081ba4bc0f5e"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/0-slug/timeline.json", 1203, "2c19786b74585f9fe1d21ca36b86a2f56e3d538c0b7216ecaefe84885b75eb6c"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/1-slug/first-frozen-read.json", 575, "298140ac1d34c4a55af9be0d2d4a755e78fc369610d00429a2974928bf859525"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/1-slug/measurement.json", 2214, "3fda3430400211209ed8b028641f94d8bfeb1fb8c27dc93df6e25d22691d31b7"],
+    ["/run/media/system/Colossus/dev/.bp.jj7oOa/1-slug/timeline.json", 1203, "005913019ebd4a383952d4b0d6642f7a1643ed608a5f443f54b19ba21a36235a"],
+    ["/tmp/slug-wp425-frozen-first-read.tTxDor/restored-qualification.tail", 154, "36802a6439ca23ae73485d73895f1dc7513b3ff3f555cff1802c1517a542d4d0"]
+  ],
+  "restored_elf_differing_sections": []
+}
