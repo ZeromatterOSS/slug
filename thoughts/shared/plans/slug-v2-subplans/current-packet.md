@@ -12,9 +12,8 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Earned Archive SHA][archive-handoff] saves 291 ms on repeat Build. [CrateInfo][earned-digests]
 earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
-[Source restore budget][source-restore] 107 MiB.
-[Bootstrap][bootstrap-launch] spends 138 ms from spawn return to Hello.
-[Bundled helper][confined-helper] saves 33 ms across 57 confined initializations.
+[Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
+[Bundled helper][confined-helper] saves 33 ms across 57 initializations.
 Select reproducible Cargo and Bazel helper packaging.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
@@ -142,13 +141,12 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-The six-archive gate and authored General glob cquery passed. Activation,
-Rust REAPI and full Slug closure remain open under [readiness][readiness].
-Count shared address spaces once. CrateInfo RSS was 0.75×–1.12× (`1e87600ed`).
-[Cold Build][cold-build] passed at 1.10×–1.12× wall and 0.62×–0.63× RSS.
-The [matched retained runs][prequeue-current] passed RSS
-at 0.65×–0.82×. Slug took 6.971–7.056 s and Bazel 3.054–3.130 s.
-Build wall ratio was 2.25×–2.28× against a 1.25× ceiling.
+Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
+closure [remain open][readiness]. Count shared address spaces once.
+CrateInfo RSS was 0.75×–1.12× (`1e87600ed`). [Fresh-daemon Build][cold-build]
+passed at 1.10×–1.12× wall and 0.62×–0.63× RSS. [Build after CrateInfo][prequeue-current]
+kept both daemons, passing RSS at 0.65×–0.82×. Wall was 2.25×–2.28× vs 1.25×.
+[One-target query][startup-query] measures CLI latency separately.
 
 ## Evidence and history
 
@@ -215,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
+[startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json

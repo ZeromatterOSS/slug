@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import selectors
@@ -23,6 +24,7 @@ def capture(
     timeout: float,
     max_bytes: int = 16 * 1024,
     log_prefix: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Retain up to max_bytes per stream, including in optional failure logs."""
     if timeout <= 0 or max_bytes < 0:
@@ -31,6 +33,7 @@ def capture(
     with subprocess.Popen(
         argv,
         cwd=cwd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

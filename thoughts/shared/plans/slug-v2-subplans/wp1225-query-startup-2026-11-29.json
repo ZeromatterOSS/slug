@@ -1,0 +1,331 @@
+{
+  "fixture": {
+    "MODULE.bazel": "module(name = \"startup_probe\")\n",
+    "BUILD.bazel": "filegroup(name = \"probe\")\n",
+    "runner": "python3 -B -m tools.v2_oracle.startup_compare --help",
+    "timing": "Eight rotated pairs after output-checked preflight. Timed from launching the CLI through exit. Every pair gets a fresh workspace, output base and private HOME with warm OS cache. The second command repeats the label query at the same paths. Fresh daemon generations are distinct and each daemon pair retains its authenticated generation.",
+    "scope": "End-to-end latency for one local loading query, including each tool's implicit module graph. Slug and Bazel use daemon modes in their named lanes. Slug one-shot and Zabel launch fresh CLIs each time. No actions or remote cache traffic."
+  },
+  "binaries": {
+    "bazel": {
+      "version": "9.2.0",
+      "install": "preinstalled bundled JDK"
+    },
+    "slug": {
+      "commit": "1ea86368d8be83cc4259aded73b93e15f3ea96c1",
+      "profile": "release-symbols",
+      "opt_level": 3
+    },
+    "zabel": {
+      "commit": "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+      "zig": "0.16.0",
+      "optimize": "ReleaseFast",
+      "embedded_bazel": "a37f02683bd75e77bb83f17bfaa0ac1629f279a6",
+      "build": "bazel build -c opt //src:zabel"
+    }
+  },
+  "registry": {
+    "base_fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "zabel_lockfile_sha256": "49b8fde5cda06f6c28f90afe84d0af448cb838c3c46bd3c9f4c0dd4675c2b654",
+    "preparation": "Copy the cold Build fixture registry and add its missing BCR entries using Zabel MODULE.bazel.lock registryFileHashes and hash-verified Bazel content-cache bytes. Require matching hashes for overlapping MODULE.bazel files. Pass the resulting file registry to every lane.",
+    "files": 467,
+    "added_locked_files": 261,
+    "inventory_sha256": "e045cef3a6411e808bedea2d820bf7f39163acc24ee5a5776b4748c260bb3064"
+  },
+  "source_review": {
+    "bazel": "9.2.0 src/main/cpp/blaze.cc RunClientServerMode launches the server if the launcher has no connection.",
+    "zabel": "src/main.zig main uses two 4 KiB stack buffers, a command arena and a separate watch dispatch. src/cli/invocation.zig parseStartup scans borrowed argument slices. src/memory/command.zig separates retry backing from command-owned allocations.",
+    "slug": "app/slug_cli_v2/src/commands/mod.rs dispatch_with_startup collects arguments then clones retained strings. Query startup also selects the registry before work, so the registry must be matched when comparing launch paths."
+  },
+  "comparison_control": "A preliminary run with Slug using its default registry instead of the pinned local directory measured about 2.9 s per Slug Query. The reported pairs all explicitly use the same local registry.",
+  "sha256": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "3a63a499eaa3a738554a03c1061354ce8cebf27afa5644855f64b485e1a5b480",
+    "zabel": "7f96e00d5fcc6e4b6fcddc00da5170c20edff9d2f6159a3943ba6ce432798efd"
+  },
+  "query": [
+    "query",
+    "//:probe",
+    "--output=label"
+  ],
+  "expected_stdout": "//:probe\n",
+  "columns": [
+    "first_ns",
+    "second_ns",
+    "[daemon_pid, start_tick] or null"
+  ],
+  "summary_columns": [
+    "min_ns",
+    "median_ns",
+    "max_ns"
+  ],
+  "summary": {
+    "zabel": [
+      [
+        19701487,
+        22444557.0,
+        28257239
+      ],
+      [
+        15673950,
+        22019771.0,
+        29417540
+      ]
+    ],
+    "bazel": [
+      [
+        778704666,
+        784124196.5,
+        798519952
+      ],
+      [
+        17109066,
+        17895689.0,
+        19147804
+      ]
+    ],
+    "slug-daemon": [
+      [
+        29463124,
+        31660117.5,
+        32803777
+      ],
+      [
+        1581917,
+        1768042.0,
+        2840640
+      ]
+    ],
+    "slug-one-shot": [
+      [
+        27939658,
+        28626626.0,
+        30599418
+      ],
+      [
+        27815658,
+        28492085.0,
+        30605349
+      ]
+    ]
+  },
+  "samples": {
+    "zabel": [
+      [
+        21214687,
+        29417540,
+        null
+      ],
+      [
+        21522833,
+        21452744,
+        null
+      ],
+      [
+        26154621,
+        22586798,
+        null
+      ],
+      [
+        28257239,
+        22973819,
+        null
+      ],
+      [
+        23366281,
+        15673950,
+        null
+      ],
+      [
+        19701487,
+        22862428,
+        null
+      ],
+      [
+        23875852,
+        18680812,
+        null
+      ],
+      [
+        19854587,
+        20839371,
+        null
+      ]
+    ],
+    "bazel": [
+      [
+        787059270,
+        17641673,
+        [
+          1413207,
+          189600621
+        ]
+      ],
+      [
+        780442802,
+        18304211,
+        [
+          1413483,
+          189600752
+        ]
+      ],
+      [
+        778704666,
+        18076380,
+        [
+          1413858,
+          189600901
+        ]
+      ],
+      [
+        798519952,
+        18196600,
+        [
+          1414142,
+          189601034
+        ]
+      ],
+      [
+        786224394,
+        17203107,
+        [
+          1414423,
+          189601165
+        ]
+      ],
+      [
+        786188445,
+        19147804,
+        [
+          1414686,
+          189601296
+        ]
+      ],
+      [
+        782059948,
+        17714998,
+        [
+          1415058,
+          189601446
+        ]
+      ],
+      [
+        779726309,
+        17109066,
+        [
+          1415338,
+          189601578
+        ]
+      ]
+    ],
+    "slug-daemon": [
+      [
+        32047874,
+        1752317,
+        [
+          1413459,
+          189600743
+        ]
+      ],
+      [
+        31272361,
+        1783767,
+        [
+          1413751,
+          189600874
+        ]
+      ],
+      [
+        29463124,
+        1581917,
+        [
+          1413804,
+          189600887
+        ]
+      ],
+      [
+        32803777,
+        2840640,
+        [
+          1414384,
+          189601157
+        ]
+      ],
+      [
+        32264385,
+        1818138,
+        [
+          1414656,
+          189601287
+        ]
+      ],
+      [
+        32111225,
+        1706497,
+        [
+          1414950,
+          189601418
+        ]
+      ],
+      [
+        29780665,
+        1698667,
+        [
+          1415003,
+          189601433
+        ]
+      ],
+      [
+        31215281,
+        1800287,
+        [
+          1415578,
+          189601699
+        ]
+      ]
+    ],
+    "slug-one-shot": [
+      [
+        27954358,
+        27919328,
+        null
+      ],
+      [
+        28774912,
+        28563340,
+        null
+      ],
+      [
+        27939658,
+        28420830,
+        null
+      ],
+      [
+        30599418,
+        30605349,
+        null
+      ],
+      [
+        28696211,
+        28621291,
+        null
+      ],
+      [
+        28557041,
+        28053968,
+        null
+      ],
+      [
+        28397180,
+        27815658,
+        null
+      ],
+      [
+        30546659,
+        28828761,
+        null
+      ]
+    ]
+  },
+  "raw_sha256": "50a76e919efb886d71d94cc18718b2a0e97d5317600f5e33e5655f6523746002"
+}
