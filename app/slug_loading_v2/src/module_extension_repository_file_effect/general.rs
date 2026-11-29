@@ -1,12 +1,10 @@
 //! Original-evaluation fences and immutable reservation binding.
-use slug_bzlmod_v2::RepositoryWorkspaceContext;
-use slug_bzlmod_v2::RepositoryWorkspaceContextProjection;
-use slug_bzlmod_v2::RepositoryWorkspaceEpochKey;
+use slug_bzlmod_v2::RepositoryWorkspaceContextInputKey;
+use slug_bzlmod_v2::RepositoryWorkspaceContextObservation;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicy;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicyKey;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscriptObservation;
-use slug_bzlmod_v2::RepositoryWorkspaceTranscriptProjection;
 use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
 
 use super::*;
@@ -14,7 +12,7 @@ use super::*;
 pub(super) async fn fence(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedRepositoryFileEffectKey,
-) -> Result<Option<Arc<RepositoryWorkspaceContext>>, EffectDriver> {
+) -> Result<Option<RepositoryWorkspaceContextObservation>, EffectDriver> {
     let fail = |message: String| {
         complete_effect_error(
             HostSelectedRepositoryFileEffectError::Compute(message.into()),
@@ -30,22 +28,16 @@ pub(super) async fn fence(
     if policy == RepositoryWorkspaceExecutionPolicy::Disabled {
         return Ok(None);
     }
-    let epoch = ctx
-        .compute_opaque(&RepositoryWorkspaceEpochKey::new(key.workspace.dupe()))
+    RepositoryWorkspaceContextInputKey::new(key.workspace.dupe())
+        .observe(ctx)
         .await
-        .map_err(|e| fail(e.to_string()))?;
-    let context = ctx
-        .projection(
-            &epoch,
-            &RepositoryWorkspaceContextProjection::new(key.workspace.dupe()),
-        )
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(e.to_string()))?;
-    Ok(Some(context))
+        .map(Some)
+        .map_err(|e| fail(e.to_string()))
 }
 pub(super) async fn reservation(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedRepositoryFileEffectKey,
+    context: &RepositoryWorkspaceContextObservation,
     certificate: &Arc<HostSelectedExtensionOwnerCertificate>,
     repository: &HostInstantiatedModuleExtensionRepository,
     observations: &PathObservationEpoch,
@@ -73,16 +65,9 @@ pub(super) async fn reservation(
         RepositoryWorkspaceReservationDemand::new(Arc::new(key), Arc::new(spec.clone()))
     })
     .map_err(|e| fail(e.to_string()))?;
-    let epoch = ctx
-        .compute_opaque(&RepositoryWorkspaceEpochKey::new(key.workspace.dupe()))
+    let observed = context
+        .transcript(ctx, &demand)
         .await
-        .map_err(|e| fail(e.to_string()))?;
-    let observed = ctx
-        .projection(
-            &epoch,
-            &RepositoryWorkspaceTranscriptProjection::new(Arc::new(demand.clone())),
-        )
-        .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))?;
     if observed.transcript().is_none() {
         return Err(SourcePreparationOutcome::Need(

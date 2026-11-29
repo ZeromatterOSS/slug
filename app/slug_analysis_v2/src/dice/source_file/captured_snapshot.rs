@@ -12,10 +12,9 @@ use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpochKey;
 use slug_bzlmod_v2::RepositorySourceSnapshotRequest;
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
-use slug_bzlmod_v2::RepositoryWorkspaceEpochKey;
+use slug_bzlmod_v2::RepositoryWorkspaceContextInputKey;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicy;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicyKey;
-use slug_bzlmod_v2::RepositoryWorkspaceObservationKey;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use slug_identity_v2::CanonicalRepoName;
 use slug_workspace_v2::AnchoredResolvedPathObservationKey;
@@ -70,15 +69,10 @@ impl CapturedSourceSnapshotKey {
         if policy == RepositoryWorkspaceExecutionPolicy::Disabled {
             return LoadingPreparationOutcome::Complete(Ok(empty()));
         }
-        checked!(
-            ctx.compute(&RepositoryWorkspaceEpochKey::new(self.workspace.dupe()))
+        let workspace_context = checked!(
+            RepositoryWorkspaceContextInputKey::new(self.workspace.dupe())
+                .observe(ctx)
                 .await
-        );
-        let workspace_epoch = checked!(
-            ctx.compute(&RepositoryWorkspaceObservationKey::new(
-                self.workspace.dupe()
-            ))
-            .await
         );
         let source_epoch = checked!(
             ctx.compute(&RepositorySourceSnapshotEpochKey::new(
@@ -86,16 +80,13 @@ impl CapturedSourceSnapshotKey {
             ))
             .await
         );
-        if workspace_epoch.workspace() != Some(&self.workspace)
-            || workspace_epoch.lease().is_none()
-            || source_epoch.workspace() != Some(&self.workspace)
-            || source_epoch.lease() != workspace_epoch.lease()
+        let lease = workspace_context.context().lease();
+        if source_epoch.workspace() != Some(&self.workspace) || source_epoch.lease() != Some(lease)
         {
             return LoadingPreparationOutcome::Complete(Err(AnalysisError::message(
                 "captured source command epoch is revoked or foreign",
             )));
         }
-        let lease = workspace_epoch.lease().expect("checked command lease");
         let (request, observations) = if self.repository.is_root() {
             let observed = match checked!(
                 ctx.compute(&HostRootRepositoryMappingObservationKey::new(

@@ -1,0 +1,227 @@
+{
+  "source_baseline": "41dfe1c8fe77b7e1b0140ec64e1f5fbb6bef5b83",
+  "variant": "Workspace command context and exact structural transcript slots in the existing DICE updater",
+  "proof": [
+    "Thirteen exact nonignored tests passed across Bzlmod, Loading, Analysis and Core.",
+    "B reservation and completion leave A outside dependency checks in both scoped stages. The same original Starlark fixture exercises A checks with the legacy epoch.",
+    "A's own append changes the result. Changed spec, foreign slot and stale lease are refused. Fresh absence, revocation, historical reads, Disabled policy and full native admission retain their contracts.",
+    "Protected installed one-shot, retained and contended startup passed before measurement and after removing instrumentation.",
+    "Every lane matched exact CrateInfo prewarm, four pinned worker outputs and the launched rules_rust probe. All six sealed archive backings survived unchanged in each retained lane."
+  ],
+  "fanout": {
+    "columns": [
+      "attempted",
+      "effective",
+      "reverse_changed"
+    ],
+    "baseline_workspace_reverse_changed": 109348,
+    "candidate_workspace_reverse_changed": 1895,
+    "baseline_total_reverse_changed": 210616,
+    "candidate": {
+      "rows": {
+        "execute_epoch": [
+          671,
+          2,
+          0
+        ],
+        "filesystem_epoch": [
+          671,
+          2,
+          0
+        ],
+        "materialization_results": [
+          671,
+          57,
+          99660
+        ],
+        "other": [
+          95284,
+          6,
+          0
+        ],
+        "path_cell": [
+          1295749,
+          960,
+          1371
+        ],
+        "path_epoch": [
+          0,
+          0,
+          0
+        ],
+        "path_mode": [
+          1342,
+          0,
+          0
+        ],
+        "registry": [
+          0,
+          0,
+          0
+        ],
+        "repo_owner_inputs": [
+          0,
+          0,
+          0
+        ],
+        "scratch_elf": [
+          0,
+          0,
+          0
+        ],
+        "selected_download": [
+          0,
+          0,
+          0
+        ],
+        "source_snapshot_epoch": [
+          671,
+          6,
+          423
+        ],
+        "workspace_context": [
+          671,
+          2,
+          2
+        ],
+        "workspace_epoch": [
+          671,
+          205,
+          0
+        ],
+        "workspace_transcript": [
+          23829,
+          269,
+          1893
+        ]
+      },
+      "total": [
+        1420230,
+        1509,
+        103349
+      ]
+    },
+    "attribution": "Count downstream changes against the first causing injected update in ordinary transaction order.",
+    "raw_summary": "/run/media/system/Colossus/dev/.bp.Cif0uT/summary.json",
+    "raw_summary_sha256": "dfb2edcc4ff703728942aca6c77b71924fdf5a72a6c2e3326d3a137032324605",
+    "instrumented_cli_sha256": "cd3aecc4d0c341b19403a3b28e5d02ca174f39735ca9cfaf0bdf76159a4b3aaf",
+    "diagnostic_patch_sha256": "d791fff8e58638b87d24a30278571f7c29d662021396f67eb02fd32420084071"
+  },
+  "retained_build_abba": {
+    "columns": [
+      "lane",
+      "wall_ns",
+      "preworker_ns",
+      "verified_peak_rss_kib",
+      "accounted_peak_rss_kib",
+      "unverified_samples"
+    ],
+    "rows": [
+      [
+        "base-a",
+        14984243314,
+        12123335359,
+        662836,
+        662836,
+        0
+      ],
+      [
+        "candidate-a",
+        12744890735,
+        9958437605,
+        657968,
+        657968,
+        1
+      ],
+      [
+        "candidate-b",
+        12557114287,
+        9819561423,
+        660232,
+        660232,
+        2
+      ],
+      [
+        "base-b",
+        14833705749,
+        12104560767,
+        653248,
+        653248,
+        1
+      ]
+    ],
+    "mean_wall_ns": {
+      "base": 14908974531.5,
+      "candidate": 12651002511
+    },
+    "baseline_cli_sha256": "f16b129d2c3193575a1f89b6d275b79d131e481e3a6949963cb0cdfa2fc3c32d",
+    "candidate_cli_sha256": "a7d7b95fe3f7c904d4e06af09c9f87bd7dcf6b2be02e1ff35a6d3c664d6f3a78",
+    "protected_startup_sha256": "2983ab768dd1063ef8410fec4258216d338d6c63d80a00dff3fba7045499a666",
+    "restored_cli_sha256": "d58afee4516ffb57fb09fa9ce32c77e4ec7340629cc83b8f40204a9f9d806d81",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".symtab",
+      ".strtab"
+    ],
+    "restored_replay_rows": [
+      [
+        "base-a",
+        15004498202,
+        12271587316,
+        657828,
+        657828,
+        0
+      ],
+      [
+        "candidate-a",
+        12828925886,
+        10071851968,
+        659816,
+        1222292,
+        3
+      ],
+      [
+        "candidate-b",
+        12975221925,
+        10001081797,
+        655980,
+        655980,
+        1
+      ],
+      [
+        "base-b",
+        15071108366,
+        12091502907,
+        655708,
+        655708,
+        3
+      ]
+    ],
+    "restored_replay_memory": "One replay candidate lane had a 1,222,292 KiB conservative peak and 659,816 KiB verified peak. Its three unverified samples lacked complete shared-address-space comparisons.",
+    "restored_replay_raw_summary": "/run/media/system/Colossus/dev/.bp.eJe1xI/summary.json",
+    "restored_replay_raw_summary_sha256": "471d52e33901431cb31e01148778c1192fa637b4d70f476cd553a890eb956f7f",
+    "restored_protected_startup_sha256": "903f2a3bbdb373d97655229003cfd74f0d4a44f96acaa253fd88257c60cc5938",
+    "raw_summary": "/run/media/system/Colossus/dev/.bp.64sjWB/summary.json",
+    "raw_summary_sha256": "7ad5484dcebfb4413289d1a7d03041422a2a5542c79803abc47a9a83addd82da"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "decision": "Keep exact workspace inputs. Split materialization result associations next while preserving complete selected worksets and retained physical ownership. The 1.25× Bazel Build latency gate remains open."
+}

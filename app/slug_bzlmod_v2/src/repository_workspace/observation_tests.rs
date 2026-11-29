@@ -243,6 +243,24 @@ fn observation_factories_reject_foreign_spec_and_keep_full_context_identity() {
         RepositoryWorkspaceTranscriptObservation::from_epoch(&current, &bad),
         Err(RepositoryWorkspaceError::ForeignReservation)
     );
+    let transcript = current.transcripts().unwrap()[0].clone();
+    for (context, demand) in [
+        (context.clone(), bad.clone()),
+        (
+            RepositoryWorkspaceContext::from_epoch(&epoch(8), &workspace()).unwrap(),
+            demand(&a),
+        ),
+        (context.clone(), demand(&reservation(2, 7))),
+    ] {
+        assert_eq!(
+            RepositoryWorkspaceTranscriptObservation::from_input(
+                context,
+                &demand,
+                Some(transcript.clone())
+            ),
+            Err(RepositoryWorkspaceError::ForeignReservation)
+        );
+    }
     let changed = RepositoryWorkspaceTranscriptProjection::new(bad);
     assert!(!format!("{changed:?}").contains("SECRET_SPEC_NOT_DEBUG"));
     assert_ne!(

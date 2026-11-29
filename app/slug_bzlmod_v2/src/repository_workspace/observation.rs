@@ -1,8 +1,13 @@
-//! Exact observation cutoffs, not native admission or a reduced command epoch.
+//! Exact command context and transcript observations for DICE consumers.
+use async_trait::async_trait;
+use dice::DiceComputations;
 use dice::DiceProjectionComputations;
+use dice::Key;
 use dice::ProjectionKey;
+use dice_futures::cancellation::CancellationContext;
 
 use super::*;
+use crate::source_preparation::RepositoryWorkspaceStableKey;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -36,6 +41,155 @@ impl RepositoryWorkspaceContext {
     }
     pub fn limits(&self) -> RepositoryWorkspaceRetentionLimits {
         self.limits
+    }
+}
+
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq, Allocative, dupe::Dupe)]
+pub enum RepositoryWorkspaceContextInput {
+    LegacyEpoch,
+    Scoped(Result<Arc<RepositoryWorkspaceContext>, RepositoryWorkspaceError>),
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+pub struct RepositoryWorkspaceContextInputKey(NormalizedAbsolutePath);
+
+impl RepositoryWorkspaceContextInputKey {
+    pub fn new(workspace: NormalizedAbsolutePath) -> Self {
+        Self(workspace)
+    }
+
+    pub async fn observe(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+    ) -> anyhow::Result<RepositoryWorkspaceContextObservation> {
+        Ok(match ctx.compute(self).await? {
+            RepositoryWorkspaceContextInput::Scoped(context) => {
+                RepositoryWorkspaceContextObservation::Scoped(context?)
+            }
+            RepositoryWorkspaceContextInput::LegacyEpoch => {
+                let epoch = ctx
+                    .compute_opaque(&RepositoryWorkspaceEpochKey::new(self.0.clone()))
+                    .await?;
+                let context = ctx.projection(
+                    &epoch,
+                    &RepositoryWorkspaceContextProjection::new(self.0.clone()),
+                )??;
+                RepositoryWorkspaceContextObservation::Legacy(context)
+            }
+        })
+    }
+}
+
+impl fmt::Display for RepositoryWorkspaceContextInputKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "repository-workspace-context-input:{}", self.0)
+    }
+}
+
+#[async_trait]
+impl Key for RepositoryWorkspaceContextInputKey {
+    type Value = RepositoryWorkspaceContextInput;
+
+    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        RepositoryWorkspaceContextInput::LegacyEpoch
+    }
+
+    fn equality(a: &Self::Value, b: &Self::Value) -> bool {
+        a == b
+    }
+}
+
+#[doc(hidden)]
+pub enum RepositoryWorkspaceContextObservation {
+    Legacy(Arc<RepositoryWorkspaceContext>),
+    Scoped(Arc<RepositoryWorkspaceContext>),
+}
+
+impl RepositoryWorkspaceContextObservation {
+    pub fn context(&self) -> &Arc<RepositoryWorkspaceContext> {
+        match self {
+            Self::Legacy(context) | Self::Scoped(context) => context,
+        }
+    }
+
+    pub async fn transcript(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        demand: &RepositoryWorkspaceReservationDemand,
+    ) -> anyhow::Result<Arc<RepositoryWorkspaceTranscriptObservation>> {
+        match self {
+            Self::Legacy(context) => {
+                let epoch = ctx
+                    .compute_opaque(&RepositoryWorkspaceEpochKey::new(
+                        context.workspace().clone(),
+                    ))
+                    .await?;
+                Ok(ctx.projection(
+                    &epoch,
+                    &RepositoryWorkspaceTranscriptProjection::new(Arc::new(demand.clone())),
+                )??)
+            }
+            Self::Scoped(context) => {
+                let transcript = ctx
+                    .compute(&RepositoryWorkspaceTranscriptInputKey::new(
+                        demand.key().clone(),
+                    ))
+                    .await?;
+                Ok(RepositoryWorkspaceTranscriptObservation::from_input(
+                    context.clone(),
+                    demand,
+                    transcript,
+                )?)
+            }
+        }
+    }
+}
+
+/// One structural slot. Its value retains the exact reservation, including the
+/// lease and RepoSpec, so a conflicting demand can be refused.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+pub struct RepositoryWorkspaceTranscriptInputKey(Arc<RepositoryWorkspaceStableKey>);
+
+impl RepositoryWorkspaceTranscriptInputKey {
+    pub fn new(key: Arc<RepositoryWorkspaceStableKey>) -> Self {
+        Self(key)
+    }
+
+    pub fn from_reservation(
+        reservation: &RepositoryWorkspaceReservation,
+    ) -> Result<Self, RepositoryWorkspaceError> {
+        Ok(Self::new(Arc::new(RepositoryWorkspaceStableKey::new(
+            reservation.workspace().clone(),
+            reservation.owner().clone(),
+            reservation.repository().clone(),
+            reservation.ordinal(),
+        )?)))
+    }
+}
+
+impl fmt::Display for RepositoryWorkspaceTranscriptInputKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "repository-workspace-transcript-input:{}",
+            self.0.repository()
+        )
+    }
+}
+
+#[async_trait]
+impl Key for RepositoryWorkspaceTranscriptInputKey {
+    type Value = Option<RepositoryWorkspaceTranscript>;
+
+    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        None
+    }
+
+    fn equality(a: &Self::Value, b: &Self::Value) -> bool {
+        a == b
     }
 }
 
@@ -85,6 +239,24 @@ impl RepositoryWorkspaceTranscriptObservation {
     ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
         let context = RepositoryWorkspaceContext::from_epoch(epoch, demand.key().workspace())?;
         let transcript = demand.find_in(epoch)?.cloned();
+        Ok(Arc::new(Self {
+            context,
+            transcript,
+        }))
+    }
+    fn from_input(
+        context: Arc<RepositoryWorkspaceContext>,
+        demand: &RepositoryWorkspaceReservationDemand,
+        transcript: Option<RepositoryWorkspaceTranscript>,
+    ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
+        if context.workspace() != demand.key().workspace()
+            || transcript.as_ref().is_some_and(|transcript| {
+                let reservation = transcript.reservation();
+                reservation.lease() != context.lease() || !demand.matches(reservation)
+            })
+        {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
         Ok(Arc::new(Self {
             context,
             transcript,

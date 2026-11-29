@@ -935,6 +935,7 @@ async fn resolve_repository_label_path(
     EffectDriver,
 > {
     let context = general::fence(ctx, key).await?;
+    let context = context.as_ref().map(|input| input.context());
     let (route, observations) = if address.repo().is_root() {
         (None, observations)
     } else {
@@ -972,7 +973,7 @@ async fn resolve_repository_label_path(
         certificate,
         &address,
         route.as_ref(),
-        context.as_ref(),
+        context,
         mode,
         observations,
     )
@@ -1233,7 +1234,7 @@ async fn resolve_repository_source(
                     observations.dupe(),
                 )
             })?,
-            context,
+            context.context().clone(),
             mode,
             observations,
         )
@@ -1635,8 +1636,12 @@ async fn compute_effect(
     let repository = repository.clone();
     let workspace_demand = match &workspace_context {
         Some(context) => {
-            match general::reservation(ctx, key, &certificate, &repository, &observations).await {
-                Ok((demand, observed)) if observed.context() == context => Some((demand, observed)),
+            match general::reservation(ctx, key, context, &certificate, &repository, &observations)
+                .await
+            {
+                Ok((demand, observed)) if observed.context() == context.context() => {
+                    Some((demand, observed))
+                }
                 Ok(_) => {
                     return complete_effect_error(
                         host_input_error(&certificate, key.ordinal, "workspace context changed"),

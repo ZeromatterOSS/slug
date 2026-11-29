@@ -60,26 +60,17 @@ Managed Server checks the pinned directory, mount and namespace at admission
 and dispatch. The protected CLI passed foreign-root refusal, cold contention,
 generation retirement and Generic coexistence. Both routes capture bounded
 Starlark source and matched four pinned CrateInfo rows with empty stderr.
-[Retained Builds][retained-build] matched four worker outputs.
-[Archive replay][archive-replay] reverifies XZ and streams sealed TAR through
-the rooted parser under the existing limits. The bank can evict recordings.
-[Action planning][action-planning] shares the validated forest and source order.
-[Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
-[Builtin environment reuse][bzl-env] cut direct module edges visited by 39%.
-[Cached activation selection][cached-activation] keeps DICE root closures and
-typed demand callbacks. Ready-hit lookups fell from 711,108 to 40,829. Retained
-Builds matched outputs and mean wall fell from 16.501 s to 14.708 s.
-[Current attribution][current-attribution] measured 5.682 s across 670 root
-computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA supplied
-required digests. [Inline CAS batches][inline-cas] sent 78 blobs in 32 RPCs.
-Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
-near 14.7 s. [Body traversal][body-work] found zero consecutive decode repeats.
-[DICE history][dice-history] pruning and lookups took 97 ms. [Dependency waits][dice-waits]
-totaled 33.446 s across overlapping checks. [Two workers][scheduler] averaged
-15.014 s versus 14.993 s. Keep the existing scheduler. [Injected input fanout][fanout]
-traced 99.4% of downstream invalidations to two epochs. Publish Workspace
-context and exact per-reservation transcripts separately, keeping full native
-epoch admission, revocation and history.
+Pinned retained Build, Archive reuse, action planning, rooted reads, builtin
+environment reuse, cached activation, CAS batching and scheduler receipts are in
+`41dfe1c8f`, lines 63–79.
+[Scoped Workspace inputs][scoped-workspace] lowered mean retained Build wall from
+14.909 s to 12.651 s with matching worker outputs. Workspace input updates
+accounted for 1,895 downstream invalidations, down from 109,348. In the original
+A/B fixture, B's reservation and completion leave A outside dependency checks.
+Core retains the full epoch for native admission and revokes slots atomically.
+Materialization results account for 96% of remaining invalidations. Publish them
+per canonical repository, preserving full request equality, selected worksets,
+restoration and retained physical ownership.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -223,20 +214,7 @@ Full chronology is pinned to Git commit
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
-[retained-build]: wp1225-retained-rust-build-2026-11-28.json
-[archive-replay]: wp1225-decoded-archive-replay-2026-11-28.json
-[action-planning]: wp1225-action-planning-2026-11-28.json
-[rooted-work]: wp1225-rooted-read-work-2026-11-28.json
-[prep-phases]: wp1225-preparation-phases-2026-11-28.json
-[bzl-env]: wp1225-shared-bzl-environment-2026-11-28.json
-[cached-activation]: wp1225-cached-activation-selection-2026-11-28.json
-[current-attribution]: wp1225-current-preparation-attribution-2026-11-28.json
-[inline-cas]: wp1225-inline-cas-upload-batches-2026-11-28.json
-[body-work]: wp1225-body-traversal-work-2026-11-28.json
-[dice-history]: wp1225-dice-history-work-2026-11-28.json
-[dice-waits]: wp1225-dice-dependency-waits-2026-11-28.json
-[scheduler]: wp1225-workspace-scheduler-comparison-2026-11-28.json
-[fanout]: wp1225-injected-input-fanout-2026-11-28.json
+[scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

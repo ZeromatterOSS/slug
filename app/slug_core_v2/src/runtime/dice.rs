@@ -507,6 +507,8 @@ mod input_image_bridge;
 mod path_inputs;
 #[path = "repository_workspace_driver.rs"]
 mod repository_workspace_driver;
+#[path = "repository_workspace_inputs.rs"]
+mod repository_workspace_inputs;
 #[cfg(all(
     feature = "repository-workspace-test-support",
     target_os = "linux",
@@ -1184,6 +1186,7 @@ struct NativeDemandCommand<'a> {
     filesystem_progress: super::repository_filesystem_progress::RepositoryFilesystemProgress,
     path_observations: PathObservationEpoch,
     path_input_ledger: path_inputs::NativePathInputLedger,
+    workspace_input_ledger: repository_workspace_inputs::NativeWorkspaceInputLedger,
     repository_environment_frontier: slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     download_results:
         SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
@@ -6953,6 +6956,7 @@ impl WorkspaceRuntime {
                 path_input_ledger: path_inputs::NativePathInputLedger::new(
                     &prior.path_observations,
                 ),
+                workspace_input_ledger: Default::default(),
                 prior,
                 reusable_requests: preflight
                     .reusable_requests()
@@ -8482,12 +8486,13 @@ impl NativeDemandCommand<'_> {
             RepositoryExecuteEpoch::active(self.lease.0, self.execute_transcript.dupe()),
         )
         .map_err(NativeDemandSessionError::Injection)?;
-        inject_repository_workspace_epoch(
-            updater,
-            &self.runtime.workspace,
-            self.current_workspace_epoch().dupe(),
-        )
-        .map_err(NativeDemandSessionError::Injection)?;
+        self.workspace_input_ledger
+            .inject(
+                updater,
+                &self.runtime.workspace,
+                self.current_workspace_epoch(),
+            )
+            .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_source_snapshot_epoch(
             updater,
             &self.runtime.workspace,
@@ -8906,12 +8911,13 @@ impl NativeDemandCommand<'_> {
                         RepositoryExecuteEpoch::revoked(),
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
-                    inject_repository_workspace_epoch(
-                        &mut updater,
-                        &self.runtime.workspace,
-                        slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
-                    )
-                    .map_err(NativeDemandSessionError::Restoration)?;
+                    self.workspace_input_ledger
+                        .inject(
+                            &mut updater,
+                            &self.runtime.workspace,
+                            &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
+                        )
+                        .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_source_snapshot_epoch(
                         &mut updater,
                         &self.runtime.workspace,
@@ -9788,12 +9794,14 @@ fn prepare_selected_native_demand_snapshot(
         RepositoryExecuteEpoch::revoked(),
     )
     .map_err(NativeDemandSessionError::Injection)?;
-    inject_repository_workspace_epoch(
-        &mut updater,
-        &command.runtime.workspace,
-        slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
-    )
-    .map_err(NativeDemandSessionError::Injection)?;
+    command
+        .workspace_input_ledger
+        .inject(
+            &mut updater,
+            &command.runtime.workspace,
+            &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
+        )
+        .map_err(NativeDemandSessionError::Injection)?;
     inject_repository_source_snapshot_epoch(
         &mut updater,
         &command.runtime.workspace,
@@ -9849,21 +9857,6 @@ fn inject_repository_source_snapshot_epoch(
             epoch,
         )])
         .context("injecting command source snapshot epoch")
-}
-
-fn inject_repository_workspace_epoch(
-    updater: &mut DiceTransactionUpdater,
-    workspace: &Path,
-    epoch: slug_bzlmod_v2::RepositoryWorkspaceEpoch,
-) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing repository workspace epoch")?;
-    updater
-        .changed_to(vec![(
-            slug_bzlmod_v2::RepositoryWorkspaceEpochKey::new(workspace),
-            epoch,
-        )])
-        .context("injecting command-fresh repository workspace epoch")
 }
 
 fn inject_repository_execute_epoch(

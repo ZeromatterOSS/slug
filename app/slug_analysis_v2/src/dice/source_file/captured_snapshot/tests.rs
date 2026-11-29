@@ -6,6 +6,7 @@ use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::RepositorySourceSnapshotNode;
 use slug_bzlmod_v2::RepositorySourceSnapshotReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
+use slug_bzlmod_v2::RepositoryWorkspaceEpochKey;
 use slug_workspace_v2::AnchoredPathFileDigestObservationKey;
 use slug_workspace_v2::FileContentDigest;
 use slug_workspace_v2::PathFileDigest;

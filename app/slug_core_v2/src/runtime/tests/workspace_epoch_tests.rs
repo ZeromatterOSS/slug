@@ -1,4 +1,6 @@
+use slug_bzlmod_v2::RepositoryWorkspaceContextInputKey;
 use slug_bzlmod_v2::RepositoryWorkspaceEpochKey;
+use slug_bzlmod_v2::RepositoryWorkspaceError;
 use slug_bzlmod_v2::RepositoryWorkspaceObservationKey;
 
 use super::*;
@@ -25,10 +27,16 @@ fn command_workspace_epochs_are_empty_globally_fresh_and_revoked_on_cleanup() {
             command.inject_attempt(&mut updater).unwrap();
             let mut transaction = updater.commit().await;
             runtime.request_revision.bind_cycle_detector(&transaction);
-            transaction
+            let epoch = transaction
                 .compute(&RepositoryWorkspaceObservationKey::new(normalized.clone()))
                 .await
-                .unwrap()
+                .unwrap();
+            let context = RepositoryWorkspaceContextInputKey::new(normalized.clone())
+                .observe(&mut transaction)
+                .await
+                .unwrap();
+            assert_eq!(Some(context.context().lease()), epoch.lease());
+            epoch
         });
         assert_eq!(epoch.transcripts().unwrap().len(), 0);
         let lease = epoch.lease().unwrap();
@@ -41,6 +49,13 @@ fn command_workspace_epochs_are_empty_globally_fresh_and_revoked_on_cleanup() {
         command.discard().unwrap();
         let revoked = runtime.runtime.block_on(async {
             let mut transaction = runtime.dice.updater().commit().await;
+            let revoked = RepositoryWorkspaceContextInputKey::new(normalized.clone())
+                .observe(&mut transaction)
+                .await;
+            assert_eq!(
+                revoked.err().unwrap().downcast_ref(),
+                Some(&RepositoryWorkspaceError::Revoked)
+            );
             transaction
                 .compute(&RepositoryWorkspaceEpochKey::new(normalized.clone()))
                 .await

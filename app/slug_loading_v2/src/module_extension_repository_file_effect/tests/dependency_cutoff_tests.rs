@@ -7,8 +7,12 @@ use dice::DiceEvent;
 use dice::DiceEventListener;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpochKey;
+use slug_bzlmod_v2::RepositoryWorkspaceContext;
+use slug_bzlmod_v2::RepositoryWorkspaceContextInput;
+use slug_bzlmod_v2::RepositoryWorkspaceContextInputKey;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
+use slug_bzlmod_v2::RepositoryWorkspaceTranscriptInputKey;
 
 use super::*;
 
@@ -27,13 +31,23 @@ ext=module_extension(implementation=impl)
 struct ObservedEffectComputes {
     #[allocative(skip)]
     count: AtomicUsize,
+    #[allocative(skip)]
+    checks: AtomicUsize,
 }
 impl DiceEventListener for ObservedEffectComputes {
     fn event(&self, event: DiceEvent) {
-        if matches!(event, DiceEvent::ComputeStarted { key_type }
-            if key_type == "HostSelectedRepositoryFileEffectObservationKey")
-        {
-            self.count.fetch_add(1, Ordering::Relaxed);
+        match event {
+            DiceEvent::ComputeStarted {
+                key_type: "HostSelectedRepositoryFileEffectObservationKey",
+            } => {
+                self.count.fetch_add(1, Ordering::Relaxed);
+            }
+            DiceEvent::CheckDepsStarted {
+                key_type: "HostSelectedRepositoryFileEffectObservationKey",
+            } => {
+                self.checks.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
         }
     }
 }
@@ -155,13 +169,47 @@ async fn replace_workspace(
     transaction: dice::DiceTransaction,
     epoch: RepositoryWorkspaceEpoch,
 ) -> dice::DiceTransaction {
+    publish_workspace(transaction, epoch, false).await
+}
+
+async fn publish_workspace(
+    mut transaction: dice::DiceTransaction,
+    epoch: RepositoryWorkspaceEpoch,
+    scoped: bool,
+) -> dice::DiceTransaction {
+    let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
+    let epoch_key = RepositoryWorkspaceEpochKey::new(workspace.clone());
+    let mut entries = SmallMap::new();
+    if scoped {
+        let old = transaction.compute(&epoch_key).await.unwrap();
+        for transcript in old.transcripts().unwrap_or_default() {
+            entries.insert(
+                RepositoryWorkspaceTranscriptInputKey::from_reservation(transcript.reservation())
+                    .unwrap(),
+                None,
+            );
+        }
+        for transcript in epoch.transcripts().unwrap_or_default() {
+            entries.insert(
+                RepositoryWorkspaceTranscriptInputKey::from_reservation(transcript.reservation())
+                    .unwrap(),
+                Some(transcript.clone()),
+            );
+        }
+    }
     let mut updater = transaction.into_updater();
-    updater
-        .changed_to([(
-            RepositoryWorkspaceEpochKey::new(NormalizedAbsolutePath::new(WORKSPACE).unwrap()),
-            epoch,
-        )])
-        .unwrap();
+    if scoped {
+        updater
+            .changed_to([(
+                RepositoryWorkspaceContextInputKey::new(workspace.clone()),
+                RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_epoch(
+                    &epoch, &workspace,
+                )),
+            )])
+            .unwrap();
+        updater.changed_to(entries).unwrap();
+    }
+    updater.changed_to([(epoch_key, epoch)]).unwrap();
     updater.commit().await
 }
 
@@ -258,8 +306,7 @@ async fn builtin_state(lease: u64) -> Arc<slug_bzlmod_v2::RepositorySourceSnapsh
     Arc::new(slug_bzlmod_v2::RepositorySourceSnapshotState::new(reservation, entries).unwrap())
 }
 
-#[tokio::test]
-async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress() {
+async fn original_dependency_cutoffs(scoped: bool) {
     let dice = crate::canonical_repository_route_tests::tests::builtin_graph_dice();
     let mut transaction = transaction_untracked(&dice, TWO_REPOSITORIES, ORIGINAL, true).await;
     let selected_owner = owner(&mut transaction).await;
@@ -280,6 +327,7 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
         epoch.clone(),
     )
     .await;
+    transaction = publish_workspace(transaction, epoch.clone(), scoped).await;
     let source_epoch = RepositorySourceSnapshotEpoch::fresh(workspace.clone(), 71).unwrap();
     let mut updater = transaction.into_updater();
     updater
@@ -298,12 +346,12 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
         "a",
         401,
     );
-    transaction = replace_workspace(transaction, epoch.clone()).await;
+    transaction = publish_workspace(transaction, epoch.clone(), scoped).await;
     let SourcePreparationOutcome::Need(needs) = observed(&mut transaction, &a).await else {
         panic!("actual A File")
     };
     epoch = complete_file(&epoch, &needs);
-    transaction = replace_workspace(transaction, epoch.clone()).await;
+    transaction = publish_workspace(transaction, epoch.clone(), scoped).await;
     let SourcePreparationOutcome::Complete(result) = observed(&mut transaction, &a).await else {
         panic!("A fully replayed")
     };
@@ -328,15 +376,25 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
         "b",
         402,
     );
-    transaction = replace_workspace(transaction, epoch.clone()).await;
+    transaction = publish_workspace(transaction, epoch.clone(), scoped).await;
+    let before_checks = counter.checks.load(Ordering::Relaxed);
     let mut counts =
         vec![unchanged_a(&mut transaction, &a, &counter, &expected, "b_reserved").await];
+    assert_eq!(
+        counter.checks.load(Ordering::Relaxed) == before_checks,
+        scoped
+    );
     let SourcePreparationOutcome::Need(needs) = observed(&mut transaction, &b).await else {
         panic!("actual B File")
     };
     epoch = complete_file(&epoch, &needs);
-    transaction = replace_workspace(transaction, epoch.clone()).await;
+    transaction = publish_workspace(transaction, epoch.clone(), scoped).await;
+    let before_checks = counter.checks.load(Ordering::Relaxed);
     counts.push(unchanged_a(&mut transaction, &a, &counter, &expected, "b_completed").await);
+    assert_eq!(
+        counter.checks.load(Ordering::Relaxed) == before_checks,
+        scoped
+    );
     let SourcePreparationOutcome::Complete(result) = observed(&mut transaction, &b).await else {
         panic!("B fully replayed")
     };
@@ -400,6 +458,7 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
         counts.iter().all(|(_, before, after)| before == after),
         "unrelated updates recomputed queried A: {counts:?}"
     );
+    let mut historical = transaction.clone();
     // An additional observed own-root record is relevant even when its tree is
     // unchanged: this original no longer consumes the complete transcript.
     let request = epoch
@@ -417,7 +476,7 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
             expected.final_state().entries().to_vec(),
         )
         .unwrap();
-    transaction = replace_workspace(transaction, epoch).await;
+    transaction = publish_workspace(transaction, epoch, scoped).await;
     let before = counter.count.load(Ordering::Relaxed);
     assert!(
         matches!(observed(&mut transaction,&a).await,SourcePreparationOutcome::Complete(result) if result.is_err())
@@ -425,7 +484,7 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
     assert!(counter.count.load(Ordering::Relaxed) > before);
     // Fresh command identity invalidates a prior completion; the new missing
     // reservation is a Need, not a cached or fabricated empty transcript.
-    transaction = replace_workspace(transaction, empty(72)).await;
+    transaction = publish_workspace(transaction, empty(72), scoped).await;
     let before = counter.count.load(Ordering::Relaxed);
     let value = transaction.compute(&a).await.unwrap();
     assert!(
@@ -435,12 +494,19 @@ async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress(
         &value
     ));
     assert!(counter.count.load(Ordering::Relaxed) > before);
-    transaction = replace_workspace(transaction, RepositoryWorkspaceEpoch::revoked()).await;
+    transaction = publish_workspace(transaction, RepositoryWorkspaceEpoch::revoked(), scoped).await;
     let before = counter.count.load(Ordering::Relaxed);
     assert!(
         matches!(observed(&mut transaction,&a).await,SourcePreparationOutcome::Complete(result) if result.is_err())
     );
     assert!(counter.count.load(Ordering::Relaxed) > before);
+    unchanged_a(&mut historical, &a, &counter, &expected, "old_revision").await;
+}
+
+#[tokio::test]
+async fn observed_original_a_stays_cached_while_unrelated_b_and_source_progress() {
+    original_dependency_cutoffs(false).await;
+    original_dependency_cutoffs(true).await;
 }
 
 #[tokio::test]

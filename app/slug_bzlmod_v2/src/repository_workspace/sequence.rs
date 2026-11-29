@@ -15,7 +15,7 @@ mod body_pool_work;
 #[cfg(test)]
 mod body_pool_work_tests;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Allocative)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceRetention {
     state_versions: usize,
     executes: usize,
@@ -299,7 +299,7 @@ impl RepositoryWorkspaceRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+#[derive(Debug, Clone, PartialEq, Eq, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceTranscript {
     reservation: Arc<RepositoryWorkspaceReservation>,
     initial: Arc<RepositoryWorkspaceState>,
