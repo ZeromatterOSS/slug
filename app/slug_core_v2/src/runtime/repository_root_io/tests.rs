@@ -125,6 +125,48 @@ fn ensure_directory_preserves_mkdir_umask_and_existing_modes() {
 }
 
 #[test]
+fn rooted_create_prepares_parents_and_refuses_unadmitted_leaves() {
+    let fixture = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    symlink(outside.path(), fixture.path().join("alias")).unwrap();
+
+    let leaf = Path::new("new/nested/body");
+    let mut created = io.create_regular_with_parents(leaf, 0o777).unwrap();
+    created.write_all(b"rooted").unwrap();
+    drop(created);
+    assert_eq!(read(&io, "new/nested/body"), b"rooted");
+    assert_eq!(
+        io.create_regular_with_parents(leaf, 0o777)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(read(&io, "new/nested/body"), b"rooted");
+    assert!(
+        io.create_regular_with_parents(Path::new("alias/nested/body"), 0o777)
+            .is_err()
+    );
+    assert!(!outside.path().join("nested").exists());
+
+    let bounded = RootIo::new(
+        &root,
+        RootIoLimits {
+            max_depth: 2,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert!(
+        bounded
+            .create_regular_with_parents(Path::new("uncreated/nested/body"), 0o777)
+            .is_err()
+    );
+    assert!(!fixture.path().join("uncreated").exists());
+}
+
+#[test]
 fn removed_display_never_falls_back_to_new_host_directory() {
     let fixture = tempfile::tempdir().unwrap();
     let display = fixture.path().join("display");

@@ -67,10 +67,8 @@ both manifests, file, ordered distdir and HTTPS.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
-[Source phases][source-split] spend 154–158 ms in packed extraction and 225–229 ms
-in both manifests. [Rooted traversal][source-traversal] takes 40 ms in packed
-extraction and 59–61 ms in scan parent lookups. Fuse BCR regular-file creation
-with its parent walk, then assess the scan path.
+[Source phases][source-split], [traversal][source-traversal] and [BCR create][source-create].
+Scan parent lookups take 59–61 ms. Assess reuse with fresh checks through EOF.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -152,14 +150,13 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-The six-archive gate and authored General glob cquery passed.
-Production activation, its Rust REAPI gate and full Slug closure remain open
-under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
-0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
-Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-The [last matched retained gate][current-retained-gate] passed RSS at 0.647×–0.653×.
-Slug took 7.973–8.004 s and Bazel 3.102–3.555 s. Build latency is 2.25×–2.57×
-against the 1.25× ceiling.
+The six-archive gate and authored General glob cquery passed. Activation,
+Rust REAPI and full Slug closure remain open under [readiness][readiness].
+Count verified shared address spaces once. CrateInfo RSS was 0.753×–1.118×
+Bazel (`1e87600ed`). Cold Build RSS was 0.591× and wall was 26.755/13.799 s
+(`c9ecdce9e189`). The [matched retained gate][current-retained-gate] passed
+RSS at 0.647×–0.653×. Slug took 7.973–8.004 s and Bazel 3.102–3.555 s.
+Build wall ratio was 2.25×–2.57× against a 1.25× ceiling.
 
 ## Evidence and history
 
@@ -222,6 +219,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-split]: wp1225-source-populate-finalize-2026-11-29.json
 [source-traversal]: wp1225-source-rooted-traversal-2026-11-29.json
+[source-create]: wp1225-source-fused-parent-create-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

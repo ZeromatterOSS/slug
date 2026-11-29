@@ -391,8 +391,7 @@ fn extract_bcr_stream(
                     return Err(materialization("selected BCR entry exceeds size limit"));
                 }
                 payload = checked_payload(payload, size)?;
-                root.parent(&path)?;
-                let mut output = root.regular(&path)?;
+                let mut output = root.create_regular(&path)?;
                 tar.copy_exact(size, &mut output, &path)?;
                 output.flush().map_err(|error| {
                     materialization(format!("flushing selected BCR file {path}: {error}"))

@@ -1,0 +1,345 @@
+{
+  "source": "bbdb51615d2207b0291247b9dc8324b713f8557c",
+  "prior": "wp1225-source-rooted-traversal-2026-11-29.json",
+  "scope": "Protected retained instrumented ABBA with fresh NativeLink 1.7.1 per lane. Separately qualify the uninstrumented candidate and compare the rebuilt loadable ELF.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe_baseline": "9a7596ae3afb95fa6d3db7e92fa73d67408208463db57a49e0e7244b2f7727c6",
+    "probe_candidate": "8e96a28bb6ce2298b25767b939f6122fa5399eeab7c36b21459e282ee3979da8",
+    "stock_candidate": "8d703e97825fe4056ff94d39930e899b0305c27726298b2094d2068d2c61f001",
+    "stock_rebuild": "160ac3c8d8fb1c4842910ec2d0ce3abcf25f5b63910d88e10b4839dc064e0f05"
+  },
+  "changed_tracked_sha256": "cc724a20e80c6c4a86a9d6108cf8ae886b7ee5e549eef8019d308b477fb8c127",
+  "contract": [
+    "Validate the entire leaf path before preparing parents. The caller already owns the exclusive writable root.",
+    "The rooted create opens the leaf through the just-prepared directory descriptor. Existing nofollow, single-link, device and opened/named checks are shared with regular writes. Directory umask and file modes remain checked.",
+    "The ordinary destination uses its existing parent preparation. Rooted symlink and directory installation still use their existing operations. Both fresh Source manifests and full reads remain mandatory."
+  ],
+  "lane_columns": [
+    "variant",
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [
+      "baseline",
+      7531482385,
+      5368938230,
+      660580
+    ],
+    [
+      "candidate",
+      7464261734,
+      5440594487,
+      659496
+    ],
+    [
+      "candidate",
+      7480810548,
+      5388991076,
+      657664
+    ],
+    [
+      "baseline",
+      7485094215,
+      5430603008,
+      661028
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "elapsed_ns",
+    "components_or_bytes"
+  ],
+  "phases": {
+    "SourcePackedExtract": [
+      [1, 156408877, 67196890],
+      [1, 152808882, 67196890],
+      [1, 152744562, 67196890],
+      [1, 164111906, 67196890]
+    ],
+    "SourcePackedEnsure": [
+      [4492, 24249812, 18500],
+      [4492, 23750534, 18500],
+      [4492, 24044755, 18500],
+      [4492, 24516572, 18500]
+    ],
+    "SourcePackedParent": [
+      [4492, 16342100, 17552],
+      [948, 3275598, 3405],
+      [948, 3284613, 3405],
+      [4492, 16391373, 17552]
+    ],
+    "SourcePackedOpenWrite": [
+      [3544, 11879419, 0],
+      [3544, 12017953, 0],
+      [3544, 12141602, 0],
+      [3544, 11983278, 0]
+    ],
+    "SourceInitialCapture": [
+      [4, 114789157, 249101647],
+      [4, 116788412, 249101647],
+      [4, 116403802, 249101647],
+      [4, 116870172, 249101647]
+    ],
+    "SourceFinalCapture": [
+      [4, 113518049, 249101647],
+      [4, 115049197, 249101647],
+      [4, 114776865, 249101647],
+      [4, 114708603, 249101647]
+    ],
+    "SourceScanParent": [
+      [16468, 59545839, 62196],
+      [16468, 59943665, 62196],
+      [16468, 60139156, 62196],
+      [16468, 59812178, 62196]
+    ]
+  },
+  "pair_columns": [
+    "packed_extract_saved_ns",
+    "packed_parent_saved_ns",
+    "build_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      3599995,
+      13066502,
+      67220651,
+      -71656257,
+      0.9983590178328136
+    ],
+    [
+      11367344,
+      13106760,
+      4283667,
+      41611932,
+      0.9949109568732338
+    ]
+  ],
+  "validation": "Exact CrateInfo, all four ordered actions and worker outputs, publication, unchanged sealed XZ and packed Source digests match. The restored candidate loadable ELF matches.",
+  "tests": {
+    "focused": 16,
+    "installed": [
+      "one-shot",
+      "retained",
+      "contended"
+    ]
+  },
+  "decision": "Accept one rooted parent walk per BCR regular-file create. Packed extraction improves in both pairs. Full Build results are from instrumented binaries. Keep the 1.25× matched Bazel gate open and assess scan parent reuse next.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/summary.json",
+      12077,
+      "4008af924de31254e8fb00d76f830892c6f9122bd2fd7269b133f5c3dfa84791"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/measurement.json",
+      2412,
+      "e00b6911248cd0394e37c95ce7292bab618a03ad308e72f8114adbf1a39ad885"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/timeline.json",
+      1203,
+      "a14e60ee1fc3553381d61e572e6fba0d12236837aaf845af92ee3ad3ac260a7c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/replay-sha.json",
+      775,
+      "544fe5e83f87fc2ca652d27f093a0b34f1ec8a202e1cd599e51136b6d231270f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/packed-seals.json",
+      284,
+      "17e317fff7261d8ecb2ab77f4dc2fa66e26473809f4f508d62484449684dea12"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/preupload.json",
+      2355,
+      "84cc5dd1aab8d661b10e7f9c25cf355801fb71017ef2ec66908b09cc9e0d9f60"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/build.window.json",
+      155,
+      "fa84e156a81c35fb8c63875dc3776a8363016847d83cdf62fbbe11ec1e9a1922"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/0-baseline/nativelink.ready",
+      2060,
+      "11ce83b6b2517b28635ab391aa8d5cb0a8dcddcae0e6fde029281fd993f2a4bd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/measurement.json",
+      2413,
+      "da70ff5a994a3efd788b60ab9f6d130974a37d22a579d666bf8a06731834cf7e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/timeline.json",
+      1203,
+      "d11298cc55dde5f982c143d87b62cec8bb033326d65be4673e0ab9fd49da88d8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/replay-sha.json",
+      775,
+      "ccf6ff20be933dab99ba8be19fe1de7a6cfb0560b09c55cf5fb89b3f4d62a0ce"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/packed-seals.json",
+      284,
+      "d5872cb71d4c9bec44c9afb89dbac434b9ae3f45a693577dc96cb80f9bb42324"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/preupload.json",
+      2351,
+      "d88ff9706d2177ce1b892048d1aff16b71ad91a7ae4589fd8bb8a5795bb79e7d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/build.window.json",
+      155,
+      "c145e4595f4bc746bd8e8b5fbbeb2eebbd93ce4beb5454a6890a32a331fd8abc"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/1-candidate/nativelink.ready",
+      2060,
+      "a06acbe28dbe6f2dc1719a780f5cfd9173021607129d51ab4cd8e3c4173fc1e8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/measurement.json",
+      2412,
+      "b83c9cb5c30bd9ad70f3c02bfa54cd46882a9029f85bf7ea8ae07cb896a076e5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/timeline.json",
+      1203,
+      "36f3e42a08640e19528621e8bb24b4f93b19181a897a3bc982890adeb1816d9e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/replay-sha.json",
+      775,
+      "764d40ad97d5fff72810ffe614da8a7cb8ac6d508768b0ef6680655cc9c2baf9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/packed-seals.json",
+      284,
+      "a9f46868a0e43aa3277c883f3774045dd87799d2d9dec6be148cc6fe28f9e24f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/preupload.json",
+      2351,
+      "02374c238b9591138bc36bbe42f3d314c4ec4be6fcb8b1ec13b824a691acfe34"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/build.window.json",
+      155,
+      "f85b0146f7fb474406003f2ff4876ae7959d60933a6ca7c79bd1d1e53032047e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/2-candidate/nativelink.ready",
+      2060,
+      "05cf8b0e8037f556b9e0879d394fda6f8393564a8ca43b140559ba9b1e54f6b9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/measurement.json",
+      2411,
+      "5f1ec1f92bed66f72eecf8a8b06dc95bb8fc30ba3e0807122f3642e8833ce6db"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/timeline.json",
+      1203,
+      "b89e1df5f662e916a22f4223ead91b6b62c3f0d8eac7874580a305b3404fa3a0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/replay-sha.json",
+      775,
+      "0d357520444043c02ad987037321a1383cf4c2ac729f9d251aafde039ad03596"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/packed-seals.json",
+      284,
+      "181a803d4b8482d1b20357f23f41c48c915849303c5acc7f8bbc1fa1c663572c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/preupload.json",
+      2354,
+      "ad39ac038ed0f41889a239aa3a211cacd7b853b3a906da2c16319f76ac92484c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/build.window.json",
+      155,
+      "5fa5927956140bf9f30b542e378b5951c2e07ff1fde63a1f92d30ee4c6fbe8f0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.L0bgMY/3-baseline/nativelink.ready",
+      2060,
+      "9e5cf5a31be5b5bc707b43a1c80b98a9dd190b2302737354afe14de97c97b122"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/proof/probe-run.tail",
+      432,
+      "fd73d4be3412041e2cc7e4a7933bbf4bb57788d1f83e02769d36de884a66f13f"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/proof/probe-compile.tail",
+      16384,
+      "f7974c4f604617fb31b75bab865f601f4d96a416f006e5b5e4b782349f8c6ce9"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/tests.tail",
+      1988,
+      "679c7c8b181ff1c2363ed9219ba5d2c28e2495821ba5b9b1f37ba2b693e85bb7"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/test-preflight.tail",
+      57,
+      "6cdcdeb5b225066219e52ee7724ac246296e53935d42ceb4a772fb8122d77ffc"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/qualification.tail",
+      156,
+      "0689323a0c0e701a62f9b6941b0bca0d263e82d7acaa990da7e5649d842934f9"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/proof/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/build.tail",
+      16384,
+      "cf95756653723b33afdd88bfb83fda4ce935bb2b56333c36d49c33ba5d14561b"
+    ],
+    [
+      "/tmp/slug-wp425-source-parent-create.oSU1xd/proof/restored-build.tail",
+      16384,
+      "c439b1580d1cf69183c053dd38096725dea53ebcec0e39e61bffdf71853ff758"
+    ]
+  ]
+}

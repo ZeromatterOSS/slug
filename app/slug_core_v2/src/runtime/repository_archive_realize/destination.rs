@@ -9,7 +9,7 @@ use super::materialization;
 pub(super) trait Destination {
     fn directory(&self, path: &str) -> Result<(), ArchiveMaterializationError>;
     fn parent(&self, path: &str) -> Result<(), ArchiveMaterializationError>;
-    fn regular(&self, path: &str) -> Result<File, ArchiveMaterializationError>;
+    fn create_regular(&self, path: &str) -> Result<File, ArchiveMaterializationError>;
     fn mode(&self, path: &str, file: &File, mode: u32) -> Result<(), ArchiveMaterializationError>;
     fn link(&self, path: &str, target: &str) -> Result<(), ArchiveMaterializationError>;
 }
@@ -30,7 +30,8 @@ impl Destination for PathDestination<'_> {
         }
         Ok(())
     }
-    fn regular(&self, path: &str) -> Result<File, ArchiveMaterializationError> {
+    fn create_regular(&self, path: &str) -> Result<File, ArchiveMaterializationError> {
+        self.parent(path)?;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -69,12 +70,9 @@ impl Destination for crate::runtime::repository_root_io::RootIo<'_> {
         self.ensure_directory(parent, 0o777)
             .map_err(|e| materialization(format!("creating selected BCR parent for {path}: {e}")))
     }
-    fn regular(&self, path: &str) -> Result<File, ArchiveMaterializationError> {
-        self.open_write_regular(
-            Path::new(path),
-            crate::runtime::repository_root_io::WriteMode::CreateNew,
-        )
-        .map_err(|e| materialization(format!("creating selected BCR file {path}: {e}")))
+    fn create_regular(&self, path: &str) -> Result<File, ArchiveMaterializationError> {
+        self.create_regular_with_parents(Path::new(path), 0o777)
+            .map_err(|e| materialization(format!("creating selected BCR file {path}: {e}")))
     }
     fn mode(&self, path: &str, file: &File, mode: u32) -> Result<(), ArchiveMaterializationError> {
         self.chmod_regular(file, mode)

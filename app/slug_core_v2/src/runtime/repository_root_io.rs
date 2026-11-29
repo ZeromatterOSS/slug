@@ -168,16 +168,21 @@ impl<'root> RootIo<'root> {
         self.directory(relative)
     }
 
-    fn parent<'path>(&self, relative: &'path Path) -> io::Result<(File, &'path Path)> {
+    fn split_parent<'path>(&self, relative: &'path Path) -> io::Result<(&'path Path, &'path Path)> {
         let bytes = self.validate_path(relative, false)?;
         let (parent, name) = match bytes.iter().rposition(|byte| *byte == b'/') {
             Some(index) => (&bytes[..index], &bytes[index + 1..]),
             None => (&b""[..], bytes),
         };
         Ok((
-            self.directory(Path::new(OsStr::from_bytes(parent)))?,
+            Path::new(OsStr::from_bytes(parent)),
             Path::new(OsStr::from_bytes(name)),
         ))
+    }
+
+    fn parent<'path>(&self, relative: &'path Path) -> io::Result<(File, &'path Path)> {
+        let (parent, name) = self.split_parent(relative)?;
+        Ok((self.directory(parent)?, name))
     }
 
     /// Empty relative path denotes the actual root descriptor itself.
@@ -408,6 +413,10 @@ impl<'root> RootIo<'root> {
     /// mkdirat honors the current umask, like the existing Path adapter.
     /// Existing directory modes are preserved. No mutation of the root mode.
     pub fn ensure_directory(&self, relative: &Path, mode: u32) -> io::Result<()> {
+        self.ensure_directory_open(relative, mode).map(drop)
+    }
+
+    fn ensure_directory_open(&self, relative: &Path, mode: u32) -> io::Result<File> {
         let mode = checked_mode(mode)?;
         let bytes = self.validate_path(relative, true)?;
         self.root_stat()?;
@@ -422,7 +431,19 @@ impl<'root> RootIo<'root> {
             self.same_device(&linux::stat(&next)?)?;
             current = next;
         }
-        Ok(())
+        Ok(current)
+    }
+
+    /// Prepare the parent and create the regular leaf under the caller's
+    /// exclusive mutation lease, using the directory just opened by the walk.
+    pub(super) fn create_regular_with_parents(
+        &self,
+        relative: &Path,
+        parent_mode: u32,
+    ) -> io::Result<File> {
+        let (parent, name) = self.split_parent(relative)?;
+        let parent = self.ensure_directory_open(parent, parent_mode)?;
+        self.open_write_regular_at(&parent, name, WriteMode::CreateNew)
     }
 
     /// Streaming archive adapter: opens without O_TRUNC, verifies a single-link
@@ -431,14 +452,23 @@ impl<'root> RootIo<'root> {
     /// does not bound arbitrary subsequent writes performed by that caller.
     pub fn open_write_regular(&self, relative: &Path, mode: WriteMode) -> io::Result<File> {
         let (parent, name) = self.parent(relative)?;
-        match linux::lstat(&parent, name) {
+        self.open_write_regular_at(&parent, name, mode)
+    }
+
+    fn open_write_regular_at(
+        &self,
+        parent: &File,
+        name: &Path,
+        mode: WriteMode,
+    ) -> io::Result<File> {
+        match linux::lstat(parent, name) {
             Ok(metadata) => self.check_regular_metadata(&metadata)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let file = linux::open_regular(&parent, name, true, Some(mode))?;
+        let file = linux::open_regular(parent, name, true, Some(mode))?;
         let opened = self.check_regular(&file)?;
-        if !unchanged(&opened, &linux::lstat(&parent, name)?) {
+        if !unchanged(&opened, &linux::lstat(parent, name)?) {
             return Err(stale());
         }
         file.set_len(0)?;
