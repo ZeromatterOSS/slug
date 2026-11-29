@@ -1,0 +1,141 @@
+{
+  "source": "aeaef097c5c8eea7406da084786852f6fc58efd0",
+  "gate": "wp1225-retained-gate-after-pid1-2026-11-29.json",
+  "prior_live_attribution": "wp1225-required-readback-phases-2026-11-29.json",
+  "scope": "Scratch release-symbols replay of the required ByteStream blobs for the four protected Build actions. It uses the actual NativeLink CAS files in digest order and splits each file into 64 KiB updates, reproducing each action's observed counts and bytes.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "toolchain": "nightly-2025-09-14",
+  "sha2": "0.10.9",
+  "tokio": "1.53.1",
+  "blobs": 147,
+  "chunks": 37093,
+  "bytes": 2425676502,
+  "columns": [
+    "channel_capacity",
+    "wall_ns",
+    "sha_update_ns"
+  ],
+  "rows": [
+    [
+      0,
+      1032919086,
+      942682015
+    ],
+    [
+      1,
+      964510218,
+      944823893
+    ],
+    [
+      4,
+      959717976,
+      942789142
+    ],
+    [
+      4,
+      960506810,
+      943590199
+    ],
+    [
+      1,
+      962590679,
+      944140553
+    ],
+    [
+      0,
+      1022261608,
+      942491311
+    ],
+    [
+      4,
+      962164707,
+      944279542
+    ],
+    [
+      0,
+      1024885690,
+      942572668
+    ],
+    [
+      1,
+      964626689,
+      944036657
+    ],
+    [
+      1,
+      964464967,
+      944274357
+    ],
+    [
+      0,
+      1023962825,
+      942597223
+    ],
+    [
+      4,
+      962192958,
+      945294678
+    ]
+  ],
+  "medians": [
+    [
+      0,
+      1024424258,
+      942584946
+    ],
+    [
+      1,
+      964487592,
+      944207455
+    ],
+    [
+      4,
+      961335758,
+      943934870
+    ]
+  ],
+  "median_wall_saved_ns": 63088500,
+  "observations": [
+    "Capacity zero hashes inline. The other lanes move owned frames to one scoped SHA worker per action and join it before proceeding. The stated queue cap excludes the frame being processed and the producer frame pending send.",
+    "Each lane checks EOF, lengths and all 147 expected SHA-256 digests. The scratch producer reads cached files. It omits gRPC, concurrent readers, small-blob batches and Source checks.",
+    "Four queued frames improve median replay by 63 ms while SHA work stays near 943 ms. This measures a single worker overlapping a local producer. Keep the existing readback path and prioritize recomputation around Workspace reservation and operation retries."
+  ],
+  "raw": {
+    "release-symbols.tsv": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/release-symbols.tsv",
+      "bytes": 268,
+      "sha256": "f82d6ae6794b3ebd3029050a5f66e6d54a336792b88f694c0e9c430127f41df9"
+    },
+    "manifest.tsv": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/manifest.tsv",
+      "bytes": 12053,
+      "sha256": "8a39485d6101b4c5e81e1a93dbc73033edb2752fd4fd0a5094f88426f3359e36"
+    },
+    "manifest.py": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/manifest.py",
+      "bytes": 2031,
+      "sha256": "4bfe5b73752f05232ecf82522e4202d071289c98a9083368e865231ae0cdcf2b"
+    },
+    "src/main.rs": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/src/main.rs",
+      "bytes": 5174,
+      "sha256": "07cfff5f9b540a0854a36371a98190ca91ae7b9d8ab3d5bdc64ba28558fa223d"
+    },
+    "Cargo.lock": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/Cargo.lock",
+      "bytes": 2852,
+      "sha256": "4ffd8a62fc46fe205345bb77f80416c2e78ab19f7ce86b30b6bdc8afb85a6f11"
+    },
+    "Cargo.toml": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/Cargo.toml",
+      "bytes": 354,
+      "sha256": "e67a0521a46bbfd0ded65f0e1468b2c0deade0b79c53ad727ba7b840796192fa"
+    },
+    "build-release-symbols.tail": {
+      "path": "/tmp/slug-wp425-sha-handoff.7ERSxa/build-release-symbols.tail",
+      "bytes": 513,
+      "sha256": "7ba20f190aaee6aee6c5a6f619a99ef9c30314eed352288f868be6d0079cc7a9"
+    }
+  },
+  "binary_sha256": "b54b7465b1a91f8cbeb702f398094bcbbcbbf76ebfaa08cc216077c94dc9e449"
+}

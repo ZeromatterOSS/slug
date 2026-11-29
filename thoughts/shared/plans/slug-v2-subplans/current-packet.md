@@ -77,10 +77,10 @@ continuation trials are indexed at `f8e5368b4`, lines 75–78.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
 refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Upload commit][upload-commit] puts 465 of 474 ms before the later store closes.
-[PID1 wakeups][native-child-exit] advanced first queue 207 ms. [Archive file
-pairs][archive-pair-trial] missed seal timing. [NeedRepository][need-repo]
-spends 364 of 368 ms in those native owners. Measure bounded SHA handoff on
-the actual CAS chunk distribution before changing the readback owner.
+[PID1 wakeups][native-child-exit] saved 207 ms before first queue.
+[Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
+spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
+63 ms in local replay. Trace graph work in Workspace reservation and operation retries.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -235,6 +235,7 @@ Full chronology is pinned to Git commit
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
+[sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
