@@ -223,7 +223,10 @@ An async reader retains its permit through queued or running blocking work
 and releases it after its descriptor and chunk credits retire.
 The explicit Action Cache lookup follows full source certification. A miss
 returns the same staged action for a fresh certificate check before Execute
-submission. A hit follows the existing verified output path.
+submission. A hit follows the existing verified output path. The shared Linux
+connector requests a prompt ACK when it must wait after receiving data. Tonic
+continues to own the connection, TLS and HTTP/2. See the
+[connector receipt](wp1225-reapi-ack-connector-acceptance-2026-11-29.json).
 
 The chain rebuilds input Directory messages from verified producer file children,
 marks source/generated/forced-param files executable, preserves empty declared tree

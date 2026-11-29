@@ -1,5 +1,5 @@
 {
-  "checksum": "50f0f72600615e40f5ac88a8aa6ccc5d948deb8719c1c2a26ddf5c78e884710f",
+  "checksum": "5f876a2a5b4d077226b6f8c97eed879b7ac8ea5659fa665868df8b0fe59c3284",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -22587,7 +22587,18 @@
               "target": "tonic"
             }
           ],
-          "selects": {}
+          "selects": {
+            "cfg(target_os = \"linux\")": [
+              {
+                "id": "hyper-util 0.1.20",
+                "target": "hyper_util"
+              },
+              {
+                "id": "libc 0.2.189",
+                "target": "libc"
+              }
+            ]
+          }
         },
         "deps_dev": {
           "common": [
@@ -31624,6 +31635,11 @@
       "wasm32-wasip1"
     ],
     "cfg(target_os = \"hermit\")": [],
+    "cfg(target_os = \"linux\")": [
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-nixos-gnu"
+    ],
     "cfg(target_os = \"macos\")": [
       "aarch64-apple-darwin"
     ],

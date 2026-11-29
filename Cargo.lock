@@ -3651,6 +3651,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.21.7",
  "flate2",
+ "hyper-util",
+ "libc",
  "prost",
  "prost-types",
  "serde_json",

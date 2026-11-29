@@ -87,7 +87,7 @@ impl SourceActionTransport for SourceReapiTransport {
                     .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?;
                 let channel = plan
                     .inputs()
-                    .run_while_active(endpoint.connect())
+                    .run_while_active(crate::transport::connect(&endpoint))
                     .await
                     .map_err(cache_error)?
                     .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?;

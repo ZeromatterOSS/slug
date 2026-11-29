@@ -17,6 +17,7 @@ pub mod evidence;
 pub mod executor;
 pub mod input_tree;
 pub mod proto;
+mod transport;
 
 pub use action_cache::ActionCacheEntry;
 pub use action_cache::ActionCacheStatus;

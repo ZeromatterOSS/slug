@@ -16,6 +16,10 @@ slug_reapi_cache_v2 = { workspace = true }
 tokio = { workspace = true }
 tonic = { workspace = true, features = ["transport"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+hyper-util = { workspace = true, features = ["client-legacy", "tokio"] }
+libc = { workspace = true }
+
 [dev-dependencies]
 base64 = { workspace = true }
 flate2 = { workspace = true }

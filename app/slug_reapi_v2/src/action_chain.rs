@@ -423,8 +423,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     )
                 });
                 let channel = if remote {
-                    endpoint
-                        .connect()
+                    crate::transport::connect(&endpoint)
                         .await
                         .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?
                 } else {

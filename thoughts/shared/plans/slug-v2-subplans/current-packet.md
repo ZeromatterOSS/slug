@@ -79,8 +79,8 @@ after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
 Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
-[CAS replay][cas-ack] isolated a 40–42 ms split response. Test prompt ACKs
-when the shared Linux REAPI connector runs out of readable data.
+[CAS replay][cas-ack] isolated 40–42 ms stalls. [Prompt ACKs][ack-connector]
+on Linux saved 0.86–1.44 s in retained Slug pairs. Refresh the matched Bazel gate.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -174,7 +174,7 @@ gate remains open at 2.83×–2.89×.
 
 ## Evidence and history
 
-Rust, Archive and publication receipts are indexed at `7f99dd867`, lines 9–76.
+Rust, Archive and publication receipts are at `7f99dd867`, lines 9–76.
 See [Archive writer][archive-writes] and [attribution][attribution].
 
 - [Glob][glob] covers fact custody, Source context and A/B/A restoration.
@@ -231,6 +231,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [bcr-gzip]: wp1225-bcr-gzip-phases-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
+[ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

@@ -269,9 +269,9 @@ async fn execute_prepared(
     let endpoint = tonic_endpoint(executor)?;
     let owned_blobs = owned_blobs(&command, &identity, &input_tree);
 
-    let channel = tonic::transport::Endpoint::from_shared(endpoint.clone())
-        .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?
-        .connect()
+    let endpoint = tonic::transport::Endpoint::from_shared(endpoint)
+        .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?;
+    let channel = crate::transport::connect(&endpoint)
         .await
         .map_err(|error| RemoteExecutionError::Transport(error.to_string()))?;
     let mut cache = CacheClient::new(
