@@ -1,0 +1,134 @@
+{
+  "source": "66aa8304d6168478aa68fbfab47b3780d66c86f1",
+  "scope": "Protected retained SHA-pinned Rust Build after a matching CrateInfo command and before any earlier Build on that daemon.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "wall_ns": 10871325658,
+  "first_worker_ns": 8085254074,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "process_cpu_ns",
+    "bytes"
+  ],
+  "rows": {
+    "ArchiveAcquisition": [
+      4,
+      89768195,
+      89486992,
+      90773418
+    ],
+    "BeforeExtraction": [
+      4,
+      39189220,
+      39354852,
+      90773418
+    ],
+    "Extraction": [
+      4,
+      524944735,
+      523386848,
+      90773418
+    ],
+    "DecoderRead": [
+      23043,
+      416187245,
+      null,
+      252917760
+    ],
+    "AfterExtraction": [
+      4,
+      39334432,
+      39223371,
+      90773418
+    ],
+    "Overlays": [
+      4,
+      1440,
+      1430,
+      0
+    ],
+    "Patches": [
+      4,
+      165500,
+      165570,
+      917
+    ],
+    "Module": [
+      4,
+      93150,
+      93210,
+      7869
+    ]
+  },
+  "interpretation": [
+    "Decoder reads are inside Extraction. Their wall time includes gzip decode, CRC and compressed file reads. Decoder process CPU was not sampled per read.",
+    "Acquisition includes the original archive capture and its verification before extraction. Verification on both sides of extraction checks the same 90,773,418 compressed bytes in separate passes.",
+    "Overlay and patch timing applies to this exact workload. The four archive plans do not supply overlay bodies."
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4623945,
+      389042688
+    ],
+    [
+      1,
+      4623946,
+      21228544
+    ],
+    [
+      1,
+      4623947,
+      41669120
+    ],
+    [
+      1,
+      4623948,
+      7398400
+    ],
+    [
+      1,
+      4623949,
+      194702336
+    ],
+    [
+      1,
+      4623950,
+      166473728
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "next": "Compare an operation-local decoded tar buffer across header, padding, payload and final EOF. Keep compressed verification, charged decode bounds, cancellation and rooted writes.",
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.MtCbFR/summary.json",
+      "sha256": "0ac27dde26e699b134cafa1cdcbc079ad21a19b2bd7377e512219822b53218c9"
+    },
+    "probe_cli_sha256": "2cdca10d732864fb2c41a82cbb63494bffec604f5b1ba0b4d262c16d36cff415",
+    "probe_patch_sha256": "d945434145f6c0f3a02f331dff4756dcd7aed913fbdd3b00ce96b9d07b4f500d",
+    "clean_cli_sha256": "cbda604ed9b2da1559eedf8717f2694c223e1525cafbfe54e337ddc06c6e153c",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "protected_startup_sha256": "38e1f65773ba96fbb1f7ad2e7286211912ae23e0c2796b4c23a8e1c659f6afb2"
+  }
+}

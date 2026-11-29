@@ -63,29 +63,15 @@ Starlark source and matched four pinned CrateInfo rows with empty stderr.
 Pinned retained Build, Archive reuse, action planning, rooted reads, builtin
 environment reuse, cached activation, CAS batching and scheduler receipts are in
 `41dfe1c8f`, lines 63–79.
-[Scoped Workspace inputs][scoped-workspace] lowered mean retained Build wall from
-14.909 s to 12.651 s with matching worker outputs. Workspace input updates
-accounted for 1,895 downstream invalidations, down from 109,348. In the original
-A/B fixture, B's reservation and completion leave A outside dependency checks.
-Core retains the full epoch for native admission and revokes slots atomically.
-[Scoped materialization inputs][scoped-materialization] publish the active
-association per repository and leave Core's complete workset and retained
-physical ownership intact. Result-driven invalidations fell from 99,660 to 207.
-Mean retained Build wall fell from 13.136 s to 11.519 s with four matching
-worker outputs. Failed publication restores accepted slots and clears the
-provisional workset.
-[Pre-worker attribution][preworker] measured 2.22 s of root compute and
-3.57 s of native progress. The first remote action opened and uploaded 58
-rooted sources in 1.73 s for 606 MB. Source archive population took 0.59 s.
-The [buffer reuse][reader-buffer] and [paired upload][paired-uploads]
-comparisons retained serial staging and per-job reader buffers.
-[Committed path-cell deltas][path-deltas] reduced attempted raw path
-publications from 1,295,749 to 4,474, with 960 actual changes in both traces.
-Mean retained Build wall fell from 11.465 s to 10.657 s.
-Core keeps full installation, retry recovery, selected publication and
-restoration. It derives deltas from confirmed native attempt commits.
-Measure the four BCR Source archive populations by compressed input
-verification, extraction and overlays before selecting a change there.
+Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
+inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
+complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
+[Pre-worker attribution][preworker] and the [reader buffer][reader-buffer] and
+[paired upload][paired-uploads] comparisons retain serial Source staging.
+[BCR Source attribution][bcr-source-population] measured 525 ms of extraction
+with 416 ms in gzip reads and 79 ms in the two compressed-input checks.
+Compare reuse of a bounded decoded tar buffer across headers, padding, payload
+and EOF on the protected retained Build.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -235,6 +221,7 @@ Full chronology is pinned to Git commit
 [reader-buffer]: wp1225-async-reader-buffer-reuse-2026-11-28.json
 [paired-uploads]: wp1225-paired-source-uploads-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
+[bcr-source-population]: wp1225-bcr-source-population-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
