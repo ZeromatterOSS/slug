@@ -9,11 +9,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
 [Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Earned Archive SHA][archive-handoff] saves 291 ms on repeat Build after full reads.
-[CrateInfo][earned-digests] earns zero Archive digests. [Native recurrence][native-recurrence]
-matched 273 slots. [TAR parsing][archive-placement] is under 0.62 ms.
-[Source restore budget][source-restore] is 107 MiB. [Packed copies][packed-read] take 2.1 ms.
-Profile launch setup in the 57 first-Build Workspace initializations.
+[Earned Archive SHA][archive-handoff] saves 291 ms on repeat Build. [CrateInfo][earned-digests]
+earns zero. [Native recurrence][native-recurrence] matched 273 slots.
+[TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
+[Source restore budget][source-restore] 107 MiB.
+[Bootstrap][bootstrap-launch] spends 138 ms from spawn return to Hello.
+Test a release-bound helper in the confined launch.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 CLI and lifecycle at `21f271d4b`. Keep Source rechecks, Loading order and rooted checks.
@@ -24,13 +25,12 @@ path and scope checks precede sealed digest reuse. Sealing, refusal, Source64
 and quota at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
 Remote clock changes require reviewed finite CAS/worker supervision, drains, one
 sticky Source budget, freshness and cancellation.
-Held readers and post-miss Host drift blocked Execute. General closes Process
-admission before transport, drains on the original clock and keeps dormant
-backing charged. Registry jobs drain after DICE idle. HTTPS resolver credit
-survives cancellation. Lifecycle evidence is at `983981a62`, lines 41–54.
-SHA-pinned CrateInfo and four actions matched (`3efd37aaa`). Held readback
-retired before cleanup and EOF on the same runtime reused uploads. Paired
-reads cut 60 BatchReads to six (`4ef19b9b2`). Keep two responses, 1 MiB requests,
+Held readers and post-miss Host drift block Execute. Close Process before transport,
+drain on the original clock and keep dormant backing charged. Registry drains
+after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
+Pinned CrateInfo and four actions matched. Readback retires before cleanup.
+EOF permits upload reuse (`3efd37aaa`). Pairing cut 60 reads to six (`4ef19b9b2`).
+Keep two responses, 1 MiB requests,
 sorted failures and Source checks. H1/H2 Registry access uses a weak transaction
 capability. Held H2 cancellation closed the connection. Transport and publication
 evidence is at `abf266471`, lines 54–71.
@@ -214,6 +214,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [source-restore]: wp1225-source-restore-budget-2026-11-29.json
 [packed-read]: wp1225-packed-read-layout-2026-11-29.json
 [archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
+[bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json

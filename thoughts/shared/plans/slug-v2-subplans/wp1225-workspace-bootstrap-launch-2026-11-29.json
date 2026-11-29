@@ -1,0 +1,469 @@
+{
+ "source": "1ed9641ef200fadef2e8803800976c23b6e4f541",
+ "prior": [
+  "wp1225-current-o3-prequeue-2026-11-29.json",
+  "wp1225-earned-archive-digest-handoff-2026-11-29.json",
+  "wp1225-native-execute-phases-2026-11-29.json"
+ ],
+ "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+ "binary_sha256": {
+  "stock": "fc8f37004599d7ddfe8703e3f484292a722b742651907eb850c6cc9fa22a5479",
+  "probe": "022a8ee050ce9659395a7879d6210a34552817b8f93f21d676591ba842c3c394",
+  "stock_rebuilt": "f6e27a483e480732b5753b9b3c2770362883a29c6bfb0f1deab930a407f8056b"
+ },
+ "profile": [
+  [
+   "installed_repository_qualification",
+   "3",
+   2
+  ],
+  [
+   "slug_bzlmod_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_cli_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_core_v2",
+   "3",
+   2
+  ]
+ ],
+ "rebuilt_elf_sections_changed": [
+  ".note.gnu.build-id",
+  ".strtab",
+  ".symtab"
+ ],
+ "contract": "Measure only native General Workspace initialization in two O3 retained first Builds after exact CrateInfo. Both lanes must pass authenticated daemon identity, all ordered worker actions and outputs, empty remote stores, and the complete seven sealed memo inventory. Divide parent and worker wall into disjoint phases and keep nested spawn spans separate. Prefer implementation only when a repeatable 10 ms aggregate cost can be removed without changing startup environment validation, root/lease checks, retirement, or helper policy. Restore the matching stock loadable ELF.",
+ "validation": "Two independently authenticated retained O3 Builds after exact CrateInfo, each with empty NativeLink stores and all four ordered worker actions and outputs matching. Six sealed XZ streams and one sealed packed Source retain identity, size and content. The final rebuilt executable matches the stock loadable ELF.",
+ "probe": "General InitializeArchive only, separately marked by the actual BootstrapLaunch trait. Caller wall spans enclose worker and thread work. Worker wall includes disjoint parent preparation and authenticated wire phases. Spawn details nest within WorkerLaunch. MirrorRows reports names, not time.",
+ "stages": [
+  "Init",
+  "CallerPrepare",
+  "CallerRun",
+  "CallerAccept",
+  "RunAdmit",
+  "ThreadSpawn",
+  "Worker",
+  "WorkerCapture",
+  "WorkerMirror",
+  "WorkerPlan",
+  "WorkerLaunch",
+  "CheckImages",
+  "BuildArgv",
+  "PrepareSpawnFds",
+  "PosixSpawn",
+  "SpawnToHello",
+  "HelloToReady",
+  "ReadyToSuccessor",
+  "CheckSuccessor",
+  "AckToDone",
+  "DoneToReap",
+  "FinishOwner",
+  "MirrorRows"
+ ],
+ "stage_columns": [
+  "calls",
+  "total_ns_or_rows",
+  "max_ns_or_rows"
+ ],
+ "partitions": {
+  "Init": [
+   "CallerPrepare",
+   "CallerRun",
+   "CallerAccept"
+  ],
+  "Worker": [
+   "WorkerCapture",
+   "WorkerMirror",
+   "WorkerPlan",
+   "WorkerLaunch",
+   "SpawnToHello",
+   "HelloToReady",
+   "ReadyToSuccessor",
+   "CheckSuccessor",
+   "AckToDone",
+   "DoneToReap",
+   "FinishOwner"
+  ],
+  "WorkerLaunch": [
+   "CheckImages",
+   "BuildArgv",
+   "PrepareSpawnFds",
+   "PosixSpawn"
+  ]
+ },
+ "lanes": [
+  {
+   "elapsed_ns": 7281772745,
+   "first_queue_ns": 5117285418,
+   "peak_rss_kib": 661372,
+   "spans": [
+    [
+     57,
+     186175542,
+     5232610
+    ],
+    [
+     57,
+     1833808,
+     237641
+    ],
+    [
+     57,
+     180979595,
+     4549127
+    ],
+    [
+     57,
+     3354159,
+     445652
+    ],
+    [
+     57,
+     34460,
+     1320
+    ],
+    [
+     57,
+     865669,
+     23430
+    ],
+    [
+     57,
+     178758611,
+     4471317
+    ],
+    [
+     57,
+     65270,
+     2970
+    ],
+    [
+     57,
+     5244094,
+     230581
+    ],
+    [
+     57,
+     171222,
+     7630
+    ],
+    [
+     57,
+     7269867,
+     317091
+    ],
+    [
+     57,
+     140951,
+     5970
+    ],
+    [
+     57,
+     298784,
+     13040
+    ],
+    [
+     57,
+     1600576,
+     64440
+    ],
+    [
+     57,
+     4931884,
+     221551
+    ],
+    [
+     57,
+     138451273,
+     3367663
+    ],
+    [
+     57,
+     9118647,
+     208601
+    ],
+    [
+     57,
+     1833527,
+     49240
+    ],
+    [
+     57,
+     372992,
+     13191
+    ],
+    [
+     57,
+     2059444,
+     45491
+    ],
+    [
+     57,
+     13296852,
+     307711
+    ],
+    [
+     57,
+     311162,
+     12810
+    ],
+    [
+     57,
+     1026,
+     18
+    ]
+   ],
+   "unattributed_ns": {
+    "Init": 7980,
+    "Worker": 564261,
+    "WorkerLaunch": 297672
+   }
+  },
+  {
+   "elapsed_ns": 7011406508,
+   "first_queue_ns": 4924885324,
+   "peak_rss_kib": 658428,
+   "spans": [
+    [
+     57,
+     183965424,
+     4714128
+    ],
+    [
+     57,
+     1786295,
+     202000
+    ],
+    [
+     57,
+     179054466,
+     4609217
+    ],
+    [
+     57,
+     3116713,
+     221921
+    ],
+    [
+     57,
+     33910,
+     1470
+    ],
+    [
+     57,
+     857427,
+     19980
+    ],
+    [
+     57,
+     176980345,
+     4561937
+    ],
+    [
+     57,
+     60520,
+     1980
+    ],
+    [
+     57,
+     4573088,
+     137271
+    ],
+    [
+     57,
+     155422,
+     4140
+    ],
+    [
+     57,
+     7025523,
+     234481
+    ],
+    [
+     57,
+     126270,
+     4300
+    ],
+    [
+     57,
+     288700,
+     7510
+    ],
+    [
+     57,
+     1469644,
+     36300
+    ],
+    [
+     57,
+     4855359,
+     182571
+    ],
+    [
+     57,
+     137995420,
+     3607773
+    ],
+    [
+     57,
+     8890862,
+     196621
+    ],
+    [
+     57,
+     1760305,
+     35060
+    ],
+    [
+     57,
+     356381,
+     8750
+    ],
+    [
+     57,
+     1986253,
+     42740
+    ],
+    [
+     57,
+     13327197,
+     308331
+    ],
+    [
+     57,
+     302762,
+     17920
+    ],
+    [
+     57,
+     1026,
+     18
+    ]
+   ],
+   "unattributed_ns": {
+    "Init": 7950,
+    "Worker": 546612,
+    "WorkerLaunch": 285550
+   }
+  }
+ ],
+ "startup_screen": {
+  "scope": "Uninstrumented O3 images on the host with an empty environment and warm OS pages. Each image runs the exact closed helper dispatch and returns 125 because the control and plan descriptors are absent. The helper-only image links to the same Core entry through a one-function main. This screens process/image startup through rejection and includes parent wait. The measurement ends before namespace setup.",
+  "paired_scope": "96 balanced alternating observations per image per experiment. Five warmup starts per image are excluded. Compare the full executable against a helper-only link and then against the full executable relinked with -z pack-relative-relocs.",
+  "thin": {
+   "full": {
+    "file_bytes": 955374264,
+    "loadable_file_bytes": 46696528,
+    "rela_bytes": 3427464,
+    "relative_relocations": 142608,
+    "samples": 96,
+    "wall_median_ns": 641912,
+    "wall_p90_ns": 805843,
+    "child_cpu_median_ns": 626000,
+    "child_cpu_p90_ns": 779000,
+    "authenticated_elf_sha256": "f6e27a483e480732b5753b9b3c2770362883a29c6bfb0f1deab930a407f8056b"
+   },
+   "helper": {
+    "file_bytes": 789465936,
+    "loadable_file_bytes": 531512,
+    "rela_bytes": 26376,
+    "relative_relocations": 994,
+    "samples": 96,
+    "wall_median_ns": 215336,
+    "wall_p90_ns": 263801,
+    "child_cpu_median_ns": 205500,
+    "child_cpu_p90_ns": 253000,
+    "authenticated_elf_sha256": "1a34801cbeb01357925138ce10406db1852a5548b2981f9e3035351e6d6ba6f3"
+   }
+  },
+  "relr": {
+   "full": {
+    "file_bytes": 955374264,
+    "loadable_file_bytes": 46696528,
+    "relative_relocations": 142608,
+    "relr_bytes": 0,
+    "rela_bytes": 3427464,
+    "glibc_relr_requirement": false,
+    "samples": 96,
+    "wall_median_ns": 682173,
+    "wall_p90_ns": 782783,
+    "child_cpu_median_ns": 666500,
+    "child_cpu_p90_ns": 770000,
+    "authenticated_elf_sha256": "f6e27a483e480732b5753b9b3c2770362883a29c6bfb0f1deab930a407f8056b"
+   },
+   "relr": {
+    "file_bytes": 951986976,
+    "loadable_file_bytes": 43309168,
+    "relative_relocations": 0,
+    "relr_bytes": 35056,
+    "rela_bytes": 4872,
+    "glibc_relr_requirement": true,
+    "samples": 96,
+    "wall_median_ns": 795133,
+    "wall_p90_ns": 893534,
+    "child_cpu_median_ns": 779000,
+    "child_cpu_p90_ns": 880000,
+    "authenticated_elf_sha256": "40dfaf882105327fbd71cc671ee4a8fbadbda6bd6e7fba79354dd5640f7ae66a"
+   }
+  },
+  "paired_wall_median_delta_ns": {
+   "helper": 426576,
+   "relr": -112960
+  }
+ },
+ "source_review": [
+  "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a, src/repo/session_repository_rule_durable_output_store.zig:99. An exclusive candidate allocates a regular directory and can use the durable root ownership index.",
+  "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a, src/main/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:2020. Local repository execution uses a working directory and optional process-wrapper. Slug\u2019s closed no-payload bootstrap has separate cost and authority."
+ ],
+ "decision": [
+  "Bootstrap takes 184\u2013186 ms in total. The largest phase is 138 ms between launcher return and authenticated Hello, with 18 mirror rows per root. Parent image checks, argument construction, and rooted acceptance are too small for a one-off rewrite.",
+  "The helper-only link reduces median bare startup by 426576 ns and loadable file bytes from 46696528 to 531512. RELR reduces relocation storage but increases observed bare startup and adds a GLIBC_ABI_DT_RELR requirement. Keep the existing linker options.",
+  "Investigate a release-bound helper and measure its actual confined launch. Preserve the current sealed plan, environment attestation, namespace/descriptor ownership and complete reap. Cycle changes through installed-binary qualification before any adoption. The retained Bazel wall gate remains open."
+ ],
+ "raw_columns": [
+  "path",
+  "bytes",
+  "sha256"
+ ],
+ "raw": [
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/summary.json", 5981, "7473124facac63d77f0806c25e714f53e461dab126b328766ebbb6346583da7e"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/rebuilt-elf-differences.tail", 35, "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/profile.json", 128, "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/measurement.json", 2412, "5185051f40eb6407fb607983633399118a086803ec8ab7ec0ac2ce49625aaf9d"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/build.window.json", 155, "2b552ec48ad258b4c74c4521f4b32c4f28be0c3230b2f45c2d7b4761cdce2ff6"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/timeline.json", 1203, "eda42b24db358e66fdac3e059e78c0a95376d0a1265c93e73a7f1ab14cde087c"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/packed-seals.json", 284, "853a976c37fc6463ce5c2820021141f1dabcb215769c6b02cff755fc67fa9370"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/replay-sha.json", 775, "a63048b4cff1a5736550113ee31d127a5547dd5b660ed403c8048f78aeaaea3d"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/workspace-bootstrap.json", 1268, "630f91de63a6349fef255b89fdd78b7305548f720fdd85089a0f85b8081f2b26"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/0-slug/nativelink.ready", 2060, "614789d8d151f92438aeba199b3dab5e91463563c10d3207d53b928dcd84f3f2"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/measurement.json", 2412, "8177b2a5666c03d59c23e1d401f5b49e32580062738419cd2872817e43c66bdc"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/build.window.json", 155, "19c473eba11ab4f107c9392c7ec836d765a9d235d1b35fd206f7943c0a3f64bc"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/timeline.json", 1203, "51b7cd51551b5d52fb05fbbe91a5f39d192cdc718426c2b301a930652e7108ad"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/packed-seals.json", 284, "62d4be182fbeaca3c4f42b4f6f02142f6e6b8354fb47fcfd1cdcb64e5055332e"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/replay-sha.json", 775, "ffedd68dd9204e946cecbd58947299ba012812aaf22638d70255613d5470e5ea"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/workspace-bootstrap.json", 1266, "1110f323df23c4acf580b19299bcef417c8ae32651baa1a296b9a9a8d61f65ec"],
+  ["/run/media/system/Colossus/dev/.bp.zh3xtU/1-slug/nativelink.ready", 2060, "a5eb67843065fbf249dd107d470ef1cd043b1c41043a79cb5aa25aba92ff330a"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/exec-screen.json", 3869, "2f4c0c1bc93fe4e1b4244faf86fe9a9d9b0105cfcb56aabfd18be03c68dd804a"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/relr-screen.json", 3963, "8c1335492df284fe8608ffcbfaef95b624646c5c6d488f581bd751cd9422fee6"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/decision-rule.txt", 576, "e09be51bf6bcc7268ea7adadc057f5534a3ec74c9558f0d87f2d2c2b5b1a899b"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/probe-run.tail", 198, "7316ee7d524e660f58771cf32477ca5029f45a05fa63c530ba776769e9c64554"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/probe-compile.tail", 16384, "45d02738dbf59be6308ba20cdfa5d4ca2994f86dbda08c1edc66678a28df83a1"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/restored-build.tail", 16384, "a38b22a6c6a5c75fe336d8d883117090c24d444dfd7086237f6daeb01d7f933a"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/probe.rs", 2091, "cc5f947dfd17d0c1048650dfccd9104f078c850e4532808bf19eb86090175f07"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/instrument.py", 7355, "de42f2c97896e4dfbacd9b36b97324d448ff75f0cdddfd57c43dd1af0b1eea79"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/helper-only.rs", 110, "43906e83e95a0580a265b7be9bb05505c3a0e3e2ca240bedebdbd94e292c3e0f"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/link-helper.tail", 16384, "df0f25e70f33973fccda6a8b50d8c45db23f542d01c275e0503c31ae97bdc68b"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/link-relr.tail", 16384, "5b995df77135dab42120b259e3da594eea237cfab7d9f9db37c03fd8dd1c7ffd"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/exec-screen.py", 3192, "54296380a24b338f0967e6774cb43a83accc6db9ba4d6612fe8e5d709c9ed728"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/relr-screen.py", 3624, "77b481a12a0c065fc5ae2ed9f461196eb99ac96ed3f881297a32caae9f635094"],
+  ["/tmp/slug-wp425-workspace-bootstrap.VsuasD/restore-after-screen.tail", 68, "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"]
+ ]
+}
