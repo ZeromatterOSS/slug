@@ -79,7 +79,9 @@ refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
 63 ms locally. [Workspace retry][workspace-graph] graph time is 530–536 ms,
-including 297–299 ms for reservation. Compare SHA backends on the CAS replay.
+including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
+942 ms. Measure SHA overlap across the two existing readers with exact stream
+ordering, capacity, digest checks and retirement.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -229,6 +231,7 @@ Full chronology is pinned to Git commit
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
+[sha-backends]: wp1225-required-sha-backends-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

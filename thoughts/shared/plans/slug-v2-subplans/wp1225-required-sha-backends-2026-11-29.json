@@ -1,0 +1,107 @@
+{
+  "source": "3d4197dae41eca831c37f115c2d65e2ea7d9ba42",
+  "scope": "Single-threaded release-symbols replay for the same 147 required ByteStream blobs read from actual CAS files. All eight runs verified every declared blob's EOF, size and SHA-256.",
+  "fixture_receipt": "wp1225-required-sha-handoff-replay-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "blobs": 147,
+  "chunks": 37093,
+  "bytes": 2425676502,
+  "versions": {
+    "toolchain": "nightly-2025-09-14",
+    "sha2": "0.10.9",
+    "ring": "0.17.14"
+  },
+  "columns": [
+    "backend",
+    "wall_ns",
+    "sha_update_ns"
+  ],
+  "rows": [
+    [
+      "sha2",
+      1138646967,
+      945616908
+    ],
+    [
+      "ring",
+      1042186395,
+      942754032
+    ],
+    [
+      "ring",
+      1032220861,
+      942348836
+    ],
+    [
+      "sha2",
+      1045323741,
+      942342007
+    ],
+    [
+      "ring",
+      1055381115,
+      942299174
+    ],
+    [
+      "sha2",
+      1032758764,
+      942235390
+    ],
+    [
+      "sha2",
+      1035727870,
+      942255052
+    ],
+    [
+      "ring",
+      1051817136,
+      942390831
+    ]
+  ],
+  "medians": {
+    "sha2": [
+      1040525806,
+      942298530
+    ],
+    "ring": [
+      1047001766,
+      942369834
+    ]
+  },
+  "observations": [
+    "Median SHA updates differ by under 0.1 ms. Both take about 942 ms. Overall replay wall varies with local file reads and scheduling. The previous single-worker handoff also left SHA work near 943 ms.",
+    "Keep the current SHA-256 backend. Real overlap between the two existing readback streams could still help. Require evidence from a bounded two-reader trial with actual stream ordering and full verification before adding workers or release complexity."
+  ],
+  "raw": {
+    "replay.tsv": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/replay.tsv",
+      "bytes": 208,
+      "sha256": "2b99e1d379f7873945a9d9a4c07bc3d15e9c99dcebdf82a5a90a73e90b1a0759"
+    },
+    "build.tail": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/build.tail",
+      "bytes": 974,
+      "sha256": "8af5e4b46329586eaba4aa3bd0d0786469b91f0d7972b32ae1b1572e23ea2fab"
+    },
+    "Cargo.lock": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/Cargo.lock",
+      "bytes": 6249,
+      "sha256": "3d5832c20365087b5d9f0a83ee892b05a8014c8aea1626d98d37080ffb5af3e2"
+    },
+    "Cargo.toml": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/Cargo.toml",
+      "bytes": 244,
+      "sha256": "690db7f689cbd4a415d4c63956a286792381ee59692cb9cd8ec0a6873eb7b831"
+    },
+    "src/main.rs": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/src/main.rs",
+      "bytes": 4119,
+      "sha256": "c62468963cb368bbc1aec1f1783a13000099be45ccb0dd20e79cadcbc114f8a3"
+    },
+    "manifest.tsv": {
+      "path": "/tmp/slug-wp425-sha-backends.rwVSUw/manifest.tsv",
+      "bytes": 12053,
+      "sha256": "8a39485d6101b4c5e81e1a93dbc73033edb2752fd4fd0a5094f88426f3359e36"
+    }
+  }
+}
