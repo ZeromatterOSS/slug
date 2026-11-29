@@ -1,0 +1,58 @@
+{
+  "source": "8168468449c4ed04dc1c7bcaa6684ebb7d69c527",
+  "prior": ["wp1225-preupload-native-partition-2026-11-29.json", "wp1225-source-gzip-replay-pressure-2026-11-29.json", "wp1225-source-packed-replay-budget-2026-11-29.json"],
+  "scope": "Two protected pinned Rust Builds on separate daemons after exact CrateInfo. Each Build starts with empty verifying NativeLink 1.7.1 stores. The join uses the complete sealed compressed SHA-256, byte length and extraction kind. Durations cover actual successful parser and writer execution through the last capture check. Inflate time is nested, covering only the current gzip decoder reads.",
+  "backing": "The native workspace bank records the maximum allocated backing after every admitted reservation or growth. A separate short-lived non-workspace bank is excluded.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"probe": "9b176bf40a1c576810071f7eaffb23724af093b347ee0d88b1430994ad23666c", "restored": "bd1911233ea906eb5e6a141fefbaa6585f3042be57556f8f0441a82a38054d4f", "reference": "7ce7f5434cdc120105c64fcae345754a104154f8bc956872691539f0366f3e12"},
+  "restored_elf_differing_sections": [".note.gnu.build-id", ".strtab", ".symtab"],
+  "restored_validation": ["Offline locked installed CLI rebuild", "Protected one-shot, retained and contended startup"],
+  "worker_output_columns": ["ordered artifact name", "Slug Action digest", "shared output digest"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "lane_columns": ["lane", "pid", "build_ns", "first_queue_ns", "accounted_peak_rss_kib", "crateinfo_backing_peak_bytes", "build_backing_peak_bytes", "build_peak_headroom_bytes"],
+  "lanes": [
+    ["0-slug", 808084, 7953385823, 5899925479, 659524, 6957961216, 8568573952, 21360640],
+    ["1-slug", 809404, 7708385636, 5716982910, 655908, 6957961216, 8568573952, 21360640]
+  ],
+  "extraction_kinds": {"1": "BCR Source gzip", "2": "generated gzip Archive", "3": "generated XZ Archive"},
+  "per_archive_columns": ["compressed_sha256", "extraction_kind", "compressed_bytes", "lane_0_crateinfo_extract_ns", "lane_0_build_extract_ns", "lane_0_crateinfo_inflate_ns", "lane_0_build_inflate_ns", "lane_1_crateinfo_extract_ns", "lane_1_build_extract_ns", "lane_1_crateinfo_inflate_ns", "lane_1_build_inflate_ns"],
+  "per_archive": [
+    ["283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a", 1, 380004, 7921184, 8328416, 1746025, 1838580, 7933424, 8000674, 1745844, 1759335],
+    ["8625cc7b7b2952e38101e17b4a9e7c043b3a79f55d26e4772819891998725e16", 1, 106895, 2250130, 2238960, 549823, 548671, 2229050, 2262080, 541754, 545024],
+    ["3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43", 1, 23089629, 47579785, 47216204, 41989188, 42033627, 48231848, 46797162, 41881577, 41648222],
+    ["0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7", 3, 83872880, 2018814955, 68870387, 0, 0, 2026138496, 71856419, 0, 0],
+    ["98bb5375ef6648d6e59fe8558e12df854e73653db2b6c7ee8891ffa0336f7622", 3, 4589980, 121947666, 3789267, 0, 0, 122242067, 4197498, 0, 0],
+    ["cbc76e93946fb4658b692f9d71dbd4861f942b5b2bf6e34b072ba708d00e89e8", 3, 10713480, 255404172, 7569963, 0, 0, 257247819, 8059274, 0, 0],
+    ["bb48a8124f84818dab540701952e4cf5506045000baa975b6046d54aeac87d5d", 3, 2473860, 47555146, 1469996, 0, 0, 47841367, 1498157, 0, 0],
+    ["7302ec9a0447d5e21d918428b629a1d76ff934a562660e19b275fad707cf83dc", 3, 40619320, 1002539853, 30707832, 0, 0, 1007065092, 32285709, 0, 0],
+    ["9a0a34cc7a11eb74f408ab7a5eafd063bcce3726c9bb89351ed7f2811fa35b1a", 3, 29467756, 797882540, 26340963, 0, 0, 793605632, 26814296, 0, 0],
+    ["9ab95735ea2c8fd51154d01e39cf13912a78071c2d89abc49a7ef102a7dd725a", 2, 13479, 274421, 263911, 78010, 78020, 267721, 271151, 77300, 77420],
+    ["2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2", 1, 67196890, 348115631, 351490546, 251032140, 252496329, 349922299, 349959599, 251656235, 251599645]
+  ],
+  "findings": [
+    "All eleven immutable compressed inputs match in order. Build reuses all six verified decoded XZ streams and reruns TAR validation and rooted writes. This reduces their combined extraction span from 4.24–4.25 s during CrateInfo to 139–145 ms during Build.",
+    "The four matched Source gzip inputs deliver the same 252,917,760 decoded bytes. Build repeats 296–297 ms of inflate, of which about 250 ms belongs to rules_rust. The additional generated gzip extraction takes under 0.3 ms.",
+    "Build peaks 21,360,640 bytes below the 8 GiB backing cap in both runs. The earlier largest packed Source alone needs 101,056,512 bytes. Model exact retained XZ backing and any refundable sealed-capture reservation against the actual peak. Keep current scope checks, caps and fresh process observations."
+  ],
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/summary.json", 5492, "2a1e2166b0da9c294fc8c9366e76bb9f53eb185ce00b498efa7b64b553f40efb"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/0-slug/immutable-overlap.json", 4302, "339bef29d932e35887ef70f1a52291e2591a509c6496a742197d90050f1404df"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/0-slug/measurement.json", 2215, "c0e7a94e52d82c2a6cad951efc4d0ee0ef789f7a0726997071f775ef3c59ad20"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/0-slug/timeline.json", 1203, "8872a0d34816c889f9781a4985b061ef50196688bfa33a61d24b5022d47a41a0"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/0-slug/prime-probe.bin", 6192, "7bc85ede2556d95cfd7fe7ca57fb775dba0dcab9930bae488eeebb27f374809f"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/0-slug/build-probe.bin", 6192, "d73a9c91f920b24212c7edeec58ac8b20be5985a1a1ff310b8eeeef73e24ea1c"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/1-slug/immutable-overlap.json", 4302, "2f0385cd2db535fb5bb29748729150779cb3a9ea72e392e971c006c954a238ba"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/1-slug/measurement.json", 2216, "e2cbe06e5b0b912cd236ba1834e6346d9523fa2e2a3e6afb2a99138603261e83"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/1-slug/timeline.json", 1203, "3799096c6730da6b8f551cba78ab79b10c640732cd0502f51bc45778524e1d44"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/1-slug/prime-probe.bin", 6192, "b021c6ca91b62e96c58c63ab10bed693fa0bdf530abd8e18fcb51d8935440a4d"],
+    ["/run/media/system/Colossus/dev/.bp.hUUASM/1-slug/build-probe.bin", 6192, "aee4b14f3763efb341738a50ec673364bc4db85571cdd5952c0ec276b554cbbc"],
+    ["/tmp/slug-wp425-immutable-overlap.ENEU4g/restored-qualification.tail", 154, "2904ebb5d38f1c2a3a4a3b1b0435342892c36df3af6c1c0ebd99f74b25c04e5c"]
+  ]
+}

@@ -69,20 +69,19 @@ regressed. [NeedRepository][need-repo] spends 364 ms in native finalizers.
 take 530–536 ms of graph time. [SHA backends][sha-backends] tied. The [SHA
 worker][sha-worker] had mixed Build results. [Packed Source replay][packed-source]
 exceeded backing headroom.
-[Source and Archive phases][source-archive-phases] attributed 193–198 ms to
-compressed capture verification. [Local replay][sealed-capture] led to [native sealed captures][native-capture]. The shared owner hashes the anonymous
-FD to EOF after all four seals, then rechecks seal, frame and scope before and
-after extraction. It retires the FD before backing credit. Both Source manifests
-and original file, ordered distdir and HTTPS acquisition remain required.
-Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
+[Native sealed capture][native-capture] lowered [verification][source-archive-phases]
+from 193–198 ms to 113–114 ms. Hash to EOF after all four seals and check frame
+and scope around extraction. Drop the FD before credit. Keep both Source manifests
+and original file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
 [Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
 [Pre-upload timing][preupload-native] puts 2.76–2.79 s in native progress and
 1.33–1.35 s in graph work. [First Archive reads][first-read-cost] spend 309 ms
-on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed
-CrateInfo. Compare repeated immutable Source and Archive work across CrateInfo
-and Build under the current backing bank and fresh process requirements.
+on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed CrateInfo.
+[Immutable overlap][immutable-overlap] confirms six XZ replay hits and 296–297 ms
+of repeated Source gzip decoding with 21.4 MB backing headroom. Measure retained
+representation and sealed-capture credit before changing admission.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -222,9 +221,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
 [packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
-[sealed-capture]: wp1225-sealed-compressed-capture-replay-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
-[bcr-gzip]: wp1225-bcr-gzip-phases-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
@@ -232,6 +229,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [first-read-cost]: wp1225-frozen-archive-first-read-cost-2026-11-29.json
 [seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
 [preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
+[immutable-overlap]: wp1225-retained-immutable-archive-overlap-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json
