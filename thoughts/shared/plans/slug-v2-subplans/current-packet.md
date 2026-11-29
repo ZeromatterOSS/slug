@@ -74,14 +74,12 @@ limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
 Native staging, CAS publication and earlier tuning are indexed at
 `935677966`, lines 75–84. [Shared lookahead][framed-lookahead] advanced the
 first worker 342 ms on average and kept full byte and frame checks.
-[Resolver polls][resolver-polls] place 438 ms in MODULE registration waits.
-[Batch membership][package-membership] found 10,424 exact graph matches on
-keys absent from the batch. [Retry hints][retry-hint-trial] retired after
-cutting spawns from 10,803 to 379 and missing the timing gate.
+Registration poll and retry trials are indexed at `bd9cddb25`, lines 77–80.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Buffer reuse][receive-trial] slowed
-Build. Attribute native retries before first queue.
+Build. [Retry timing][native-retry-cohorts] places 688 ms of graph compute
+in 406 path retries. Test bounded discovery in the selected action-input list.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -229,9 +227,7 @@ Full chronology is pinned to Git commit
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
-[retry-hint-trial]: wp1225-registration-retry-hints-trial-2026-11-29.json
-[package-membership]: wp1225-package-batch-membership-2026-11-29.json
-[resolver-polls]: wp1225-resolver-active-polls-2026-11-29.json
+[native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json

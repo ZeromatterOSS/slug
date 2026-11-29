@@ -1,0 +1,268 @@
+{
+  "source": "bd9cddb252414b3fd92fc08f51f0eb9f8e397ae9",
+  "scope": "Two protected retained pinned Rust Builds after exact CrateInfo with fresh NativeLink. Bounded scalar probes attribute synchronous command phase wall time and the whole path cohort. No path names or contents are recorded.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_each": 6,
+  "pre_first_execute_columns": [
+    "pre_execute_calls",
+    "pre_execute_wall_ns"
+  ],
+  "pre_first_execute": {
+    "CommandPreflight": [
+      1,
+      6418816
+    ],
+    "AttemptInjectionRevision": [
+      670,
+      121365601
+    ],
+    "RootCompute": [
+      670,
+      1335951286
+    ],
+    "IdleDrain": [
+      669,
+      31555472
+    ],
+    "NativeProgress": [
+      669,
+      2877244556
+    ],
+    "WorkspaceProgress": [
+      207,
+      2143253767
+    ],
+    "SourceSnapshot": [
+      4,
+      851776590
+    ],
+    "OperationArchive": [
+      7,
+      568873511
+    ],
+    "OperationExecute": [
+      25,
+      405838460
+    ],
+    "OperationFile": [
+      111,
+      122708807
+    ],
+    "NeedRepository": [
+      56,
+      345676180
+    ],
+    "NeedPath": [
+      406,
+      387321160
+    ],
+    "TransportStart": [
+      1,
+      102283667
+    ],
+    "ActionInputStage": [
+      110,
+      1819260564
+    ],
+    "ActionSourceCheck": [
+      1,
+      4634129
+    ],
+    "ActionCacheProbe": [
+      1,
+      2513591
+    ]
+  },
+  "retry_columns": [
+    "retries",
+    "requested_items",
+    "injection_ns",
+    "compute_ns",
+    "drain_ns",
+    "native_progress_ns"
+  ],
+  "retry_cohorts": {
+    "Repositories": [
+      56,
+      57,
+      8801004,
+      62928106,
+      2460961,
+      345802181
+    ],
+    "Paths": [
+      406,
+      516,
+      72676436,
+      687948601,
+      18702842,
+      387897916
+    ],
+    "WorkspaceReservation": [
+      55,
+      57,
+      10588086,
+      294918441,
+      2637619,
+      186762162
+    ],
+    "WorkspaceSource": [
+      4,
+      4,
+      656862,
+      3352563,
+      171662,
+      851790520
+    ],
+    "WorkspaceOperation": [
+      148,
+      155,
+      28421662,
+      229188165,
+      7559238,
+      1104890485
+    ]
+  },
+  "path_retry_shapes": {
+    "PathFileBytes": [
+      59,
+      63,
+      10220940,
+      57875092,
+      2584941,
+      6654344
+    ],
+    "PathFileDigest": [
+      72,
+      72,
+      14802901,
+      150052540,
+      3572211,
+      361186103
+    ],
+    "PathLstat": [
+      257,
+      346,
+      47156700,
+      443967375,
+      11954380,
+      29292830
+    ],
+    "PathMixed": [
+      15,
+      32,
+      3204624,
+      30532530,
+      818470,
+      2507904
+    ],
+    "PathOther": [
+      3,
+      3,
+      632883,
+      5176991,
+      140761,
+      475191
+    ]
+  },
+  "new_path_demand_counts": {
+    "Host:FileDigest": 3,
+    "Materialization:DirectoryEntries": 7,
+    "Materialization:FileBytes": 73,
+    "Materialization:FileDigest": 69,
+    "Materialization:Lstat": 362,
+    "Materialization:ReadLink": 2
+  },
+  "path_local_columns": [
+    "calls",
+    "timed_wall_ns",
+    "rows"
+  ],
+  "path_local_phases": {
+    "PathSelect": [
+      406,
+      144070,
+      516
+    ],
+    "PathCapture": [
+      406,
+      367792402,
+      516
+    ],
+    "PathMerge": [
+      406,
+      31406302,
+      613480
+    ]
+  },
+  "interpretation": [
+    "A retry cohort is the successful native progress family selected by the end of one drained graph attempt. Its compute time covers the graph attempt that emitted the Need, including any reused or newly computed dependencies. Native progress and its subphases are nested.",
+    "Path shape totals charge whole attempts to the actual requested operation class. Mixed attempts have their own bucket. The new-demand census uses only paths sent to the observer. Select and capture rows count new demands, and merge rows count the left epoch rows presented before each merge.",
+    "The 72 FileDigest-only attempts each request one file. Their native progress takes 361 ms and their graph compute takes 150 ms. The 257 Lstat-only attempts spend 444 ms in graph compute. Core's declared-source collection returns at the first missing artifact. Test bounded ordered discovery across that already selected artifact list, preserving full capture, demand caps, error order, and terminal certificates. This probe does not assign every FileDigest Need to that loop."
+  ],
+  "raw": {
+    "cohort_probe": {
+      "summary": {
+        "path": "/run/media/system/Colossus/dev/.bp.dQROsB/summary.json",
+        "sha256": "eb0ebcdd2ef64ac03ba3d6f0495606b4e098964bb9518b1ee7c2ff4a9efb30be"
+      },
+      "retry_cohorts": {
+        "path": "/run/media/system/Colossus/dev/.bp.dQROsB/retained/retry-cohorts.json",
+        "sha256": "7503b987c6165164a58820b42b2d64c48324c9910ae57f4c6c9961b75e1531a8"
+      },
+      "extension": {
+        "path": "/tmp/slug-wp425-native-retry-cohorts.AlTjY7/extend.py",
+        "sha256": "025f62ca53d902c562aa1975a55b3a5f4553067fd759f0feb650af8e1a3560bf"
+      },
+      "probe_sha256": "5d0902d45ffc9e68d580cbb5a83ac3a228430224174cc1d59f8a087d568a5f1b",
+      "first_queue_ns_after_start": 6351283307,
+      "first_worker_ns_after_start": 6472755493,
+      "elapsed_ns": 9273360988
+    },
+    "path_probe": {
+      "summary": {
+        "path": "/run/media/system/Colossus/dev/.bp.Ho4BLh/summary.json",
+        "sha256": "10a282cde2c35afbaf26c14533a8c2da2c1ab5d59943ea9d5c3df78b13add2a4"
+      },
+      "retry_cohorts": {
+        "path": "/run/media/system/Colossus/dev/.bp.Ho4BLh/retained/retry-cohorts.json",
+        "sha256": "549191206b58d73d4d00bfbf92cc140f5fd071bf3fec3685d342b718d5fd3f6e"
+      },
+      "extension": {
+        "path": "/tmp/slug-wp425-path-retry-shapes.Poskz3/extend.py",
+        "sha256": "8dee9ed95cef7eb7832b1a9d6bdf3b7d72293a2d6095dbc3e68c8ad11196b056"
+      },
+      "probe_sha256": "e0b4f155ffedbe6f060670b9acdcc403f667b9b54d02d1a16f5abb43a31d89b9",
+      "first_queue_ns_after_start": 6329778356,
+      "first_worker_ns_after_start": 6511974076,
+      "elapsed_ns": 9234652975
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-path-retry-shapes.Poskz3/restored-qualification.tail",
+      "sha256": "9bffde8055573278b63f78521997ecaa72948a31792056de57332b9e7fdfc8fe"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
