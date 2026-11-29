@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Helper packages][helper-packaging] pass retained Rust.
-Profile Archive continuity and Source manifests before upload.
+[Source manifests][source-archive-phases] take 206–208 ms. Trace decode and rooted writes.
 
 [CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -48,7 +48,7 @@ trials at `f8e5368b4`, lines 75–78.
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
-retirement and both manifests. [Phase profile][source-archive-phases].
+retirement and both manifests.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Early pre-upload][preupload-native], [ready width][native-frontier-width],
@@ -225,7 +225,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-create]: wp1225-source-fused-parent-create-2026-11-29.json
 [source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
-[source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
+[source-archive-phases]: wp1225-current-native-manifests-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json

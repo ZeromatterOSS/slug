@@ -1,0 +1,530 @@
+{
+  "source": "7417c4aaab906cd8f81c93794b6ff0cbf6384ed5",
+  "prior": [
+    "wp1225-retained-input-closure-2026-11-29.json",
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-archive-writer-proof-2026-11-29.json",
+    "wp1225-source-manifest-parent-reuse-2026-11-29.json",
+    "wp1225-source-populate-finalize-2026-11-29.json"
+  ],
+  "scope": "Attribute complete native Archive snapshots and Source manifests in two pinned Rust Build lanes on the current installed path at O3. Each lane carries exact CrateInfo and the authenticated daemon generation into measured Build with an empty NativeLink CAS and Action Cache.",
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    }
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "validation": "Both diagnostic Builds match the protected four ordered action/output digests, published executable, six sealed XZ streams, packed Source and the probe-specific bundled helper. Raw measurements use the same sampler and worker timestamps as the stock retained gate. The uninstrumented rebuild passes one-shot, retained and contended installed qualification.",
+  "harness_correction": "The first attempt stopped at the primer when it used the uninstrumented helper digest. Build instrumentation changes the core linked into the helper. The retry derives the expected embedded ELF SHA-256 from the actual compiled probe and checks that exact sealed helper both before and after Build.",
+  "probe": {
+    "sha256": "60dff4b1411e57c7484d57a290fa13db61594bc94ad545aea244e81b1e987427",
+    "helper_sha256": "71783e7b19dacfce57f27610c5f7b3c11b07639faea1a85c3a8bbf7004e81671",
+    "script_sha256": {
+      "extend.py": "731bad24077c87b7113fac0f44904f4e14ed91308eef27b03ed23678d2faf41a",
+      "instrument.py": "2023be26b23f7a13625d39ab564a87fe503337b622a7b00866e804e1ac6b5657",
+      "probe.rs": "9d146d102cc56e8335b57146e83fca3f5f5ac4b6d0655467ea9a535fee292549"
+    }
+  },
+  "restored": {
+    "sha256": "4dca76dc9e8b17830ebea6635fb0376ebef2d7ec3e6188d8da7674ddff7b6ec3",
+    "embedded_helper_sha256": "b73ec2e42b162e30fe92df062f0f4843b012a06ab8885178d248cd1739b8ac5b",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false,
+    "differing_sections_vs_prior_stock": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  },
+  "semantics": "No production code changes. The actual body read, link and name association, EOF, SHA, budgets, independent CAS readback and original native operation order are protected.",
+  "lane_columns": [
+    "lane",
+    "Build ns",
+    "first upload loop ns",
+    "first rooted upload reader ns",
+    "first queue ns",
+    "accounted peak KiB"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      6894566468,
+      3429131613,
+      3434970936,
+      4829693141,
+      653500
+    ],
+    [
+      "1-slug",
+      6992358758,
+      3575625453,
+      3581521215,
+      4977460975,
+      648548
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall ns",
+    "units"
+  ],
+  "phase_names": [
+    "NativeProgress",
+    "RootCompute",
+    "NativeWorkspaces",
+    "GraphWorkspaces",
+    "NativePaths",
+    "GraphPaths",
+    "PathOwnedDigest",
+    "NativeRepositories",
+    "WorkspaceSnapshot",
+    "WorkspaceArchive",
+    "ArchiveExtract",
+    "ArchiveVerify",
+    "ArchiveSnapshot",
+    "ArchiveContinuity",
+    "ArchiveWriterProof",
+    "ArchiveAcceptedBody",
+    "ArchiveReusePredecessor",
+    "ArchiveFallbackCompare",
+    "ArchivePackFresh",
+    "SourcePopulate",
+    "SourceAcquire",
+    "SourceArchiveVerify",
+    "SourceManifestWritable",
+    "SourceManifestFrozen",
+    "SourceHashInline",
+    "SourceHashWindow",
+    "SourceList",
+    "SourcePackOrder",
+    "SourceLink",
+    "RequiredReadback"
+  ],
+  "phases_by_lane_in_phase_order": {
+    "0-slug": [
+      [
+        618,
+        2119960946,
+        0
+      ],
+      [
+        619,
+        1059259324,
+        0
+      ],
+      [
+        156,
+        1408656489,
+        0
+      ],
+      [
+        156,
+        375900910,
+        0
+      ],
+      [
+        406,
+        397967890,
+        0
+      ],
+      [
+        406,
+        560838766,
+        0
+      ],
+      [
+        60,
+        348184689,
+        794215714
+      ],
+      [
+        56,
+        313336567,
+        0
+      ],
+      [
+        4,
+        493965588,
+        0
+      ],
+      [
+        7,
+        397709644,
+        0
+      ],
+      [
+        7,
+        149039370,
+        0
+      ],
+      [
+        7,
+        75176610,
+        0
+      ],
+      [
+        7,
+        146456577,
+        0
+      ],
+      [
+        380,
+        99346268,
+        2362966940
+      ],
+      [
+        158,
+        38049159,
+        819890310
+      ],
+      [
+        164,
+        38219629,
+        819897448
+      ],
+      [
+        380,
+        95111,
+        2362966940
+      ],
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        5,
+        72590,
+        4395
+      ],
+      [
+        4,
+        309181461,
+        0
+      ],
+      [
+        4,
+        56179009,
+        0
+      ],
+      [
+        4,
+        40358445,
+        0
+      ],
+      [
+        4,
+        103711512,
+        0
+      ],
+      [
+        4,
+        103784194,
+        0
+      ],
+      [
+        8192,
+        100702207,
+        80860004
+      ],
+      [
+        26,
+        81498535,
+        417343290
+      ],
+      [
+        2200,
+        21226400,
+        0
+      ],
+      [
+        8,
+        2657049,
+        10418
+      ],
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        320551094,
+        606150033
+      ]
+    ],
+    "1-slug": [
+      [
+        618,
+        2254046867,
+        0
+      ],
+      [
+        619,
+        1059728902,
+        0
+      ],
+      [
+        156,
+        1515513756,
+        0
+      ],
+      [
+        156,
+        380355716,
+        0
+      ],
+      [
+        406,
+        410829921,
+        0
+      ],
+      [
+        406,
+        557564013,
+        0
+      ],
+      [
+        60,
+        361538681,
+        794215714
+      ],
+      [
+        56,
+        327703190,
+        0
+      ],
+      [
+        4,
+        491839098,
+        0
+      ],
+      [
+        7,
+        475589637,
+        0
+      ],
+      [
+        7,
+        177291619,
+        0
+      ],
+      [
+        7,
+        76014035,
+        0
+      ],
+      [
+        7,
+        192586337,
+        0
+      ],
+      [
+        380,
+        134986035,
+        2362966940
+      ],
+      [
+        158,
+        48506829,
+        819890310
+      ],
+      [
+        164,
+        48674649,
+        819897448
+      ],
+      [
+        380,
+        92921,
+        2362966940
+      ],
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        5,
+        75860,
+        4395
+      ],
+      [
+        4,
+        309870083,
+        0
+      ],
+      [
+        4,
+        55371855,
+        0
+      ],
+      [
+        4,
+        40049875,
+        0
+      ],
+      [
+        4,
+        104001594,
+        0
+      ],
+      [
+        4,
+        102400147,
+        0
+      ],
+      [
+        8192,
+        100326623,
+        80860004
+      ],
+      [
+        26,
+        81039056,
+        417343290
+      ],
+      [
+        2200,
+        20918507,
+        0
+      ],
+      [
+        8,
+        2681801,
+        10418
+      ],
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        321380508,
+        606150033
+      ]
+    ]
+  },
+  "nesting": "ArchiveWriterProof is nested in ArchiveAcceptedBody. Archive continuity, predecessor retention, accepted body comparison and fresh capture are separate snapshot visits or phases. Writable Source manifest is nested in SourcePopulate. SourceHashWindow includes the synchronous wait for any sibling workers and the acceptance of their buffered results. Units are regular bytes for body, digest and readback spans, entry count for pack/order, and zero for timing-only phases.",
+  "residual_columns": [
+    "lane",
+    "Archive snapshot outside body phases ns",
+    "Source manifests outside measured leaves ns",
+    "SourcePopulate outside writable manifest ns"
+  ],
+  "residuals": [
+    [
+      "0-slug",
+      8722979,
+      1411515,
+      205469949
+    ],
+    [
+      "1-slug",
+      8756872,
+      1435754,
+      205868489
+    ]
+  ],
+  "findings": [
+    "Archive continuity performs 380 complete actual reads covering 2362966940 bytes in 99–135 ms. The accepted writer proof covers 158 files and 819890310 bytes in 38–49 ms. Native predecessor comparison fallback occurs zero times. Snapshot bookkeeping outside timed body work is under 9 ms per Build.",
+    "The 4 writable and 4 frozen Source manifests take 206–208 ms total. Inline reads and SHA cover 8192 file observations and 80860004 bytes in about 100 ms. The existing exact large-file window covers 26 observations and 417343290 bytes in 81–82 ms, including joins and checks. Directory enumeration costs 21 ms and packing/order under 3 ms.",
+    "The pre-upload diagnostic time is 3.43–3.58 s. Workspace native work takes 1.41–1.52 s and graph retries 376–380 ms. No remaining manifest bookkeeping or Archive fallback path can explain the stock retained wall gap."
+  ],
+  "decision": "Keep the existing framed reads, writer proof, and both manifests. Move profiling to the 205–206 ms Source population outside its writable manifest. Separate packed and raw decoder work from actual rooted writes on the current retained path before proposing another change. The matched 1.25× wall gate still fails.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/profile.json",
+      132,
+      "55d0be45418055969b1b6e3571bd3981c52379ecf1cb20845416980f46779b07"
+    ],
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/restored-image.json",
+      250,
+      "7d7e09ab5f443fecf1e95c4134415069c566a9deeb5c0173b79e3d5a36c4d2cf"
+    ],
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/restored-qualification.tail",
+      156,
+      "ee9e3f9f8d742ed820c58f2b72a2afb7065a656fbcf4b97939a66a85c511521d"
+    ],
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/initial-helper-witness.tail",
+      673,
+      "88bb38fdbcd7993089ca0af14eb753499a0a67976d6728b4091b99f6e986b5dd"
+    ],
+    [
+      "/tmp/slug-wp425-current-manifest.Jn6KaG/probe-run.tail",
+      198,
+      "5b5c05f81c3b19318eb181872ce9cb63ed949e298bdd4a9c279f9bc8dac17e77"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/0-slug/preupload.json",
+      6479,
+      "cdc998388477c3584e3afad2d284edbaae320306c6f04bfbf1f9ab04b1b024e3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/0-slug/timeline.json",
+      1203,
+      "d7bee94c49700b405ad1cbad76e0bc09a965e76e22b5490c429194319335190c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/0-slug/measurement.json",
+      2412,
+      "8055e60b7151114cce3330d091344a2b374ec2e76055ec0ffd6f867824e842d7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/0-slug/packed-seals.json",
+      284,
+      "e9a1af943d54e26b3f4279723069b40cd783c928d80052c6a2367ea7bf5e6ccc"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/0-slug/replay-sha.json",
+      775,
+      "095c2a76b0ce2c6a565c73529e7a710677ca8aec1c06fe2f776a94360b72c609"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/1-slug/preupload.json",
+      6479,
+      "5a0505cce1b51c687e8ee133fc00647888e21bbe5118cbcf7a0a75901e23d208"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/1-slug/timeline.json",
+      1203,
+      "1b665fecb4b445dea2e9b0ab1b52fc6473d88ef9654656ca422533714c21791d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/1-slug/measurement.json",
+      2411,
+      "d45b27790bd498775bf7bb9847541b7b5ceda6dbd4dd6ab4d1bb5424c51826b7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/1-slug/packed-seals.json",
+      284,
+      "fee1224320f504ff66533a25147752f17471d7f4b06312d0acd4bb80a4974e90"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.0idDlP/1-slug/replay-sha.json",
+      775,
+      "f007a38fb0ea42b20c1f81d68c5b9bcde9be645e167010bd9bc2bc44761d6ec1"
+    ]
+  ]
+}
