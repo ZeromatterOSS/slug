@@ -1,0 +1,208 @@
+{
+  "source": "a50f142118e22cbd752cdfc8da82ce7e68f0380e",
+  "scope": "Protected pinned SHA Rust Build after the exact CrateInfo prime, on an authenticated retained daemon with fresh verifying NativeLink 1.7.1. Typed native owner events are read from the daemon. No wire or helper implementation was changed to collect these timings.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 9116958483,
+  "first_queue_ns": 6357847911,
+  "first_worker_ns": 6468018489,
+  "probe_capacity": {
+    "rows": 1024,
+    "priming_rows": 147,
+    "build_rows": 147,
+    "payload_rows": 25
+  },
+  "payload_modes": {
+    "first": 1,
+    "continue": 24
+  },
+  "payload_owner_ns": 400813184,
+  "columns": [
+    "adjacent_typed_boundary",
+    "total_ns",
+    "min_ns",
+    "median_ns",
+    "max_ns"
+  ],
+  "phases": [
+    [
+      "Run to worker Drive",
+      830934,
+      27160,
+      32710,
+      46870
+    ],
+    [
+      "Capture admission",
+      49240,
+      1140,
+      1860,
+      3460
+    ],
+    [
+      "Host mirror",
+      2676731,
+      72300,
+      86550,
+      245331
+    ],
+    [
+      "Plan binding",
+      543153,
+      19091,
+      21180,
+      26170
+    ],
+    [
+      "Native spawn",
+      3685002,
+      116770,
+      128231,
+      292821
+    ],
+    [
+      "Spawn to HELLO acceptance",
+      64647667,
+      2218149,
+      2365579,
+      4002265
+    ],
+    [
+      "HELLO to authority transfer",
+      4069432,
+      152151,
+      159221,
+      198320
+    ],
+    [
+      "Authority transfer to payload authorization",
+      2076072,
+      77500,
+      81590,
+      103270
+    ],
+    [
+      "Payload authorization to Done",
+      304754635,
+      10521270,
+      10566980,
+      20628768
+    ],
+    [
+      "Done to captured EOFs",
+      5975183,
+      188661,
+      228811,
+      349721
+    ],
+    [
+      "Captured EOFs to reap proof",
+      551110,
+      10310,
+      20910,
+      40030
+    ],
+    [
+      "Finish reaped",
+      10420771,
+      297052,
+      414732,
+      624703
+    ],
+    [
+      "Worker ready to deliver",
+      349054,
+      11360,
+      12970,
+      25780
+    ],
+    [
+      "Result delivery to run return",
+      184200,
+      4840,
+      6670,
+      14830
+    ]
+  ],
+  "payload_band_columns": [
+    "from_inclusive_ns",
+    "to_exclusive_ns",
+    "runs"
+  ],
+  "payload_bands": [
+    [
+      10000000,
+      11000000,
+      21
+    ],
+    [
+      20000000,
+      21000000,
+      4
+    ]
+  ],
+  "other_native_modes_count_and_total_ns": {
+    "InitializeArchive": [
+      61,
+      191733763
+    ],
+    "FinalizeArchive": [
+      56,
+      336919444
+    ],
+    "FinalizeProcess": [
+      1,
+      3914765
+    ],
+    "FinalizeSourceArchive": [
+      4,
+      127488343
+    ]
+  },
+  "interpretation": [
+    "All 25 payload owners ran sequentially. Authorization through authenticated Done includes the payload and PID1 handling, and splits into two narrow timing bands near 10.6 and 20.6 ms. The current PID1 polls control and the exec-error pipe with a 10 ms timeout and reaps children via waitpid. Owner EOF through launcher and namespace proof totals under 1 ms. The timing bands give a direct hypothesis for a wakeup trial, without measuring the child exit instant.",
+    "Test a pollable child-exit wakeup in the trusted PID1 only, retaining the same waitpid and complete namespace retirement proof, original deadline, capture/error/status rules and resource cap. Preserve the payload syscall policy, signal mask and descriptor isolation. Check detached descendants and error/cancellation cases, then compare matched retained builds."
+  ],
+  "reference_installed_sha256": "5027b6e7f1cbf00558479760501310ce5343a2038516e7326bd7918185723839",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "restored_installed_sha256": "f2c7793d9c26dcb09a8b7efac8899f5756e2f4dc191618efa503436ced0d459a",
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.xL5hZY/summary.json",
+      "bytes": 2459,
+      "sha256": "b3883bb13ee00ccf9ff9edb21f1826c2218802c55f67ba04491e73cd08c066b7"
+    },
+    "native-execute.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.xL5hZY/retained/native-execute.json",
+      "bytes": 3532,
+      "sha256": "7809cc23909ae2b9df93ba976a30da48a3dc290ff2250f874ba68017e9d52580"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-native-execute.MH9PCD/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "a6d4ebb717127a4b6fb0f3afcb7b98844a1277b6568c83c0c74b0bc96ee8caf0"
+    }
+  }
+}

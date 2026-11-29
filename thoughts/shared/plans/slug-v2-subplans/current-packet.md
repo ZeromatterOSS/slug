@@ -78,7 +78,8 @@ found 73 consecutive child demands worth 68 ms of graph time.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
 refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Upload commit][upload-commit] puts 465 of 474 ms before the later store
-closes its file. Split native Execute admission, launch, capture and reap.
+closes its file. [Native Execute][native-execute] puts 305 ms in 25 payload
+waits near 10 or 20 ms. Test waking PID1 on child exit with the same reap proof.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -232,6 +233,7 @@ Full chronology is pinned to Git commit
 [readback-phases]: wp1225-required-readback-phases-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
 [upload-commit]: wp1225-upload-store-commit-attribution-2026-11-29.json
+[native-execute]: wp1225-native-execute-phases-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
