@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Helper packages][helper-packaging] pass retained Rust.
-Trace first-action input preparation and CAS upload.
+Profile Archive continuity and Source manifests before upload.
 
 [CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -145,8 +145,8 @@ Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
 closure [remain open][readiness]. Count shared address spaces once.
 CrateInfo RSS was 0.75×–1.12× (`1e87600ed`). [Fresh-daemon Build][cold-build]
 passed at 1.10×–1.12× wall and 0.62×–0.63× RSS. [Retained Build][prequeue-current]
-kept both CrateInfo daemons with empty CAS/AC. RSS was 0.61×–0.67×.
-Wall was 2.20×–2.27× vs 1.25×. [Query][startup-query] measures launch separately.
+kept both daemons and matched first-action file digests on empty CAS/AC.
+Wall 2.16×–2.25× vs 1.25×. RSS 0.62×–0.65×. [Query startup][startup-query].
 
 ## Evidence and history
 
@@ -199,7 +199,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[prequeue-current]: wp1225-installed-retained-bazel-gate-2026-11-29.json
+[prequeue-current]: wp1225-retained-input-closure-2026-11-29.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json

@@ -1,0 +1,595 @@
+{
+  "source": "26d36a5b748dcf82e0792b00cbbc421f8a0e8749",
+  "prior": [
+    "wp1225-installed-retained-bazel-gate-2026-11-29.json",
+    "wp1225-current-o3-prequeue-2026-11-29.json",
+    "wp1225-action-stage-queue-partition-2026-11-29.json",
+    "wp1225-query-startup-2026-11-29.json"
+  ],
+  "scope": "Repeat the stock installed Bazel 9.2 and O3 Slug retained Build in Bazel, Slug, Slug, Bazel order. Each timed Build reuses its verified CrateInfo daemon generation and has an independent empty NativeLink 1.7.1 CAS and Action Cache. The pinned Bazel distribution is preinstalled. Walk the complete successful worker input closures after each timed Build.",
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    }
+  },
+  "validation": "Verify exact CrateInfo, the same four named worker outputs, the published probe, known Slug action digests, the embedded helper and the existing sealed XZ and packed Source proofs. Walk Action, Command and Directory protos from the successful Action Cache keys. Verify every distinct reachable blob by SHA-256 and size. Identical per-tool closure summaries and file sets recur in both lanes.",
+  "measurement": "The closure census counts distinct digests including Action and Command. Overlap is with earlier action closures in first-queue order. It measures logical bytes, so repeated closure bytes do not imply repeated upload. Build timing and RSS use the prior gate method. The closure walk occurs after the timer ends.",
+  "bazel_source": "Bazel 9.2 RemoteSpawnRunner profiles ensureInputsPresent before Execute. RemoteExecutionCache uses FindMissingBlobs, then transfers missing inputs. Slug stage checks missing provenance, uploads, drains its Source readers and independently reads and hashes the complete required closure for every action.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binaries": {
+    "slug": "871d3d301683610ecb8cbd69962c14f244b139ac9d68f9e1f6c334a500208872",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "lane_columns": [
+    "lane",
+    "CrateInfo ns",
+    "Build ns",
+    "before first queue ns",
+    "between actions ns",
+    "queue to worker complete ns",
+    "after final worker ns",
+    "accounted peak KiB",
+    "verified peak KiB"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      10768459440,
+      3175725086,
+      1842938982,
+      402356828,
+      854302531,
+      76128895,
+      1046996,
+      1046996
+    ],
+    [
+      "1-slug",
+      10877741794,
+      6859601673,
+      4871620379,
+      1023463386,
+      870655954,
+      93864314,
+      653736,
+      653736
+    ],
+    [
+      "2-slug",
+      10859730664,
+      6795498074,
+      4793460856,
+      1019041250,
+      889956527,
+      93041221,
+      651836,
+      651836
+    ],
+    [
+      "3-bazel",
+      10753969074,
+      3016145448,
+      1724763534,
+      400522873,
+      854423110,
+      36437361,
+      1001940,
+      1001940
+    ]
+  ],
+  "pair_columns": [
+    "wall ratio",
+    "RSS ratio",
+    "prequeue excess ns",
+    "between actions excess ns",
+    "queue to worker complete excess ns",
+    "after final worker excess ns"
+  ],
+  "pairs": [
+    [
+      2.160011174531497,
+      0.624392070265789,
+      3028681397,
+      621106558,
+      16353423,
+      17735419
+    ],
+    [
+      2.2530405748522773,
+      0.6505738866598798,
+      3068697322,
+      618518377,
+      35533417,
+      56603860
+    ]
+  ],
+  "action_columns": [
+    "action",
+    "required [digests, bytes]",
+    "earlier overlap [digests, bytes]",
+    "new to closure order [digests, bytes]",
+    "prior worker inputs"
+  ],
+  "action_rows": {
+    "bazel": [
+      [
+        "libtinyjson-1317710085.rlib",
+        [
+          96,
+          606149377
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          96,
+          606149377
+        ],
+        []
+      ],
+      [
+        "process_wrapper",
+        [
+          101,
+          606564979
+        ],
+        [
+          82,
+          606095573
+        ],
+        [
+          19,
+          469406
+        ],
+        [
+          "libtinyjson-1317710085.rlib"
+        ]
+      ],
+      [
+        "libsupport-483290713.rlib",
+        [
+          97,
+          606926564
+        ],
+        [
+          73,
+          606093396
+        ],
+        [
+          24,
+          833168
+        ],
+        [
+          "process_wrapper"
+        ]
+      ],
+      [
+        "probe",
+        [
+          98,
+          606931341
+        ],
+        [
+          87,
+          606923891
+        ],
+        [
+          11,
+          7450
+        ],
+        [
+          "libsupport-483290713.rlib",
+          "process_wrapper"
+        ]
+      ]
+    ],
+    "slug": [
+      [
+        "libtinyjson-1317710085.rlib",
+        [
+          96,
+          606150033
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          96,
+          606150033
+        ],
+        []
+      ],
+      [
+        "process_wrapper",
+        [
+          101,
+          606565832
+        ],
+        [
+          82,
+          606095573
+        ],
+        [
+          19,
+          470259
+        ],
+        [
+          "libtinyjson-1317710085.rlib"
+        ]
+      ],
+      [
+        "libsupport-483290713.rlib",
+        [
+          97,
+          606927268
+        ],
+        [
+          73,
+          606093396
+        ],
+        [
+          24,
+          833872
+        ],
+        [
+          "process_wrapper"
+        ]
+      ],
+      [
+        "probe",
+        [
+          98,
+          606932213
+        ],
+        [
+          87,
+          606923891
+        ],
+        [
+          11,
+          8322
+        ],
+        [
+          "libsupport-483290713.rlib",
+          "process_wrapper"
+        ]
+      ]
+    ]
+  },
+  "file_comparison_columns": [
+    "action",
+    "shared [digests, bytes]",
+    "Bazel-only [digests, bytes]",
+    "Slug-only [digests, bytes]"
+  ],
+  "file_comparison": [
+    [
+      "libtinyjson-1317710085.rlib",
+      [
+        60,
+        606137652
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      "process_wrapper",
+      [
+        63,
+        606552156
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      "libsupport-483290713.rlib",
+      [
+        57,
+        606914913
+      ],
+      [
+        1,
+        756
+      ],
+      [
+        1,
+        945
+      ]
+    ],
+    [
+      "probe",
+      [
+        58,
+        606919150
+      ],
+      [
+        1,
+        1237
+      ],
+      [
+        1,
+        1615
+      ]
+    ]
+  ],
+  "closure_sum_columns": [
+    "tool",
+    "sum of action bytes",
+    "earlier overlap bytes",
+    "all distinct [digests, bytes]"
+  ],
+  "closure_sums": [
+    [
+      "bazel",
+      2426572261,
+      1819112860,
+      [
+        150,
+        607459401
+      ]
+    ],
+    [
+      "slug",
+      2426575346,
+      1819112860,
+      [
+        150,
+        607462486
+      ]
+    ]
+  ],
+  "findings": [
+    "The first closures have the same 60 regular-file digests (606137652 bytes) and 96 total digests per tool. Action, Command and Directory metadata account for the 656-byte difference.",
+    "The second action also has the same regular-file set. Each of the last two actions differs by one parameter-file digest per tool. The four closures add 607462486 distinct bytes for Slug and 607459401 for Bazel.",
+    "The three later Slug actions require 1820425313 logical bytes, with 1819112860 already required earlier. This overlap quantifies the work of full readback across actions. It does not change the current per-action verification contract.",
+    "Slug queues the first action 3.03–3.07 s later. Like the prior matched gate, wall misses 1.25× and RSS passes. Prior O3 phase evidence puts most of the first-queue gap before upload."
+  ],
+  "decision": "Use the retained comparison for Build and the separate tiny Query fixture for launcher startup. Measure current native Archive continuity and Source manifest work before the first upload. Keep fresh repository effects, complete rooted observations and per-action CAS readback.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-input-closure.pCiDAX/stock-gate/verified.json",
+      1427,
+      "d3705d1447c6bbc33a39cc9ea039bbc50a295dcd0d794214a07aa4de2bfad9ef"
+    ],
+    [
+      "/tmp/slug-wp425-input-closure.pCiDAX/stock-gate/input-closure.py",
+      4367,
+      "2d92871c008d5f1e67b63edac9b3fb89520f54079c7bc8da23cab9b453b26df8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/0-bazel/verified-input-closure.json",
+      3206,
+      "8b480d9c29f523df99d5e361d76d4f2f1524d5c8e6e60141d0d7da3103eeb184"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/1-slug/verified-input-closure.json",
+      3210,
+      "a0679511f1e6e0d6fbf9ecae1661067788c989b448ca41497d55c4446da05e35"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/2-slug/verified-input-closure.json",
+      3210,
+      "a0679511f1e6e0d6fbf9ecae1661067788c989b448ca41497d55c4446da05e35"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/3-bazel/verified-input-closure.json",
+      3206,
+      "8b480d9c29f523df99d5e361d76d4f2f1524d5c8e6e60141d0d7da3103eeb184"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/0-bazel/verified-input-files-libtinyjson-1317710085.rlib.json",
+      4611,
+      "6492fb23c70a76cfcd855ecfc56390c053c9231483f6f57d12c6f1f5f78fccac"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/1-slug/verified-input-files-libtinyjson-1317710085.rlib.json",
+      4611,
+      "6492fb23c70a76cfcd855ecfc56390c053c9231483f6f57d12c6f1f5f78fccac"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/2-slug/verified-input-files-libtinyjson-1317710085.rlib.json",
+      4611,
+      "6492fb23c70a76cfcd855ecfc56390c053c9231483f6f57d12c6f1f5f78fccac"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/3-bazel/verified-input-files-libtinyjson-1317710085.rlib.json",
+      4611,
+      "6492fb23c70a76cfcd855ecfc56390c053c9231483f6f57d12c6f1f5f78fccac"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/0-bazel/verified-input-files-process_wrapper.json",
+      4837,
+      "772ab9dc10ba4a278b06bff4d6d8fb146d070e04726ecd9f9ede05da97318c32"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/1-slug/verified-input-files-process_wrapper.json",
+      4837,
+      "772ab9dc10ba4a278b06bff4d6d8fb146d070e04726ecd9f9ede05da97318c32"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/2-slug/verified-input-files-process_wrapper.json",
+      4837,
+      "772ab9dc10ba4a278b06bff4d6d8fb146d070e04726ecd9f9ede05da97318c32"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/3-bazel/verified-input-files-process_wrapper.json",
+      4837,
+      "772ab9dc10ba4a278b06bff4d6d8fb146d070e04726ecd9f9ede05da97318c32"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/0-bazel/verified-input-files-libsupport-483290713.rlib.json",
+      4458,
+      "642063a0482940891554313a37a5388762c933aebe198f1ba74a81c1c428918e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/1-slug/verified-input-files-libsupport-483290713.rlib.json",
+      4458,
+      "196cb4f3b786276c0b6a22e631d29a3b49b90beb9847c9e2a02115cfca0c3663"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/2-slug/verified-input-files-libsupport-483290713.rlib.json",
+      4458,
+      "196cb4f3b786276c0b6a22e631d29a3b49b90beb9847c9e2a02115cfca0c3663"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/3-bazel/verified-input-files-libsupport-483290713.rlib.json",
+      4458,
+      "642063a0482940891554313a37a5388762c933aebe198f1ba74a81c1c428918e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/0-bazel/verified-input-files-probe.json",
+      4534,
+      "5fe092f7db2983c1b6313aaf645853aea6703252cdb7c7232d8c4ffe508e128d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/1-slug/verified-input-files-probe.json",
+      4534,
+      "980010c9afe93ebb75d7f7e931ee1747474330cfabd9cfc2f7e3f4625f65a44e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/2-slug/verified-input-files-probe.json",
+      4534,
+      "980010c9afe93ebb75d7f7e931ee1747474330cfabd9cfc2f7e3f4625f65a44e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.8ZNZia/3-bazel/verified-input-files-probe.json",
+      4534,
+      "5fe092f7db2983c1b6313aaf645853aea6703252cdb7c7232d8c4ffe508e128d"
+    ],
+    [
+      "/tmp/slug-wp425-input-closure.pCiDAX/stock-gate/bazel-phases.json",
+      1280,
+      "9ebeeca47d658f02dd5b42c63342228c4faed9485f62aa647d032f5bfa9aa46e"
+    ],
+    [
+      "/tmp/slug-wp425-input-closure.pCiDAX/startup.json",
+      1854,
+      "ee8061cfcde612e43e3fda9641e3abedbbf176491efb2b4fe07bca7468e25cb7"
+    ]
+  ],
+  "bazel_phases": {
+    "sources": [
+      "lib/profiler/ProfilerTask.java",
+      "lib/bazel/repository/RepositoryFetchFunction.java",
+      "lib/remote/GrpcRemoteExecutor.java"
+    ],
+    "scope": "Pinned Bazel release 9.2.0 JSON trace intervals aligned to the exact NativeLink first queue.",
+    "columns": [
+      "lane",
+      "prime_fetch_events",
+      "build_fetch_events",
+      "before_upload_ns",
+      "upload_ns",
+      "queue_ns"
+    ],
+    "rows": [
+      [
+        "0-bazel",
+        184,
+        0,
+        349526982,
+        1491748000,
+        1842938982
+      ],
+      [
+        "3-bazel",
+        184,
+        0,
+        344680534,
+        1378821000,
+        1724763534
+      ]
+    ],
+    "trace_digest_columns": [
+      "lane",
+      "command",
+      "compressed_bytes",
+      "sha256"
+    ],
+    "trace_digests": [
+      [
+        "0-bazel",
+        "Build",
+        17424,
+        "bf9c9035a13adf5a96b5a64d89686b6c4f2b95b10ffbdeb2a71963b182535252"
+      ],
+      [
+        "0-bazel",
+        "CrateInfo",
+        26150,
+        "055c7d56fe5fdc69e78cb3b932e333019e6f77359e8a412c3e9cae17705aa293"
+      ],
+      [
+        "3-bazel",
+        "Build",
+        17549,
+        "19393a735771734e20a7e12c27c2b4afc25fa0326c6a9f4fac9428f1cdfc422d"
+      ],
+      [
+        "3-bazel",
+        "CrateInfo",
+        26022,
+        "ead0fc130e06aae163904334927782e3e30fd70f71372e3b30aeb47e87a117ed"
+      ]
+    ]
+  },
+  "startup": {
+    "scope": "Eight rotated output-checked pairs on the separate local Query fixture. First and second calls share the output base. The pinned Bazel distribution is already installed. The stock Slug binary matches the remote Build lanes.",
+    "donor": "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+    "zabel_sha256": "7f96e00d5fcc6e4b6fcddc00da5170c20edff9d2f6159a3943ba6ce432798efd",
+    "columns": [
+      "mode",
+      "first median ns",
+      "second median ns"
+    ],
+    "medians": [
+      [
+        "zabel",
+        21246537.5,
+        21528013.5
+      ],
+      [
+        "bazel",
+        785263388.0,
+        18741298.0
+      ],
+      [
+        "slug-daemon",
+        31515757.5,
+        1747211.5
+      ],
+      [
+        "slug-one-shot",
+        29332654.0,
+        28534145.0
+      ]
+    ],
+    "source": "Zabel uses a normal one-shot path, borrowed startup slices, stack-backed output, and independently reclaimable command and retry arenas. Its watch path explicitly transfers state. Keep that allocation discipline at Rust ownership boundaries where the measured lifetime fits."
+  }
+}
