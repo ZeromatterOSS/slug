@@ -1,0 +1,184 @@
+{
+  "source": "1714b9bdee4000f384616dd21c6ed3cf0303cedc",
+  "scope": "Protected retained pinned SHA Rust Build after exact CrateInfo, with fresh verifying NativeLink 1.7.1. The daemon records typed owner phases around Archive finalizer launch, successor acceptance and actual post-reap seal. No helper frame was changed.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 8981400471,
+  "first_queue_ns": 6043245681,
+  "first_worker_ns": 6241339001,
+  "owner_total_ns": 347301666,
+  "counts": {
+    "prime_all_modes": 147,
+    "build_all_modes": 147,
+    "build_finalize_archive": 56
+  },
+  "columns": [
+    "adjacent_typed_boundary",
+    "total_ns",
+    "min_ns",
+    "median_ns",
+    "max_ns"
+  ],
+  "phases": [
+    [
+      "Worker admission",
+      1624664,
+      19180,
+      28415,
+      69121
+    ],
+    [
+      "Capture admission",
+      65561,
+      490,
+      1170,
+      3470
+    ],
+    [
+      "Host mirror",
+      5007882,
+      63640,
+      78990,
+      304911
+    ],
+    [
+      "Plan binding",
+      152140,
+      1460,
+      2555,
+      7000
+    ],
+    [
+      "Native spawn",
+      6864735,
+      82430,
+      115085,
+      290771
+    ],
+    [
+      "Spawn to HELLO acceptance",
+      133342070,
+      2102998,
+      2353889,
+      3600174
+    ],
+    [
+      "HELLO to authority transfer",
+      8929671,
+      148060,
+      156820,
+      205260
+    ],
+    [
+      "Transfer to successor receipt",
+      3023186,
+      49480,
+      52545,
+      72150
+    ],
+    [
+      "Successor receipt to ACK",
+      492762,
+      5900,
+      7830,
+      27961
+    ],
+    [
+      "ACK to Done",
+      1966146,
+      30660,
+      33500,
+      53760
+    ],
+    [
+      "Done to captured EOFs",
+      11964400,
+      195161,
+      206916,
+      295851
+    ],
+    [
+      "Captured EOFs to reap proof",
+      978051,
+      12780,
+      16500,
+      35860
+    ],
+    [
+      "Reap proof to bound captures",
+      12820,
+      110,
+      170,
+      2020
+    ],
+    [
+      "Finish reaped",
+      171937932,
+      41310,
+      59380,
+      168072765
+    ],
+    [
+      "Worker ready to deliver",
+      556183,
+      7030,
+      9100,
+      43070
+    ],
+    [
+      "Result delivery to run return",
+      383463,
+      4840,
+      6280,
+      23000
+    ]
+  ],
+  "largest_finish_reaped_ns": 168072765,
+  "largest_finish_reaped_archive_ordinal_zero_based": 53,
+  "interpretation": [
+    "All 56 Archive finalizers ran serially before the first worker queue. About 133 ms occurs from launcher spawn to authenticated HELLO. Their scope and Host setup after HELLO, authority transfer, successor check and actual EOF to reap together cost about 13 ms.",
+    "Post-reap finishing totals about 172 ms. One finalizer accounts for 168 ms and the other 55 each take under 1 ms. Attribute that root through compaction, full history and complete frozen-tree verification before changing runtime ownership or launcher setup."
+  ],
+  "reference_installed_sha256": "ce01833ad3991027b7b295a9587a37041aa2198343ad19e7b5ee181dcb9e2ac1",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "restored_installed_sha256": "1c1ca30e5e4442200ba7cc6893ab61d68320ad02c09b97702eef32ebb3ef34dd",
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.a0iMA5/summary.json",
+      "bytes": 2458,
+      "sha256": "2bed4e50a86a16dda0fb0dde4ac737226331ccd859bf7557253762d1f1f46173"
+    },
+    "archive-finalizer.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.a0iMA5/retained/archive-finalizer.json",
+      "bytes": 7962,
+      "sha256": "6f463743eeed7a62acfb227249a6ef6cc0da21105fc194763b22474e3fb27e62"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-archive-finalizer.bmbPQE/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "a654038a90864016e782f46dbf8138de9230944f006d9b8e1c47b2e5b9ef2c6d"
+    }
+  }
+}

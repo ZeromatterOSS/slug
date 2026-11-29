@@ -78,8 +78,8 @@ found 73 consecutive child demands worth 68 ms of graph time.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
 refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Upload commit][upload-commit] puts 465 of 474 ms before the later store closes.
-[PID1 wakeups][native-child-exit] advanced first queue 207 ms and preserved
-reap and RSS gates. Split the 337 ms in 56 Archive finalizers by setup and capture.
+[PID1 wakeups][native-child-exit] advanced first queue 207 ms. [Finalizer
+timings][archive-finalizer] found one 168 ms Archive seal. Split its full proof.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -234,6 +234,7 @@ Full chronology is pinned to Git commit
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
 [upload-commit]: wp1225-upload-store-commit-attribution-2026-11-29.json
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
+[archive-finalizer]: wp1225-archive-finalizer-phases-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
