@@ -1,0 +1,72 @@
+{
+  "source": "5df9599cb1ffd851ec8a5db198ac1fac685d3d78",
+  "scope": "Protected retained Rust Build after exact CrateInfo, with the same pinned worker outputs and six unchanged sealed XZ backings. Counters cover work before the first remote action path.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "build_wall_ns": 9735458066,
+  "first_worker_ns": 7000937314,
+  "source_upload": {
+    "bytes": 606137617,
+    "calls": 58,
+    "digests": 58,
+    "wall_ns": 1272645981
+  },
+  "columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "stream": {
+    "Buffer": [9347, 3056696, 606137770],
+    "FinishRpc": [59, 682343569, 0],
+    "Hash": [9288, 239028740, 606137652],
+    "QueuePermit": [9347, 154337795, 0],
+    "Read": [9347, 192100486, 606137652],
+    "Send": [9288, 571996, 606137652]
+  },
+  "reader": {
+    "AdmissionAndBuffer": [9403, 3597982, 616235008],
+    "BlockingQueue": [9403, 17782422, 0],
+    "BlockingRead": [9403, 136127939, 606137617],
+    "Deliver": [9403, 8059837, 606137617]
+  },
+  "interpretation": [
+    "The ByteStream leaf includes 58 rooted Source uploads and one 35-byte local input. Read includes scheduled blocking work and delivery, so the reader rows are nested.",
+    "After the producer verified local size and digest and queued finish_write, the RPC response wait accounted for 682 ms. Queue permits took 154 ms and upload SHA-256 took 239 ms. Native blocking job scheduling and allocation together took 21 ms.",
+    "Attribute response waits by digest size and backend transfer phase before changing the path. Keep bounded backpressure, actual committed-size validation, exact EOF and SHA-256, and required CAS readback. Prior paired uploads and reader buffer reuse missed their timing gates."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.eVkiYF/summary.json",
+      "sha256": "929e054e89c6b466df334a7cc65113d889beddefe73980578fa6577474f8f5b7"
+    },
+    "probe_sha256": "1274e3135ae92b990c3e26370da8524ed88086c6e7a284a54eab3cccf12e3489",
+    "patches_sha256": "e11ee77abbe6b543169b343d7b6003a803ded161df52bf2fb4061cb738d3ff36",
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-source-bytestream-phases.AlkkKV/restored-qualification.tail",
+      "sha256": "565b80b3a379f4e0e5d9c831fbb9d669dc001fc6fd66f06f92fbeced3d7134c8"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
