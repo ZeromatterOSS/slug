@@ -1,0 +1,334 @@
+{
+  "source": "7426156de4331093b38c955448923ba35a0a12eb",
+  "scope": "Two fresh protected NativeLink 1.7.1 lanes. Each installed Slug daemon runs CrateInfo then Build with four fixed actions and an empty remote state at lane start.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "e381e87a45846a0469e86a21902efdcfa6cf9d69c0ffd25b192be3a521c12f09",
+    "rebuilt_stock": "c9a0bebc0b499c173af1bdd5776963b1fae47034d3d5659ce4169c0b7911ba5c"
+  },
+  "validation": "CrateInfo and probe stdout match. Both builds match all four ordered action and worker output digests. Six sealed sparse XZ backings and one packed Source retain identity and sizes through Build. Full XZ and decoded packed hashes match the prior acceptance. Stock loadable ELF matches after instrumentation removal. One-shot, retained, and contended installed fixtures pass.",
+  "wall_scope": "Each command row reports count and controller wall ns for the named state. Root covers exact root evaluation calls and excludes transaction setup and native progress.",
+  "graph_scope": "Distinct per-process DICE key IDs counted under the root evaluation scope. Shared means activity during CrateInfo. Poll times sum work across nested/concurrent evaluations and cannot be read as wall savings.",
+  "build_columns": [
+    "elapsed_ns",
+    "first_worker_ns_after_start",
+    "retained_pid",
+    "accounted_peak_kib"
+  ],
+  "eval_columns": [
+    "calls",
+    "distinct",
+    "distinct_with_prime_activity",
+    "calls_with_prime_activity",
+    "poll_ns",
+    "poll_ns_with_prime_activity",
+    "calls_with_prime_eval"
+  ],
+  "command_order": [
+    "CrateInfo",
+    "Build"
+  ],
+  "source_time_columns": [
+    "total_ns",
+    "acquisition_ns",
+    "bootstrap_ns",
+    "populate_ns",
+    "writable_manifest_ns",
+    "finalize_ns",
+    "frozen_manifest_ns",
+    "adopt_ns"
+  ],
+  "source_descriptor_columns": [
+    "ordered_manifest_sha256",
+    "entries",
+    "file_payload_bytes"
+  ],
+  "source_evidence_columns": [
+    "prime_instance",
+    "prime_dev_ino",
+    "build_instance",
+    "build_dev_ino",
+    "prime_times",
+    "build_times"
+  ],
+  "sources_by_repository_sha256": {
+    "3a3d31d66d42e039671ea86c0450a50677f9a047914a27061b1b40880282e347": [
+      [
+        "147b177977eb1cb5a796fee4c1a58014aae637fe51e8e82eed41e1c8a33e2e8b",
+        451,
+        2010995
+      ],
+      [
+        [
+          16,
+          [150, 1],
+          87,
+          [209, 1],
+          [24678613, 477502, 2859801, 13081029, 4884569, 8137031, 4965469, 27890],
+          [24788444, 512122, 2984381, 13159050, 4951129, 8008831, 4936418, 28660]
+        ],
+        [
+          16,
+          [151, 1],
+          87,
+          [210, 1],
+          [24607252, 483072, 3031311, 12817518, 4787998, 8150870, 4869708, 28180],
+          [24778824, 495822, 2935821, 12926169, 4827479, 8293451, 5021269, 30331]
+        ]
+      ]
+    ],
+    "d061a0fd72d48618873e439e081b6c4f6bc45e7862d54b97476990dd75e40b34": [
+      [
+        "ff315bb131ad9e4b369155ec2e32aa074ba20d215c90766f52eed8237984119d",
+        155,
+        556969
+      ],
+      [
+        [
+          20,
+          [153, 1],
+          90,
+          [212, 1],
+          [11340323, 206161, 2977511, 3829025, 1403286, 4274646, 1427895, 12290],
+          [11673564, 212911, 3156671, 3805495, 1411756, 4445787, 1419285, 12460]
+        ],
+        [
+          20,
+          [153, 1],
+          90,
+          [212, 1],
+          [11511123, 198821, 3029001, 3720894, 1389125, 4491987, 1414646, 22240],
+          [11169012, 211481, 2939401, 3721204, 1371855, 4243796, 1401705, 14100]
+        ]
+      ]
+    ],
+    "9cb8a7489859806fc62b0d8ee4f8be1a7006e471e93bde153e753d8617ff8a5c": [
+      [
+        "a0691d0a14a0271448b52a9acb9f06890c38d993d9e0f94dfa81a1a40adde133",
+        109,
+        25478800
+      ],
+      [
+        [
+          67,
+          [195, 1],
+          133,
+          [252, 1],
+          [97878269, 22927376, 3708844, 58521381, 8881814, 12665748, 8866014, 12860],
+          [95713920, 23207697, 3466413, 56659084, 8722903, 12314106, 8489972, 15130]
+        ],
+        [
+          67,
+          [195, 1],
+          133,
+          [249, 1],
+          [100455409, 24035411, 3753284, 59617615, 9523816, 12986319, 8826013, 12930],
+          [96820275, 23337588, 3877284, 56787234, 8748033, 12756149, 8865434, 13270]
+        ]
+      ]
+    ],
+    "8feac984c2c76c8d28d13164e73d851fc277945b9533de57298cb08dbe99c03e": [
+      [
+        "672bd108ef55d3faa2002835c5958e9120ddb26bb120e014f1b9db5128eba929",
+        4494,
+        221054883
+      ],
+      [
+        [
+          77,
+          [202, 1],
+          140,
+          [1048580, 1],
+          [659923576, 66356230, 9223755, 478320512, 101069551, 104350793, 98941322, 350341],
+          [437433458, 66141109, 4960289, 261746327, 100183207, 103035368, 98187870, 271461]
+        ],
+        [
+          77,
+          [202, 1],
+          140,
+          [1048580, 1],
+          [656469773, 67590334, 8405202, 475474752, 100540218, 103183949, 98258030, 503792],
+          [434487917, 66016349, 4743638, 259611978, 99042513, 102285745, 97614987, 509922]
+        ]
+      ]
+    ]
+  },
+  "lanes": [
+    {
+      "build": [7770766831, 5869550417, 879020, 651952],
+      "wall": [
+        {
+          "root": [1007, 2892185024],
+          "repositories": [69, 886412042],
+          "environment": [14, 83191],
+          "downloads": [0, 0],
+          "paths": [711, 59716229],
+          "archives": [0, 0],
+          "workspaces": [212, 7254720757]
+        },
+        {
+          "root": [670, 1341026323],
+          "repositories": [56, 353375001],
+          "environment": [0, 0],
+          "downloads": [0, 0],
+          "paths": [406, 399632787],
+          "archives": [0, 0],
+          "workspaces": [207, 1757772459]
+        }
+      ],
+      "eval_totals": [
+        [29898, 9356, 0, 0, 2337375123, 0, 0],
+        [13506, 3584, 1923, 6718, 964873814, 732432995, 6259]
+      ],
+      "eval_families_build": {
+        "configured_analysis": [2049, 1078, 1078, 2049, 258482721, 258482721, 2049],
+        "selected_effect_observed": [568, 57, 57, 568, 124293775, 124293775, 568],
+        "bzl_module": [1147, 299, 282, 1068, 113559961, 109284799, 1068],
+        "package_load": [16, 1, 1, 16, 490961, 490961, 16],
+        "package_inventory": [525, 70, 20, 92, 66088129, 19245505, 92],
+        "captured_source_snapshot": [15, 8, 8, 15, 168280, 168280, 15]
+      },
+      "source_totals": [
+        [793820781, 89967269, 18769911, 553751947, 116239220, 129428218, 114200700, 403381],
+        [569609386, 90073839, 14567754, 335369956, 115268995, 127804092, 113033545, 327711]
+      ]
+    },
+    {
+      "build": [7686334643, 5783138771, 880400, 658000],
+      "wall": [
+        {
+          "root": [1007, 2865515087],
+          "repositories": [69, 896745733],
+          "environment": [14, 88870],
+          "downloads": [0, 0],
+          "paths": [711, 58625529],
+          "archives": [0, 0],
+          "workspaces": [212, 7332459496]
+        },
+        {
+          "root": [670, 1345132724],
+          "repositories": [56, 353767892],
+          "environment": [0, 0],
+          "downloads": [0, 0],
+          "paths": [406, 405110937],
+          "archives": [0, 0],
+          "workspaces": [207, 1823518715]
+        }
+      ],
+      "eval_totals": [
+        [29898, 9356, 0, 0, 2321634506, 0, 0],
+        [13506, 3584, 1923, 6718, 968287663, 731222163, 6259]
+      ],
+      "eval_families_build": {
+        "configured_analysis": [2049, 1078, 1078, 2049, 258041073, 258041073, 2049],
+        "selected_effect_observed": [568, 57, 57, 568, 124590303, 124590303, 568],
+        "bzl_module": [1147, 299, 282, 1068, 113162946, 108877075, 1068],
+        "package_load": [16, 1, 1, 16, 501032, 501032, 16],
+        "package_inventory": [525, 70, 20, 92, 64797341, 19254373, 92],
+        "captured_source_snapshot": [15, 8, 8, 15, 171211, 171211, 15]
+      },
+      "source_totals": [
+        [793043557, 92307638, 18218798, 551630779, 116241157, 128813125, 113368397, 567142],
+        [567256028, 90061240, 14496144, 333046585, 113989880, 127579141, 112903395, 567623]
+      ]
+    }
+  ],
+  "decision": "Measure the typed configured-analysis outcomes and DICE lookup states responsible for repeat evaluation. Equal Source manifests still belong to fresh reservations and backing identities. Preserve both rooted walks and the freshness and Process checks.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/summary.json",
+      5979,
+      "e7bed9464476cc0bdec69c121fe8a29dbd97420a462bd6c51cefa1d7bfa53fa6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/measurement.json",
+      2411,
+      "23b26ee214117689065daed6abe0238f3665e9ea738687a2d8af41bd57d168ef"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/timeline.json",
+      1203,
+      "5c55354edc202c9d63715fe51f69dc4ef3d03894776c104017dcb0acaf468534"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/replay-sha.json",
+      775,
+      "c6818f647fab9f25aaa142208a49ef9237efd08a3d57bbcf438e9248fee9ebc4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/packed-seals.json",
+      284,
+      "fbb61b8486cea760e35ee0c8226f774915ed872d5b2cd387e8fb9bee9afc2fd2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/retained-source-graph.json",
+      6969,
+      "579acab57852e3a954cc2ce706af0d282948fad4f157e206c77c7500526afe17"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/0-slug/nativelink.ready",
+      2060,
+      "cba1d1744d5e19ff04c41fa1d93b775614ded0de56b84975144daed55d978021"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/measurement.json",
+      2411,
+      "f8510cd767d78bfd44ac0be306b32a5ed0f8ff38da40cf0cd7a4e46fdc64ebb5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/timeline.json",
+      1203,
+      "a1a6f1942381311ee7a481ff7eb92a2891196cf819af03d43ffa73bac18909f3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/replay-sha.json",
+      775,
+      "7f63586fe6489b6e932deafce5b29fd75e9b90e97c446c206ddbd8d071706746"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/packed-seals.json",
+      284,
+      "a9654b652fe9dd2262290b0139c34841f670c037722a5d28cc953d927016cc61"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/retained-source-graph.json",
+      6970,
+      "8fa31eecfab68f1e67d834b8483d331631b42898e982630b540eef3737404ba8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.qnsHzc/1-slug/nativelink.ready",
+      2060,
+      "eb082e49f6965534ef4338c282ad14adea0ad9254ee488d45efa15b52bd209f3"
+    ],
+    [
+      "/tmp/slug-wp425-retained-source-graph.TILDZg/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-retained-source-graph.TILDZg/restored-qualification.tail",
+      154,
+      "e91788adf58f53577983383a6c418834eebe451dd28b6a7b012874607d5d6a51"
+    ],
+    [
+      "/tmp/slug-wp425-retained-source-graph.TILDZg/probe-run.tail",
+      196,
+      "f88c7463b32f445d173ed68cbcd9b891eea35da18b8acb41fb50b6d16ac96504"
+    ]
+  ]
+}

@@ -61,28 +61,25 @@ puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 trials are at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill]
 saved 205 ms on average before first queue.
-[Upload phases][upload-phases] put 463–516 ms before store close. Adjacent
-Source pairs offer at most 56–60 ms in the model. Keep uploads serial.
-[PID1 wakeups][native-child-exit] saved 207 ms. [Archive pairs][archive-pair-trial]
-regressed. [NeedRepository][need-repo] spends 364 ms in native finalizers.
-[SHA handoff][sha-handoff] saved 63 ms locally. [Workspace retries][workspace-graph]
-take 530–536 ms. [SHA backends][sha-backends] tied and the [SHA worker][sha-worker]
-had mixed results.
+[Upload phases][upload-phases] favor serial upload. [PID1 wakeups][native-child-exit]
+saved 207 ms. [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
+spends 364 ms in finalizers. [Workspace retries][workspace-graph] take 530–536 ms.
+[SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
 [Native sealed capture][native-capture] lowered [verification][source-archive-phases]
 from 193–198 ms to 113–114 ms. Hash to EOF after all four seals and check frame
 and scope around extraction. Drop the FD before credit. Keep both Source manifests
 and original file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
 [Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
-[Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
-[Pre-upload timing][preupload-native] puts 2.76–2.79 s in native progress and
-1.33–1.35 s in graph work. [First Archive reads][first-read-cost] spend 309 ms
-on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed CrateInfo.
-[Immutable overlap][immutable-overlap] finds 296–297 ms of repeat Source inflate.
-[Sealed credit][capture-refund] frees 67.0 MB and [sparse XZ][sparse-xz] frees
-24.1 MB. [Packed Source][native-packed] saves 145 ms combined at 11.4 MB peak
-headroom. Use this baseline to locate repeated sealed Source and configured
-graph work before first queue. Preserve fresh input and Process checks.
+[Pre-upload][preupload-native] spends 2.76–2.79 s in native and 1.33–1.35 s in graph.
+[Ready width][native-frontier-width], [first reads][first-read-cost] and
+[eager seals][seal-digest-trial] receipts.
+[Immutable overlap][immutable-overlap] finds 296–297 ms of repeat inflate.
+[Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
+[Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
+[Retained overlap][retained-overlap] finds 568 ms on four fresh Sources with equal
+manifests. All 1,078 Build configured-analysis keys also evaluated in CrateInfo.
+Trace the repeated outcomes and DICE lookup states. Keep fresh inputs and Process checks.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -221,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
 [native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
+[retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
