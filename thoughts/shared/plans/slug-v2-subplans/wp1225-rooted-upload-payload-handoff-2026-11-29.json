@@ -1,0 +1,294 @@
+{
+  "source": "70bc057bb80aa5f8f80d5db28445bead85e5f7aa",
+  "prior": [
+    "wp1225-rooted-reader-jobs-2026-11-29.json",
+    "wp1225-after-ack-source-upload-phases-2026-11-29.json",
+    "wp1225-path-retry-owners-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Slug Builds after pinned CrateInfo, each with fresh NativeLink 1.7.1. Timers cover the rooted upload handoff through first required CAS readback.",
+  "toolchain": "nightly-2025-09-14, offline locked release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "21dd438e4ae62b1ae0a5701537c56265c67327710d840034bf3ea3ffbb13b162",
+    "stock_rebuild": "bed6be61d8d6590c5670eecf69771ccd988174ae0d7bd38e7febe8c6728fe564"
+  },
+  "validation": "Exact CrateInfo, four ordered Action and worker output digests, published probe, six retained XZ hashes and decoded packed Source SHA match. Stock loadable ELF matches the prior authenticated image. Installed one-shot, retained and contended daemon qualify.",
+  "phase_columns": [
+    "calls",
+    "inclusive_ns",
+    "bytes"
+  ],
+  "native_phases": {
+    "RootedReader": [
+      [58, 1108521226, 606137617],
+      [58, 1160417355, 606137617]
+    ],
+    "ReaderJob": [
+      [9403, 127247327, 606137617],
+      [9403, 130622928, 606137617]
+    ],
+    "ReaderAllocate": [
+      [9403, 4104798, 616235008],
+      [9403, 3877534, 616235008]
+    ],
+    "ReaderCopy": [
+      [9403, 7716915, 606137617],
+      [9403, 7015808, 606137617]
+    ],
+    "ReadPhysical": [
+      [9284, 27529792, 606132143],
+      [9284, 32457038, 606132143]
+    ],
+    "FrameBefore": [
+      [9394, 49769173, 0],
+      [9394, 49359476, 0]
+    ],
+    "FrameAfter": [
+      [9394, 45808106, 0],
+      [9394, 44722071, 0]
+    ],
+    "FrameNamed": [
+      [18792, 68969350, 0],
+      [18792, 67777392, 0]
+    ],
+    "FrameMount": [
+      [18792, 15829112, 0],
+      [18792, 15761828, 0]
+    ],
+    "FrameOpened": [
+      [18792, 3659365, 0],
+      [18792, 3493388, 0]
+    ],
+    "FrameRootIo": [
+      [18792, 3142453, 0],
+      [18792, 3103757, 0]
+    ],
+    "BodyCompare": [
+      [4, 460, 4108],
+      [4, 410, 4108]
+    ],
+    "ArchiveBytes": [
+      [9280, 209891, 606128035],
+      [9280, 209652, 606128035]
+    ],
+    "EofProbe": [
+      [110, 17340, 0],
+      [110, 18840, 0]
+    ],
+    "RootCredit": [
+      [9394, 724120, 0],
+      [9394, 738512, 0]
+    ],
+    "RequiredReadback": [
+      [1, 317486715, 606150033],
+      [1, 313876632, 606150033]
+    ]
+  },
+  "transport_phases": {
+    "Allocate": [
+      [9345, 3082613, 606137733],
+      [9345, 2888957, 606137733]
+    ],
+    "Dequeue": [
+      [9345, 573760505, 606137617],
+      [9345, 570480433, 606137617]
+    ],
+    "Enqueue": [
+      [9345, 598222, 606137617],
+      [9345, 568122, 606137617]
+    ],
+    "Hash": [
+      [9345, 238929269, 606137617],
+      [9345, 237689274, 606137617]
+    ],
+    "Permit": [
+      [9345, 154690054, 0],
+      [9345, 151706032, 0]
+    ],
+    "Read": [
+      [9345, 183494972, 606137617],
+      [9345, 184646594, 606137617]
+    ],
+    "Total": [
+      [58, 1106265808, 606137617],
+      [58, 1158079653, 606137617]
+    ]
+  },
+  "lane_columns": [
+    "upload_start_ns",
+    "first_reader_ns",
+    "upload_done_ns",
+    "readback_done_ns",
+    "action_cache_ns",
+    "execute_ns",
+    "queue_ns",
+    "build_ns",
+    "peak_rss_kib"
+  ],
+  "lanes": [
+    [3651729965, 3657765488, 4867189100, 5184678355, 5189579044, 5192278114, 5192499405, 7206291807, 660240],
+    [3659575235, 3665348657, 4935803813, 5249683125, 5254545134, 5257251404, 5257450245, 7299187734, 656268]
+  ],
+  "handoff_columns": [
+    "copy_plus_both_allocations_ns",
+    "all_read_frames_ns",
+    "fresh_name_ns"
+  ],
+  "handoff": [
+    [14904326, 95577279, 68969350],
+    [13782299, 94081547, 67777392]
+  ],
+  "interpretation": [
+    "The rooted jobs hold the original reader activity permit and charged payload until the bytes have been copied or dropped. REAPI takes the one-slot queue permit before allocating and reading. It hashes all bytes and checks EOF, size and SHA-256 before finish. Required readback starts after the native source readers are drained.",
+    "The transport read timer includes nested native reads. Permit and dequeue times include waiting on neighboring work. These overlapping intervals cannot partition Build wall or predict gains from a handoff.",
+    "The verified Archive direct-member frame covers 606,128,035 bytes in each build. The other physical files compare 4,108 bytes against their retained bodies. Both parts keep current backing, descriptor and named frame checks."
+  ],
+  "decision": "Keep the current payload handoff. Copy and both allocations account for 13.8–14.9 ms of 1.11–1.16 s of rooted uploads. Per-read frames account for 94–96 ms, chiefly the 68–69 ms named lookup. Examine opportunities to reduce duplicate backing metadata work while preserving every current rooted lookup, the descriptor and mount proof, scope, credits, EOF, SHA and full required readback. The 1.25× Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/summary.json",
+      5980,
+      "03d4ed95330118d1e819029dca5fcc7cd5cc74b8a5d84e3c15493908ae6c685a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/measurement.json",
+      2411,
+      "2fcaf482badea173e9d88716c288a1c2bce06c3b094c0e90940574289bb82e80"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/timeline.json",
+      1203,
+      "002393ed4dca43c777cb789edfaba7fd049dd84d32d85313177e6daf6dc8da38"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/replay-sha.json",
+      775,
+      "1438c86a94addc0875c6daae913cd275ef00e25f2ee85aacc7192befe4c0d1cd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/packed-seals.json",
+      284,
+      "31171d7b625b6180cd9d242bf6aee5f342dee33be7bc6fe86e46ce9f35c733cc"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/preupload.json",
+      1776,
+      "59caea0e18c52df1ea3caa332724121ee654a98830861b5477348ea40156884f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/build.window.json",
+      155,
+      "698cdaff407081ed77130c5d6a9d98831825dea3cbf44e4922652a8d6f062e4e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/nativelink.ready",
+      2060,
+      "b0a0e57767c3812a9c5bd74c81145c2c6f1d032305b88cbe9e5933d3b26cd755"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/0-slug/payload.json",
+      394,
+      "6304c3d89c8bd50a795b2ba0b054e7728b258c6217f8e8260db30979543c6c0e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/measurement.json",
+      2412,
+      "eba4b908232fb35feee9a23435125a563b4714ed2037099b86bc17fc842a6248"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/timeline.json",
+      1203,
+      "9bc33ce9d1c7356e90150d87b0c2de94213e3857d05516c797258de9ae6139e8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/replay-sha.json",
+      775,
+      "d4e860572471ef847dca2bf16f2916d1b1bb21b82e602e2ea80bc1ce6cfecf66"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/packed-seals.json",
+      284,
+      "601e806c243f8e006325fac9fb2bdc3f9698a116368c4ef1f500e53eb017a8e0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/preupload.json",
+      1776,
+      "57fe8a249b63dff0a13924841fb88e1db631678a09c995f5b72dabd619051e0c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/build.window.json",
+      155,
+      "73f8d2c77ac68eb164bbacc4ee977d6ec814826bba64fabe80026c7741d641b1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/nativelink.ready",
+      2060,
+      "f13d22b6a2028ac02411e49ad0e5cc994015e184b93d04f0374f20d9d600d421"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.UeCmPJ/1-slug/payload.json",
+      394,
+      "4daf017fc447364f1b0deb9416bfdd602de7372fc9673900b319d51b42d28199"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/probe-run.tail",
+      198,
+      "d6c487a5f43d0ccd2f2c253b731d234a28bc9899c8d152b5120695723060aeff"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/probe-compile.tail",
+      16384,
+      "0061370b77061e72b1690f3d684b0e5e36dcd3a5033fcb53973cd8e5d92ae146"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/instrument.py",
+      15924,
+      "f2058a4006800889f33752efc70f38cb1281c42e2a6e0d8b44eceb46a4d26317"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/probe.rs",
+      3174,
+      "3117e3dbe3522b36d99e484d6be5ec83310621fa13061da4a8199f042c93e81e"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/cache-probe.rs",
+      1356,
+      "9af8b0cedb961dfbb2484ecd44d9bd326c077de80c8cd89f092f0ab80daf6b73"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/read-probe.py",
+      1750,
+      "703e9c04e1df215b2d67bc4921da8fb515b6e087ad7a304ff19cc5704bda44eb"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/restored-build.tail",
+      16384,
+      "9619d9ef0d4ffc815d3c1df5197b62fc368af6210fe399c82217f248c5d10f38"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/rebuilt-elf-differences.tail",
+      68,
+      "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"
+    ],
+    [
+      "/tmp/slug-wp425-upload-payload.PHFqMA/restored-qualification.tail",
+      156,
+      "830b8f9e2fdd9ee45f569cbdf75b5b797aac6c631b881c57db06ab8a50e41198"
+    ]
+  ]
+}
