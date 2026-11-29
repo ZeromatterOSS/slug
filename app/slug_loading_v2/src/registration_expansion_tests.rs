@@ -327,7 +327,7 @@ impl ActivationTracker for ExpansionTracker {
             kind: activation.kind(),
             batch: activation
                 .evaluation_data()
-                .and_then(|data| data.downcast_ref::<EventBatch>())
+                .and_then(crate::bzl_module::LoadingEventBatch::batch_from_evaluation_data)
                 .map(Dupe::dupe),
         });
     }
