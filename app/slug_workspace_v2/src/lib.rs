@@ -49,6 +49,7 @@ pub use path_observation::PathIoErrorKind;
 pub use path_observation::PathLstat;
 pub use path_observation::PathNodeKind;
 pub use path_observation::PathNormalizationError;
+pub use path_observation::PathObservationAccumulator;
 pub use path_observation::PathObservationDemand;
 pub use path_observation::PathObservationEpoch;
 pub use path_observation::PathObservationEpochError;

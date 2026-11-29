@@ -54,6 +54,7 @@ use slug_identity_v2::PackagePath;
 use slug_identity_v2::TargetPatternWildcard;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
+use slug_workspace_v2::PathObservationAccumulator;
 use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
@@ -509,7 +510,7 @@ struct ExpansionScratch {
     routes: SmallMap<CanonicalRepoName, HostCanonicalRepositorySourceInput>,
     packages: SmallMap<PackageIdentifier, PackageCarrier>,
     subtrees: SmallMap<PackageIdentifier, Arc<[CompactString]>>,
-    observations: PathObservationEpoch,
+    observations: PathObservationAccumulator,
     #[cfg(any(test, feature = "native-probe-observer"))]
     completed_prefix_rows: u64,
 }
@@ -535,7 +536,7 @@ impl ExpansionScratch {
             routes: SmallMap::new(),
             packages: SmallMap::new(),
             subtrees: SmallMap::new(),
-            observations: PathObservationEpoch::empty(),
+            observations: PathObservationAccumulator::default(),
             #[cfg(any(test, feature = "native-probe-observer"))]
             completed_prefix_rows: 0,
         }
@@ -550,14 +551,11 @@ impl ExpansionScratch {
     }
 
     fn merge(&mut self, incoming: &PathObservationEpoch) -> Step<()> {
-        self.observations
-            .try_union_assign(incoming)
-            .map_err(|error| {
-                DriverBreak::Outer(ModuleRegistrationExpansionObservationError::Frontier(
-                    error.into(),
-                ))
-            })?;
-        Ok(())
+        self.observations.merge(incoming).map_err(|error| {
+            DriverBreak::Outer(ModuleRegistrationExpansionObservationError::Frontier(
+                error.into(),
+            ))
+        })
     }
 
     fn apply(&mut self, label: CanonicalLabel, sign: RegistrationSign) {
@@ -581,7 +579,7 @@ impl ExpansionScratch {
                 labels,
                 ambiguities: self.ambiguities.into(),
             }),
-            self.observations,
+            self.observations.finish(),
         )))
     }
 }

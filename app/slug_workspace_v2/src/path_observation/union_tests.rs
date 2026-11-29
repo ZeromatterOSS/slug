@@ -300,6 +300,51 @@ fn union_growth_preserves_left_charged_key_and_result_owners() {
     assert_eq!(right_bank.used_bytes(), 0);
 }
 
+#[test]
+fn accumulator_keeps_first_charged_owners_across_ordered_growth() {
+    let first_bank = ImageDescriptorBudget::new(4096);
+    let duplicate_bank = ImageDescriptorBudget::new(4096);
+    let (first_key, first_result) = image_row(&first_bank);
+    let (duplicate_key, duplicate_result) = image_row(&duplicate_bank);
+    let seed_key = demand(
+        PathObservationNamespace::Host,
+        PathObservationOperation::Lstat,
+        "/z",
+    );
+    let growth_key = demand(
+        PathObservationNamespace::Host,
+        PathObservationOperation::Lstat,
+        "/a",
+    );
+    let seed = PathObservationEpoch::from_shared([(seed_key, missing())]).unwrap();
+    let first = PathObservationEpoch::from_shared([(first_key.dupe(), first_result)]).unwrap();
+    let duplicate = PathObservationEpoch::from_shared([
+        (growth_key, missing()),
+        (duplicate_key, duplicate_result),
+    ])
+    .unwrap();
+    let expected = seed
+        .try_union(&first)
+        .unwrap()
+        .try_union(&duplicate)
+        .unwrap();
+    let mut accumulator = PathObservationAccumulator::default();
+    for epoch in [&seed, &first, &duplicate] {
+        accumulator.merge(epoch).unwrap();
+    }
+    drop((seed, first, duplicate));
+    assert_eq!(duplicate_bank.used_bytes(), 0);
+    let accumulated = accumulator.finish();
+    assert_eq!(accumulated, expected);
+    let (key, result) = accumulated
+        .observations()
+        .get_key_value(&first_key)
+        .unwrap();
+    assert_bank(key, result, &first_bank, &duplicate_bank);
+    drop((first_key, accumulated, expected));
+    assert_eq!(first_bank.used_bytes(), 0);
+}
+
 fn key_hash(key: &PathObservationDemand) -> u64 {
     use std::hash::Hash;
     use std::hash::Hasher;

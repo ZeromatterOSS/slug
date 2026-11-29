@@ -1,7 +1,11 @@
 //! Left-biased union of already validated immutable observation epochs.
+use starlark_map::Hashed;
 use starlark_map::small_map::SmallMap;
 
 use super::*;
+
+mod accumulator;
+pub use accumulator::PathObservationAccumulator;
 
 impl PathObservationEpoch {
     /// Assign the exact left-biased union after validating every overlap.
@@ -84,50 +88,9 @@ impl PathObservationEpoch {
             return Ok(UnionPlan::Right);
         }
 
-        // Inputs have already passed the constructors' operation/image checks.
-        // Their only possible disagreement is a conflicting shared demand.
-        // Validate all overlaps before allocating, in sorted conflict order.
-        let mut additions = 0usize;
-        // Same-size growth cannot contain all left keys; no-new unions retain
-        // the left owner first. Avoid custody checks for those impossible cases.
-        let mut compatible_superset = other.observations.len() > self.observations.len();
-        for (demand, result) in other.observations.iter() {
-            match self.observations.get_key_value(demand) {
-                Some((_, original))
-                    if !Arc::ptr_eq(original, result) && original.as_ref() != result.as_ref() =>
-                {
-                    return Err(PathObservationEpochError::ConflictingDemand(demand.dupe()));
-                }
-                Some((original_demand, original)) => {
-                    if compatible_superset {
-                        compatible_superset = Arc::ptr_eq(original, result)
-                            && original_demand.same_retention_owners(demand);
-                    }
-                }
-                None => additions += 1,
-            }
-        }
-        if additions == 0 {
-            return Ok(UnionPlan::Left);
-        }
-        // The validated maps have unique keys: right rows minus newly added
-        // rows equals the number of shared keys. No extra pass/index is needed.
-        // The entire conflict pass above still runs after custody is disproved.
-        if compatible_superset
-            && other.observations.len().checked_sub(additions) == Some(self.observations.len())
-        {
-            return Ok(UnionPlan::Right);
-        }
-
-        // Both input maps are live allocations with positive-size rows, so their
-        // combined row count fits the address space. Keep arithmetic explicit;
-        // allocation failure retains the existing constructors' behavior.
-        let capacity = self
-            .observations
-            .len()
-            .checked_add(additions)
-            .expect("two live observation maps have addressable combined rows");
-        Ok(UnionPlan::Growth { capacity })
+        plan_union(self.observations.len(), other, |demand| {
+            self.observations.get_key_value(demand.into_key())
+        })
     }
 
     fn union_growth(&self, other: &Self, capacity: usize) -> Self {
@@ -162,6 +125,48 @@ enum UnionPlan {
     Left,
     Right,
     Growth { capacity: usize },
+}
+
+fn plan_union<'a>(
+    left_len: usize,
+    right: &PathObservationEpoch,
+    mut lookup: impl FnMut(
+        Hashed<&PathObservationDemand>,
+    ) -> Option<(&'a PathObservationDemand, &'a Arc<PathObservationResult>)>,
+) -> Result<UnionPlan, PathObservationEpochError> {
+    // Both inputs have already passed the operation/image checks. Validate all
+    // overlaps before changing the left table, in sorted conflict order.
+    let mut additions = 0;
+    let mut compatible_superset = right.observations.len() > left_len;
+    for (demand, result) in right.observations.iter_hashed() {
+        match lookup(demand) {
+            Some((_, original))
+                if !Arc::ptr_eq(original, result) && original.as_ref() != result.as_ref() =>
+            {
+                return Err(PathObservationEpochError::ConflictingDemand(
+                    demand.into_key().dupe(),
+                ));
+            }
+            Some((original_demand, original)) => {
+                if compatible_superset {
+                    compatible_superset = Arc::ptr_eq(original, result)
+                        && original_demand.same_retention_owners(demand.into_key());
+                }
+            }
+            None => additions += 1,
+        }
+    }
+    if additions == 0 {
+        return Ok(UnionPlan::Left);
+    }
+    if compatible_superset && right.observations.len() - additions == left_len {
+        return Ok(UnionPlan::Right);
+    }
+    // Both inputs consist of live allocations with positive-size rows.
+    let capacity = left_len
+        .checked_add(additions)
+        .expect("live observation maps have addressable combined rows");
+    Ok(UnionPlan::Growth { capacity })
 }
 
 // Test-local fault only: the selected insertion completes before one fixed

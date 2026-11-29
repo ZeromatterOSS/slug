@@ -1,0 +1,137 @@
+{
+  "baseline_source": "67cf2ea0bf67eef3199fedfff15c012202c7de96",
+  "scope": "Protected exact pinned Rust Build after matching CrateInfo on each retained daemon. Alternating baseline and candidate timing excludes profiling builds. Fresh NativeLink and six unchanged sealed archive backings in every lane.",
+  "compatibility": "Slug-native observation-accumulation storage. Full conflict order, exact fact ownership, registration results and current activated dependencies are preserved.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "trace": {
+    "columns": [
+      "calls",
+      "wall_total_ns",
+      "wall_union_ns",
+      "items"
+    ],
+    "reference": {
+      "ToolchainProducer": [459, 736987559, 736987559, 0],
+      "Rows": [459, 729747764, 729747764, 0],
+      "Union": [27341, 323087780, 323087780, 0],
+      "ToolchainNeed": [458, 0, 0, 0],
+      "DiscardedPrefix": [458, 0, 0, 15096]
+    },
+    "candidate": {
+      "ToolchainProducer": [459, 452207304, 452207304, 0],
+      "Rows": [459, 445705897, 445705897, 0],
+      "Union": [27341, 45097421, 45097421, 0],
+      "Seal": [1, 158381, 158381, 0],
+      "ToolchainNeed": [458, 0, 0, 0],
+      "DiscardedPrefix": [458, 0, 0, 15096]
+    },
+    "merge_and_seal_saving_fraction": 0.8599272247313099,
+    "reference_note": "Earlier same-source reference instrumented the same merge region. Candidate includes the entire publication function in the added seal window.",
+    "candidate_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.C5J4qZ/summary.json",
+      "sha256": "dd5e640b1f28522cc15c19301d94bfb28a56c5715b8b20b2d58c5485f5d54149"
+    },
+    "remaining_stage_wall_ns": {
+      "CanonicalRoute": 170066326,
+      "CanonicalPackage": 383640782
+    }
+  },
+  "untraced": {
+    "columns": [
+      "lane",
+      "prime_elapsed_ns",
+      "preworker_ns",
+      "elapsed_ns",
+      "combined_ns",
+      "peak_kib"
+    ],
+    "lanes": [
+      [
+        "base-a",
+        12424003476,
+        7340997467,
+        10036235118,
+        22460238594,
+        1224032
+      ],
+      [
+        "candidate-a",
+        12036073656,
+        7019585253,
+        9829794925,
+        21865868581,
+        1225540
+      ],
+      [
+        "candidate-b",
+        12011808042,
+        7023986029,
+        9888221629,
+        21900029671,
+        659804
+      ],
+      [
+        "base-b",
+        12498596914,
+        7343112986,
+        10167094421,
+        22665691335,
+        655660
+      ]
+    ],
+    "paired_savings_ns": [
+      [387929820, 321412214, 206440193, 594370013],
+      [486788872, 319126957, 278872792, 765661664]
+    ],
+    "mean_first_worker_saving_ns": 320269585.5,
+    "mean_combined_saving_ns": 680015838.5,
+    "mean_peak_rss_ratio": 1.0030068755945123,
+    "reference_cli_sha256": "266e479a6f2c3b6554c916e6f9edddbe57acfe0ad26481f59ef89c37cada1f4d",
+    "candidate_cli_sha256": "e9d2dd98984bade4e934148675549b610f77c1668467aa96076180ec0b739bd4",
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.IXcxTB/summary.json",
+      "sha256": "009a02637f61db5597e74a03583280ca04d6b9b82394537b8206223aa622a1a2"
+    },
+    "verified_peak_kib": {
+      "base-a": 658344,
+      "candidate-a": 654340,
+      "candidate-b": 659804,
+      "base-b": 655660
+    },
+    "verified_peak_rss_ratio": 1.0001065445767288,
+    "rss_note": "The conservative peaks include attribution races in the first baseline and candidate lanes. Verified peaks stayed within 654,340\u2013659,804 KiB across all lanes."
+  },
+  "checks": {
+    "passed": {
+      "workspace": 16,
+      "loading": 43
+    },
+    "unchanged_baseline_failures": [
+      "registration_expansion_tests::file_bytes_prerequisite_tests::observed_module_registration_known_bytes_discover_both_rows_and_finish_one_round",
+      "registration_expansion_tests::path_prerequisite_tests::observed_later_error_defers_behind_pending_lstat_and_earlier_error_wins"
+    ]
+  },
+  "clean_cli_startup": {
+    "path": "/tmp/slug-wp425-observation-accumulator.v0e0Bf/qualification.tail",
+    "sha256": "49bbbb31f13b5f0db4d27da4c96a2acde0781c74032ff2a5d9a088242d81470a"
+  },
+  "thresholds_passed": true
+}

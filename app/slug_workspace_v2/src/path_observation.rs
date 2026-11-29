@@ -33,6 +33,7 @@ use starlark_map::StarlarkHasher;
 use starlark_map::sorted_map::SortedMap;
 
 mod union;
+pub use union::PathObservationAccumulator;
 
 #[cfg(test)]
 mod demand_hash_tests;

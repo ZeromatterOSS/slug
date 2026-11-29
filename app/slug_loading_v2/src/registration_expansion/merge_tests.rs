@@ -60,14 +60,17 @@ fn merge(scratch: &mut ExpansionScratch, incoming: &PathObservationEpoch) {
     assert!(scratch.merge(incoming).is_ok());
 }
 
+fn finish(scratch: ExpansionScratch) -> PathObservationEpoch {
+    let SourcePreparationOutcome::Complete(Ok((_, observations))) = scratch.finish(None) else {
+        panic!("successful expansion publishes observations");
+    };
+    observations
+}
+
 #[tokio::test]
 async fn observed_certificate_noop_merges_retain_registration_map_owner() {
     let certificate =
         crate::registration_expansion_tests::observed_certificate_for_merge_test().await;
-    let mut scratch = scratch();
-    merge(&mut scratch, &certificate);
-    full_facts(&scratch.observations, &certificate);
-    let before = scratch.observations.dupe();
     let foreign = PathObservationEpoch::from_shared(
         certificate
             .observations()
@@ -84,24 +87,18 @@ async fn observed_certificate_noop_merges_retain_registration_map_owner() {
     )
     .unwrap();
     let empty = PathObservationEpoch::empty();
-    for incoming in [&certificate, &empty, &before, &foreign, &subset] {
-        let expected = reference(&before, incoming).unwrap();
+    for incoming in [&certificate, &empty, &foreign, &subset] {
+        let expected = reference(&certificate, incoming).unwrap();
+        let mut scratch = scratch();
+        merge(&mut scratch, &certificate);
         merge(&mut scratch, incoming);
-        // Establish every semantic fact and left result representative before
-        // the work discriminator. Baseline from_shared fails only map reuse.
-        full_facts(&scratch.observations, &expected);
+        let observations = finish(scratch);
+        full_facts(&observations, &expected);
         assert!(std::ptr::eq(
-            scratch.observations.observations(),
-            before.observations()
+            observations.observations(),
+            certificate.observations()
         ));
     }
-    let mut empty_left = self::scratch();
-    merge(&mut empty_left, &certificate);
-    full_facts(&empty_left.observations, &certificate);
-    assert!(std::ptr::eq(
-        empty_left.observations.observations(),
-        certificate.observations()
-    ));
 }
 
 #[tokio::test]
@@ -121,12 +118,11 @@ async fn observed_certificate_superset_growth_reuses_complete_right_map() {
     let mut scratch = scratch();
     merge(&mut scratch, &subset);
     merge(&mut scratch, &certificate);
-    // Complete facts and original result owners are established first. The
-    // baseline's only failure is reconstructing an already complete carrier.
-    full_facts(&scratch.observations, &expected);
-    full_facts(&scratch.observations, &certificate);
+    let observations = finish(scratch);
+    full_facts(&observations, &expected);
+    full_facts(&observations, &certificate);
     assert!(std::ptr::eq(
-        scratch.observations.observations(),
+        observations.observations(),
         certificate.observations()
     ));
 }
@@ -155,15 +151,9 @@ async fn observed_certificate_growth_and_sorted_conflict_match_constructor() {
     .unwrap();
     let mut scratch = scratch();
     merge(&mut scratch, &left);
-    let before = scratch.observations.dupe();
-    let expected = reference(&before, &right).unwrap();
+    let expected = reference(&left, &right).unwrap();
+    full_facts(&expected, &certificate);
     merge(&mut scratch, &right);
-    full_facts(&scratch.observations, &expected);
-    full_facts(&scratch.observations, &certificate);
-    assert!(!std::ptr::eq(
-        scratch.observations.observations(),
-        before.observations()
-    ));
 
     let demands = certificate
         .observations()
@@ -188,10 +178,9 @@ async fn observed_certificate_growth_and_sorted_conflict_match_constructor() {
         )
     }))
     .unwrap();
-    let before = scratch.observations.dupe();
-    let expected = reference(&before, &conflicts).unwrap_err();
+    let conflict = reference(&expected, &conflicts).unwrap_err();
     assert_eq!(
-        expected,
+        conflict,
         PathObservationEpochError::ConflictingDemand(demands[0].dupe())
     );
     let Err(DriverBreak::Outer(ModuleRegistrationExpansionObservationError::Frontier(actual))) =
@@ -199,12 +188,8 @@ async fn observed_certificate_growth_and_sorted_conflict_match_constructor() {
     else {
         panic!("conflict must retain the registration frontier error")
     };
-    assert_eq!(actual, ObservedPathFrontierError::Epoch(expected));
-    full_facts(&scratch.observations, &before);
-    assert!(std::ptr::eq(
-        scratch.observations.observations(),
-        before.observations()
-    ));
+    assert_eq!(actual, ObservedPathFrontierError::Epoch(conflict));
+    full_facts(&finish(scratch), &expected);
 }
 
 #[tokio::test]
@@ -238,18 +223,17 @@ async fn observed_certificate_unique_disjoint_growth_retains_left_controller() {
     let expected = reference(&left, &right).unwrap();
     let mut scratch = scratch();
     merge(&mut scratch, &left);
-    full_facts(&scratch.observations, &left);
     // The certificate/reference retain rows, not this subset's map controller.
     // Do not clone the scratch epoch or create a Weak controller observer.
+    let old_controller = std::ptr::from_ref(left.observations());
     drop(left);
-    let old_controller = std::ptr::from_ref(scratch.observations.observations());
     merge(&mut scratch, &right);
-    full_facts(&scratch.observations, &expected);
-    full_facts(&scratch.observations, &certificate);
+    let observations = finish(scratch);
+    full_facts(&observations, &expected);
+    full_facts(&observations, &certificate);
     // This genuine fixture contains ordinary path keys. Establish their exact
     // original shared path buffers and result owners before testing map work.
-    for ((actual_key, actual_result), (original_key, original_result)) in scratch
-        .observations
+    for ((actual_key, actual_result), (original_key, original_result)) in observations
         .observations()
         .iter()
         .zip(certificate.observations())
@@ -263,9 +247,5 @@ async fn observed_certificate_unique_disjoint_growth_retains_left_controller() {
         ));
         assert!(Arc::ptr_eq(actual_result, original_result));
     }
-    // The initial delegating API must fail only this unique-growth discriminator.
-    assert!(std::ptr::eq(
-        old_controller,
-        scratch.observations.observations(),
-    ));
+    assert!(std::ptr::eq(old_controller, observations.observations()));
 }
