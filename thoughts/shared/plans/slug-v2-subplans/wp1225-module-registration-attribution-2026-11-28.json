@@ -1,0 +1,104 @@
+{
+  "source": "03ccf81340cee1d8228b21c5ae972d67fa087c81",
+  "scope": "Protected retained pinned Rust Build after matching CrateInfo on the same daemon. All four exact worker outputs and the same six live sealed archive backings verified.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "build_ns": 10159762994,
+  "first_worker_ns": 7411268097,
+  "columns": [
+    "calls",
+    "wall_total_ns",
+    "wall_union_ns",
+    "items"
+  ],
+  "rows": {
+    "CanonicalPackage": [14752, 665760004, 665760004, 0],
+    "CanonicalRoute": [14752, 195466378, 195466378, 0],
+    "DiscardedPrefix": [458, 0, 0, 15096],
+    "ExpansionChangedOther": [0, 0, 0, 0],
+    "ExpansionChangedPackage": [0, 0, 0, 0],
+    "ExpansionChangedRoute": [459, 0, 0, 0],
+    "ExpansionChangedSelected": [0, 0, 0, 0],
+    "ExpansionCheckOther": [0, 0, 0, 0],
+    "ExpansionCheckPackage": [55, 546373, 546373, 0],
+    "ExpansionCheckRoute": [511, 14260859, 14260859, 0],
+    "ExpansionCheckSelected": [460, 2112535, 2112535, 0],
+    "Parse": [16032, 11333594, 11333594, 0],
+    "PlatformExpansionCheck": [0, 0, 0, 0],
+    "PlatformExpansionEvaluate": [0, 0, 0, 0],
+    "PlatformExpansionLookup": [576, 2041275, 2041275, 0],
+    "PlatformNeed": [0, 0, 0, 0],
+    "PlatformProducer": [0, 0, 0, 0],
+    "PlatformProjectionCheck": [0, 0, 0, 0],
+    "PlatformProjectionEvaluate": [0, 0, 0, 0],
+    "PlatformProjectionLookup": [470, 1411793, 1411793, 0],
+    "RootPackage": [0, 0, 0, 0],
+    "Rows": [459, 729747764, 729747764, 0],
+    "SelectedFinish": [0, 0, 0, 0],
+    "SelectedMappingsWait": [0, 0, 0, 0],
+    "SelectedPatternsCheck": [0, 0, 0, 0],
+    "SelectedPatternsEvaluate": [0, 0, 0, 0],
+    "SelectedPatternsLookup": [460, 1366444, 1366444, 0],
+    "SelectedWait": [459, 1287511, 1287511, 0],
+    "Subtrees": [0, 0, 0, 0],
+    "ToolchainExpansionCheck": [460, 17348047, 17348047, 0],
+    "ToolchainExpansionEvaluate": [459, 737406010, 737406010, 0],
+    "ToolchainExpansionLookup": [576, 1733339, 1733339, 0],
+    "ToolchainNeed": [458, 0, 0, 0],
+    "ToolchainProducer": [459, 736987559, 736987559, 0],
+    "ToolchainProjectionCheck": [460, 758571942, 758571942, 0],
+    "ToolchainProjectionEvaluate": [459, 484153, 484153, 0],
+    "ToolchainProjectionLookup": [470, 1413649, 1413649, 0],
+    "Union": [27341, 323087780, 323087780, 0]
+  },
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [1, 4635331, 194702336],
+    [1, 4639446, 21228544],
+    [1, 4641436, 389042688],
+    [1, 4667459, 41669120],
+    [1, 4667460, 7398400],
+    [1, 4667461, 166473728]
+  ],
+  "findings": [
+    "Toolchain projection checks include its observed module producer. Actual producer bodies spent 737 ms, compared with 17 ms checking their previous dependencies. The selected-pattern producer was already verified.",
+    "All 458 toolchain Need returns discarded a total of 15,096 previously completed rows. The scalar counts instrument the existing complete-prefix rule. The canonical-package row includes route and observation merge time.",
+    "ExpansionChanged rows count individual changed dependencies during checks and may include unconsumed continuables. Inclusive site intervals overlap. Union includes the module and command toolchain families.",
+    "Candidate: accumulate consecutive already-validated epochs in the Workspace observation owner. Validate each incoming batch in sorted order, retain the first full key/result owner, share equivalent existing maps and seal one sorted epoch only on terminal publication.",
+    "Candidate gates: at least 40 percent lower measured merge and seal time with the same completed prefix, Needs and outputs, at least 120 ms lower average first-worker time in balanced retained pairs, and no combined prime plus Build regression or greater than 2 percent mean peak RSS growth."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.dM77qn/summary.json",
+      "sha256": "18a68e295081a547a96bd9254f127a0c86504be80051249cfbe35ac8c56231a7"
+    },
+    "probe_cli_sha256": "5cc1bc18ad5b734f9f78d265c20f176454e50505b640206236002f4634442782",
+    "probe_source_sha256": "ec582da250928daf240a912f0e956bd29fdd4bead9d14e360a743ea5c8520aee",
+    "restored_cli_sha256": "266e479a6f2c3b6554c916e6f9edddbe57acfe0ad26481f59ef89c37cada1f4d",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-module-registration-attribution.0GA5zq/restored-qualification.tail",
+      "sha256": "d90c6e45af72643f14c3fbd8298d0fa1eb324f60c4e740aa01c91d7f40746cea"
+    }
+  }
+}

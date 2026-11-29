@@ -66,22 +66,14 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-Source staging, BCR, path and invocation evidence is indexed in this
-manifest at `1c6220b8c`.
-[Sealed file frames][sealed-archive-frames] saved 199 ms across seal and
-digest reads. [Root retry attribution][root-retry-attribution] measured
-1.951 s of configured-node analysis within 2.178 s of root compute.
-[Workspace identity][source-identity-repetition] found all 57 source digests
-repeated in distinct owners. [Pinned Archive reuse][pinned-archive-reuse]
-carried two digests from accepted frozen roots after [complete content
-proof][pinned-archive-proof] on fresh native captures. It avoided hashing
-819.9 MB and brought the first worker forward
-501–530 ms in the retained pairs. [Configured retries][configured-retries]
-isolated toolchain resolution waits. [Resolver dependencies][resolver-deps]
-measured 756 ms checking MODULE registration projections, which first
-changed in 458 of 482 resolver invalidations. Split that interval by
-registration family and producer stage. Preserve transient Needs, ordered
-registration and the current source and event dependencies.
+Earlier preparation receipts are indexed at `03ccf8134`, lines 69–84.
+[Pinned Archive reuse][pinned-archive-reuse] advanced the first worker
+501–530 ms. [Resolver checks][resolver-deps] traced 756 ms to MODULE registration.
+[Producer attribution][module-registration] measured 737 ms rebuilding 15,096
+discarded rows and 323 ms merging observations. Accumulate already validated
+facts in Workspace for registration scratch. Preserve ordered conflicts, exact
+left key/result owners, transient Needs and current events. Seal one sorted
+epoch on terminal publication. Apply the receipt's paired timing and RSS gates.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -229,13 +221,9 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
-[root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
-[source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[module-registration]: wp1225-module-registration-attribution-2026-11-28.json
 [resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
-[configured-retries]: wp1225-configured-retry-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
-[pinned-archive-proof]: wp1225-pinned-archive-content-proof-2026-11-28.json
 [current-retained-gate]: wp1225-current-retained-bazel-gate-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
