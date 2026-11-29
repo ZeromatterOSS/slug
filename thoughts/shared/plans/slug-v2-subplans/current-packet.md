@@ -14,7 +14,8 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore budget][source-restore] 107 MiB.
 [Bootstrap][bootstrap-launch] spends 138 ms from spawn return to Hello.
-Test a release-bound helper in the confined launch.
+[Bundled helper][confined-helper] saves 33 ms across 57 confined initializations.
+Select reproducible Cargo and Bazel helper packaging.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
 CLI and lifecycle at `21f271d4b`. Keep Source rechecks, Loading order and rooted checks.
@@ -28,17 +29,14 @@ sticky Source budget, freshness and cancellation.
 Held readers and post-miss Host drift block Execute. Close Process before transport,
 drain on the original clock and keep dormant backing charged. Registry drains
 after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
-Pinned CrateInfo and four actions matched. Readback retires before cleanup.
-EOF permits upload reuse (`3efd37aaa`). Pairing cut 60 reads to six (`4ef19b9b2`).
-Keep two responses, 1 MiB requests,
-sorted failures and Source checks. H1/H2 Registry access uses a weak transaction
-capability. Held H2 cancellation closed the connection. Transport and publication
-evidence is at `abf266471`, lines 54–71.
+Pinned Rust outputs matched. Retire readback before cleanup. EOF permits reuse
+(`3efd37aaa`). Pairing cut 60 reads to six (`4ef19b9b2`). Keep two responses,
+1 MiB requests, sorted failures and Source checks. H1/H2 Registry uses weak
+capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71).
 [NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
-Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
-`67e975d54431`). Launcher FDs stay charged until drop. Admission and dispatch
-attest directory, mount and namespace. Refusal, contention, retirement and
-Generic coexistence checks are at `41dfe1c8f`, lines 54–79.
+Quota transfer, reader release and Host proc passed (`63f755beb75d`, `67e975d54431`).
+Charge launcher FDs until drop. Attest directory, mount and namespace at admission
+and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
 narrow invalidation. [Path deltas][path-deltas] keep recovery and cut mean Build
 from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Native progress][first-execute]
@@ -215,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [packed-read]: wp1225-packed-read-layout-2026-11-29.json
 [archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
+[confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json

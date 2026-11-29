@@ -1,0 +1,313 @@
+{
+ "source": "1ea86368d8be83cc4259aded73b93e15f3ea96c1",
+ "helper_source": "1ed9641ef200fadef2e8803800976c23b6e4f541",
+ "prior": [
+  "wp1225-workspace-bootstrap-launch-2026-11-29.json",
+  "wp1225-source-restore-budget-2026-11-29.json"
+ ],
+ "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+ "binary_sha256": {
+  "baseline": "7fadc0774c33513ab2cfe6e4ab87febf34c812466a752cbe8376c63850c17ad0",
+  "bundled": "0b9189b9741de79619a21f1b12f6d807af121678b2ce401f18d0a5b0c3784b1f",
+  "stock": "f6e27a483e480732b5753b9b3c2770362883a29c6bfb0f1deab930a407f8056b",
+  "stock_rebuilt": "3a63a499eaa3a738554a03c1061354ce8cebf27afa5644855f64b485e1a5b480",
+  "embedded_image": "80f549224e885ab813dfeb78a74bdb500fc12074c68f64b895b746bc56eec997"
+ },
+ "profile": [
+  [
+   "installed_repository_qualification",
+   "3",
+   2
+  ],
+  [
+   "slug_bzlmod_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_cli_v2",
+   "3",
+   2
+  ],
+  [
+   "slug_core_v2",
+   "3",
+   2
+  ]
+ ],
+ "rebuilt_elf_sections_changed": [
+  ".note.gnu.build-id",
+  ".strtab",
+  ".symtab"
+ ],
+ "contract": "Run paired O3 instrumented Workspaces in ABBA after exact CrateInfo with fresh NativeLink stores. Keep the same lifecycle, spawn protocol, mount geometry, scheduler and confinement. The candidate is embedded in the release image, copied to a prepaid charged memfd, made executable and sealed, then checked against the embedded bytes. Confirm the daemon owns this exact sealed helper throughout Build. Require both candidate pairs to save at least 10 ms from launch return to authenticated Hello and to preserve the four ordered worker actions and outputs and all seven replay memo hashes. Compare bare and actual startup separately. The experiment changes neither the shipping build nor compiler options.",
+ "validation": "Installed qualification passes one-shot, retained and contended modes. Both O3 ABBA pairs match exact CrateInfo, all four ordered worker actions and outputs, the published probe, and the six XZ and one packed Source replay identities and hashes. NativeLink stores start empty in every Build.",
+ "owner": "The trial embeds the helper-only link from the same Core release source into the experimental installed binary. The running CLI still authenticates its own protected image. The existing two-FD image owner copies bundled bytes to a prepaid sealed memfd, verifies every byte and reopens the checked executable read-only. The normal launcher receives the held descriptor. Control, readiness, quota and reap checks run through the normal wire.",
+ "embedded_bytes": 685464,
+ "rounded_backing_debit_bytes": 688128,
+ "probe": "Disjoint parent and worker timers from the bootstrap profile. The probe times 57 General Archive initializers per Build. Installed bundle identity and all four seals are checked in both candidate daemons before and after Build.",
+ "stages": [
+  "Init",
+  "CallerPrepare",
+  "CallerRun",
+  "CallerAccept",
+  "RunAdmit",
+  "ThreadSpawn",
+  "Worker",
+  "WorkerCapture",
+  "WorkerMirror",
+  "WorkerPlan",
+  "WorkerLaunch",
+  "CheckImages",
+  "BuildArgv",
+  "PrepareSpawnFds",
+  "PosixSpawn",
+  "SpawnToHello",
+  "HelloToReady",
+  "ReadyToSuccessor",
+  "CheckSuccessor",
+  "AckToDone",
+  "DoneToReap",
+  "FinishOwner",
+  "MirrorRows"
+ ],
+ "stage_units": "summed ns except MirrorRows, which is a row count",
+ "lane_columns": [
+  "variant",
+  "CrateInfo_ns",
+  "Build_ns",
+  "first_queue_ns",
+  "peak_RSS_KiB",
+  "stages"
+ ],
+ "lanes": [
+  [
+   "baseline",
+   11075404157,
+   8112245663,
+   5961862636,
+   654840,
+   [
+    184237986,
+    1791244,
+    179066279,
+    3372803,
+    34140,
+    863722,
+    176930041,
+    60940,
+    4768725,
+    154010,
+    7298713,
+    131700,
+    280201,
+    1551963,
+    5009406,
+    137324001,
+    9010183,
+    1784845,
+    358750,
+    2023037,
+    13290771,
+    298530,
+    1026
+   ]
+  ],
+  [
+   "bundled",
+   11076599653,
+   6976138736,
+   4913515546,
+   648036,
+   [
+    152473742,
+    1774260,
+    147643829,
+    3046933,
+    32530,
+    870492,
+    145485651,
+    62540,
+    4830664,
+    161921,
+    7095867,
+    139870,
+    303780,
+    1588215,
+    4756681,
+    109620475,
+    8531115,
+    1681826,
+    353630,
+    1978829,
+    10317393,
+    304490,
+    1026
+   ]
+  ],
+  [
+   "bundled",
+   11159128769,
+   7127928838,
+   5071059689,
+   653828,
+   [
+    151152433,
+    1769666,
+    146144084,
+    3230793,
+    32450,
+    903375,
+    144027423,
+    60590,
+    4951635,
+    165980,
+    6980201,
+    142431,
+    304621,
+    1587587,
+    4633001,
+    108282987,
+    8528925,
+    1626865,
+    359261,
+    1973106,
+    10231888,
+    298041,
+    1026
+   ]
+  ],
+  [
+   "baseline",
+   11250197899,
+   7208587427,
+   5132517524,
+   656080,
+   [
+    184884220,
+    1788585,
+    179941824,
+    3145641,
+    33610,
+    844109,
+    177764930,
+    63211,
+    5067980,
+    169290,
+    7441586,
+    138990,
+    308790,
+    1587358,
+    5097686,
+    137470906,
+    8994529,
+    1742567,
+    371171,
+    1996516,
+    13572673,
+    304740,
+    1026
+   ]
+  ]
+ ],
+ "unattributed_ns": [
+  {
+   "Init": 7660,
+   "Worker": 557536,
+   "WorkerLaunch": 325443
+  },
+  {
+   "Init": 8720,
+   "Worker": 546901,
+   "WorkerLaunch": 307321
+  },
+  {
+   "Init": 7890,
+   "Worker": 567944,
+   "WorkerLaunch": 312561
+  },
+  {
+   "Init": 8170,
+   "Worker": 569761,
+   "WorkerLaunch": 308762
+  }
+ ],
+ "pair_columns": [
+  "SpawnToHello_saved_ns",
+  "Init_saved_ns",
+  "DoneToReap_saved_ns"
+ ],
+ "pairs": [
+  [
+   27703526,
+   31764244,
+   2973378
+  ],
+  [
+   29187919,
+   33731787,
+   3340785
+  ]
+ ],
+ "pair_mean": [
+  28445722.5,
+  32748015.5,
+  3157081.5
+ ],
+ "passes_startup_threshold": true,
+ "decision": [
+  "The embedded helper saves 27.7\u201329.2 ms from launch return to Hello and 31.8\u201333.7 ms across all 57 Workspace initializations. End-to-end timing includes all fixture work and varies more than the launch phase.",
+  "Select a first-class build and packaging design for the paired helper artifact. Authenticate the bundled bytes as a build dependency, keep physical debit through descriptor close and preserve the current verified launch transport."
+ ],
+ "raw_columns": [
+  "path",
+  "bytes",
+  "sha256"
+ ],
+ "raw": [
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/summary.json", 796, "ca2fe5ba1fbabfc995cae80cd9aad888071a7aeae419dc9c3e2d16bd43185846"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/rebuilt-elf-differences.tail", 35, "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/profile.json", 128, "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/measurement.json", 2439, "5b173e151c5b7d2887249b01b9b26b109faa2632fb64bfb96749cfea80a5abec"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/build.window.json", 155, "cae877e49976a736d9764be7aa5a01c9a387a61cad6bc9bf851b6edc57a4ec77"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/timeline.json", 1203, "fd620ffb653efdc645ec6583ac4b2392965f66fe48a6d3e3c68c77c6f5888dd6"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/packed-seals.json", 284, "37bb30ac64dac487ec0505f60933160d28b8f3521e159277c21d3986705484b6"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/replay-sha.json", 775, "4201e94647e15b9d6ef53b9ec057b7f4daec14dd12896df6e42cf41a44cbfe8e"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/workspace-bootstrap.json", 1268, "265aa7b5214bd779dd3d0041a26dbce1a37f000ba14e9fbf3befb850522149f7"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/0-baseline/helper-seal.json", 3, "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/measurement.json", 2438, "5cf45928879bc2e26b1d51654a35178897ac88427a0c2e2d5f5dcc3f08b68154"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/build.window.json", 155, "f0158ca90e7143eab395591c7f1d43984c23d597638296ef41573446fe7e02e7"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/timeline.json", 1203, "2a60a80677930c44739f12345d24a2d6fc4445a2647af96a69727a510f8b5ae2"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/packed-seals.json", 284, "7adb213f1185c951b6b4341c987d3ae759dfff92d91c56d903e34f7b563aeca0"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/replay-sha.json", 775, "b7bb56dd5693a1e2aeae87738e08905ec7278577f4dac205a70de56a76256eec"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/workspace-bootstrap.json", 1267, "4b1561cc333f0c0add2e1ff8e4a8af8e0cc39f40a020081e1922ef19f5cf262f"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/1-bundled/helper-seal.json", 127, "4f4da34dd04154708699bcd728ac2cd6ce5a8374bd61ad7f9666491a1fecf551"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/measurement.json", 2439, "5b34597d3a515bd08b3676b97ccf3e4a63469813cd8f2559dc47b1efd8c2b820"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/build.window.json", 155, "dc69b9f841f23a10f1843579f62d85adc0576d905dc282a80f5ed0f4a58f007e"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/timeline.json", 1203, "e0186dfef45db204318f627a7acf01d6cd36d8aecbe69991e7cf9e5eea6b89b1"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/packed-seals.json", 284, "c45b22912ad26454c5ea527ee39a3fe0d830d88075a50cbe09ca4df3a9ff9d7a"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/replay-sha.json", 775, "d6475429af13d7b75b7c5bdcfaf794fa384efb52cf57e3a5b2eea4db323a6c02"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/workspace-bootstrap.json", 1269, "fd5f5e260a8b909d4fe33a788964a108ac76a24db7f88215c4ef41e8c8f85cd3"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/2-bundled/helper-seal.json", 127, "1208b9f98c1b663cc544aebcfe62d48978d3f185bf8451c82fe753a9c02e6711"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/measurement.json", 2439, "7d793313699e8c526423ef4ed9af6dbf25a3c812d733ab21277034a653e74370"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/build.window.json", 155, "977cddf95c1999d91654eb88235db0b4785ec6c2ff53a5b706b2a085131854e0"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/timeline.json", 1203, "7f16119086c06c8c831c43bd152ba7512dbe9162b1b499a91d15f9c780433b8b"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/packed-seals.json", 284, "d03fcd7a9056c298533b0354db7e1f17415e8bebeed0e257e57275fb890d3c51"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/replay-sha.json", 775, "b114066345d08667b334a0e9ff2daacf858a722e5a882ae7d5567f5df293df9b"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/workspace-bootstrap.json", 1268, "3d3ae41642686e7f3fb2f3e5a4e6fe0805b06a69a084ed7a1101960e85e6d656"],
+  ["/run/media/system/Colossus/dev/.bp.uCJN58/3-baseline/helper-seal.json", 3, "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/decision-rule.txt", 705, "e29552ecff1cc1d84aa6aa54b2195391697063c5600d2d26c402ec530fdc93bf"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/probe-run.tail", 424, "7623e22e2b37deffa4c69f00ee623fa2871ba72a04445189ed9162ed9d5603ed"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/baseline-compile.tail", 16384, "d111fe8847d67be1caca95355dedaa18cfc8479509e2c5da3747345cd7c63791"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/bundled-compile.tail", 16384, "3c4332309b2940bd43007ca99a0438811d87f6c9dd45eea57e38da321cbe1ed4"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/bundled-qualification.tail", 156, "c4ac43f047a9c11a18b47596a8c4794c6fd7fe96b32a52237495bedb62a0baef"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/restore-result.tail", 68, "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/bound-helper.rs", 2625, "6d4fda532176fa22eb46ac5dd6cc092c76b1d2240ad650c4496771c125e6d30a"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/bundle.py", 1113, "bd1113b86169527d3a09779732268ce7e7675a5572945df6ad2686ffbf5f6c01"],
+  ["/tmp/slug-wp425-confined-helper.55ta0R/helper-elf.tail", 4513, "353548b690ddafcf26890d17cc763fa1e03ae6f3a8504ea2aeea26664bef340f"]
+ ]
+}
