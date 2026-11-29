@@ -1,0 +1,24 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load(":release_image.bzl", "release_image")
+
+_PLATFORM = [
+    "@platforms//cpu:x86_64",
+    "@platforms//os:linux",
+]
+
+rust_binary(
+    name = "repository_helper_image",
+    srcs = ["src/main.rs"],
+    crate_name = "slug_repository_helper_v2",
+    edition = "2024",
+    rustc_flags = ["-Cstrip=symbols"],
+    target_compatible_with = _PLATFORM,
+    deps = ["//app/slug_core_v2"],
+)
+
+release_image(
+    name = "slug_repository_helper_v2",
+    image = ":repository_helper_image",
+    target_compatible_with = _PLATFORM,
+    visibility = ["//app/slug_cli_v2:__pkg__"],
+)

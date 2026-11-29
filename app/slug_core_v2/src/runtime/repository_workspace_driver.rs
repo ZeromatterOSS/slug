@@ -584,6 +584,7 @@ mod native {
     }
     impl GeneralWorkspaceRuntime {
         pub(in crate::runtime::dice) fn installed(
+            helper: &'static [u8],
             retain_decoded_archives: bool,
         ) -> anyhow::Result<Self> {
             let resources =
@@ -593,7 +594,7 @@ mod native {
             let limits = repository_workspace_retention_limits()
                 .map_err(|error| anyhow::anyhow!("workspace policy: {error:?}"))?;
             let launcher =
-                InstalledProcessPlatform::acquire(resources.clone()).map_err(physical)?;
+                InstalledProcessPlatform::acquire(resources.clone(), helper).map_err(physical)?;
             let archive_replay = retain_decoded_archives
                 .then(|| resources.enable_archive_replay(limits.max_roots()))
                 .transpose()

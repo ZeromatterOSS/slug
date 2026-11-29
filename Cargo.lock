@@ -3489,6 +3489,7 @@ dependencies = [
  "slug_commands_v2",
  "slug_core_v2",
  "slug_reapi_v2",
+ "slug_repository_helper_v2",
  "slug_server_v2",
  "tokio",
 ]
@@ -3668,6 +3669,13 @@ dependencies = [
  "tar",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "slug_repository_helper_v2"
+version = "0.1.0"
+dependencies = [
+ "slug_core_v2",
 ]
 
 [[package]]

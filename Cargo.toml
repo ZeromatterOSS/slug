@@ -16,6 +16,7 @@ members = [
     "app/slug_query_v2",
     "app/slug_reapi_v2",
     "app/slug_reapi_cache_v2",
+    "app/slug_repository_helper_v2",
     "app/slug_server_v2",
     "app/slug_starlark_v2",
     "app/slug_workspace_v2",
@@ -332,6 +333,9 @@ debug = true
 incremental = true
 inherits = "release"
 
+[profile.release.package.slug_repository_helper_v2]
+strip = "debuginfo"
+
 [profile.dev]
 debug = true
 incremental = true
@@ -342,6 +346,9 @@ panic = "abort"
 # Bzlmod emits the packed workspace codec kernels used by native snapshots.
 [profile.dev.package.slug_bzlmod_v2]
 opt-level = 3
+
+[profile.dev.package.slug_repository_helper_v2]
+strip = "debuginfo"
 
 [profile.test]
 incremental = true

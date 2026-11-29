@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 rust_library(
     name = "slug_loading_v2",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = glob(["src/bzl_environment/assets/**/*.bzl"]),
     aliases = aliases(),
     edition = crate_edition(),
     deps = all_crate_deps(normal = True) + [

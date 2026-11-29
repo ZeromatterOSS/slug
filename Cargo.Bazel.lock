@@ -1,5 +1,5 @@
 {
-  "checksum": "de04df7a6e7b5abfba148af021df88006595b218406693fe0a734ed5a46b516a",
+  "checksum": "758f7a636ed5af627605013cc927aeb20e08648be4109095f1e675a6d49f05bb",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -21840,6 +21840,10 @@
               "target": "tempfile"
             },
             {
+              "id": "triomphe 0.1.16",
+              "target": "triomphe"
+            },
+            {
               "id": "url 2.5.8",
               "target": "url"
             }
@@ -22627,6 +22631,27 @@
           ],
           "selects": {}
         },
+        "edition": "2024",
+        "version": "0.1.0"
+      },
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "license_file": null
+    },
+    "slug_repository_helper_v2 0.1.0": {
+      "name": "slug_repository_helper_v2",
+      "version": "0.1.0",
+      "package_url": "https://github.com/ZeromatterOSS/slug",
+      "repository": null,
+      "targets": [],
+      "library_target_name": null,
+      "common_attrs": {
+        "compile_data_glob": [
+          "**"
+        ],
         "edition": "2024",
         "version": "0.1.0"
       },
@@ -25901,6 +25926,10 @@
             {
               "id": "pin-project-lite 0.2.17",
               "target": "pin_project_lite"
+            },
+            {
+              "id": "tracing 0.1.44",
+              "target": "tracing"
             }
           ],
           "selects": {
@@ -31480,6 +31509,7 @@
     "slug_query_v2 0.1.0": "app/slug_query_v2",
     "slug_reapi_cache_v2 0.1.0": "app/slug_reapi_cache_v2",
     "slug_reapi_v2 0.1.0": "app/slug_reapi_v2",
+    "slug_repository_helper_v2 0.1.0": "app/slug_repository_helper_v2",
     "slug_server_v2 0.1.0": "app/slug_server_v2",
     "slug_starlark_v2 0.1.0": "app/slug_starlark_v2",
     "slug_workspace_v2 0.1.0": "app/slug_workspace_v2",

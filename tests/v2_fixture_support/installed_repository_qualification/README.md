@@ -13,13 +13,22 @@ python3 -B tests/v2_fixture_support/installed_repository_qualification/run.py \
     "$QUALIFICATION_PARENT/slug" --output-parent "$QUALIFICATION_PARENT"
 ```
 
-The executable uses ordinary command syntax through the protected startup
-entry point. The runner assembles the pinned offline registry and checks
-one-shot cquery, two retained cqueries, refusal of a foreign workspace, and
-two clients contending for a fresh output base. Successful commands must
-publish the confinement witness and the same configured target. The runner
-checks the published directory, socket peer, executable and PID. Shutdown
-waits for that exact process and generation to retire.
+Bazel builds the installed qualification executable with the helper's release
+profile.
+
+```bash
+bazel build -c opt --@rules_rust//rust/toolchain/channel=nightly \
+    //app/slug_cli_v2:installed_repository_qualification
+```
+
+Install `bazel-bin/app/slug_cli_v2/installed_repository_qualification` with
+mode `0555` to run the same qualification. Both builds embed the helper from
+their own Core dependency graph. The runner assembles the offline registry
+and checks one-shot cquery, two retained cqueries, refusal of a foreign
+workspace, and two clients contending for a fresh output base. Successful
+queries must publish the confinement witness and the same target. The runner
+checks the socket peer, retained generation and read-only sealed helper
+against the installed image. Shutdown waits for that generation to retire.
 
 The first payload checks retired capabilities, no-new-privileges, seccomp,
 and closed setup descriptors. Its Unix socket attempt must return `EPERM`

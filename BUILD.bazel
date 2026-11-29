@@ -74,6 +74,7 @@ filegroup(
 )
 
 exports_files([
+    ".cargo/config.toml",
     "Cargo.Bazel.lock",
     "Cargo.lock",
     "Cargo.toml",

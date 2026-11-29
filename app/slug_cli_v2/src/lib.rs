@@ -21,9 +21,15 @@ pub fn main() -> i32 {
 }
 
 /// Explicit entry point for a protected installation qualification binary.
+/// `helper` is the embedded executable built from this release's Core.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[doc(hidden)]
-pub fn installed_main() -> i32 {
-    run(commands::RuntimeStartup::for_installed_binary)
+pub fn installed_main(helper: &'static [u8]) -> i32 {
+    run(|| commands::RuntimeStartup::Installed { helper })
 }
 
 fn run(startup: impl FnOnce() -> commands::RuntimeStartup) -> i32 {

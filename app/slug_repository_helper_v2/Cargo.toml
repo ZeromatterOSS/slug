@@ -1,0 +1,17 @@
+[package]
+description = "Slug V2 confined repository process entry point"
+edition = "2024"
+license = { workspace = true }
+name = "slug_repository_helper_v2"
+publish = false
+repository = { workspace = true }
+version = "0.1.0"
+
+[dependencies]
+slug_core_v2 = { workspace = true }
+
+[[bin]]
+name = "slug_repository_helper_v2"
+path = "src/main.rs"
+test = false
+bench = false

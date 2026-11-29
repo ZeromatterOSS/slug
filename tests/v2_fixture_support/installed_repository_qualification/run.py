@@ -2,7 +2,9 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,40 @@ from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
 from tools.v2_oracle_lib.bounded_process import capture
 
 LABEL = re.compile(rb"//:installed_qualification \(slugcfg-v2:[0-9a-f]{64}\)\n")
+HELPER_LIMIT = 1024 * 1024
+HELPER_SEALS = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW
+
+
+def bundled_helper(pid, binary):
+    process = Path("/proc") / str(pid)
+    helpers = []
+    for path in (process / "fd").iterdir():
+        try:
+            target = str(path.readlink())
+        except FileNotFoundError:
+            continue
+        if target == "/memfd:slug-release-repository-helper (deleted)":
+            helpers.append(path)
+    if len(helpers) != 1:
+        raise RuntimeError("installed daemon must retain one bundled helper descriptor")
+    helper = helpers[0]
+    flags_line = next(line for line in (process / "fdinfo" / helper.name).read_text().splitlines()
+                      if line.startswith("flags:"))
+    flags = int(flags_line.split()[1], 8)
+    if flags & os.O_ACCMODE != os.O_RDONLY or not flags & os.O_CLOEXEC:
+        raise RuntimeError("bundled helper descriptor must be read-only and close-on-exec")
+    with helper.open("rb") as source:
+        image = os.fstat(source.fileno())
+        if (not stat.S_ISREG(image.st_mode) or stat.S_IMODE(image.st_mode) != 0o555
+                or image.st_nlink != 0 or fcntl.fcntl(source, fcntl.F_GET_SEALS) != HELPER_SEALS):
+            raise RuntimeError("bundled helper image is not an anonymous sealed executable")
+        body = source.read(HELPER_LIMIT + 1)
+    if len(body) != image.st_size or len(body) > HELPER_LIMIT or not body.startswith(b"\x7fELF"):
+        raise RuntimeError("bundled helper ELF size is out of bounds")
+    with binary.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as cli:
+        if cli.find(body) < 0:
+            raise RuntimeError("daemon helper bytes differ from the embedded CLI image")
+    return image.st_dev, image.st_ino
 
 
 def check_host():
@@ -80,6 +116,7 @@ def qualify(binary, parent):
     with InstalledDaemon(base, binary) as daemon:
         first = cquery("daemon-first", workspace, base=base)
         pid = daemon.sample()
+        helper = bundled_helper(pid, binary)
         refused = invoke("daemon-foreign", foreign, base=base)
         error = json.loads(refused.stderr)
         if (refused.returncode != 2 or refused.stdout
@@ -88,6 +125,8 @@ def qualify(binary, parent):
             raise RuntimeError("installed daemon accepted a foreign workspace")
         second = cquery("daemon-second", workspace, base=base)
         daemon.sample()
+        if bundled_helper(pid, binary) != helper:
+            raise RuntimeError("installed daemon replaced its bundled helper after startup")
         if second != first:
             raise RuntimeError("retained Cquery changed the qualification target projection")
 

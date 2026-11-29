@@ -6,3 +6,6 @@ rustflags = [
 
 [net]
 # offline = true
+
+[unstable]
+bindeps = true

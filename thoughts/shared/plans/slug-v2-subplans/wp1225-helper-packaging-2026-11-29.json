@@ -1,0 +1,158 @@
+{
+  "base": "decb0622a2c77d92f4661f6aabb4374211de54a3",
+  "scope": "Protected Linux x86-64 installed qualification. The helper uses the existing Core wire entry point. Each compiler consumes its own target artifact as bytes.",
+  "toolchains": [
+    "nightly-2025-09-14",
+    "Bazel 9.2.0",
+    "rules_rust 0.73.0"
+  ],
+  "cargo": "Target-specific binary artifact dev dependency. Verified release-symbols opt-level=3 and the dev package.",
+  "bazel": "The helper edge selects opt and panic=abort for its target graph. Rustc consumes its stripped ELF in compile_data. The CLI uses its ordinary graph. The pinned crate-universe repin preserved the external Cargo.lock package rows.",
+  "bazel_size_evidence": {
+    "default_unwind_file_bytes": 4709296,
+    "default_unwind_exception_table_bytes": 2695708,
+    "lld_exception_table_bytes": 2695708,
+    "core_only_abort_exception_table_bytes": 2090300,
+    "release_graph_file_bytes": 574504
+  },
+  "installed_images": {
+    "cargo": {
+      "bytes": 815680,
+      "sha256": "c21eda708bcb6a15332ad9908bf93301197a23d1841c894d22be9afd76b158e8",
+      "cli_sha256": "be1048f6ec2e1a3945ff2182b5f001372f015e2491665e9aed0f847a1f7421ff",
+      "embedded_bytes_match": true,
+      "direct_refusals": 3,
+      "backing_bytes": 819200
+    },
+    "cargo-dev": {
+      "bytes": 1043920,
+      "sha256": "2f152212ed575c3ae4d40a96764c85eac03c324b03c332d762553b76205b3d22",
+      "cli_sha256": "c022867cef2bcf3809a9fc9a3ceed2a39eb0eea05f59329088ec9b06d5dfb69c",
+      "embedded_bytes_match": true,
+      "direct_refusals": 3,
+      "backing_bytes": 1044480
+    },
+    "bazel": {
+      "bytes": 574504,
+      "sha256": "4c7656e0257977bbba7c6563aa840c9b703dc3f0a3194abcfe51764c2fd31217",
+      "cli_sha256": "122f388e8afbd4f38b6acf9f323d7cee4c4822a5bbb1e37e4bbebeaf5dc38ae6",
+      "embedded_bytes_match": true,
+      "direct_refusals": 3,
+      "backing_bytes": 577536
+    }
+  },
+  "runtime_validation": [
+    "Both optimized packages and the Cargo dev package passed one-shot, same-generation, foreign-workspace refusal and contended qualification.",
+    "The daemon retained one anonymous helper with mode 0555, four seals and a read-only close-on-exec descriptor. The same inode and bytes matched the installed CLI on both queries.",
+    "Three Core installation tests passed. The resource bank kept the helper's backing debit through the last image-owner drop.",
+    "Cargo and Bazel passed the eight exact builtin catalog checks. Bazel compiled the shell and Loading asset catalogs from declared inputs.",
+    "Generic Cargo and Bazel binaries contained no helper blob. The generic Cargo CLI refused the installed qualification fixture's unreserved repository path."
+  ],
+  "rust_fixture": {
+    "scope": "One O3 Slug run per packaging route after an exact CrateInfo prime on the same daemon and an empty NativeLink CAS and AC.",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "columns": [
+      "packager",
+      "build_ns",
+      "accounted_peak_kib"
+    ],
+    "samples": [
+      [
+        "cargo",
+        7180958069,
+        647712
+      ],
+      [
+        "bazel",
+        6949718032,
+        660904
+      ]
+    ],
+    "worker_columns": [
+      "name",
+      "action",
+      "output"
+    ],
+    "workers": [
+      [
+        "libsupport-483290713.rlib",
+        "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+        "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+      ],
+      [
+        "libtinyjson-1317710085.rlib",
+        "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+        "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+      ],
+      [
+        "probe",
+        "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+        "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+      ],
+      [
+        "process_wrapper",
+        "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+        "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+      ]
+    ],
+    "probe": "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208",
+    "six_retained_archive_frames_per_lane": true
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/cargo-o3.tail",
+      16384,
+      "43a1cd6c2a0ae6fa8d070ded2e7ec2f9d651798f985099f0914584e974ab4f27"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/cargo-dev.tail",
+      16384,
+      "f33fc39072ea58009e5ad2f7ff3bbc881272364aca65000d71af3d20d4b011e4"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/cargo-tests.tail",
+      16384,
+      "5d30f99e03aa56ee60ce3fe9eeb8d6703fc11e170a95e9c3ea1f253ef1e0042f"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/cargo-catalog.tail",
+      6293,
+      "db1c82a9583d8d6518b0349d3dd61e56ccc4757476b12ea74885d45ea032d89b"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/cargo-qualification.tail",
+      156,
+      "d0981357bfb01679dc7502dfb27002a7fcf3d9ec65689d17026784c80ee468ab"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/bazel-o3.tail",
+      16384,
+      "4edface4213f3b101784130fa10c8ef9808ab26f17a41825d103c828d53487c1"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/bazel-actions.json",
+      231,
+      "127a94284ab30d7cf3b539cddbe747c668b275954167faaa0f0e8dc42bd55fc4"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/bazel-qualification.tail",
+      156,
+      "d26efb70e3d3e7e6fb95efa66c36d781bc9059a05af8871e429c4153f8feb94c"
+    ],
+    [
+      "/tmp/slug-helper-packaging.OUxyPy/retained.tail",
+      194,
+      "9829679b2829a0ed6336062cc0999633b32c14264437cb09a5cbae4f57b61e37"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.vdPYd9/summary.json",
+      3019,
+      "5b4fdbc759861c60e306d905a3d53e4bb26f99fd03c06443ef23d6a4cb318c3e"
+    ]
+  ]
+}

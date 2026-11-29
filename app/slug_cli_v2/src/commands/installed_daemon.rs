@@ -157,14 +157,14 @@ fn commit_child_binding(
     Ok(true)
 }
 
-pub(super) fn child(args: &[String]) -> anyhow::Result<()> {
+pub(super) fn child(args: &[String], helper: &'static [u8]) -> anyhow::Result<()> {
     let stream = take_channel()?;
     let mut channel = Channel {
         stream,
         deadline: Instant::now() + DEADLINE,
     };
     let prepared = match args {
-        [base, workspace] => prepare(Path::new(base), Path::new(workspace), &mut channel),
+        [base, workspace] => prepare(Path::new(base), Path::new(workspace), helper, &mut channel),
         _ => Err(anyhow::anyhow!(
             "invalid installed daemon startup arguments"
         )),
@@ -198,6 +198,7 @@ type Prepared = (
 fn prepare(
     base: &Path,
     workspace: &Path,
+    helper: &'static [u8],
     channel: &mut Channel,
 ) -> anyhow::Result<Option<Prepared>> {
     let base = protected_base(base)?;
@@ -224,7 +225,7 @@ fn prepare(
         open_workspace_root,
     )?;
     let runtime =
-        slug_core_v2::runtime::WorkspaceRuntime::new_for_installed_daemon(workspace.path())
+        slug_core_v2::runtime::WorkspaceRuntime::new_for_installed_daemon(workspace.path(), helper)
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     workspace.require_runtime_workspace(runtime.workspace())?;
     let stage = control.join(STAGE);

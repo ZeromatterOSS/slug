@@ -9,26 +9,27 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
 [Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Earned Archive SHA][archive-handoff] saves 291 ms on repeat Build. [CrateInfo][earned-digests]
+[Archive SHA][archive-handoff] saves 291 ms on repeat Build. [CrateInfo][earned-digests]
 earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
-[Bundled helper][confined-helper] saves 33 ms across 57 initializations.
-Select reproducible Cargo and Bazel helper packaging.
+[Bundled helper][confined-helper] saves 33 ms across 57 launches.
+[Cargo/Bazel packages][helper-packaging] pass the retained Rust fixture.
+Profile retained Workspace and Path retries.
 
-Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
-CLI and lifecycle at `21f271d4b`. Keep Source rechecks, Loading order and rooted checks.
+[CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
+CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
 
-Four Rust actions and argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
-Ordered distdirs, frozen FileWrite and spill passed (`ad344eef7`). Current FD,
-path and scope checks precede sealed digest reuse. Sealing, refusal, Source64
-and quota at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
-Remote clock changes require reviewed finite CAS/worker supervision, drains, one
-sticky Source budget, freshness and cancellation.
+Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
+Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
+path and scope before sealed digest reuse. Sealing, refusal, Source64 and quota
+at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
+Review clock changes for finite CAS/worker supervision, drains, one sticky
+Source budget, freshness and cancellation.
 Held readers and post-miss Host drift block Execute. Close Process before transport,
 drain on the original clock and keep dormant backing charged. Registry drains
 after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
-Pinned Rust outputs matched. Retire readback before cleanup. EOF permits reuse
+Retire readback before cleanup. EOF permits reuse
 (`3efd37aaa`). Pairing cut 60 reads to six (`4ef19b9b2`). Keep two responses,
 1 MiB requests, sorted failures and Source checks. H1/H2 Registry uses weak
 capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71).
@@ -212,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
+[helper-packaging]: wp1225-helper-packaging-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json

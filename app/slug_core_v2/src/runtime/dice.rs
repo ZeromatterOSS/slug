@@ -6516,7 +6516,7 @@ impl WorkspaceRuntime {
     }
 
     /// Construct a Native runtime for the protected Slug CLI installation.
-    /// The entry point must dispatch the repository process helper before commands.
+    /// The helper executable must be embedded from the same Core release.
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -6524,8 +6524,9 @@ impl WorkspaceRuntime {
     ))]
     pub fn new_with_installed_repository_launcher(
         workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
     ) -> anyhow::Result<Self> {
-        Self::new_installed(workspace, false)
+        Self::new_installed(workspace, helper, false)
     }
 
     /// Construct the retained runtime for a protected managed daemon.
@@ -6534,8 +6535,11 @@ impl WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub fn new_for_installed_daemon(workspace: impl Into<PathBuf>) -> anyhow::Result<Self> {
-        Self::new_installed(workspace, true)
+    pub fn new_for_installed_daemon(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+    ) -> anyhow::Result<Self> {
+        Self::new_installed(workspace, helper, true)
     }
 
     #[cfg(all(
@@ -6545,9 +6549,11 @@ impl WorkspaceRuntime {
     ))]
     fn new_installed(
         workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
         retain_decoded_archives: bool,
     ) -> anyhow::Result<Self> {
         let installed = repository_workspace_driver::GeneralWorkspaceRuntime::installed(
+            helper,
             retain_decoded_archives,
         )
         .context("acquiring the installed repository launcher")?;

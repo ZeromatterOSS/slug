@@ -1,5 +1,8 @@
 //! Installed setup images and their native descriptor credits.
 use std::ffi::CStr;
+use std::io::Write;
+use std::num::NonZeroU64;
+use std::os::unix::fs::FileExt;
 use std::path::Component;
 
 use super::spawn;
@@ -7,6 +10,10 @@ use super::*;
 
 pub(super) const SYSTEM_BWRAP: &str = "/usr/bin/bwrap";
 const PATH_BYTES: usize = libc::PATH_MAX as usize;
+const MAX_HELPER_BYTES: usize = 1024 * 1024;
+const HELPER_VERIFY_BYTES: usize = 8192;
+const HELPER_SEALS: libc::c_int =
+    libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
 
 /// A protected image pair for the running CLI. Possessing the pins does not
 /// establish that this host can complete a confined launch.
@@ -30,32 +37,32 @@ struct PinnedImage {
 impl InstalledProcessPlatform {
     pub(in crate::runtime) fn acquire(
         resources: Arc<RepositoryRootResources>,
+        bundled_helper: &[u8],
     ) -> Result<Self, PhysicalRootError> {
         require_rootless_process()?;
         let closefrom = spawn::resolve_closefrom()?;
-        let credit = resources.reserve(add(arc_bytes::<Images>()?, PATH_BYTES)?, 2, 0)?;
+        let backing = helper_backing_bytes(bundled_helper.len())?;
+        let credit = resources.reserve(add(arc_bytes::<Images>()?, PATH_BYTES)?, 2, backing)?;
         // Intermediate path spellings and at most two directory FDs plus the
-        // named helper used to authenticate the kernel's current image.
-        let _temporary = resources.reserve(4 * PATH_BYTES, 3, 0)?;
+        // named executable. Also cover the writer and image readback scratch.
+        let _temporary = resources.reserve(4 * PATH_BYTES + HELPER_VERIFY_BYTES, 3, 0)?;
         let bwrap = pin_installed(Path::new(SYSTEM_BWRAP), true)?;
         let helper_path = std::env::current_exe()?;
         let named = pin_installed(&helper_path, false)?;
-        let helper = open_at(
+        let running = open_at(
             libc::AT_FDCWD,
             c"/proc/self/exe",
             libc::O_RDONLY | libc::O_NONBLOCK,
         )?;
-        let identity = spawn::stat(helper.as_fd())?;
-        if !spawn::same_image(&named.identity, &identity) {
-            return Err(invalid("installed helper differs from the running Slug image").into());
+        if !spawn::same_image(&named.identity, &spawn::stat(running.as_fd())?) {
+            return Err(invalid("installed executable differs from the running Slug image").into());
         }
         drop(named);
+        drop(running);
+        let helper = seal_helper(bundled_helper, backing)?;
         Ok(Self(Arc::new(Images {
             bwrap,
-            helper: PinnedImage {
-                file: helper,
-                identity,
-            },
+            helper,
             helper_path,
             closefrom,
             resources,
@@ -97,6 +104,80 @@ impl InstalledProcessPlatform {
         let helper = self.0.helper.checked_fd()?;
         Ok((bwrap, helper, self.0.closefrom))
     }
+}
+
+fn helper_backing_bytes(len: usize) -> io::Result<u64> {
+    if !(1..=MAX_HELPER_BYTES).contains(&len) {
+        return Err(invalid("bundled repository helper exceeds image bounds"));
+    }
+    // SAFETY: _SC_PAGESIZE is a read-only sysconf selector.
+    let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    u64::try_from(page_bytes)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .and_then(|page| (len as u64).checked_next_multiple_of(page.get()))
+        .ok_or_else(|| invalid("cannot bound bundled repository helper pages"))
+}
+
+fn seal_helper(bytes: &[u8], backing: u64) -> io::Result<PinnedImage> {
+    let create = |flags| {
+        // SAFETY: memfd_create receives a C string and returns a newly owned FD.
+        let fd = unsafe { libc::memfd_create(c"slug-release-repository-helper".as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    };
+    let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let mut writer = match create(flags | libc::MFD_EXEC) {
+        // Kernels before MFD_EXEC use the historical executable default.
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(flags)?,
+        result => result?,
+    };
+    writer.write_all(bytes)?;
+    let fd = writer.as_raw_fd();
+    // SAFETY: The descriptor remains owned by writer throughout both calls.
+    if unsafe { libc::fchmod(fd, 0o555) } != 0
+        || unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, HELPER_SEALS) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let identity = spawn::stat(writer.as_fd())?;
+    let allocated = u64::try_from(identity.st_blocks)
+        .ok()
+        .and_then(|blocks| blocks.checked_mul(512));
+    if identity.st_size != bytes.len() as i64
+        || identity.st_nlink != 0
+        || identity.st_mode & 0o7777 != 0o555
+        || !spawn::admitted_image_mode(identity.st_mode, identity.st_uid, false)
+        || allocated.is_none_or(|allocated| allocated > backing)
+    {
+        return Err(invalid("bundled repository helper frame differs"));
+    }
+    let path = CString::new(format!("/proc/self/fd/{fd}")).expect("decimal file descriptor");
+    let file = open_at(libc::AT_FDCWD, &path, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    // An executable memfd must have no writable descriptor at launch.
+    drop(writer);
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) } != HELPER_SEALS
+        || !spawn::same_image(&identity, &spawn::stat(file.as_fd())?)
+    {
+        return Err(invalid("reopened bundled repository helper differs"));
+    }
+    let mut scratch = [0; HELPER_VERIFY_BYTES];
+    for (offset, chunk) in bytes.chunks(HELPER_VERIFY_BYTES).enumerate() {
+        let seen = &mut scratch[..chunk.len()];
+        file.read_exact_at(seen, (offset * HELPER_VERIFY_BYTES) as u64)?;
+        if seen != chunk {
+            return Err(invalid("bundled repository helper bytes differ"));
+        }
+    }
+    if file.read_at(&mut [0], bytes.len() as u64)? != 0
+        || !spawn::same_image(&identity, &spawn::stat(file.as_fd())?)
+    {
+        return Err(invalid("bundled repository helper EOF or frame changed"));
+    }
+    spawn::check_image_contents(&file)?;
+    Ok(PinnedImage { file, identity })
 }
 
 impl PinnedImage {
@@ -250,12 +331,21 @@ mod tests {
         };
         let resources = make_bank();
         let before = resources.snapshot();
+        let helper_bytes = b"\x7fELF";
+        let backing = helper_backing_bytes(helper_bytes.len()).unwrap();
         let credit = resources
-            .reserve(arc_bytes::<Images>().unwrap() + PATH_BYTES, 2, 0)
+            .reserve(arc_bytes::<Images>().unwrap() + PATH_BYTES, 2, backing)
             .unwrap();
+        let helper = seal_helper(helper_bytes, backing).unwrap();
+        let fd = helper.checked_fd().unwrap().as_raw_fd();
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_GET_SEALS) }, HELPER_SEALS);
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE,
+            libc::O_RDONLY
+        );
         let owner = InstalledProcessPlatform(Arc::new(Images {
             bwrap: pin(),
-            helper: pin(),
+            helper,
             helper_path: path,
             closefrom: unused_closefrom,
             resources: resources.clone(),
@@ -266,8 +356,13 @@ mod tests {
         let retained = owner.clone();
         drop(owner);
         assert_eq!(resources.snapshot().native_fds, before.native_fds + 2);
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            before.backing_bytes + backing
+        );
         drop(retained);
         assert_eq!(resources.snapshot().native_fds, before.native_fds);
+        assert_eq!(resources.snapshot().backing_bytes, before.backing_bytes);
         assert_eq!(resources.snapshot().retained_bytes, before.retained_bytes);
     }
 }

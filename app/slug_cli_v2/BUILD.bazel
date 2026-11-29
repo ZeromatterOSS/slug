@@ -37,6 +37,21 @@ rust_binary(
     deps = [":slug_cli_v2"],
 )
 
+rust_binary(
+    name = "installed_repository_qualification",
+    srcs = ["examples/installed_repository_qualification.rs"],
+    compile_data = ["//app/slug_repository_helper_v2"],
+    edition = crate_edition(),
+    rustc_env = {
+        "CARGO_BIN_FILE_SLUG_REPOSITORY_HELPER_V2": "$(execpath //app/slug_repository_helper_v2)",
+    },
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    deps = [":slug_cli_v2"],
+)
+
 rust_test(
     name = "cli_fixture_test",
     srcs = [

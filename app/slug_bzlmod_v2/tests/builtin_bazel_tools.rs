@@ -114,6 +114,11 @@ const FILES: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        "28ba77597c529ea11281c8247a3bcfb55d440de6299cc517831573efdac538eb",
+        false,
+    ),
+    (
         "tools/build_defs.bzl",
         "d5f935c4e72a365438711f08a2640094cbf0a03392eebb06d8cecdc58b8ab19c",
         false,
@@ -441,6 +446,16 @@ const FILES: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "tools/sh/BUILD",
+        "e80e71184c9819ee287f415668d59ea3f9eab67dcb5e706528a7ddc4cb64a750",
+        false,
+    ),
+    (
+        "tools/sh/sh_toolchain.bzl",
+        "b5b50c1e5837aa5a45f2ac59acf204826e6c5c8c0056c56fbd2953bdef6debce",
+        false,
+    ),
+    (
         "tools/test/BUILD",
         "81db88f41f7a9a07af246a42cfa7a8b6e118012b4f41830aaee9ffe4a4a9ee17",
         false,
@@ -691,9 +706,9 @@ async fn immutable_snapshot_is_invariant_across_dice_instances_and_transactions(
     assert_eq!(
         hex::encode(identity.manifest_sha256()),
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            "0cc12333267512ebe791d8f845735c5d9bd5f78b3d6a211f08fdc92ef62bacf7"
+            "e1d1588e90f3099e9ca41144c98d94f4b2f0a43cc9695bc78f139d576e603e7b"
         } else {
-            "ef108fa963117d4af9776ccbc4e380faa71f5eabda04725d846372459709b172"
+            "426fc8636b9b4ec2f134a2c9f861093db99f7926a706d46211bc3485e3fa5b45"
         }
     );
 }
@@ -711,6 +726,7 @@ fn embedded_catalog_paths_remain_exact_with_bazel_input_metadata() {
         "src/tools/launcher/BUILD.bazel",
         "src/tools/launcher/util/BUILD.bazel",
         "tools/BUILD.bazel",
+        "tools/allowlists/function_transition_allowlist/BUILD.bazel",
         "tools/build_defs/build_info/BUILD.bazel",
         "tools/build_defs/build_info/templates/BUILD.bazel",
         "tools/build_defs/cc/BUILD.bazel",
@@ -723,6 +739,7 @@ fn embedded_catalog_paths_remain_exact_with_bazel_input_metadata() {
         "tools/launcher/BUILD.bazel",
         "tools/python/BUILD.bazel",
         "tools/res/BUILD.bazel",
+        "tools/sh/BUILD.bazel",
         "tools/test/BUILD.bazel",
     ];
     paths.retain(|path| !bazel_input_sidecars.contains(&path.as_str()));

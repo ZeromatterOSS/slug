@@ -82,29 +82,12 @@ pub(crate) enum RuntimeStartup {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    Installed,
+    Installed {
+        helper: &'static [u8],
+    },
 }
 
 impl RuntimeStartup {
-    pub(crate) fn for_installed_binary() -> Self {
-        #[cfg(all(
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        ))]
-        {
-            Self::Installed
-        }
-        #[cfg(not(all(
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        )))]
-        {
-            Self::Generic
-        }
-    }
-
     fn new_runtime(self, workspace: &Path) -> Result<WorkspaceRuntime, String> {
         match self {
             Self::Generic => WorkspaceRuntime::new(workspace, ProcessHostOwner::native())
@@ -114,8 +97,10 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed => WorkspaceRuntime::new_with_installed_repository_launcher(workspace)
-                .map_err(|error| format!("{error:#}")),
+            Self::Installed { helper } => {
+                WorkspaceRuntime::new_with_installed_repository_launcher(workspace, helper)
+                    .map_err(|error| format!("{error:#}"))
+            }
         }
     }
 
@@ -138,7 +123,7 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed => {
+            Self::Installed { .. } => {
                 installed_daemon::connect(output_base, _workspace).map(DaemonConnection::Managed)
             }
         }
@@ -194,12 +179,12 @@ where
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    if matches!(startup, RuntimeStartup::Installed)
+    if let RuntimeStartup::Installed { helper } = startup
         && all_args
             .first()
             .is_some_and(|arg| arg == installed_daemon::CHILD_ROLE)
     {
-        return serve_status(installed_daemon::child(&all_args[1..]));
+        return serve_status(installed_daemon::child(&all_args[1..], helper));
     }
     // Collect startup flags (--output_base and its value) that appear before
     // the subcommand, then dispatch the remaining args.
