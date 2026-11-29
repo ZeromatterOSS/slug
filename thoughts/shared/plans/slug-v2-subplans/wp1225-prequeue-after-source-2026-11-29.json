@@ -1,0 +1,296 @@
+{
+  "source": "808ce543405d5a60fdcb76ad92f86e5f0d0f958d",
+  "prior": [
+    "wp1225-retained-gate-after-source-2026-11-29.json",
+    "wp1225-current-prequeue-partition-2026-11-29.json",
+    "wp1225-reader-to-queue-partition-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Slug Builds after exact pinned CrateInfo. Fresh NativeLink 1.7.1 and bounded typed counters from server receipt through the first Execute.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "probe": "f53d8d7e36e2ef78173401612dead8a790cc565fcef6672c28efb68a2fd6889d",
+    "stock_rebuild": "153fc7ef57a9bea60ca35243c62f377757cc5b032dd9ab78224bda467828d265"
+  },
+  "validation": "Exact CrateInfo, all four ordered actions and outputs, published execution, six sealed XZ hashes and decoded packed Source hash agree with qualification. Restored stock loadable ELF matches.",
+  "lane_columns": [
+    "Server_ns",
+    "UploadLoop_ns",
+    "FirstReader_ns",
+    "UploadComplete_ns",
+    "ReadbackComplete_ns",
+    "ActionCache_ns",
+    "Execute_ns",
+    "first_queue_ns",
+    "build_ns",
+    "client_to_receive_ns",
+    "graph_ns",
+    "native_ns",
+    "other_before_upload_ns",
+    "upload_ns",
+    "required_verification_ns",
+    "certification_ac_dispatch_ns",
+    "execute_to_queue_ns"
+  ],
+  "lanes": [
+    [2588680, 3720225261, 3725638002, 4845795171, 5163271239, 5168736240, 5171880662, 5172109253, 7216179394, 2588680, 1122336368, 2323075368, 272224845, 1125569910, 317476068, 8609423, 228591],
+    [1675437, 3787679661, 3791053145, 4919664197, 5233240849, 5238090268, 5240639558, 5240832398, 7305955701, 1675437, 1119640620, 2400938016, 265425588, 1131984536, 313576652, 7398709, 192840]
+  ],
+  "retry_columns": [
+    "retries",
+    "graph_ns",
+    "native_ns"
+  ],
+  "retry_cohorts": {
+    "Repositories": [
+      [56, 65928905, 346188319],
+      [56, 64266476, 351816592]
+    ],
+    "Paths": [
+      [406, 563947719, 397205730],
+      [406, 567907291, 402305993]
+    ],
+    "Workspaces": [
+      [207, 434739431, 1579681319],
+      [207, 429628019, 1646815431]
+    ]
+  },
+  "nested_columns": [
+    "calls",
+    "elapsed_ns",
+    "bytes"
+  ],
+  "nested_phases": {
+    "RootCompute": [
+      [670, 1122336368, 0],
+      [670, 1119640620, 0]
+    ],
+    "NativeProgress": [
+      [669, 2323075368, 0],
+      [669, 2400938016, 0]
+    ],
+    "AttemptInjectionRevision": [
+      [670, 122616052, 0],
+      [670, 119259397, 0]
+    ],
+    "IdleDrain": [
+      [669, 32548746, 0],
+      [669, 31640431, 0]
+    ],
+    "WorkspacePreflight": [
+      [207, 4069826, 0],
+      [207, 4135377, 0]
+    ],
+    "WorkspaceInitialize": [
+      [57, 181146112, 0],
+      [57, 183887103, 0]
+    ],
+    "WorkspaceSnapshot": [
+      [4, 535491910, 0],
+      [4, 532383178, 0]
+    ],
+    "SourceAcquire": [
+      [4, 90572499, 0],
+      [4, 92230618, 0]
+    ],
+    "SourceBootstrap": [
+      [4, 13864814, 0],
+      [4, 14132563, 0]
+    ],
+    "SourcePopulate": [
+      [4, 310261030, 0],
+      [4, 305715342, 0]
+    ],
+    "SourceFinalize": [
+      [4, 119276121, 0],
+      [4, 118801310, 0]
+    ],
+    "WorkspaceArchive": [
+      [7, 462783298, 0],
+      [7, 527299140, 0]
+    ],
+    "ArchiveCapture": [
+      [7, 165829932, 0],
+      [7, 174211813, 0]
+    ],
+    "ArchiveVerify": [
+      [7, 73931587, 0],
+      [7, 76362835, 0]
+    ],
+    "ArchiveExtract": [
+      [7, 149569036, 0],
+      [7, 165655951, 0]
+    ],
+    "ArchiveSnapshot": [
+      [7, 146095837, 0],
+      [7, 186208889, 0]
+    ],
+    "WorkspaceExecute": [
+      [25, 265288387, 0],
+      [25, 252439582, 0]
+    ],
+    "WorkspaceFilesystem": [
+      [123, 130695556, 0],
+      [123, 146463210, 0]
+    ],
+    "FilesystemSnapshot": [
+      [123, 120151095, 0],
+      [123, 135858642, 0]
+    ],
+    "OutputClaims": [
+      [1, 8164141, 0],
+      [1, 18550002, 0]
+    ],
+    "TemplatePrepare": [
+      [1, 61067876, 0],
+      [1, 60007892, 0]
+    ],
+    "FindMissing": [
+      [1, 191711, 0],
+      [1, 259191, 0]
+    ],
+    "Inline": [
+      [23, 92443430, 12381],
+      [23, 93285593, 12381]
+    ],
+    "LocalReader": [
+      [1, 2928081, 35],
+      [1, 5204281, 35]
+    ],
+    "RootedReader": [
+      [58, 1030122559, 606137617],
+      [58, 1033417161, 606137617]
+    ],
+    "RequiredReadback": [
+      [1, 317473418, 606150033],
+      [1, 313573322, 606150033]
+    ],
+    "ActionCache": [
+      [1, 192431, 0],
+      [1, 155011, 0]
+    ]
+  },
+  "nesting": [
+    "Graph and native times partition separate owned parts of one command. A retry cohort charges the whole DICE root attempt to the native family that advances after it. The successful root is included in graph total.",
+    "Individual native and REAPI counters nest under the timeline phases. Bytes represent the exact offered closure or transferred payload for that site.",
+    "First queue comes from the NativeLink action record. Stock Bazel and Slug totals are in the previous gate. The internal splits here describe the instrumented Slug Build."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/summary.json",
+      5981,
+      "a28b8bfe4036bd8655f59fe20676f57e53e47091e010a7c42148b2adafcb1382"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/measurement.json",
+      2412,
+      "116af8ca51d90047d46fa027a977f738e4c424039a1467c2a4f7f9616ad54f09"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/timeline.json",
+      1203,
+      "777abf65250f16607614b1c474c97155bd20828da2de3ea3c17b8bbb7e3f7dd0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/replay-sha.json",
+      775,
+      "0fc8f3964038276468ae507c90caf75ccf6d489d9b73d26dcf4467ba47ce5ddf"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/packed-seals.json",
+      284,
+      "9477ce03b3eed38dcf7227cee080d5f6b1f665de27332eaeea378180e8ca522e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/preupload.json",
+      4293,
+      "e1e419da052273e901cd99b9794bc02dbeefbba66b2bd055157970c4b5154f08"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/build.window.json",
+      155,
+      "25298c247715a6798d4340c89c7e2f943a4d84149059cc1a040e5d5948efc541"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/0-slug/nativelink.ready",
+      2060,
+      "a61faec13a0ff1bb05eadffb27362e22a5901e7509d636506b089afe81d70ccb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/measurement.json",
+      2412,
+      "612e33c632211074267ddc5404159aecdae332752a422ff560dcd49cace0f4e5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/timeline.json",
+      1203,
+      "9e535522f4a69cf3dd5d7b36b48e80602a48031dd051cbb85bfd5b74d0d7e116"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/replay-sha.json",
+      775,
+      "432d420af4675221f8757e7e46e69bc70863095f64ede9ad732333a1bee41946"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/packed-seals.json",
+      284,
+      "e36fb2a8b61c15807a37ce3039f0f470c24134e86115d3a3ec905d1748cba11e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/preupload.json",
+      4293,
+      "03761cff8c0b8bad118763f768a8ff1c008e648dc87c54ed7f7896eeaed74354"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/build.window.json",
+      155,
+      "19044de31251aefeed39738d62034c8e0f8464e3ca38639c7b1340ff718cd733"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.N7wdWK/1-slug/nativelink.ready",
+      2060,
+      "44ad3566e53facd482362f779cb4cadc86111746ab7554ac895278f058c51c7a"
+    ],
+    [
+      "/tmp/slug-wp425-prequeue-after-source.1deMhD/probe-compile.tail",
+      16384,
+      "ec8f6f350d50771ebef561ed9c0ca7a1eff6000fe2589c2c321b21596783f246"
+    ],
+    [
+      "/tmp/slug-wp425-prequeue-after-source.1deMhD/probe-run.tail",
+      198,
+      "1df9ef68bf37d52f93b0c5d634258395d298b9a7eab33d4778827f84d6a42c42"
+    ],
+    [
+      "/tmp/slug-wp425-prequeue-after-source.1deMhD/restored-build.tail",
+      16384,
+      "6b051fbff8be5b51db84539d4777cd358f4c20d8b638fed453faa9d5f24bfbd6"
+    ],
+    [
+      "/tmp/slug-wp425-prequeue-after-source.1deMhD/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ]
+  ],
+  "decision": [
+    "The stock 1.25× wall-time gate remains open. The two current probes account for 2.01–2.08 s in the workspace retry cohort and 0.96–0.97 s in the path cohort. First-action upload plus full readback takes 1.44–1.45 s.",
+    "Workspace native work includes 532–535 ms in four Source snapshots, 463–527 ms in seven Archive operations and 252–265 ms in 25 Executes. DICE root compute in those workspace retries takes 430–435 ms.",
+    "Trace the first changed DICE dependencies on workspace retries, distinguishing reservation, Source snapshot and operation. Preserve typed Need outcomes, exact observations, rooted reads and verification."
+  ]
+}

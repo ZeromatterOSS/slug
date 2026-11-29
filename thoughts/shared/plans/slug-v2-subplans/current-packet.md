@@ -62,14 +62,14 @@ both manifests, file, ordered distdir and HTTPS.
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Earlier pre-queue][current-prequeue] spent 2.40–2.44 s in native, 1.11–1.12 s in graph.
-[First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
+[Current pre-queue][prequeue-current] spends 2.01–2.08 s in workspace retries,
+0.96–0.97 s in path retries, and 1.44–1.45 s in upload and readback.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
 [Latest retained gate][current-retained-gate] has 3.51–3.87 s excess before first
-queue. Repartition current native, DICE and required input transfer work.
+queue. Trace changed DICE edges on workspace reservation, Source and operation retries.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -210,8 +210,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[current-prequeue]: wp1225-current-prequeue-partition-2026-11-29.json
-[reader-to-queue]: wp1225-reader-to-queue-partition-2026-11-29.json
+[prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
