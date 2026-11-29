@@ -66,10 +66,8 @@ environment reuse, cached activation, CAS batching and scheduler receipts are in
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-Prior preparation, Archive and registration trials are indexed at
-`852818146`, lines 69–75. [First Execute timing][first-execute] places 3.36 s
-in native progress.
-[Source digest window][source-digest-window] advanced the first worker 276 ms.
+Earlier trials are indexed at `852818146`, lines 69–75. [Native progress][first-execute]
+took 3.36 s. The [Source digest window][source-digest-window] saved 276 ms.
 The [matched timeline][current-retained-gate] puts 3.93–4.21 s of excess before
 first queue and 1.38–1.39 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
@@ -80,7 +78,8 @@ refills][readback-refill] reached the first queue 205 ms sooner on average.
 [PID1 wakeups][native-child-exit] saved 207 ms before first queue.
 [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
-63 ms in local replay. Trace graph work in Workspace reservation and operation retries.
+63 ms locally. [Workspace retry][workspace-graph] graph time is 530–536 ms,
+including 297–299 ms for reservation. Compare SHA backends on the CAS replay.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -180,23 +179,17 @@ gate remains open at 2.83×–2.89×.
 
 ## Evidence and history
 
-The detailed Rust/runtime, Archive boundary, Workspace publication, and
-bounded tuning receipts from this packet are pinned at
-`7f99dd86762e801b934cb464f2ded4c0d3b20c63`, lines 9–76 of this manifest.
-The owner plan retains the [Archive writer contract][archive-writes] and
-[phase-attribution method][attribution].
+Earlier Rust, Archive and publication receipts are indexed at `7f99dd867`,
+lines 9–76. See the [Archive writer contract][archive-writes] and
+[attribution method][attribution].
 
-- [Repository glob anchor receipt][glob] preserves strict fact custody,
-  logical/terminal Source context and actual A/B/A restoration, including the
-  authored recursive glob/exclude cquery and baseline-qualified Loading run.
-- [Source-backed links][links], [Source quota contraction][source-quota] and
-  [original Loading join][loading] retain the warm compiler, ordinary transport
-  and command retirement evidence under the fixed bank.
-- The [native process-view][process-views] and [selected admission][admission]
-  receipts cover child-visible manifests and complete selected-set admission
-  through ordinary Execute. Data-only history guards retain source allocations
-  without setup authority or inclusion in mutable Process history.
-- The [BuildInfo predecessor][buildinfo] is integrated and post-verified.
+- [Glob][glob] covers fact custody, Source context and A/B/A restoration.
+- [Links][links], [Source quotas][source-quota] and [Loading][loading] cover
+  retained compilation, transport and retirement under the fixed bank.
+- [Process views][process-views] and [selected admission][admission] cover
+  child-visible manifests and complete selection through ordinary Execute.
+  Data-only history guards retain backing without setup authority.
+- [BuildInfo][buildinfo] is integrated and verified.
 
 Full chronology is pinned to Git commit
 `1405f5a20c27a9758152edf8f9915d2d49511c67`. Ranges are in that revision.
@@ -236,6 +229,7 @@ Full chronology is pinned to Git commit
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
+[workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
