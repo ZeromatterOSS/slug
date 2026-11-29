@@ -80,15 +80,14 @@ compressed capture verification. The [local replay][sealed-capture] led to
 FD to EOF after all four seals, then rechecks seal, frame and scope before and
 after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
-Verification fell to 113–114 ms. Both qualified Build pairs improved after an
-earlier mixed run. [BCR reads][bcr-gzip] spent 306 ms in gzip and 7 ms in counted
-read overhead. Partition `ActionInputStage` before first queue and between actions.
+Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
+[Staging][action-staging] put 1.26 s of the 1.83 s inter-action gaps in CAS
+readback. Isolate the 40–42 ms per FindMissing before changing transport.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
-Private message parsing, blind repeats, presumed API repair,
-diagnostic-only integration, source-demand pruning, Need cacheability, new repository
-routes, unselected syntax, global path caches and concurrent Archive batching
-remain outside scope.
+Exclude private message parsing, blind retries, diagnostic-only activation,
+source pruning, Need cacheability, new routes, unselected syntax, global path
+caches and concurrent Archive batching.
 
 Prior receipts at `124b41411`. [XZ][xz-design], [six-archive
 gate][xz-receipt], [Archive attribution][frontier] and [Registration][registration].
@@ -188,8 +187,7 @@ See [Archive writer][archive-writes] and [attribution][attribution].
   Data-only history guards retain backing without setup authority.
 - [BuildInfo][buildinfo] is integrated and verified.
 
-Full chronology is pinned to Git commit
-`1405f5a20c27a9758152edf8f9915d2d49511c67`. Ranges are in that revision.
+Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
 | Path under `thoughts/shared/plans/` | Lines | Evidence |
 |---|---|---|
@@ -233,6 +231,7 @@ Full chronology is pinned to Git commit
 [sealed-capture]: wp1225-sealed-compressed-capture-replay-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [bcr-gzip]: wp1225-bcr-gzip-phases-2026-11-29.json
+[action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

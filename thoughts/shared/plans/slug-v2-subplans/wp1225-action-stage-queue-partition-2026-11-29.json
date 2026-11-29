@@ -1,0 +1,276 @@
+{
+  "source": "7793214f9d325053f82de0d58251fa06ad1fd7e5",
+  "prior": [
+    "wp1225-native-sealed-capture-acceptance-2026-11-29.json",
+    "wp1225-first-execute-action-staging-2026-11-29.json",
+    "wp1225-required-readback-refill-2026-11-29.json"
+  ],
+  "scope": "Two retained protected pinned Rust Builds after exact CrateInfo, on fresh NativeLink 1.7.1 CAS and AC. Four ordered worker Action/output digests and six unchanged sealed XZ backings repeat in each lane.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "installed_sha256": {
+    "untraced_reference": "90ff4a6ee348fbe0091547212054417b3afbe3c83d6a4bf77c6167b054de0bf2",
+    "traced": "106d46691fcd0d969cf74a7ed16c1dcc4cee5214b39c046ffd5043c48064cac0",
+    "restored": "c4cf52ed57e539e969cc55c5d82e1ad19dcec2cef80266010eb4f0a09d47a305"
+  },
+  "restored_elf_differences": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "lane_columns": [
+    "lane",
+    "pid",
+    "build_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      716296,
+      8835125372,
+      654524
+    ],
+    [
+      "1-slug",
+      717677,
+      8776140214,
+      655372
+    ]
+  ],
+  "ordered_worker_outputs": [
+    "libtinyjson-1317710085.rlib",
+    "process_wrapper",
+    "libsupport-483290713.rlib",
+    "probe"
+  ],
+  "step_columns": [
+    "plan ordinal",
+    "queue partition",
+    "inclusive phase timings"
+  ],
+  "queue_partition_columns": [
+    "queue_gap_ns",
+    "previous_worker_to_execute_return_ns",
+    "pre_stage_ns",
+    "stage_ns",
+    "stage_end_to_execute_ns",
+    "execute_to_queue_ns"
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "units",
+    "bytes"
+  ],
+  "steps_by_lane": {
+    "0-slug": {
+      "remote": [
+        [
+          109,
+          [6032055676, 0, 4245772819, 1778636173, 7369353, 277331],
+          {
+            "Bind": [1, 168381, 0, 0],
+            "Closure": [1, 29200, 96, 606150033],
+            "FindMissing": [1, 41287231, 95, 606150033],
+            "MissingOrigins": [1, 7420, 0, 0],
+            "UploadInline": [23, 171729450, 36, 12381],
+            "UploadLocal": [1, 2301880, 1, 35],
+            "OpenSource": [58, 2273441, 0, 0],
+            "UploadSource": [58, 1162643308, 58, 606137617],
+            "ReadbackFence": [1, 400358012, 0, 0],
+            "VerifyReadback": [1, 400356462, 96, 606150033],
+            "ProbeCache": [1, 159010, 0, 0],
+            "LocalStage": [109, 16910, 0, 0],
+            "LocalExecute": [109, 59300, 0, 0]
+          }
+        ],
+        [
+          110,
+          [616671139, 4230059, 12170, 606094732, 6136047, 198131],
+          {
+            "Bind": [1, 229311, 0, 0],
+            "Closure": [1, 33150, 101, 606565832],
+            "FindMissing": [1, 41480851, 18, 59293],
+            "MissingOrigins": [1, 1330, 0, 0],
+            "UploadInline": [4, 104009625, 12, 5353],
+            "OpenSource": [6, 205371, 0, 0],
+            "UploadSource": [6, 65966448, 6, 53940],
+            "ReadbackFence": [1, 394328886, 0, 0],
+            "VerifyReadback": [1, 394327636, 101, 606565832],
+            "ProbeCache": [1, 171100, 0, 0]
+          }
+        ],
+        [
+          115,
+          [634772417, 3893467, 26990, 624724164, 5889605, 238191],
+          {
+            "Bind": [1, 215921, 0, 0],
+            "Closure": [1, 30250, 97, 606927268],
+            "FindMissing": [1, 40399247, 23, 5192],
+            "MissingOrigins": [1, 1440, 0, 0],
+            "UploadInline": [3, 139952442, 21, 4942],
+            "UploadLocal": [1, 3242655, 1, 191],
+            "OpenSource": [1, 15550, 0, 0],
+            "UploadSource": [1, 3792386, 1, 59],
+            "ReadbackFence": [1, 437049822, 0, 0],
+            "VerifyReadback": [1, 437048352, 97, 606927268],
+            "ProbeCache": [1, 140150, 0, 0],
+            "LocalStage": [4, 1320, 0, 0],
+            "LocalExecute": [4, 2360, 0, 0]
+          }
+        ],
+        [
+          116,
+          [584245416, 46199042, 10180, 531758447, 5990056, 287691],
+          {
+            "Bind": [1, 360252, 0, 0],
+            "Closure": [1, 51730, 98, 606932213],
+            "FindMissing": [1, 40552447, 10, 4080],
+            "MissingOrigins": [1, 1040, 0, 0],
+            "UploadInline": [2, 51342686, 9, 4026],
+            "OpenSource": [1, 20100, 0, 0],
+            "UploadSource": [1, 3852336, 1, 54],
+            "ReadbackFence": [1, 435540676, 0, 0],
+            "VerifyReadback": [1, 435539256, 98, 606932213],
+            "ProbeCache": [1, 141690, 0, 0]
+          }
+        ]
+      ],
+      "trailing_local": {
+        "LocalStage": [4, 1060, 0, 0],
+        "LocalExecute": [4, 2460, 0, 0]
+      }
+    },
+    "1-slug": {
+      "remote": [
+        [
+          109,
+          [5922801248, 0, 4233179574, 1682136601, 7279972, 205101],
+          {
+            "Bind": [1, 167411, 0, 0],
+            "Closure": [1, 30390, 96, 606150033],
+            "FindMissing": [1, 40446787, 95, 606150033],
+            "MissingOrigins": [1, 7270, 0, 0],
+            "UploadInline": [23, 153401024, 36, 12381],
+            "UploadLocal": [1, 4705840, 1, 35],
+            "OpenSource": [58, 2320899, 0, 0],
+            "UploadSource": [58, 1131043648, 58, 606137617],
+            "ReadbackFence": [1, 352226411, 0, 0],
+            "VerifyReadback": [1, 352224661, 96, 606150033],
+            "ProbeCache": [1, 182921, 0, 0],
+            "LocalStage": [109, 12390, 0, 0],
+            "LocalExecute": [109, 46860, 0, 0]
+          }
+        ],
+        [
+          110,
+          [655792509, 45541069, 9820, 604250584, 5734355, 256681],
+          {
+            "Bind": [1, 236251, 0, 0],
+            "Closure": [1, 32880, 101, 606565832],
+            "FindMissing": [1, 41714503, 18, 59293],
+            "MissingOrigins": [1, 1280, 0, 0],
+            "UploadInline": [4, 102364388, 12, 5353],
+            "OpenSource": [6, 156580, 0, 0],
+            "UploadSource": [6, 24619737, 6, 53940],
+            "ReadbackFence": [1, 435234855, 0, 0],
+            "VerifyReadback": [1, 435233055, 101, 606565832],
+            "ProbeCache": [1, 189311, 0, 0]
+          }
+        ],
+        [
+          115,
+          [641422717, 4990882, 28530, 630453539, 5708515, 241251],
+          {
+            "Bind": [1, 220901, 0, 0],
+            "Closure": [1, 30640, 97, 606927268],
+            "FindMissing": [1, 41191931, 23, 5192],
+            "MissingOrigins": [1, 1600, 0, 0],
+            "UploadInline": [3, 144371081, 21, 4942],
+            "UploadLocal": [1, 5967906, 1, 191],
+            "OpenSource": [1, 15301, 0, 0],
+            "UploadSource": [1, 4624931, 1, 59],
+            "ReadbackFence": [1, 434000999, 0, 0],
+            "VerifyReadback": [1, 433999079, 97, 606927268],
+            "ProbeCache": [1, 170141, 0, 0],
+            "LocalStage": [4, 1260, 0, 0],
+            "LocalExecute": [4, 2400, 0, 0]
+          }
+        ],
+        [
+          116,
+          [535003712, 47321617, 11800, 481556758, 5937206, 176331],
+          {
+            "Bind": [1, 284232, 0, 0],
+            "Closure": [1, 37580, 98, 606932213],
+            "FindMissing": [1, 40652478, 10, 4080],
+            "MissingOrigins": [1, 1100, 0, 0],
+            "UploadInline": [2, 51325044, 9, 4026],
+            "OpenSource": [1, 17030, 0, 0],
+            "UploadSource": [1, 3842807, 1, 54],
+            "ReadbackFence": [1, 385379007, 0, 0],
+            "VerifyReadback": [1, 385377777, 98, 606932213],
+            "ProbeCache": [1, 127471, 0, 0]
+          }
+        ]
+      ],
+      "trailing_local": {
+        "LocalStage": [4, 1040, 0, 0],
+        "LocalExecute": [4, 3190, 0, 0]
+      }
+    }
+  },
+  "interpretation": [
+    "Authenticated daemon timestamps and NativeLink worker metadata share the host realtime clock. The first queue partition starts at Build launch. Later partitions start at the previous worker completion.",
+    "Action staging takes 1.682–1.779 s before the first queue, including 1.131–1.163 s of local Source uploads. The three inter-action gaps total 1.832–1.836 s, of which 1.255–1.267 s are full CAS readback and 0.295–0.298 s are inline uploads.",
+    "Both Builds verify the full four closures, reading 2,426,575,346 bytes. Binding, closure construction, and reader retirement contribute under 0.5 ms per action each. Each FindMissing invocation still takes 40–42 ms with 10–95 missing digests.",
+    "Keep complete CAS readback, ordered source checks and the original reader fence. Isolate the fixed FindMissing and small unary RPC cost before modifying a transport or store."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.BKdTzi/summary.json",
+      4150,
+      "2a26a58ecc2f7f9866b5907cda2a9d26d311cc05346e645987f5cc16418b580e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.BKdTzi/0-slug/native-phases.json",
+      5909,
+      "c562d7539614777d263be6e792429c32bacd7764fd528e599d514b78da2c8173"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.BKdTzi/0-slug/timeline.json",
+      1203,
+      "c2b5e6ad8ac2f9474e0ecfab242189d100ede96baa9eec78dd82f37269551f81"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.BKdTzi/1-slug/native-phases.json",
+      5909,
+      "f7b8fc342466b8c1b0e3b321b277c0263a3bf7617944ea3cf09ba0bc965fa382"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.BKdTzi/1-slug/timeline.json",
+      1203,
+      "2c17c6f98f47139d9fb2c72f6a879b1db296800a546565b5a777cbcd4c5f897b"
+    ],
+    [
+      "/tmp/slug-wp425-action-input-stages.K4h3ze/instrument.py",
+      5967,
+      "84414cf3f6e8c0bbd7d2e77c6e6237ce133165e1fe300395eedc6d44224ad251"
+    ],
+    [
+      "/tmp/slug-wp425-action-input-stages.K4h3ze/stage_trace.rs",
+      2856,
+      "5932769f18f539405cdf69d3169b0c8b787b946f91ecfa82108c910973fbef3a"
+    ],
+    [
+      "/tmp/slug-wp425-action-input-stages.K4h3ze/restored-qualification.tail",
+      154,
+      "4dfb276efd65e42a0885045e1717fe5ee26aade4af96027ca81e774d1a1a21ac"
+    ]
+  ]
+}
