@@ -80,9 +80,9 @@ and original file, ordered distdir and HTTPS acquisition.
 on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed CrateInfo.
 [Immutable overlap][immutable-overlap] finds 296–297 ms of repeat Source inflate.
 [Sealed credit][capture-refund] frees 67.0 MB. [Sparse XZ][sparse-xz] frees 24.1 MB
-and leaves 112.5 MB at Build peak. Test [packed Source replay][packed-source] in
-the same bank. Preserve the six XZ owners under pressure and measure first-use
-encoding against combined CrateInfo and Build.
+and leaves 112.5 MB at Build peak. [Two-slab packing][packed-pipeline] saves
+141 ms in isolation. Test native packed Source replay in the same bank. Evict
+packed Source before XZ and measure combined CrateInfo and Build.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -220,7 +220,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
-[packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
+[packed-pipeline]: wp1225-packed-source-streaming-model-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
