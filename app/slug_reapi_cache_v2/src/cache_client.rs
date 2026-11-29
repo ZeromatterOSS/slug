@@ -21,8 +21,15 @@ use crate::ReapiDigest;
 use crate::proto;
 use crate::proto::google::bytestream;
 
+mod missing_uploads;
 mod reader_upload;
 mod required_reads;
+
+const MAX_WIRE_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_DIGESTS: usize = 64;
+const DIGEST_OVERHEAD: usize = 256;
+// Covers the instance field tag and the largest possible encoded length.
+const INSTANCE_OVERHEAD: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TransferPolicy {
@@ -66,6 +73,8 @@ pub struct CacheClient {
 }
 
 impl CacheClient {
+    pub const MAX_INLINE_UPLOAD_BLOBS: usize = MAX_BATCH_DIGESTS;
+
     pub fn new(
         channel: Channel,
         instance_name: String,
@@ -132,29 +141,6 @@ impl CacheClient {
         validate_missing_response(digests, &response)
     }
 
-    pub async fn upload_missing(&self, blobs: &[ReapiBlob]) -> Result<(), CacheError> {
-        let mut seen = BTreeSet::new();
-        for blob in blobs {
-            if !seen.insert(blob.digest().clone()) {
-                return Err(CacheError::Protocol(
-                    "duplicate CAS upload digest".to_owned(),
-                ));
-            }
-            if blob.digest().verify_bytes(blob.data()).is_err() {
-                return Err(CacheError::Protocol(
-                    "CAS upload bytes do not match digest".to_owned(),
-                ));
-            }
-            // Include conservative protobuf overhead in the bound.
-            if blob.data().len().saturating_add(256) <= self.policy.max_batch_bytes {
-                self.batch_upload(blob).await?;
-            } else {
-                self.stream_upload(blob).await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Upload a caller-owned reader with bounded buffers. EOF, size and SHA-256
     /// must match before finalizing the write. The caller owns source provenance
     /// and missing-blob policy; this method neither opens paths nor retries them.
@@ -198,27 +184,6 @@ impl CacheClient {
             .await),
             other => other,
         }
-    }
-
-    async fn batch_upload(&self, blob: &ReapiBlob) -> Result<(), CacheError> {
-        let mut cas =
-            proto::content_addressable_storage_client::ContentAddressableStorageClient::new(
-                self.channel.clone(),
-            );
-        let response = cas
-            .batch_update_blobs(proto::BatchUpdateBlobsRequest {
-                instance_name: self.instance_name.clone(),
-                requests: vec![proto::batch_update_blobs_request::Request {
-                    digest: Some(to_proto(blob.digest())),
-                    data: blob.data().to_vec(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .await
-            .map_err(CacheError::Transport)?
-            .into_inner();
-        validate_upload_response(blob.digest(), &response)
     }
 
     async fn stream_upload(&self, blob: &ReapiBlob) -> Result<(), CacheError> {
@@ -504,31 +469,6 @@ where
     ))
 }
 
-fn validate_upload_response(
-    expected: &ReapiDigest,
-    batch: &proto::BatchUpdateBlobsResponse,
-) -> Result<(), CacheError> {
-    if batch.responses.len() != 1 {
-        return Err(CacheError::Protocol(
-            "BatchUpdateBlobs omitted or duplicated response".to_owned(),
-        ));
-    }
-    let response = &batch.responses[0];
-    if response
-        .digest
-        .as_ref()
-        .map(from_proto)
-        .transpose()?
-        .as_ref()
-        != Some(expected)
-    {
-        return Err(CacheError::Protocol(
-            "BatchUpdateBlobs returned a different digest".to_owned(),
-        ));
-    }
-    check_status(response.status.as_ref())
-}
-
 fn classify_ac_response(
     response: Result<tonic::Response<proto::ActionResult>, tonic::Status>,
 ) -> Result<Option<proto::ActionResult>, CacheError> {
@@ -669,53 +609,6 @@ mod tests {
             classify_ac_response(Err(tonic::Status::permission_denied("denied"))),
             Err(CacheError::Transport(_))
         ));
-    }
-
-    #[test]
-    fn upload_response_must_match_one_requested_digest() {
-        let expected = ReapiDigest::of_bytes(b"x");
-        let response = proto::batch_update_blobs_response::Response {
-            digest: Some(to_proto(&expected)),
-            status: Some(proto::google::rpc::Status::default()),
-        };
-        assert!(
-            validate_upload_response(
-                &expected,
-                &proto::BatchUpdateBlobsResponse {
-                    responses: vec![response.clone()]
-                }
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_upload_response(
-                &expected,
-                &proto::BatchUpdateBlobsResponse { responses: vec![] }
-            )
-            .is_err()
-        );
-        assert!(
-            validate_upload_response(
-                &expected,
-                &proto::BatchUpdateBlobsResponse {
-                    responses: vec![response.clone(), response.clone()]
-                }
-            )
-            .is_err()
-        );
-        let wrong = proto::batch_update_blobs_response::Response {
-            digest: Some(to_proto(&ReapiDigest::of_bytes(b"y"))),
-            ..response
-        };
-        assert!(
-            validate_upload_response(
-                &expected,
-                &proto::BatchUpdateBlobsResponse {
-                    responses: vec![wrong]
-                }
-            )
-            .is_err()
-        );
     }
 
     #[test]

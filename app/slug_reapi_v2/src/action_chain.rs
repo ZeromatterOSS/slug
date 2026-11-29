@@ -16,6 +16,7 @@ use slug_core_v2::runtime::NativeActionChainInputs;
 use slug_core_v2::runtime::PreparedActionChainInputs;
 use slug_core_v2::runtime::PreparedRunfilesAction;
 use slug_reapi_cache_v2::CacheClient;
+use slug_reapi_cache_v2::CacheError;
 use slug_reapi_cache_v2::TransferPolicy;
 
 use crate::executor::InlineActionCache;
@@ -543,15 +544,32 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     .inputs
                     .check_active()
                     .map_err(|e| protocol(e.to_string()))?;
-                for digest in &missing {
+                let mut remaining = missing.iter().peekable();
+                while let Some(digest) = remaining.next() {
                     session
                         .inputs
                         .check_active()
                         .map_err(|e| protocol(e.to_string()))?;
                     if let Some(blob) = blobs.get(digest) {
+                        let mut inline = [blob; CacheClient::MAX_INLINE_UPLOAD_BLOBS];
+                        let mut count = 1;
+                        while count < inline.len() {
+                            let Some(blob) = remaining.peek().and_then(|digest| blobs.get(*digest))
+                            else {
+                                break;
+                            };
+                            inline[count] = blob;
+                            count += 1;
+                            let _ = remaining.next();
+                        }
                         session
                             .cache
-                            .upload_missing(&[blob.clone()])
+                            .upload_missing_checked(&inline[..count], || {
+                                session
+                                    .inputs
+                                    .check_active()
+                                    .map_err(|error| CacheError::Source(error.to_string()))
+                            })
                             .await
                             .map_err(cache_error)?;
                     } else if let Some(bytes) = bound.local.get(digest) {

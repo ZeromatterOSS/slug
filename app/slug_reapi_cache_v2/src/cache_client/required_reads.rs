@@ -11,6 +11,10 @@ use sha2::Sha256;
 
 use super::CacheClient;
 use super::CacheError;
+use super::DIGEST_OVERHEAD;
+use super::INSTANCE_OVERHEAD;
+use super::MAX_BATCH_DIGESTS;
+use super::MAX_WIRE_BYTES;
 use super::ReapiDigest;
 use super::consume_chunk;
 use super::from_proto;
@@ -19,11 +23,6 @@ use super::read_response_data;
 use super::to_proto;
 use super::verify_download;
 
-const MAX_WIRE_BYTES: usize = 1024 * 1024;
-const MAX_BATCH_DIGESTS: usize = 64;
-const DIGEST_OVERHEAD: usize = 256;
-// Covers the instance field tag and the largest possible encoded length.
-const INSTANCE_OVERHEAD: usize = 16;
 // Resource separator, blobs prefix, digest, size, and protobuf/gRPC framing.
 const STREAM_REQUEST_OVERHEAD: usize = 128;
 

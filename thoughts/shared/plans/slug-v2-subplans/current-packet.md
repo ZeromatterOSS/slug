@@ -34,14 +34,10 @@ descriptor, path and scope checks. Ordinary reads and mismatches hash bytes.
 Original FDs returned `EROFS`, live writers blocked sealing with `EBUSY`, and
 foreign receipts and pre-seal drift refused. Sealed repeats passed at 64 Source
 acquisitions. A missing certificate refused acquisition 65. With both seals,
-109 rechecks took 0.242 s. The first Rustc staged 606 MB and expired during CAS
-readback after 24.981 s of preparation (`1e87600ed`). The prior quota traces
-remain in `dbc7a0235`, lines 39–55.
-REAPI certifies sources before remote effects and publication. Earlier warm
-CrateInfo discarded 15,096 completed prefix rows across 458 Needs.
-Archive readers verified 337,918,881 bytes across 22 reads. The deadline covers
-remote I/O. Any clock change needs reviewed finite CAS/worker supervision,
-drained readers/jobs, one sticky Source budget, fresh Execute/publication
+109 rechecks took 0.242 s. Prior quota and deadline traces are in `abf266471`,
+lines 30–48. REAPI certifies sources before remote effects and publication.
+The deadline covers remote I/O. A clock change needs reviewed finite CAS/worker
+supervision, drained readers/jobs, one sticky Source budget, fresh Execute/publication
 checks and cancellation. Held readers and post-cache-miss Host drift blocked
 Execute in NativeLink.
 General ActionChain closes process admission before transport and waits through
@@ -82,10 +78,10 @@ TAR through the same rooted parser and limits. The bank can evict recordings.
 typed demand callbacks. Ready-hit lookups fell from 711,108 to 40,829. Retained
 Builds matched outputs and mean wall fell from 16.501 s to 14.708 s.
 [Current attribution][current-attribution] measured 5.682 s across 670 root
-computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA work
-supplied digests. Source upload and readback took 3.287 s. Inline upload took
-0.292 s for 27 KB over 78 RPCs. Next group adjacent inline CAS uploads under
-the existing wire and payload bounds, with digest-matched results.
+computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA supplied
+required digests. [Inline CAS batches][inline-cas] sent 78 blobs in 32 RPCs.
+Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
+near 14.7 s. Next attribute repeated Body traversal in workspace progress.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +233,7 @@ Full chronology is pinned to Git commit
 [bzl-env]: wp1225-shared-bzl-environment-2026-11-28.json
 [cached-activation]: wp1225-cached-activation-selection-2026-11-28.json
 [current-attribution]: wp1225-current-preparation-attribution-2026-11-28.json
+[inline-cas]: wp1225-inline-cas-upload-batches-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

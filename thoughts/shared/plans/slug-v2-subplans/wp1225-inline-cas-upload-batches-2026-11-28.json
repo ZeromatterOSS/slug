@@ -1,0 +1,111 @@
+{
+  "source_base": "e3a3c55dcdc8a9e3dddc05ccbd405ad08efe8575",
+  "source_diff_sha256": "c47e8080f93c35ed05b3cc63e580a708e0957bd79027df3651b0617c44a7f034",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm and fresh NativeLink in each lane",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "baseline_installed_sha256": "f5271008034f92bbdea14d79b1341c45df612d5c526616cb6cddb5b6e9b6bded",
+  "candidate_installed_sha256": "ebe54b1b2d2dbe26014ecff852200577360a62220830b58c8f3239c065ad733e",
+  "alternating_builds": {
+    "columns": [
+      "lane",
+      "elapsed_ns",
+      "preworker_ns",
+      "verified_rss_kib",
+      "conservative_rss_kib",
+      "unverified_samples"
+    ],
+    "rows": [
+      [
+        "base-a",
+        14851659475,
+        12212910340,
+        653612,
+        1223476,
+        3
+      ],
+      [
+        "candidate-a",
+        14583825799,
+        11817080224,
+        658900,
+        658900,
+        0
+      ],
+      [
+        "candidate-b",
+        14833155184,
+        11924138624,
+        656188,
+        656188,
+        0
+      ],
+      [
+        "base-b",
+        14509973747,
+        11897268991,
+        652896,
+        1227048,
+        5
+      ]
+    ],
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.RfJEZu",
+    "raw_summary_sha256": "63a117a54fe2c9e0ca9a5dd84cbde2ff640aae245e1534226d1fddd9580040d5"
+  },
+  "batch_update_work": {
+    "before": {
+      "calls": 78,
+      "digests": 78,
+      "bytes": 26702,
+      "inclusive_inline_wall_ns": 291825433
+    },
+    "candidate": {
+      "bytes": 26702,
+      "calls": 32,
+      "digests": 78,
+      "max_group": 8,
+      "wall_ns": 425135852,
+      "wire_or_stream_bytes": 32636
+    },
+    "candidate_probe_installed_sha256": "6dcbc1c972df23d12a33f336d8cef0a7e7134f717ee04d31fabe671837165ff3",
+    "inline_stream_uploads": 0,
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.7bgLuq",
+    "raw_summary_sha256": "54d7bd09630df55fff3be904650be31c55675d9af60fc72b4af6d47c31374abb",
+    "probe_source_patch_sha256": "5b1e6179ad8607c9a2740147e66b8a09786811017a58879298f01d12266d45f9"
+  },
+  "controls": {
+    "cache": {
+      "passed": 29,
+      "sha256": "2a120ff0d5a027b77aa014761f70e1c7c1ec60cc7854f6081e0f01035020e496"
+    },
+    "reapi": {
+      "passed": 24,
+      "sha256": "cad04ef6b8b6d7a0193c6ec789db3bd28ebc54ed4a67f60e679f0676b142e4b3"
+    },
+    "native": {
+      "passed": 5,
+      "sha256": "31db8f625eaffda3f7b774c7dd0c7646c6bd7983205ff2389c5b937df16de177"
+    }
+  },
+  "qualification_sha256": "8311affa48433d307ae02e06b66a5ce6dbd0830905edf74bcd91cefd632c70ff",
+  "restored_qualification_sha256": "9355136753ff6dd3f569952a21fff822d82f0c892e0080c41803c9e456aa5c48",
+  "restored_installed_sha256": "ebe54b1b2d2dbe26014ecff852200577360a62220830b58c8f3239c065ad733e",
+  "owner": "BatchUpdate groups adjacent inline CAS blobs within 64 digests, negotiated payload size and a 1 MiB wire limit. The client verifies all offered bytes and matches every response by full digest before reporting failures in request order. Server writes in a group may succeed independently. Complete readback, source checks and Execute gating remain on the normal path."
+}
