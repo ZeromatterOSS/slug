@@ -1,0 +1,249 @@
+{
+  "source": "bc71bd68fb5611e9a90a4f49798e26359dbc982d",
+  "prior": [
+    "wp1225-source-population-placement-2026-11-29.json",
+    "wp1225-helper-packaging-2026-11-29.json",
+    "wp1225-owned-runner-acceptance-2026-11-07.json",
+    "wp1225-rolling-lease-acceptance-2026-11-07.json",
+    "wp1225-quota-command-acceptance-2026-11-07.json"
+  ],
+  "scope": "Refresh the installed qualification and its Core owner checks for lease transfer, successor acceptance, quota transition, finalization and cancellation on current main. The production General route is Disabled.",
+  "toolchain": "nightly-2025-09-14. Core assertions use the repository Cargo test profile. Both installed executables use the Cargo release-symbols profile at O3.",
+  "compile": "Core compiled with cargo test -p slug_core_v2 --lib --no-run --message-format=json. Its executable was selected from the compiler artifact record. The O3 installed example and normal CLI compiled through their actual CLI entry points.",
+  "installed": {
+    "sha256": "04004c90bb367b13696f0664dac2382ae2c108cf04fe026967c4b49c197ec6bc",
+    "embedded_helper_sha256": "b73ec2e42b162e30fe92df062f0f4843b012a06ab8885178d248cd1739b8ac5b",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false
+  },
+  "installed_validation": "The sealed helper passes one-shot, retained and contended qualification. Exact probe output covers first nonzero Execute, rooted read, template and delete, second Execute on the same physical root, closed setup descriptors, socket refusal and retained daemon identity. The three direct helper refusal forms also passed.",
+  "owner_test_sha256": "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733",
+  "test_columns": [
+    "selector",
+    "selected",
+    "exit",
+    "elapsed ns",
+    "passed"
+  ],
+  "ordinary": [
+    [
+      "ordinary",
+      47,
+      0,
+      6472695,
+      true
+    ]
+  ],
+  "native": [
+    [
+      "native_three_launch_rolling_lease_handoff_waits_for_real_snapshot_and_record",
+      1,
+      0,
+      45015095,
+      true
+    ],
+    [
+      "native_pending_accept_credit_shortage_retires_successor_and_payload_owners",
+      1,
+      0,
+      23457301,
+      true
+    ],
+    [
+      "native_general_runner_preserves_same_root_nonzero_env_cwd_replay_and_following_mutations",
+      1,
+      0,
+      34844936,
+      true
+    ],
+    [
+      "native_general_runner_reaps_detached_closed_stdio_writer_and_distinguishes_exec_errors_and_overflow",
+      1,
+      0,
+      430301991,
+      true
+    ],
+    [
+      "native_general_runner_future_drop_and_deadline_keep_worker_ownership_until_namespace_death",
+      1,
+      0,
+      3097588476,
+      true
+    ],
+    [
+      "native_archive_process_shrink_is_shared_and_verified_before_fixed_payload",
+      1,
+      0,
+      48307447,
+      true
+    ],
+    [
+      "native_physical_precheck_rejects_page_slack_and_actual_inode_charge_crossing",
+      1,
+      0,
+      45378406,
+      true
+    ],
+    [
+      "native_process_quota_rejects_one_more_page_and_measured_inode_exhaustion",
+      1,
+      0,
+      54938983,
+      true
+    ],
+    [
+      "native_failure_after_quota_commit_poisoned_after_reap_keeps_guard_until_disposal",
+      1,
+      0,
+      33057288,
+      true
+    ],
+    [
+      "native_small_archive_finalization_contracts_same_original_root_only_after_reap",
+      1,
+      0,
+      38345529,
+      true
+    ],
+    [
+      "native_archive_global_freeze_refuses_a_live_original_writer",
+      1,
+      0,
+      41077299,
+      true
+    ],
+    [
+      "native_process_finalization_preserves_actual_record_and_data_after_setup_authority_drops",
+      1,
+      0,
+      39855115,
+      true
+    ]
+  ],
+  "native_scope": "Exact ignored selectors are individually preflighted and executed unprivileged with a 45 s supervisor, using the qualified CLI image and the Core test path for the actual runner. Trusted rolling and quota fixtures exercise actual kernel mounts and backing rather than simulated records.",
+  "default_cli": {
+    "sha256": "e44742e95cb1860b78999f35760c84097b851ca5a0b43704477fef70d61e4e4f",
+    "success": [
+      [
+        "query",
+        31702883,
+        "//:probe"
+      ],
+      [
+        "cquery",
+        45548536,
+        "//:probe (slugcfg-v2:ba80f3e1b41a8e5154b203266824fd6127ecaae8b2d248d0fe3bc9ce8ab99f34)"
+      ]
+    ]
+  },
+  "confinement": {
+    "selector": "native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limits",
+    "outcome": "Current full nested-Host-proc test is unproved. The normal host aliases /run/host/proc to /proc. The private wrapper establishes distinct proc mounts but maps the trusted host bwrap owner to unmapped uid 65534. The Core image admission then refuses the fixture before a payload starts. The installed end-to-end qualification passed its own narrower confinement checks.",
+    "receipt": [
+      "runtime::repository_physical_root::mount_lease::launch::tests::native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limits",
+      1,
+      101,
+      16654895,
+      false
+    ]
+  },
+  "decision": "Carry the current lease, quota and lifecycle results into the broader integration sweep. Requalify the distinct nested proc route on a host that preserves the launcher UID requirement. The retained wall gate and independent activation review remain open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/restored-image.json",
+      250,
+      "34bde7ff10b3d5e8b0aac3aa0540b706c95184a6e960b28518968bfc7f074144"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/restored-qualification.tail",
+      156,
+      "f34b3826a3a2d59291d830d5ee5717651f3b8f609e94baecd7c3d090c7e9aceb"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/ordinary.names",
+      5618,
+      "725232f9eaefc548046d71f9ff48c5ce57fa53f5fcd261e5763ea7df94c646b7"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/ordinary.stdout",
+      6300,
+      "9fc2987c94d75fa1e026081e3c405247c9eaf71f6d35928a375b4665ecded306"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/preflight.stdout",
+      57,
+      "e89ba12f55999286efbf3f3539b08f0e9eb764e9165f5a2bee7ba0c966f2f855"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/native.names",
+      745,
+      "b612ed5c01c26daf3d4c97fc636e4535f1b5eb94ff21248f324b61aa696de7ab"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/results.json",
+      829,
+      "5aa000e13829c4788dbff8d6b8da3c402c8b5a4c51cb2d14fd155893a5974ae1"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/run.tail",
+      567,
+      "1761f01f45a6ebc25d94bfb9ec468e4167a8704b47f764e0e17e83dc1fe81f23"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/quotas.json",
+      1444,
+      "a8177dd3f08b960c0e2d3194bc56645cbb6f02a8c5e814bb6da61a88ba2f0600"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/quotas.tail",
+      631,
+      "c4a52f8767b7a64abdd610c40bc3670c5c74632bc7a7e31fbd4a5582e471addc"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/confinement.json",
+      172,
+      "ffcea00eb9e7f2946517e40f8d2f08b88e061b7a518e917357935d70322c6a00"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/confinement.stdout",
+      1050,
+      "63e8dffa5d4c027c3df557f6a8e1700b89647d330e8893a7d77e118cbe0e2e30"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/proc-host-identity.tail",
+      54,
+      "a390d5444e40c71bf0dcce816ba00b0d1d4c2045ec20d1c07a5d004abdfa57a9"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/proc-fixture-identity.tail",
+      67,
+      "7fe28314b4137a16e1fc3b6b5c3c6019e497d871f8c08741e283131f19998d15"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/default-cli.json",
+      237,
+      "10b134879c9cd765f29b037cd656e300fe6c1fa6e2b8ff3b2892d5c1ac7c163a"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/default-query.stdout",
+      9,
+      "9d81fe8f6e44ed179dfa79e3efa658685e64d4c5df25442012807ccde625ecbc"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/owner/default-cquery.stdout",
+      87,
+      "ee9cfd16b15503961bf9caaf85c53147baff7b52328e2201fd30fbda0fdfa7c8"
+    ]
+  ]
+}
