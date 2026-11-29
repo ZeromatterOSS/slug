@@ -1,0 +1,89 @@
+{
+  "source": "5580c74b2a708b4c51f05efd271070d61af9a196",
+  "scope": "Protected SHA-pinned Rust CrateInfo and retained Build in ABBA order with fresh NativeLink on each lane.",
+  "candidate": "Derive SHA-256 during complete post-reap file comparison on frozen Archive owners. Keep the first digest's decoded-byte charge and fresh rooted frame.",
+  "columns": [
+    "lane",
+    "prime_elapsed_ns",
+    "elapsed_ns",
+    "preworker_ns"
+  ],
+  "rows": [
+    [
+      "base-a",
+      12624544379,
+      10669025537,
+      7939885598
+    ],
+    [
+      "candidate-a",
+      12811979088,
+      10698713932,
+      7800677794
+    ],
+    [
+      "candidate-b",
+      12795892727,
+      10484013588,
+      7706946644
+    ],
+    [
+      "base-b",
+      12471232401,
+      10938040520,
+      8021926264
+    ]
+  ],
+  "means_order": [
+    "prime_elapsed_ns",
+    "elapsed_ns",
+    "preworker_ns",
+    "prime_and_build_elapsed_ns"
+  ],
+  "means": {
+    "baseline": [
+      12547888390,
+      10803533028.5,
+      7980905931,
+      23351421418.5
+    ],
+    "candidate": [
+      12803935907.5,
+      10591363760,
+      7753812219,
+      23395299667.5
+    ]
+  },
+  "validation": "Nine ordinary rooted tests, six protected native tests, three protected startup modes and four pinned worker outputs in each retained Build. Native fixture requires a zero-byte first digest read on the frozen packed file and the same decoded-byte charge.",
+  "decision": "Retire eager hashing after both CrateInfo runs slowed and mean CrateInfo plus Build wall increased. Use validated frames from the existing seal and hash the actual rooted FD only on demand.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "builds": {
+      "path": "/run/media/system/Colossus/dev/.bp.TrEsZx/summary.json",
+      "sha256": "1ad1a2b30c5434b1a563f1fb4b120326d27f46e6e4ad3aa687b94926ccf2ad04"
+    },
+    "baseline_cli_sha256": "d21dbdaca1598cc0aa3c7343ea9e4c33faeac2c8b97e4bf58cce167d6c91f498",
+    "candidate_cli_sha256": "09e6ae3c8248d4312412034c1a976407a3f22e8a807e0a0d3ea384643523aeb5",
+    "candidate_patch_sha256": "150ee8b4d9244c09e0ce2847829dd8223b4335e8e2e0ecc8a177561760b8557c",
+    "native_tests_sha256": "7977e9c42385d16b9dd7faed70c5e8db79e2468dc175d0a7da4b54a0bf326908",
+    "protected_startup_sha256": "05ab5499e14e9feb66bc960b050fddba316e5cae3e7ac12f938130237e02bd79"
+  }
+}
