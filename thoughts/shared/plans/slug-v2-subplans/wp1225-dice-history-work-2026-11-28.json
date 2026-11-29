@@ -1,0 +1,47 @@
+{
+  "source": "6096373e07ebbc402619634519888ba9c19212b1",
+  "scope": "Protected retained Rust Build with exact CrateInfo prewarm and fresh NativeLink",
+  "prune": {
+    "calls": 671,
+    "wall_ns": 27576264,
+    "history_visits": 8177421,
+    "visits_to_multiple_entries": 485526,
+    "removed_entries": 483472,
+    "histories_with_removals": 483472
+  },
+  "lookup": {
+    "calls": 488888,
+    "wall_ns": 69230619,
+    "matches": 268033,
+    "verified_matches": 268033,
+    "included_provenance_recording_ns": 6832296
+  },
+  "qualification": "Intervals measure work inside the DICE state actor. Queue time, scheduler work and caller wait are outside these spans.",
+  "decision": "Retain the current history data structure. Profile dependency-validation waits and active polls before selecting a graph change.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "build_wall_ns": 14643690037,
+  "artifact_root": "/run/media/system/Colossus/dev/.bp.GAAJaT",
+  "raw_summary_sha256": "869b874c25ed5bc5abfb1149e1aaf66c6568d3f8efa37c6bfee8d2c9ec406590",
+  "probe_source_patch_sha256": "246a151da8f7dd231efb677d9f87adb74361d99bd0f505fd5553e84af4bf3e23",
+  "probe_installed_sha256": "e6f1d2a59af8a23dfd716ce98e4fafadfe3db32acbead15237564c2711557688",
+  "restored_startup_sha256": "b0555b033e703744a5f18e093af1bd590b4caa3e629ae2f72b193c3e9ed0e6f0",
+  "restored_installed_sha256": "b0acba542ab68f5377d547587498c16cf6b1d5e65707da4e84cb502d8a65a6cd"
+}

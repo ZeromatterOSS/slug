@@ -15,20 +15,16 @@ with retained readers, and the native Archive exact/+1 envelope passed.
 Protected `21f271d4b` passed confinement, ten NativeLink and 57 CLI provenance
 rows. [Stage 8][stage8] matched four CrateInfo cases per route.
 
-Core rechecks sources before publishing a fresh REAPI failure with empty
-stdout and at most 1 MiB of inline or verified CAS stderr. Loading tests
-cover ABA, BUILD and glob edits, sibling silence and dependency order.
-`.bzl` compares exact operands. BUILD hashes selected source, ordered loads
-and consumed globs. Registration keeps warm reuse and current observation
-edges. Query certifies Host cycles through the live DICE closure. Host parent
-traversal records descriptor identity and search access. Rooted file,
-listing and metadata observations use exact source checks.
+Core rechecks sources before publishing a fresh REAPI failure with empty stdout
+and at most 1 MiB of inline or verified CAS stderr. Loading preserves exact
+operands, source, ordered loads and consumed globs. Registration retains warm
+reuse with current observations. Query certifies Host cycles through live DICE.
+Rooted observations retain descriptor identity, search access and source checks.
 
-Protected `eb76f6abf` matched four ordered Rust action rows and argv in native
-configuration domains on both routes against same-host Bazel 9.2 with one
-retained daemon. Bazel ActionKey projection is deferred. Build forwards ordered
-distdirs. Frozen FileWrite passed with selected builtin prerequisites. `ad344eef7` passed
-configured conditional spill lowering and reached NativeLink capabilities.
+Protected `eb76f6abf` matched four ordered Rust actions and argv on both routes
+against same-host Bazel 9.2 in native configuration domains. ActionKey
+projection is deferred. Build forwards ordered distdirs. Frozen FileWrite passed
+with selected builtin prerequisites. Conditional spill passed at `ad344eef7`.
 Sealed Archive and Source certificates reuse actual digests after fresh
 descriptor, path and scope checks. Ordinary reads and mismatches hash bytes.
 Original FDs returned `EROFS`, live writers blocked sealing with `EBUSY`, and
@@ -68,9 +64,9 @@ Managed Server checks the pinned directory, mount and namespace at admission
 and dispatch. The protected CLI passed foreign-root refusal, cold contention,
 generation retirement and Generic coexistence. Both routes capture bounded
 Starlark source and matched four pinned CrateInfo rows with empty stderr.
-[Retained Builds][retained-build] matched the four worker outputs.
-[Archive replay][archive-replay] reverifies pinned XZ before streaming sealed
-TAR through the same rooted parser and limits. The bank can evict recordings.
+[Retained Builds][retained-build] matched four worker outputs.
+[Archive replay][archive-replay] reverifies XZ and streams sealed TAR through
+the rooted parser under the existing limits. The bank can evict recordings.
 [Action planning][action-planning] shares the validated forest and source order.
 [Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
 [Builtin environment reuse][bzl-env] cut direct module edges visited by 39%.
@@ -82,8 +78,9 @@ computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA supplied
 required digests. [Inline CAS batches][inline-cas] sent 78 blobs in 32 RPCs.
 Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
 near 14.7 s. [Body traversal][body-work] decoded 3.21 GB across distinct
-verification stages, with zero consecutive block repeats in comparisons. Next
-measure DICE activation-history retirement across demand attempts.
+stages, with zero consecutive block repeats in comparisons. [DICE history][dice-history]
+pruning took 28 ms and graph lookups took 69 ms inside the actor. Next measure
+dependency-validation waits and active polls on the current revision.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +234,7 @@ Full chronology is pinned to Git commit
 [current-attribution]: wp1225-current-preparation-attribution-2026-11-28.json
 [inline-cas]: wp1225-inline-cas-upload-batches-2026-11-28.json
 [body-work]: wp1225-body-traversal-work-2026-11-28.json
+[dice-history]: wp1225-dice-history-work-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
