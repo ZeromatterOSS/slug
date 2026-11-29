@@ -1,0 +1,543 @@
+{
+  "source": "c2a0ac5d824bf33708f17a31dda2d9ae2dc54248",
+  "scope": "Two protected retained pinned SHA Rust Builds after exact CrateInfo with fresh verifying NativeLink. Bounded typed timers record both Source bootstrap and writable Archive capture on each retained daemon.",
+  "prior_gate": "wp1225-retained-gate-after-pid1-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "probe_installed_sha256": "5a5cdc826e8ac7575c52ee65ea547bc3300e20d1896c0c5ba8b07eea5dd3ee29",
+  "restored_installed_sha256": "1bde63d2ef01c79b23918e628666b00e8f5ed903d0aef72cc8f82c3185fbdedd",
+  "restored_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "lane_columns": [
+    "lane",
+    "pid",
+    "monotonic_build_ns",
+    "before_queue_ns",
+    "before_first_worker_ns"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      677594,
+      9101115253,
+      6184110311,
+      6317662934
+    ],
+    [
+      "1-slug",
+      678929,
+      8811858233,
+      6069162476,
+      6198575512
+    ]
+  ],
+  "columns": [
+    "calls",
+    "pre_first_execute_wall_ns",
+    "units_bytes_if_counted"
+  ],
+  "phases": {
+    "RootCompute": [
+      [
+        670,
+        1338427575,
+        0
+      ],
+      [
+        670,
+        1345274948,
+        0
+      ]
+    ],
+    "NativeProgress": [
+      [
+        669,
+        2809429737,
+        0
+      ],
+      [
+        669,
+        2750530592,
+        0
+      ]
+    ],
+    "WorkspaceProgress": [
+      [
+        207,
+        2058696838,
+        0
+      ],
+      [
+        207,
+        2013417430,
+        0
+      ]
+    ],
+    "ReserveAndInitialize": [
+      [
+        57,
+        183254702,
+        0
+      ],
+      [
+        57,
+        182269761,
+        0
+      ]
+    ],
+    "SourceSnapshot": [
+      [
+        4,
+        854369213,
+        0
+      ],
+      [
+        4,
+        844076779,
+        0
+      ]
+    ],
+    "SourceInputCapture": [
+      [
+        4,
+        93330944,
+        0
+      ],
+      [
+        4,
+        89357745,
+        0
+      ]
+    ],
+    "SourceBootstrap": [
+      [
+        4,
+        760991729,
+        0
+      ],
+      [
+        4,
+        754673073,
+        0
+      ]
+    ],
+    "SourcePopulate": [
+      [
+        4,
+        617214224,
+        0
+      ],
+      [
+        4,
+        613326626,
+        0
+      ]
+    ],
+    "SourceFinalize": [
+      [
+        4,
+        128286951,
+        0
+      ],
+      [
+        4,
+        126621444,
+        0
+      ]
+    ],
+    "SourceCapturedVerify": [
+      [
+        19,
+        121638612,
+        272329040
+      ],
+      [
+        19,
+        118651268,
+        272329040
+      ]
+    ],
+    "SourceArchiveVerify": [
+      [
+        8,
+        80631079,
+        181546836
+      ],
+      [
+        8,
+        78982701,
+        181546836
+      ]
+    ],
+    "SourceArchiveExtract": [
+      [
+        4,
+        418365516,
+        0
+      ],
+      [
+        4,
+        417679883,
+        0
+      ]
+    ],
+    "SourceArchiveOverlay": [
+      [
+        4,
+        336340,
+        0
+      ],
+      [
+        4,
+        264661,
+        0
+      ]
+    ],
+    "SourceManifestWritable": [
+      [
+        4,
+        115516299,
+        0
+      ],
+      [
+        4,
+        114003922,
+        0
+      ]
+    ],
+    "SourceManifestFrozen": [
+      [
+        4,
+        113174108,
+        0
+      ],
+      [
+        4,
+        111707911,
+        0
+      ]
+    ],
+    "SourceAdoption": [
+      [
+        4,
+        20280,
+        0
+      ],
+      [
+        4,
+        21601,
+        0
+      ]
+    ],
+    "BcrTarRead": [
+      [
+        28055,
+        302405993,
+        0
+      ],
+      [
+        28055,
+        303136088,
+        0
+      ]
+    ],
+    "BcrTarWrite": [
+      [
+        7569,
+        33893320,
+        0
+      ],
+      [
+        7569,
+        31676888,
+        0
+      ]
+    ],
+    "ArchiveOperation": [
+      [
+        7,
+        625037157,
+        0
+      ],
+      [
+        7,
+        603408392,
+        0
+      ]
+    ],
+    "ArchiveCapture": [
+      [
+        7,
+        172974770,
+        0
+      ],
+      [
+        7,
+        167803397,
+        0
+      ]
+    ],
+    "ArchiveAcquire": [
+      [
+        7,
+        96410498,
+        0
+      ],
+      [
+        7,
+        92933570,
+        0
+      ]
+    ],
+    "ArchiveVerifyCapture": [
+      [
+        7,
+        76538512,
+        171750755
+      ],
+      [
+        7,
+        74848867,
+        171750755
+      ]
+    ],
+    "ArchiveExtract": [
+      [
+        7,
+        156083248,
+        0
+      ],
+      [
+        7,
+        158142667,
+        0
+      ]
+    ],
+    "ArchiveSnapshot": [
+      [
+        7,
+        295917119,
+        0
+      ],
+      [
+        7,
+        277401198,
+        0
+      ]
+    ],
+    "ArchiveCaptureTree": [
+      [
+        7,
+        295163265,
+        0
+      ],
+      [
+        7,
+        276664476,
+        0
+      ]
+    ],
+    "ArchiveRecord": [
+      [
+        7,
+        742253,
+        0
+      ],
+      [
+        7,
+        726662,
+        0
+      ]
+    ],
+    "ArchiveContinuity": [
+      [
+        380,
+        122130352,
+        2362966940
+      ],
+      [
+        380,
+        108654842,
+        2362966940
+      ]
+    ],
+    "ArchiveAcceptedBody": [
+      [
+        283,
+        165539479,
+        820034852
+      ],
+      [
+        283,
+        160697757,
+        820034852
+      ]
+    ],
+    "ArchivePackBody": [
+      [
+        5,
+        82170,
+        4395
+      ],
+      [
+        5,
+        77041,
+        4395
+      ]
+    ]
+  },
+  "interpretation": [
+    "Intervals nest. The expected action digests, outputs and sealed backing do not derive from the timers. These runs attribute internal work and are separate from the matched Build gate.",
+    "Four Source snapshot advances take 844\u2013854 ms including input acquisition. Their complete writable and frozen manifest scans together take 226\u2013229 ms. BCR streaming reads account for 302\u2013303 ms inside 418 ms of extraction and include the decoder, scope charging, and padding.",
+    "Seven writable Archive operations take 603\u2013625 ms. Of their 277\u2013296 ms snapshot capture, accepted-body comparisons take 161\u2013166 ms and untouched-file continuity 109\u2013122 ms. These timings precede the separate frozen finalizer.",
+    "Source capture verification reads 272329040 bytes in 119\u2013122 ms. This includes, once, the nested SourceArchiveVerify row. Generated Archive capture verification reads 171750755 bytes in 75\u201377 ms. Investigate producer-owned immutable compressed captures while retaining actual SHA, original source acquisition, exact EOF and complete manifest and history checks."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/summary.json",
+      "bytes": 4151,
+      "sha256": "1cb276751ed7409c80479b287a11cc824c17c8e14ed02e9422081390004cb872"
+    },
+    "lanes": {
+      "0-slug": {
+        "native-phases": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/0-slug/native-phases.json",
+          "bytes": 9746,
+          "sha256": "8e2910918b5c6eeca2c697c5fb605bd0cb6e3385c663e46e06f72af46e9ba926"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/0-slug/sealed.json",
+          "bytes": 666,
+          "sha256": "ff6571c2468236d3e144b7a2f163e98cb3f742378bf9166f77f918fce3c5f967"
+        },
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/0-slug/timeline.json",
+          "bytes": 1203,
+          "sha256": "e052a2114432d5af1f56043cbccaff8a22a412ce4b1133473eebb40cb0f952aa"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/0-slug/rss-transitions.json",
+          "bytes": 43,
+          "sha256": "03c720986f704dac0a62ccec367529133b95136b30fedee40be5937b5c378172"
+        }
+      },
+      "1-slug": {
+        "native-phases": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/1-slug/native-phases.json",
+          "bytes": 9745,
+          "sha256": "baa95bc636fee75dea347641c764b038519f0e3f14a12eba35de1a183f56fefb"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/1-slug/sealed.json",
+          "bytes": 666,
+          "sha256": "fbf90cdcb84aa51b373ef98d1dc30c97488bda06f87461d7242f1573618cd461"
+        },
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/1-slug/timeline.json",
+          "bytes": 1203,
+          "sha256": "c7494c2df982a27b9bb43badc0892f76713f82a31f63b693160e5f3d8f34eba8"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.wNpiRL/1-slug/rss-transitions.json",
+          "bytes": 1559,
+          "sha256": "c1b906ecf58fbdae754ee73612fe411ae695dc057d0bb3e776b0ae964535dc54"
+        }
+      }
+    },
+    "extend.py": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/extend.py",
+      "bytes": 6027,
+      "sha256": "019a0c29ffc58b9f8feb1e21c1bf46d3647295f79b6000844202a4519b24ba4d"
+    },
+    "read-probe.py": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/read-probe.py",
+      "bytes": 3063,
+      "sha256": "e38f935cb54239212aad6b934a676d44250fe4bdf8909c6189213b01cb08b323"
+    },
+    "retained.py": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/retained.py",
+      "bytes": 12292,
+      "sha256": "6a8e9caa193be3217bc824165826cf948b9065ed242cc2266fe0bc2d6dd8ca3a"
+    },
+    "probe-compile.tail": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/probe-compile.tail",
+      "bytes": 16384,
+      "sha256": "d212b127a139fe91eb9fc3cd6df3ef52bec6bed9364c15f369f24a37a521e93e"
+    },
+    "restored-build.tail": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/restored-build.tail",
+      "bytes": 16384,
+      "sha256": "a3227c87d87f962c98642a2e7d10cad9335e9da8e01782ca213baf781cfd65ba"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-source-archive-current.LEHUdz/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "b049f822a627f4255719e16237dbec29c770f97c9d1ab6e03cb3f5241bb38d95"
+    },
+    "base_patches": {
+      "0": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-00.patch",
+        "bytes": 2585,
+        "sha256": "f59b785fdabe535c1373825343fedf0613c071c1fdde86db2a01855f3d0ca9bb"
+      },
+      "1": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-01.patch",
+        "bytes": 13693,
+        "sha256": "9769af2d850c865fa779665192ab27f68cf3d74bb6fdfda387fc67a7031843a7"
+      },
+      "2": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-02.patch",
+        "bytes": 338,
+        "sha256": "34d99d5beb041529e4ab846768178f6292d607e82a94ef6376ccf5859e45283d"
+      },
+      "3": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-03.patch",
+        "bytes": 4159,
+        "sha256": "8b6de1137bf813c4468fd7cab491bd24c6c4cf432c586cbfb32fa60c0fe22c8d"
+      },
+      "4": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-04.patch",
+        "bytes": 2266,
+        "sha256": "c57efb9a85e374a399c5c5d1985f57ec390a532b4807523dfeb6d4eb897fc032"
+      },
+      "5": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-05.patch",
+        "bytes": 774,
+        "sha256": "33e8570299b0e41a3829a4927f876e11c556b9f4ac61f5b6cf849851bed53c49"
+      },
+      "6": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-06.patch",
+        "bytes": 2431,
+        "sha256": "978306c223af4aeb8114995de44f1280ce0365ed92f20b14f6020656ec2f8da6"
+      },
+      "8": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-08.patch",
+        "bytes": 1414,
+        "sha256": "16eb36992a988780a487d3806d36be804f21f3cc0b1421013f5542001c577729"
+      },
+      "9": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-09.patch",
+        "bytes": 2477,
+        "sha256": "ad126c49d12411ea144b10d8044ff8906db70c4b954e6568777f8129b99d62c6"
+      },
+      "10": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-10.patch",
+        "bytes": 5810,
+        "sha256": "c26c39bb434aa7b7a8472b60fd213fcff0f1c55079e2e946cc25f681389d14dc"
+      },
+      "11": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-11.patch",
+        "bytes": 3682,
+        "sha256": "54897e3a4368eb4045145e04aebf684a422e85839b99b0745bf45e1b45f99d4f"
+      },
+      "12": {
+        "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/probe-12.patch",
+        "bytes": 1488,
+        "sha256": "f6cb04ab3b096f595ed92a43ec405ae2465cc180d9c40dfb2dcae8694c4133b6"
+      }
+    }
+  }
+}

@@ -82,7 +82,8 @@ spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
 including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
 942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
 Build results. [Packed Source replay][packed-source] exceeded backing headroom.
-Trace Source bootstrap and writable Archive capture on the current Build.
+[Current Source and Archive phases][source-archive-phases] place 193–198 ms
+in compressed capture verification. Test one full check after kernel sealing.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -147,13 +148,10 @@ exact/+1 boundaries, rooted IO and file split. Timeout, cancel, overflow and
 setup failure kill and reap before disposal. Normal nonzero exits retain the
 actual result and next tree, including modes, deletes and admitted literal links.
 
-Root owns LIVE, evidence selection, native/Cargo execution and atomic
-integration. Workers use disjoint inactive candidates within the selected
-owner boundaries. These are Bzlmod repository execution/filesystem types,
-Loading repository context/path/file effects, and Core source roots, process
-ownership, filesystem progress, repository IO, source generations and private
-backing/confinement leaves. Consult the [pinned API source][api], [Stage 5][stage5],
-[Stage 9][stage9] and [DICE ownership][dice] for inherited contracts.
+Root owns scheduling, evidence and integration. Keep Bzlmod execution types,
+Loading context and effects, and Core native resources and progress within their
+existing boundaries. See [pinned APIs][api], [Stage 5][stage5], [Stage 9][stage9]
+and [DICE ownership][dice].
 
 ## Decision and acceptance gates
 
@@ -235,6 +233,7 @@ Full chronology is pinned to Git commit
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
 [packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
+[source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
