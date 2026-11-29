@@ -1,0 +1,198 @@
+{
+  "source": "49eea3ca59a44a4363d8adcd475210bae6d4f2bd",
+  "prior": "wp1225-rooted-reader-jobs-2026-11-29.json",
+  "scope": "Two protected retained Rust Builds with exact CrateInfo and fresh NativeLink 1.7.1. Count body work inside complete_snapshot for the seven actual writable Archive operations. Distinguish predecessor membership and compare hits.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "71da19fb0ec3d46828bf8676fe3a61d98a5736ffa0bded8a45e084432d9f215e",
+    "stock_rebuild": "33b935b1976e7fe10f78a69e25474c66556612495e0ddfc68a52800dd7c68ea3"
+  },
+  "validation": "Exact CrateInfo, four ordered Actions and worker outputs, probe publication, six decoded XZ digests and decoded packed Source agree. Stock loadable ELF matches after probe removal.",
+  "boundary_columns": [
+    "upload_loop_ns",
+    "first_reader_ns",
+    "upload_complete_ns",
+    "readback_complete_ns",
+    "action_cache_ns",
+    "execute_call_ns",
+    "first_queue_ns",
+    "build_ns",
+    "accounted_peak_kib"
+  ],
+  "boundaries": [
+    [3940517393, 3945941734, 5200397356, 5508680868, 5513854419, 5516607759, 5516789460, 7654450501, 660516],
+    [3867948863, 3872111369, 5028344939, 5349207231, 5354268611, 5357037912, 5357244723, 7411101098, 660164]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "phases": [
+    {
+      "AcceptedExistingAttempt": [5, 22120, 5445],
+      "AcceptedExistingCompare": [1, 1820, 2743],
+      "AcceptedExistingEarlyMiss": [0, 0, 0],
+      "AcceptedExistingFramed": [1, 10850, 2743],
+      "AcceptedExistingMatch": [1, 0, 2743],
+      "AcceptedExistingMiss": [0, 0, 0],
+      "AcceptedExistingRead": [1, 12090, 2743],
+      "AcceptedNewAttempt": [159, 165745551, 819892003],
+      "AcceptedNewCompare": [12629, 119517576, 819890310],
+      "AcceptedNewEarlyMiss": [0, 0, 0],
+      "AcceptedNewFramed": [158, 164987538, 819890310],
+      "AcceptedNewMatch": [158, 0, 819890310],
+      "AcceptedNewMiss": [0, 0, 0],
+      "AcceptedNewRead": [158, 165572521, 819890310],
+      "ArchiveFile": [544, 0, 3182864388],
+      "ArchiveSnapshot": [7, 298355612, 0],
+      "Pack": [5, 81610, 4395],
+      "PriorCompared": [0, 0, 0],
+      "PriorHit": [0, 0, 0],
+      "PriorMiss": [0, 0, 0],
+      "UntouchedRead": [380, 123430694, 2362966940]
+    },
+    {
+      "AcceptedExistingAttempt": [5, 20390, 5445],
+      "AcceptedExistingCompare": [1, 2320, 2743],
+      "AcceptedExistingEarlyMiss": [0, 0, 0],
+      "AcceptedExistingFramed": [1, 9710, 2743],
+      "AcceptedExistingMatch": [1, 0, 2743],
+      "AcceptedExistingMiss": [0, 0, 0],
+      "AcceptedExistingRead": [1, 10700, 2743],
+      "AcceptedNewAttempt": [159, 159737449, 819892003],
+      "AcceptedNewCompare": [12629, 120043492, 819890310],
+      "AcceptedNewEarlyMiss": [0, 0, 0],
+      "AcceptedNewFramed": [158, 159002555, 819890310],
+      "AcceptedNewMatch": [158, 0, 819890310],
+      "AcceptedNewMiss": [0, 0, 0],
+      "AcceptedNewRead": [158, 159574748, 819890310],
+      "ArchiveFile": [544, 0, 3182864388],
+      "ArchiveSnapshot": [7, 283362783, 0],
+      "Pack": [5, 77220, 4395],
+      "PriorCompared": [0, 0, 0],
+      "PriorHit": [0, 0, 0],
+      "PriorMiss": [0, 0, 0],
+      "UntouchedRead": [380, 114557151, 2362966940]
+    }
+  ],
+  "differences_columns": [
+    "reader_to_upload_complete_ns",
+    "required_readback_ns",
+    "readback_complete_to_queue_ns",
+    "execute_call_to_queue_ns"
+  ],
+  "differences": [
+    [1254455622, 308283512, 8108592, 181701],
+    [1156233570, 320862292, 8037492, 206811]
+  ],
+  "nested_timing": "Accepted Attempt contains cheap skips as well as the actual Accepted Read. Framed contains the complete rooted IO and per-chunk Compare callbacks. Compare includes any wait for the existing decoder. UntouchedRead includes all required current rooted reads without decode comparison.",
+  "decision": "All 159 accepted comparisons match. 158 concern paths absent in the current predecessor. They read and compare 819,890,310 bytes. Byte comparisons take 120 ms, framed work 159\u2013165 ms. Untouched reads deliver 2,362,966,940 bytes in 115\u2013123 ms. Predecessor comparisons and accepted misses both counted zero. Check whether the matched newly written bodies have the same authenticated Archive producer across generations.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/summary.json",
+      5980,
+      "7b0570459558780d9a25c9a660f4643ee1d47861db1418ba5f423ecc6bcec13c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/measurement.json",
+      2412,
+      "af39787831881b000a90609309d25d229978606bc59c14aac35c766878e0f48c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/timeline.json",
+      1203,
+      "d175bf11601a1a6ba90d8d1ade217847ca217f06be950352879f92d0461cbd97"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/replay-sha.json",
+      775,
+      "9d2eea21e894baf7977429b18d51d7b6cc4eaa655bde014ada129c983d7320f1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/packed-seals.json",
+      284,
+      "a8e2e0007925a0b5d16f19582abb2deaa4973d73c00887c96bb30bf004b0228b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/preupload.json",
+      2025,
+      "c3aa28a7024d4cc648a9a7e7efc0d1fa50f4af04fa799e88ba2b84dbd3dab3b4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/build.window.json",
+      155,
+      "49f66d15f69314429193b91332ae36b93b3459a830fa3e58d1aeadbaf5cd31fe"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/0-slug/nativelink.ready",
+      2060,
+      "e4ebf2d2d3d7cbb43c08d93e242025419ffe8e7e6f520a9b4c53ff9cf6aef24b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/measurement.json",
+      2411,
+      "dc3cc1069c4c60f8d0dbcfedeeb9bff1c02f672e05202972b0def7894fe43aaa"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/timeline.json",
+      1203,
+      "7661f7111764be62aecb7d2f18099a08c4acaeb06e19d00f31b51d3c80c02ece"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/replay-sha.json",
+      775,
+      "e471a1bece07d7896032ab54b977b3ef6b8dee4429b5131a0b27c743f4d06f5b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/packed-seals.json",
+      284,
+      "3e6bc2e4e3305abb18dfa4e146c23681b875d6b91a5495992297b4483c03364a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/preupload.json",
+      2024,
+      "05665315d4da3bd015e641ad01d53f08b8f2c61ad4f5e89a03ce3331ae27c642"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/build.window.json",
+      155,
+      "9e998d3d9d882208460d44a1a592f6ec0fd63619ca16d67f8f37e53b084d8a23"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.D2pM4m/1-slug/nativelink.ready",
+      2060,
+      "e492ffcaa037522bcadd475ef1ee30e9094ee21f559c24ced96b5e8ccf42e488"
+    ],
+    [
+      "/tmp/slug-wp425-archive-write-compare.HPwD1C/probe-run.tail",
+      196,
+      "183aeb8dea5aa3c96219c708bba51ff3ea29341a740794f4c207f9056d27d491"
+    ],
+    [
+      "/tmp/slug-wp425-archive-write-compare.HPwD1C/probe-compile.tail",
+      16384,
+      "05dcb01c19dcbb5526b1e36ddfcf1d6e7c81d4d595ebc43e35bf920e54475e7a"
+    ],
+    [
+      "/tmp/slug-wp425-archive-write-compare.HPwD1C/rebuilt-elf-differences.tail",
+      1,
+      "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    ]
+  ]
+}

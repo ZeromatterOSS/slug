@@ -52,9 +52,8 @@ puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 trials are at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill]
 saved 205 ms on average before first queue.
-[Upload phases][upload-phases] favor serial upload. [PID1 wakeups][native-child-exit]
-saved 207 ms. [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
-spends 364 ms in finalizers. [Workspace retries][workspace-graph] take 530–536 ms.
+[Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
+pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
 [Sealed capture][native-capture] cuts [verification][source-archive-phases] to
 113–114 ms. Keep sealed EOF, frame and scope checks, FD-before-credit retirement,
@@ -66,14 +65,15 @@ both manifests and file, ordered distdir and HTTPS acquisition.
 [Immutable overlap][immutable-overlap] found 296–297 ms of repeat inflate.
 [Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
 [Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
-[Retained Sources][retained-overlap] repeat four fresh manifests. [Retry outcomes][configured-outcomes]
-led to [package inventory][configured-edges]. Its [projection][package-projection]
-saves 283 ms in Build while retaining current observations.
+[Four Sources][retained-overlap] repeat fresh manifests. [Retry outcomes][configured-outcomes]
+and [inventory edges][configured-edges] led to a [283 ms gain][package-projection]
+with current observations.
 [Current pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
 [First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
 [256 KiB messages][bytestream-width] regressed. [Reader jobs][reader-jobs] spend
-40–41 ms in scheduling. Trace writable Archive snapshot comparisons against
-rooted writes. Keep 64 KiB reads, serial uploads, verification and freshness.
+40–41 ms in scheduling. [Writable Archive][archive-body-comparisons] spends 120 ms
+comparing retained bodies. Trace their Archive producers. Keep complete rooted
+reads, 64 KiB uploads and freshness.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -219,6 +219,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [reader-to-queue]: wp1225-reader-to-queue-partition-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
+[archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
