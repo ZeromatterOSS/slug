@@ -2396,6 +2396,10 @@ The [backing refund](wp1225-sealed-capture-backing-refund-2026-11-29.json)
 keeps full acquisition admission through verification. The sealed owner refunds
 credit above the larger of page-rounded length and reported allocated blocks.
 The occupied credit retires after FD closure.
+The optional [decoded XZ owner](wp1225-sparse-xz-replay-2026-11-29.json) leaves
+zero spans sparse. It prepays the full logical recording, fixes length before
+sealing, and refunds unallocated backing after sealing. Logical caps and TAR
+validation still count every byte, and replay reads from the same sealed FD.
 Exact within-command replay uses the accepted digest and tree. Keep full state,
 predecessor, body, custody, source observation and Need checks.
 

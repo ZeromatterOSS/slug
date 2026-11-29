@@ -66,9 +66,8 @@ Source pairs offer at most 56–60 ms in the model. Keep uploads serial.
 [PID1 wakeups][native-child-exit] saved 207 ms. [Archive pairs][archive-pair-trial]
 regressed. [NeedRepository][need-repo] spends 364 ms in native finalizers.
 [SHA handoff][sha-handoff] saved 63 ms locally. [Workspace retries][workspace-graph]
-take 530–536 ms of graph time. [SHA backends][sha-backends] tied. The [SHA
-worker][sha-worker] had mixed Build results. [Packed Source replay][packed-source]
-exceeded backing headroom.
+take 530–536 ms. [SHA backends][sha-backends] tied and the [SHA worker][sha-worker]
+had mixed results.
 [Native sealed capture][native-capture] lowered [verification][source-archive-phases]
 from 193–198 ms to 113–114 ms. Hash to EOF after all four seals and check frame
 and scope around extraction. Drop the FD before credit. Keep both Source manifests
@@ -79,11 +78,11 @@ and original file, ordered distdir and HTTPS acquisition.
 [Pre-upload timing][preupload-native] puts 2.76–2.79 s in native progress and
 1.33–1.35 s in graph work. [First Archive reads][first-read-cost] spend 309 ms
 on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed CrateInfo.
-[Immutable overlap][immutable-overlap] confirms six XZ replay hits and 296–297 ms
-of repeated Source gzip decoding. [Sealed credit][capture-refund] frees 67.0 MB at
-peak and leaves 88.4 MB. The six decoded XZ streams contain 24.1 MB of zero pages.
-Test sparse XZ replay with exact logical caps and measured backing before adding
-packed Source replay.
+[Immutable overlap][immutable-overlap] finds 296–297 ms of repeat Source inflate.
+[Sealed credit][capture-refund] frees 67.0 MB. [Sparse XZ][sparse-xz] frees 24.1 MB
+and leaves 112.5 MB at Build peak. Test [packed Source replay][packed-source] in
+the same bank. Preserve the six XZ owners under pressure and measure first-use
+encoding against combined CrateInfo and Build.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -233,6 +232,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
 [immutable-overlap]: wp1225-retained-immutable-archive-overlap-2026-11-29.json
 [capture-refund]: wp1225-sealed-capture-backing-refund-2026-11-29.json
+[sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json

@@ -1,0 +1,73 @@
+{
+  "source": "593a7a97e5508b636137292156c41a185c3e915e",
+  "prior": ["wp1225-sealed-capture-backing-refund-2026-11-29.json", "wp1225-source-packed-replay-budget-2026-11-29.json"],
+  "change": "Leave zero spans unwritten while appending decoded XZ bytes. Set exact logical length before sealing and refund only unallocated backing after all four seals. Keep whole recording debit, aggregate logical debit, same-FD reads, fresh compressed capture, TAR validation, scoped charging, and last-reader custody.",
+  "scope": "Protected pinned CrateInfo and retained Rust Build in ABBA. Fresh verifying NativeLink 1.7.1 stores per lane. Two instrumented Builds record the actual native bank peaks. Their six sealed replay files are fully SHA-256 checked against independent decoded streams. The check runs after each timing window.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"baseline": "5487e98cfa61f3bbbbb22bbd09bfe633f69da5252d59cbe4c4d4d0a51b69cc2c", "candidate": "3338ba7296b7c722191a7d9a3b3d781954259ef21d4328109264f4d650117de6", "backing_probe": "286473ea290b96e89e52580ede4cae153fbeda80a39e46f17dedca1b4ad1b2dd", "rebuilt": "a2bc962cb64a1227ace9d990df071a9f490563ef4f8ec42c4507bfb670a6995f"},
+  "rebuilt_elf_sections": ".note.gnu.build-id, .strtab, .symtab",
+  "validation": ["15 protected Archive tests with native-probe-observer", "Installed one-shot, retained and contended startup"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "replay_columns": ["logical_length", "decoded_sha256"],
+  "replay_sizes_sha": [
+    [7398400, "61cb3737acdcd5e521347048e7c21932cc7cf883ebdcdb34a82b0f0365ebe8ef"],
+    [21228544, "5d174fbd4cf854794060d24cc09805d970b961dfd716547152ccc1f8cacd83e9"],
+    [41669120, "54fb368c9522dfbd619ed92e9141b2728677981cff2316db8d4ca61b3eef1ef1"],
+    [166473728, "0b6f82850f38b5c800758ebf65609ac99aea8ae2f080ec896d0bcb80c843578d"],
+    [194702336, "ef97d16472d734932b282de61db712b92e990296a617d794695c4f8ffa926547"],
+    [389042688, "a9be6de00d21fd66e04cb0e004525ed02175c62b795817b859763bcfc0a27516"]
+  ],
+  "abba_columns": ["lane", "CrateInfo_ns", "Build_ns", "first_queue_ns", "accounted_peak_RSS_KiB", "six_replay_physical_bytes", "six_replay_paid_bytes"],
+  "abba": [
+    ["0-baseline", 11141783370, 7753156011, 5723798060, 655064, 820527104, 820641792],
+    ["1-candidate", 11127935231, 7837995245, 5731439773, 654684, 796397568, 796524544],
+    ["2-candidate", 11207192913, 7786230102, 5695028235, 655568, 796397568, 796524544],
+    ["3-baseline", 11353097932, 7866842250, 5849102830, 655972, 820527104, 820641792]
+  ],
+  "pair_columns": ["combined_change_ns", "Build_change_ns", "first_queue_change_ns", "accounted_peak_RSS_ratio"],
+  "pairs": [
+    [70991095, 84839234, 7641713, 0.9994199040093792],
+    [-226517167, -80612148, -154074595, 0.9993841200539048]
+  ],
+  "mean_candidate_to_baseline": {"combined_wall": 0.9959195444460757, "accounted_peak_rss": 0.9994019996399793},
+  "backing_columns": ["lane", "stock_CrateInfo_peak", "candidate_CrateInfo_peak", "stock_Build_peak", "candidate_Build_peak", "reclaimed_at_Build_peak", "candidate_Build_headroom"],
+  "backing": [
+    ["0-slug", 6890942464, 6866825216, 8501555200, 8477437952, 24117248, 112496640],
+    ["1-slug", 6890942464, 6866825216, 8501555200, 8477437952, 24117248, 112496640]
+  ],
+  "largest_prior_packed_source_debit_bytes": 101056512,
+  "decision": [
+    "Accept sparse XZ replay. Exact replay and the protected backing, time and RSS guards pass.",
+    "The largest measured packed Source now fits the observed peak geometry. Test optional packed Source admission in the same bank and logical caps. Preserve the six XZ owners under pressure and price first-use encoding against combined CrateInfo and Build."
+  ],
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/summary.json", 7819, "3b2886804094e51ea245da820f05718593141a514a655a886169fa62916fc29f"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/summary.json", 5980, "02c4d7c1cefd238ec7cdaf3c11ebac05b17c0b4b4e3c88f35c849c8fe7802e7c"],
+    ["/tmp/slug-wp425-immutable-overlap.ENEU4g/replay-model/run-2.tsv", 1017, "dcf0383bfc4ef954848369ea23a07dd2572e4e4e9cc0bd242747bb24ee15da80"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/0-baseline/timeline.json", 1203, "268a2c03f3d4752d3e5043b89a2f72c102342bea47dbb68ea92f26927360d1d5"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/0-baseline/sealed.json", 862, "82a38d3ec7f5fc188e90cc951d681ee441dcfb0e4f2e1bdda23d4a42da4bb813"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/1-candidate/timeline.json", 1203, "5ca86e451e767be362f14e830354426d95099a729026e0f73816ad4a03a76f55"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/1-candidate/sealed.json", 862, "5cfd306a82e56db29897739492c574c23164df23d61bb59d1d1f437822b70d52"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/2-candidate/timeline.json", 1203, "9dce5aaf06eaa7e74ddea20b40a708b8fb298cbee66f4cd4819165d02ac3d9d8"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/2-candidate/sealed.json", 862, "733810b67a454250b225856fa023f66dc6b9102d39cf348297070feb3344a86e"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/3-baseline/timeline.json", 1203, "94781f748d1770926b450e5c3cf80a05dfda17aea4cf12da02073a9a8da52199"],
+    ["/run/media/system/Colossus/dev/.bp.thlgd8/3-baseline/sealed.json", 862, "a6d16632ba224960dbc34038f148c64c36e353c40c60e946df9b09a7c1f287a0"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/0-slug/immutable-overlap.json", 4302, "f372ba3e97470c4fa6322434e4dd0263def4f2228e3c2113a68e68ae51964547"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/0-slug/replay-sha.json", 775, "b417b74ad87f99eadcbebf6cbe8d114d30f77e80a3ec025b673566b08db25fa0"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/0-slug/timeline.json", 1203, "eb16c0d7d8674b9ec7be799114cc19964d7d7b63aa7459ccbeafa40eba58f4b5"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/1-slug/immutable-overlap.json", 4302, "02bb641780bc8bbf0f6563b92b86143ae4b24a6c477e75acda031193f781a958"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/1-slug/replay-sha.json", 775, "1d70b24009c9b969b718dbe13988a49dfbf6e554e0ecfba60b42013f4dc87239"],
+    ["/run/media/system/Colossus/dev/.bp.7ElaMZ/1-slug/timeline.json", 1203, "cb36155b0039ae5ddcbfc2344366c37cc414fcfc47564ee200055464384a2a3e"],
+    ["/tmp/slug-wp425-sparse-xz.5e5lvz/candidate.patch", 8565, "a98de67440d2c2a4d834948add586099aee4e61c8e75956543a6dc19b780c1a5"],
+    ["/tmp/slug-wp425-sparse-xz.5e5lvz/acceptance-criteria.json", 570, "e3e0f4845ddb3e5f07e629f29150f6007fbc91c7e5bfbf19dff8a8339ed9822f"],
+    ["/tmp/slug-wp425-sparse-xz.5e5lvz/owned-focused.tail", 16384, "06be75d2ce761573f16bfefe2f6b9748bff1e48d224e1ff6bad43d2d47c872e1"],
+    ["/tmp/slug-wp425-sparse-xz.5e5lvz/qualification.tail", 154, "fb9435d51d84b106de9f76f0d05a1509b1a6913ce090d55f4b93f1d14286a952"],
+    ["/tmp/slug-wp425-sparse-xz.5e5lvz/rebuilt-elf.tail", 68, "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"]
+  ]
+}
