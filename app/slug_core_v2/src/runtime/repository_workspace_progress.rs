@@ -225,6 +225,7 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
             write_origin,
+            accepted.as_deref(),
             &semantic_working,
         )?;
         #[cfg(all(test, feature = "native-probe-observer"))]

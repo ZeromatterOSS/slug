@@ -74,7 +74,24 @@ fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_
             );
         });
         let mut decoded = 0;
-        let opened = RefCell::new(Vec::new());
+        #[derive(Default)]
+        struct Writes {
+            opened: RefCell<Vec<String>>,
+            completed: RefCell<Vec<(String, u64, i64)>>,
+        }
+        impl RootedArchiveWrites for Writes {
+            fn opened(&self, path: &str) {
+                self.opened.borrow_mut().push(path.to_owned());
+            }
+
+            fn completed(&self, path: &str, file: &File) {
+                let frame = file.metadata().unwrap();
+                self.completed
+                    .borrow_mut()
+                    .push((path.to_owned(), frame.len(), frame.mtime()));
+            }
+        }
+        let writes = Writes::default();
         for capture in [&first, &second] {
             extract_generated_archive_at(
                 capture.as_file(),
@@ -84,15 +101,26 @@ fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_
                 &|| true,
                 &mut decoded,
                 None,
-                Some(&|path| opened.borrow_mut().push(path.to_owned())),
+                Some(&writes),
                 None,
             )
             .unwrap();
         }
         assert_eq!(
-            opened.into_inner(),
+            writes.opened.into_inner(),
             ["nested/file", "kept", long_path.as_str(), "nested/file"],
         );
+        let completed = writes.completed.into_inner();
+        assert_eq!(
+            completed
+                .iter()
+                .map(|(path, _, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            ["nested/file", "kept", long_path.as_str(), "nested/file"]
+        );
+        let (_, length, mtime) = completed.last().unwrap();
+        let final_file = fs::metadata(retained.join("nested/file")).unwrap();
+        assert_eq!((*length, *mtime), (final_file.len(), final_file.mtime()));
         assert_eq!(fs::read(retained.join("nested/file")).unwrap(), b"new");
         assert_eq!(fs::read(retained.join("kept")).unwrap(), b"retained");
         assert_eq!(
@@ -252,7 +280,7 @@ fn rooted_archive_admits_file_size_before_truncation_and_shares_decoded_limits()
     let root = RootIo::new(&descriptor, small).unwrap();
     let destination = RootedDestination {
         root: &root,
-        record_open: None,
+        writes: None,
     };
     let mut exact = 0;
     extract_with_destination_and_limits(

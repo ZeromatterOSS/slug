@@ -1,0 +1,134 @@
+{
+  "source": "7f0842d6e3ebff0b923827c882ad8ed23a9893ea",
+  "prior": "wp1225-archive-emission-origin-model-2026-11-29.json",
+  "scope": "Protected retained pinned CrateInfo and Build in ABBA and BAAB, fresh NativeLink 1.7.1 in each lane. Two protected probe lanes count actual writer-backed full rooted reads and one verifies the cause of comparison fallback.",
+  "contract": [
+    "Optional native prior provenance is derived from a sealed accepted final allocation. It identifies a pinned successful Archive record, format, output and exact strip prefix.",
+    "Fresh origin requires the checked exclusive mount binding, backing, scope, predecessor, same actual pinned input, and current rooted writer FD after mode and mtime.",
+    "The captured writer frame must match the fresh named frame. The full rooted read through EOF and existing scope, lease, quota and frame checks remain mandatory. Ordinary comparisons handle absent or mismatched evidence."
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "d9f853bb59f6cf25d509c4175dc47ee4f99141b50f3f73dfbb5d29427ef69e54",
+    "baseline": "cf693243f5fbbfe8f9b1c191c7e15dcb688de8dd4e7aa3232dfc0fc652d23a2d"
+  },
+  "changed_tracked_sha256": "1ca059b76916e0999dd1abee927d79dbf711bf7f699f70177792f105b8a446aa",
+  "new_file_sha256": {
+    "app/slug_core_v2/src/runtime/repository_physical_root/archive_emission.rs": "1eebf1db737724f0e11441c7be65ed9f5bd8bfc70945de09d323ae6ed0fd0719",
+    "app/slug_core_v2/src/runtime/repository_physical_root/archive_emission_tests.rs": "68b679b23485661620381b2d732755e4c54af8fee35fd78242dfb6bf142a4b5c"
+  },
+  "lane_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    ["baseline", 11195937434, 7499176376, 5391465178, 663588],
+    ["candidate", 11451006175, 7259998337, 5222149907, 652492],
+    ["candidate", 11367647414, 7309767974, 5226281592, 657716],
+    ["baseline", 11367379033, 7370883556, 5347946175, 662556]
+  ],
+  "baab": [
+    ["candidate", 11445745604, 7506445984, 5394118108, 657352],
+    ["baseline", 11430500574, 7521840034, 5481713405, 660460],
+    ["baseline", 11440335062, 7528660212, 5489710888, 662360],
+    ["candidate", 11435372913, 7421252397, 5370256584, 654064]
+  ],
+  "pair_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [-255068741, 239178039, -15890702, 169315271, 0.9832787814125632],
+    [-268381, 61115582, 60847201, 121664583, 0.9926949571055126],
+    [-15245030, 15394050, 149020, 87595297, 0.9952941888986464],
+    [4962149, 107407815, 112369964, 119454304, 0.9874750890754272]
+  ],
+  "mean": [-66405000.75, 105773871.5, 39368870.75, 124507363.75, 0.9896857541230374],
+  "writer_proof_columns": [
+    "members",
+    "full_framed_read_ns",
+    "bytes"
+  ],
+  "writer_proofs": [
+    [103, 27357850, 430901667],
+    [103, 19528647, 430901667]
+  ],
+  "comparison_fallback_columns": [
+    "members",
+    "comparison_ns",
+    "bytes"
+  ],
+  "comparison_fallback": {
+    "DifferentPredecessor": [55, 68711460, 388988643],
+    "MemberMissing": [1, 8800, 2743]
+  },
+  "fallback_explanation": "Fifty-five files use an equal predecessor from a different allocation, refused by the writer origin pointer gate. The other file lacks an earlier producer record.",
+  "tests": {
+    "focused": 14,
+    "installed_fixtures": [
+      "one-shot",
+      "retained",
+      "contended"
+    ]
+  },
+  "validation": "CrateInfo, all four ordered worker actions and outputs, publication, unchanged sealed XZ and packed Source digests match. The restored candidate loadable ELF matches its measured binary.",
+  "decision": "Accept the writer proof on admitted paths. Every pair improves retained Build and time to first queue. CrateInfo varies across the pairs, with one 255 ms regression. Mean combined time improves 39 ms. Bind the already-validated request to its exact native predecessor before extending writer coverage. The full retained Bazel wall-time gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/trial-abba.json",
+      7741,
+      "3c09a7678badf77f61a44019e29db1df650d293c3b02d777c3455f1e1358cad5"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/trial-baab.json",
+      7731,
+      "9865fef46cd40cb82cb3f6b1968d078564d3c1a4370bc25702e6f7c3fdf93709"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/proof-detail/verified.json",
+      2399,
+      "7ca608bca1b0006f92165e7dc3311cd2a515b26486a8df1f2978fe8ac4eccfd6"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/proof-origin/verified.json",
+      1448,
+      "393a938415626a515eaf6770690a7a313147344103088e3fff9710dfe2886913"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/qualification.tail",
+      154,
+      "8dee92a6b9d0d4b580e70af40f92389c2b2b0a0e2c09bdd5d27bbdfee7eba1cb"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/tests.tail",
+      2206,
+      "4c19eabffdab6a2bc0a33513d44b6ef819009b3dc7deb4e4e33e101914cd5d96"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/test-preflight.tail",
+      57,
+      "f93140572c3412c5a6125da5a94d08575c950ea3de3dc8bfc3acd63057ac85bc"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/proof/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-archive-writer-proof.MfpIYZ/build.tail",
+      16384,
+      "c225d91d9f8544a05b003ffc189d57930cdbf303b937233d6d5c6e24a7636f37"
+    ]
+  ]
+}

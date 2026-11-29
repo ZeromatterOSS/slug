@@ -113,6 +113,11 @@ pub(super) fn seal(
     } else {
         None
     };
+    let archive_emission_origins = if frozen_archive && bodies.is_some() {
+        archive_emission::ArchiveEmissionOrigins::from_sealed(realization, &builder.resources)
+    } else {
+        None
+    };
     Ok(Arc::new(RepositoryPhysicalRoot {
         file: builder.file,
         state: state.clone(),
@@ -126,6 +131,7 @@ pub(super) fn seal(
         frozen_archive_quota: builder.frozen_archive_quota,
         source_dependencies,
         pinned_archive_content_identity,
+        archive_emission_origins,
         _body_coverage: bodies,
         archive_digests: Mutex::new(archive_digests),
         credit: builder.credit,

@@ -785,9 +785,14 @@ fn capture_body_covered(
             Some((RepositoryWorkspaceNode::File(body), _)) => Some(body),
             _ => None,
         };
+        let emissions = write_proof.and_then(|proof| match proof.footprint {
+            WriteFootprint::Opened(receipt) => receipt.emissions(),
+            _ => None,
+        });
         if let Some(accepted) = accepted
-            && let Some(body) =
-                accepted.capture(candidates, io, path, framed, length, local, scope, active)?
+            && let Some(body) = accepted.capture(
+                candidates, io, path, framed, length, local, emissions, scope, active,
+            )?
         {
             return Ok(body);
         }

@@ -86,7 +86,7 @@ pub(in crate::runtime::repository_physical_root) fn compare_with_resources<R>(
     )
 }
 
-pub(super) fn verify_framed_contents(
+pub(in crate::runtime::repository_physical_root) fn verify_framed_contents(
     io: &RootIo<'_>,
     path: &Path,
     framed: &libc::stat,

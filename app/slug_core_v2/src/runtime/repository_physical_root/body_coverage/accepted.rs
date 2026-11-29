@@ -44,6 +44,10 @@ pub(in crate::runtime::repository_physical_root) struct AcceptedBodyComparison<'
 }
 
 impl AcceptedFinalBodySource {
+    pub(in crate::runtime::repository_physical_root) fn has_archive_emissions(&self) -> bool {
+        self.prior.archive_emission_origins.is_some()
+    }
+
     pub(in crate::runtime::repository_physical_root) fn compare_with<'a>(
         &'a self,
         current: &Arc<RepositoryWorkspaceReservation>,
@@ -60,6 +64,14 @@ impl AcceptedFinalBodySource {
 }
 
 impl AcceptedBodyComparison<'_> {
+    pub(in crate::runtime::repository_physical_root) fn archive_emissions(
+        &self,
+        archive: &slug_bzlmod_v2::GeneratedRepositoryArchiveEffect,
+        digest: [u8; 32],
+    ) -> Option<archive_emission::ArchiveEmissions> {
+        archive_emission::ArchiveEmissions::new(&self.source.prior, archive, digest)
+    }
+
     pub(in crate::runtime::repository_physical_root) fn reuse_archive_content_identity(
         &self,
         transcript: &mut RepositoryWorkspaceTranscript,
@@ -79,11 +91,15 @@ impl AcceptedBodyComparison<'_> {
         framed: &libc::stat,
         length: usize,
         local: Option<&RepositoryWorkspaceBody>,
+        emissions: Option<&archive_emission::ArchiveEmissions>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Option<RepositoryWorkspaceBody>, PhysicalRootError> {
         let prior = &self.source.prior;
-        let Some(entry) = path.to_str().and_then(|path| prior.state().entry(path)) else {
+        let Some(text) = path.to_str() else {
+            return Ok(None);
+        };
+        let Some(entry) = prior.state().entry(text) else {
             return Ok(None);
         };
         let RepositoryWorkspaceNode::File(body) = entry.node() else {
@@ -112,7 +128,11 @@ impl AcceptedBodyComparison<'_> {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        if !snapshot::body_recovery::observed_equal_with_resources(
+        if emissions.is_some_and(|proof| proof.covers(prior, text, framed)) {
+            snapshot::body_recovery::verify_framed_contents(
+                io, path, framed, length, scope, active,
+            )?;
+        } else if !snapshot::body_recovery::observed_equal_with_resources(
             io,
             path,
             framed,

@@ -50,6 +50,8 @@ mod destination;
 use destination::ArchiveDestination;
 use destination::PathDestination;
 #[cfg(target_os = "linux")]
+pub(super) use destination::RootedArchiveWrites;
+#[cfg(target_os = "linux")]
 use destination::RootedDestination;
 
 const BLOCK: usize = 512;
@@ -173,8 +175,8 @@ fn extract_with_format_and_limits(
 
 /// The decoder and decoded-byte limits are shared with the legacy archive lane.
 /// This entrypoint never interprets a display path as ambient Host authority.
-/// The optional recorder receives the destination spelling after each regular
-/// file is opened for replacement. Its observations are usable on success.
+/// The write observer sees regular-file opens and the completed descriptor after
+/// metadata updates. Its observations are usable only after extraction succeeds.
 #[cfg(target_os = "linux")]
 #[allow(dead_code)] // Activated only with the complete general-workspace owner.
 pub(super) fn extract_generated_archive_at(
@@ -185,12 +187,12 @@ pub(super) fn extract_generated_archive_at(
     active: &dyn Fn() -> bool,
     aggregate_decoded: &mut u64,
     scope: Option<&Arc<SourceServiceScope>>,
-    record_open: Option<&dyn Fn(&str)>,
+    writes: Option<&dyn RootedArchiveWrites>,
     record_decoded: Option<&mut dyn FnMut(&[u8])>,
 ) -> Result<(), ArchiveMaterializationError> {
     extract_with_destination_and_limits(
         capture,
-        &RootedDestination { root, record_open },
+        &RootedDestination { root, writes },
         strip_prefix,
         format,
         active,
@@ -209,9 +211,9 @@ pub(super) fn extract_replayed_archive_at(
     active: &dyn Fn() -> bool,
     aggregate_decoded: &mut u64,
     scope: Option<&Arc<SourceServiceScope>>,
-    record_open: Option<&dyn Fn(&str)>,
+    writes: Option<&dyn RootedArchiveWrites>,
 ) -> Result<(), ArchiveMaterializationError> {
-    let root = RootedDestination { root, record_open };
+    let root = RootedDestination { root, writes };
     check_extraction(
         &root,
         strip_prefix,
@@ -476,6 +478,7 @@ fn extract_tar(
                     })?;
                     root.set_mode(path, &output, mode | 0o400)?;
                     set_file_mtime(&output, &header, path)?;
+                    root.completed_regular(path, &output);
                 }
             }
         } else if kind == EntryKind::Regular {

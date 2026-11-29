@@ -36,6 +36,7 @@ use super::repository_root_io::RootIoLimits;
 mod archive;
 pub(in crate::runtime) use archive::ArchiveReplay;
 mod archive_digests;
+mod archive_emission;
 use archive_digests::ArchiveDigestReceipts;
 pub(in crate::runtime) use archive_digests::PendingArchiveDigestReceipts;
 #[path = "repository_mount_lease.rs"]
@@ -261,6 +262,7 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
     frozen_archive_quota: Option<FrozenArchiveQuota>,
     source_dependencies: Arc<NativeReadViewDependencies>,
     pinned_archive_content_identity: Option<PinnedArchiveContentIdentity>,
+    archive_emission_origins: Option<archive_emission::ArchiveEmissionOrigins>,
     // Only final-state allocations; complete historical bodies have a separate
     // native request guard. State payloads retire before these shared leases.
     _body_coverage: Option<NativeBodySet>,

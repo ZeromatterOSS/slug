@@ -41,17 +41,14 @@ Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
 `67e975d54431`). Launcher FDs stay charged until drop. Admission and dispatch
 attest directory, mount and namespace. Refusal, contention, retirement and
 Generic coexistence checks are at `41dfe1c8f`, lines 54–79.
-Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
-inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
-complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
-Earlier trials are indexed at `852818146`, lines 69–75. [Native progress][first-execute]
-took 3.36 s. The [Source digest window][source-digest-window] saved 276 ms.
-The [matched timeline][current-retained-gate] puts 3.75–4.14 s of excess before
-first queue and 0.62–0.64 s between actions. [Retry timing][native-retry-cohorts]
-puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
-trials are at `f8e5368b4`, lines 75–78.
-[CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill]
-saved 205 ms on average before first queue.
+[Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
+inputs narrow invalidation. [Confirmed path deltas][path-deltas] preserve recovery
+and cut mean Build from 11.465 s to 10.657 s. Prior trials are at `852818146`,
+lines 69–75. [Native progress][first-execute] took 3.36 s and the [digest window][source-digest-window]
+saved 276 ms. The [matched timeline][current-retained-gate] shows 3.75–4.14 s
+excess before queue. [Path retries][native-retry-cohorts] used 688 ms of graph work.
+Batching and Lstat trials are at `f8e5368b4`, lines 75–78.
+[CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
@@ -60,18 +57,18 @@ pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-grap
 both manifests and file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
-[Earlier pre-upload][preupload-native], [ready width][native-frontier-width],
-[first reads][first-read-cost] and [eager seals][seal-digest-trial] receipts.
-[Immutable overlap][immutable-overlap] found 296–297 ms of repeat inflate.
-[Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
-[Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
+[Early pre-upload][preupload-native], [ready width][native-frontier-width],
+[first reads][first-read-cost] and [eager seals][seal-digest-trial].
+[Repeat inflate][immutable-overlap], [sealed credit][capture-refund] and
+[sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
 [Pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
 [First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
-[Archive compares][archive-body-comparisons] spend 120 ms. The [origin model][archive-emission]
-matches 158 fresh writes. Prototype a post-mtime writer proof with full rooted EOF.
+[Archive compares][archive-body-comparisons] and [origins][archive-emission] led
+to the [writer proof][archive-writer-proof]. Build saves 106 ms, queue 125 ms.
+Bind equal requests to their verified native predecessor. Keep rooted EOF.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -219,6 +216,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
 [archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
+[archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

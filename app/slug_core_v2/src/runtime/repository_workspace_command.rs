@@ -896,15 +896,21 @@ impl RepositoryWorkspaceCommand {
         let initial = &self.roots[slot];
         let builder = progress.builder();
         let prior = progress.transcript().current();
+        let accepted = accepted_source(request.reservation())?;
+        let needs_emissions = matches!(request.operation(), RepositoryWorkspaceOperation::Archive(archive) if archive.expected_sha256().is_some())
+            && accepted
+                .as_ref()
+                .is_some_and(|source| source.has_archive_emissions());
         let origin = if let Some(mount) = &initial.initial
             && initial.lease.is_none()
             && builder.mode == RepositoryWorkspaceMode::Archive
             && request.index() == progress.transcript().records().len()
             && Arc::ptr_eq(request.predecessor(), prior)
-            && prior.entries().iter().any(|entry| {
-                matches!(entry.node(), RepositoryWorkspaceNode::File(body)
+            && (needs_emissions
+                || prior.entries().iter().any(|entry| {
+                    matches!(entry.node(), RepositoryWorkspaceNode::File(body)
                     if !body.is_empty() && body.raw_arc().is_none())
-            })
+                }))
             && mount.check_binding(builder, scope, active).is_ok()
         {
             Some(ArchiveWriteOrigin {
@@ -916,7 +922,6 @@ impl RepositoryWorkspaceCommand {
         } else {
             None
         };
-        let accepted = accepted_source(request.reservation())?;
         let mut comparison = accepted
             .as_ref()
             .map(|source| {

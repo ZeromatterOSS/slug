@@ -42,12 +42,14 @@ const DECODE_CONTROL: usize = 4 * 1024 * (256 + std::mem::size_of::<String>() + 
 pub(super) struct ArchiveWriteReceipt<'working> {
     origin: ArchiveWriteOrigin,
     opened: Vec<Cell<u64>>,
+    emissions: Option<archive_emission::ArchiveEmissions>,
     _working: &'working resources::ResourceCredit,
 }
 
 impl<'working> ArchiveWriteReceipt<'working> {
     fn new(
         origin: ArchiveWriteOrigin,
+        emissions: Option<archive_emission::ArchiveEmissions>,
         working: &'working resources::ResourceCredit,
     ) -> Option<Self> {
         let entries = origin.entry_count();
@@ -70,6 +72,7 @@ impl<'working> ArchiveWriteReceipt<'working> {
         Some(Self {
             origin,
             opened,
+            emissions,
             _working: working,
         })
     }
@@ -82,6 +85,10 @@ impl<'working> ArchiveWriteReceipt<'working> {
         }
     }
 
+    pub(super) fn emissions(&self) -> Option<&archive_emission::ArchiveEmissions> {
+        self.emissions.as_ref()
+    }
+
     pub(super) fn origin(&self) -> &ArchiveWriteOrigin {
         &self.origin
     }
@@ -91,6 +98,18 @@ impl<'working> ArchiveWriteReceipt<'working> {
         self.opened
             .get(index / bits)
             .is_some_and(|word| word.get() & (1 << (index % bits)) == 0)
+    }
+}
+
+impl crate::runtime::repository_generated_archive::RootedArchiveWrites for ArchiveWriteReceipt<'_> {
+    fn opened(&self, path: &str) {
+        self.record_open(path);
+    }
+
+    fn completed(&self, path: &str, file: &File) {
+        if let Some(emissions) = self.emissions() {
+            emissions.record(path, file);
+        }
     }
 }
 
@@ -245,6 +264,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         write_origin: Option<ArchiveWriteOrigin>,
+        accepted: Option<&AcceptedBodyComparison<'_>>,
         semantic_working: &'working resources::ResourceCredit,
     ) -> Result<
         (
@@ -272,23 +292,23 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             {
                 return Err(PhysicalRootError::Reservation);
             }
-            ArchiveWriteReceipt::new(origin, semantic_working)
+            let emissions = accepted.and_then(|accepted| {
+                accepted.archive_emissions(self.archive(), self.capture.digest())
+            });
+            ArchiveWriteReceipt::new(origin, emissions, semantic_working)
         } else {
             None
         };
         let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
-        let record_open = |path: &str| {
-            if let Some(receipt) = &receipt {
-                receipt.record_open(path);
-            }
-        };
         let archive_replay = self.replay_owner();
         let (result, writer) = self.extract_at(
             &io,
             aggregate_decoded,
             scope,
             active,
-            receipt.as_ref().map(|_| &record_open as &dyn Fn(&str)),
+            receipt.as_ref().map(|receipt| {
+                receipt as &dyn crate::runtime::repository_generated_archive::RootedArchiveWrites
+            }),
             archive_replay.as_deref(),
         )?;
         if backing_identity(&builder.file, builder.mode)? != builder.identity {
@@ -338,7 +358,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         aggregate_decoded: &mut u64,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-        record_open: Option<&dyn Fn(&str)>,
+        writes: Option<&dyn crate::runtime::repository_generated_archive::RootedArchiveWrites>,
         replay: Option<&'replay ArchiveReplay>,
     ) -> Result<(RepositoryWorkspaceResult, Option<replay::Writer<'replay>>), PhysicalRootError>
     {
@@ -358,7 +378,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 &running,
                 aggregate_decoded,
                 Some(scope),
-                record_open,
+                writes,
             )
         } else {
             writer = replay.and_then(ArchiveReplay::record);
@@ -376,7 +396,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 &running,
                 aggregate_decoded,
                 Some(scope),
-                record_open,
+                writes,
                 recording.then_some(&mut record as &mut dyn FnMut(&[u8])),
             )
         };

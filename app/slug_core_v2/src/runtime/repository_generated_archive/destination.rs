@@ -18,6 +18,7 @@ pub(super) trait ArchiveDestination {
         file: &File,
         mode: u32,
     ) -> Result<(), ArchiveMaterializationError>;
+    fn completed_regular(&self, _relative: &str, _file: &File) {}
     fn admit_file_size(&self, _size: u64) -> Result<(), ArchiveMaterializationError> {
         Ok(())
     }
@@ -69,9 +70,15 @@ impl ArchiveDestination for PathDestination<'_> {
 }
 
 #[cfg(target_os = "linux")]
+pub(in crate::runtime) trait RootedArchiveWrites {
+    fn opened(&self, path: &str);
+    fn completed(&self, path: &str, file: &File);
+}
+
+#[cfg(target_os = "linux")]
 pub(super) struct RootedDestination<'a, 'root> {
     pub(super) root: &'a crate::runtime::repository_root_io::RootIo<'root>,
-    pub(super) record_open: Option<&'a dyn Fn(&str)>,
+    pub(super) writes: Option<&'a dyn RootedArchiveWrites>,
 }
 
 #[cfg(target_os = "linux")]
@@ -114,8 +121,8 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
             .map_err(|error| {
                 materialization(format!("opening rooted archive file {relative}: {error}"))
             })?;
-        if let Some(record_open) = self.record_open {
-            record_open(relative);
+        if let Some(writes) = self.writes {
+            writes.opened(relative);
         }
         Ok(file)
     }
@@ -129,6 +136,12 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
         self.root.chmod_regular(file, mode).map_err(|error| {
             materialization(format!("setting rooted archive mode {relative}: {error}"))
         })
+    }
+
+    fn completed_regular(&self, relative: &str, file: &File) {
+        if let Some(writes) = self.writes {
+            writes.completed(relative, file);
+        }
     }
 
     fn admit_file_size(&self, size: u64) -> Result<(), ArchiveMaterializationError> {
