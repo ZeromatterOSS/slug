@@ -1,0 +1,181 @@
+{
+  "source": "838645de3c4282a437dc4d8cea46e7c315f97478",
+  "toolchain": "nightly-2025-09-14, offline locked release-symbols",
+  "prior": [
+    "wp1225-prequeue-after-source-2026-11-29.json",
+    "wp1225-lstat-retry-producers-2026-11-29.json",
+    "wp1225-anchored-lstat-suffixes-2026-11-29.json",
+    "wp1225-declared-source-window-trial-2026-11-29.json",
+    "wp1225-command-host-preparation-trial-2026-11-29.json",
+    "wp1225-rooted-reader-jobs-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Slug Builds after pinned CrateInfo with fresh NativeLink 1.7.1. Match every new Path observation to a typed Need constructor in the current graph attempt and check earlier offers.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "probe": "de081a3fff748e5de52221e471554727d065511ea499cbb06143fac538501112",
+    "stock_rebuilt": "ff8f8ce09629388dedf63062d2954dd6edb9f96640453df6495cdcdaf96b86ea"
+  },
+  "validation": "Exact CrateInfo, four ordered Action and worker output digests, published probe, six sealed XZ backings and decoded packed Source SHA agree. Rebuilt stock loadable ELF matches. Installed one-shot, retained and contended daemon qualification passes.",
+  "lane_columns": [
+    "build_ns",
+    "first_queue_ns",
+    "peak_rss_kib",
+    "path_graph_ns",
+    "path_native_ns"
+  ],
+  "lanes": [
+    [7267722465, 5116327572, 661988, 559539578, 394444025],
+    [7121650274, 5081783474, 658888, 564025856, 393467405]
+  ],
+  "attempts_per_lane": {
+    "workspace": 207,
+    "repository": 56,
+    "path": 406,
+    "terminal": 1
+  },
+  "path_frontier_sizes_per_lane": {
+    "1": 367,
+    "2": 33,
+    "3": 2,
+    "4": 1,
+    "8": 1,
+    "11": 1,
+    "54": 1
+  },
+  "operation_counts_per_lane": {
+    "DirectoryEntries": 7,
+    "FileBytes": 73,
+    "FileDigest": 72,
+    "Lstat": 362,
+    "ReadLink": 2
+  },
+  "matched_demands_per_lane": [516, 516],
+  "exclusive_owner_columns": [
+    "attempts",
+    "new_demands",
+    "whole_graph_ns",
+    "native_progress_ns"
+  ],
+  "exclusive_owner_rows": [
+    [
+      "anchored repository source observation",
+      "app/slug_bzlmod_v2/src/source_preparation/repository_source_observation.rs:358",
+      [
+        [151, 153, 163597619, 15932819],
+        [151, 153, 170753878, 15871104]
+      ]
+    ],
+    [
+      "anchored repository path",
+      "app/slug_bzlmod_v2/src/source_preparation/anchored_repository_path.rs:38",
+      [
+        [67, 124, 78751372, 7708263],
+        [67, 124, 80453489, 7686219]
+      ]
+    ],
+    [
+      "declared Source input digest",
+      "app/slug_core_v2/src/runtime/source_input.rs:225",
+      [
+        [72, 72, 129238760, 355346191],
+        [72, 72, 122525000, 354627355]
+      ]
+    ],
+    [
+      "anchored repository file bytes",
+      "app/slug_bzlmod_v2/src/source_preparation.rs:7058",
+      [
+        [53, 56, 50670815, 5901143],
+        [53, 56, 52430823, 5888708]
+      ]
+    ],
+    [
+      "selected repository Source path",
+      "app/slug_loading_v2/src/module_extension_repository_file_effect/source_snapshot/read.rs:39",
+      [
+        [20, 20, 35702699, 2462109],
+        [20, 20, 36684463, 2438810]
+      ]
+    ]
+  ],
+  "earlier_offer_counts_per_lane": {
+    "path": 2,
+    "repository": 10,
+    "workspace": 13
+  },
+  "earlier_path_columns": [
+    "demand_id",
+    "earlier_attempts",
+    "advanced_attempt",
+    "other_operations_required_in_advanced_attempt"
+  ],
+  "earlier_path": [
+    [
+      45,
+      [70, 71],
+      72,
+      [
+        "FileBytes"
+      ]
+    ],
+    [
+      322,
+      [547, 548],
+      549,
+      [
+        "Lstat"
+      ]
+    ]
+  ],
+  "whole_path_frontiers_already_offered_per_lane": [0, 0],
+  "interpretation": [
+    "The join uses full typed demand equality within one run and matches constructor sites by compile-time file and line. No operand paths or contents are emitted. Exact matches at multiple sites are kept in the bounded trace.",
+    "Each exclusive row counts only attempts whose new demands all match the same site. Timings cover the whole graph or native progress interval. Instrumented times locate work and are separate from stock performance evidence.",
+    "Earlier offers prove that evaluation reached the same typed observation. They do not establish that admitting it then preserves operation priority, authority or error order. Neither earlier Path offer covers every demand in the later frontier.",
+    "The initial probe omitted an alias used by Analysis. The final probe covers aliases and the Bzlmod forwarding wrapper. Both final runs preserve exact outputs and match all new demands."
+  ],
+  "decision": "Keep Path scheduling. The two earlier observations cannot eliminate a Path retry. The largest exclusively matched native Path cohort remains 72 selected digests at 355 ms, and the previous declared-source grouping trial regressed combined time. Continue with the owned payload handoff between the native reader and verified ByteStream producer across 58 rooted uploads. Attribute copies and custody costs before changing the handoff. The 1.25× Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/attributed.json",
+      12197,
+      "88487a96b7473b0e2f4786eb740524a473d4eaefa1e252159dd3986fdac1cc07"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/earlier-path-peers.json",
+      62,
+      "aa3464f7ef7c601a7b1991d50a9da0a77d9901655e62e3ee59186eec3f3e9b5c"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/rebuilt-elf-differences.tail",
+      68,
+      "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/restored-qualification.tail",
+      156,
+      "93af3beb73eb2f156f11cd8de07e7855c8b3820095fd2ae7a57353701c43560a"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/summarize.py",
+      8938,
+      "6fc18b32a08809c7a462d1be6af4833f7081d0da0ef18020b81bffe5d984c95e"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/restored-build.tail",
+      16384,
+      "ed3ffaf1127d69bb3bbc9774522aa3e6d49e20fc59fd296e27d6a274e32dda90"
+    ],
+    [
+      "/tmp/slug-wp425-path-owner.uME9QX/second-panic.tail",
+      158,
+      "9bcd0ea589402ae4f0374d59e0f6b0eaf594a03ad8fb01f7d3494ecce0203597"
+    ]
+  ]
+}
