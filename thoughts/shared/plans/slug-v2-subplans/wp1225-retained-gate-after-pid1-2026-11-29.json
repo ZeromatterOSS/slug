@@ -1,0 +1,200 @@
+{
+  "source": "eecf29432d5a56f04f450d4ebe64c132ca4d9017",
+  "prior_gate": "wp1225-retained-critical-path-2026-11-29.json",
+  "scope": "Same-host pinned SHA Rust Build after one exact CrateInfo query on each authenticated retained generation. Each lane ran four actions on fresh verifying NativeLink 1.7.1 with empty CAS and Action Cache. Slug ran the restored uninstrumented protected CLI.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "slug": "1bc67cdab92623a33744da3e057363baeccc29009c1ee2623772addad1951bc6",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "named_worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_slug_lane": 6,
+  "columns": [
+    "lane",
+    "retained_pid",
+    "monotonic_build_ns",
+    "before_first_queue_ns",
+    "between_actions_ns",
+    "queued_through_worker_completion_ns",
+    "after_last_worker_ns",
+    "raw_rss_kib",
+    "accounted_rss_kib"
+  ],
+  "rows": [
+    [
+      "0-bazel",
+      639199,
+      3040261665,
+      1650762912,
+      414766529,
+      931344579,
+      43390025,
+      1044764,
+      1044764
+    ],
+    [
+      "1-slug",
+      640285,
+      8793637800,
+      5856228669,
+      1796644048,
+      1044480679,
+      96286814,
+      656812,
+      656812
+    ],
+    [
+      "2-slug",
+      641584,
+      9218131833,
+      5870680854,
+      1803660380,
+      1444867054,
+      98925275,
+      1221940,
+      652044
+    ],
+    [
+      "3-bazel",
+      642937,
+      3254260749,
+      1938170687,
+      409320486,
+      868290383,
+      38481233,
+      1038332,
+      1038332
+    ]
+  ],
+  "paired_gate": [
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6286702068601139,
+      "wall_pass": false,
+      "wall_ratio": 2.892395053108036
+    },
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6279725559840206,
+      "wall_pass": false,
+      "wall_ratio": 2.8326346731228083
+    }
+  ],
+  "wall_ratio_ceiling": 1.25,
+  "rss_ratio_ceiling": 1.25,
+  "paired_excess_before_first_queue_ns": [
+    4205465757,
+    3932510167
+  ],
+  "paired_excess_between_actions_ns": [
+    1381877519,
+    1394339894
+  ],
+  "slug_closure_blobs_summed_per_action": 392,
+  "slug_closure_bytes_summed_per_action": 2426575346,
+  "observations": [
+    "All worker action dependencies and closure sizes reproduce the prior census. Worker phases use the shared host clock and Build wall ratio uses monotonic elapsed time.",
+    "VM and process identity checks bracket RSS reads. The second Slug lane's raw peak straddled a proven VM transition. Every retained accounting sample was verified and the two Slug peaks were 656812 and 652044 KiB.",
+    "The largest paired difference lies before the first queue. Between-action gaps include client work after the previous worker completed. The second Slug lane also spent 0.402 s longer in the first worker's input fetch than the first Slug lane."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.SkUb15/summary.json",
+      "bytes": 7839,
+      "sha256": "8e2a24f1037158b800743e1d3a67cf7a750d24b7ade07495ab73f912bdfa8c42"
+    },
+    "closure_census": {
+      "path": "/tmp/slug-wp425-current-retained-pair.Mm3Pqs/closures.json",
+      "bytes": 5437,
+      "sha256": "dbbb946027ae246ebbe23c6e5fffabddcd913e9c5d8ff23e85f9b53492c3a104"
+    },
+    "runner": {
+      "path": "/tmp/slug-wp425-current-retained-pair.Mm3Pqs/retained.py",
+      "bytes": 12327,
+      "sha256": "6cb7cb375d2134fbacb81c5b9057d60b8a60016339459df750f77f06e1323a93"
+    },
+    "rss_sampler": {
+      "path": "/tmp/slug-wp425-current-retained-pair.Mm3Pqs/rss-samples.py",
+      "bytes": 4306,
+      "sha256": "cde6e3d3a5d9b945f838c8ea8dfab854e4a3b15fa2d4c406a13d36d0ac0f1599"
+    },
+    "lanes": {
+      "0-bazel": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/0-bazel/timeline.json",
+          "bytes": 1203,
+          "sha256": "94d3da23d9ee463507025351869863ca6529a975b43355587514f6e01d302a12"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/0-bazel/rss-transitions.json",
+          "bytes": 43,
+          "sha256": "03c720986f704dac0a62ccec367529133b95136b30fedee40be5937b5c378172"
+        }
+      },
+      "1-slug": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/1-slug/timeline.json",
+          "bytes": 1203,
+          "sha256": "782720d8b99e6fecef94513b45d8444b014a0310c53b4452a99150250256f39c"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/1-slug/rss-transitions.json",
+          "bytes": 843,
+          "sha256": "1f4b3034e9c12fc3033a0574eaa885a141afd26ff7117a81b778dc512a4932ce"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/1-slug/sealed.json",
+          "bytes": 666,
+          "sha256": "7b4efa73c4dbc0e645b0a6f1b5c3360c1fd1a384b739fa93c43e25b943adb2b1"
+        }
+      },
+      "2-slug": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/2-slug/timeline.json",
+          "bytes": 1203,
+          "sha256": "7bbddb02783c04254d8bdc02870012a5669ccc05c105f49ce725645a2208291d"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/2-slug/rss-transitions.json",
+          "bytes": 3655,
+          "sha256": "e6b1733169e991e6999d7d960ae5185194dfcd4ea2b8bd1e8890bd698b7f1b92"
+        },
+        "sealed": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/2-slug/sealed.json",
+          "bytes": 666,
+          "sha256": "2492c9bf3f9ffa82d1e3f2d4f3495f50231422ee3e8cc7439f8515826bbe5a15"
+        }
+      },
+      "3-bazel": {
+        "timeline": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/3-bazel/timeline.json",
+          "bytes": 1203,
+          "sha256": "f3657138c49f1f3b5e5f181202f75fc2cfd0551bd029cb1f42e380e53216fc71"
+        },
+        "rss-transitions": {
+          "path": "/run/media/system/Colossus/dev/.bp.SkUb15/3-bazel/rss-transitions.json",
+          "bytes": 43,
+          "sha256": "03c720986f704dac0a62ccec367529133b95136b30fedee40be5937b5c378172"
+        }
+      }
+    }
+  }
+}

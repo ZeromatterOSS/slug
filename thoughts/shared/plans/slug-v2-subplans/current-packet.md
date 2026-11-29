@@ -70,8 +70,8 @@ Prior preparation, Archive and registration trials are indexed at
 `852818146`, lines 69–75. [First Execute timing][first-execute] places 3.36 s
 in native progress.
 [Source digest window][source-digest-window] advanced the first worker 276 ms.
-The [matched timeline][current-retained-gate] places 4.5 s of excess before
-first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
+The [matched timeline][current-retained-gate] puts 3.93–4.21 s of excess before
+first queue and 1.38–1.39 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 continuation trials are indexed at `f8e5368b4`, lines 75–78.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
@@ -79,7 +79,8 @@ refills][readback-refill] reached the first queue 205 ms sooner on average.
 [Upload commit][upload-commit] puts 465 of 474 ms before the later store closes.
 [PID1 wakeups][native-child-exit] advanced first queue 207 ms. [Archive file
 pairs][archive-pair-trial] missed seal timing. [NeedRepository][need-repo]
-spends 364 of 368 ms in those native owners. Refresh the matched Build gate.
+spends 364 of 368 ms in those native owners. Measure bounded SHA handoff on
+the actual CAS chunk distribution before changing the readback owner.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -173,9 +174,9 @@ Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
 Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-The [paired retained gate][current-retained-gate] passed RSS at 0.813×–0.825×.
-Slug took 9.269–9.376 s and Bazel took 3.082–3.254 s. The 1.25× Build latency
-gate remains open at 2.88×–3.01×.
+The [paired retained gate][current-retained-gate] passed RSS at 0.628×–0.629×.
+Slug took 8.794–9.218 s and Bazel took 3.040–3.254 s. The 1.25× Build latency
+gate remains open at 2.83×–2.89×.
 
 ## Evidence and history
 
@@ -235,7 +236,7 @@ Full chronology is pinned to Git commit
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
-[current-retained-gate]: wp1225-retained-critical-path-2026-11-29.json
+[current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
