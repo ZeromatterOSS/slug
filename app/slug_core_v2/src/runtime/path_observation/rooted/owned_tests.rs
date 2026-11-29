@@ -137,6 +137,7 @@ fn prior_digest_frame_checks_actual_rooted_name_without_reading_payload() {
         PathObservationOperation::FileDigest,
         &resources,
         &|| true,
+        None,
     )
     .unwrap();
     let receipt = receipt.unwrap();

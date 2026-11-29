@@ -64,6 +64,7 @@ pub(in crate::runtime) use body_coverage::*;
 mod resources;
 mod routed;
 mod seal;
+pub(in crate::runtime) use seal::ArchiveFileFrame;
 mod source_links;
 pub(in crate::runtime) use source_links::SourceLinkSet;
 pub(in crate::runtime) use source_links::ValidatedAbsoluteLink;

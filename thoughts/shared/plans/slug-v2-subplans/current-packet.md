@@ -68,14 +68,14 @@ inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
 Prior Source staging, BCR extraction and native path receipts are indexed in
 this manifest at `8b38db0af`.
-[Physical observation attribution][physical-observation] assigns 544 of
-551 ms to 56 packed-file digest reads over 794 MB. [Eager seal digests][eager-seal]
-improved retained pre-worker time and increased combined CrateInfo and Build
-wall. Test bounded file frames from the complete post-reap read-only Archive
-seal. Verify the current named frame and hash actual rooted bytes on demand.
-Keep full seal comparison, fresh associations, decoded-byte charges and the
-complete comparison fallback. Require at least 100 ms combined seal and
-digest-read savings, repeatable retained pre-worker gains and no priming cost shift.
+[Physical observation][physical-observation] assigned 544 ms to 56 packed-file
+digests. [Eager seal hashing][eager-seal] increased combined CrateInfo and Build
+wall. [Sealed file frames][sealed-archive-frames] preserve actual rooted SHA,
+full seal comparison and decoded-byte charges. Across two run orders, mean
+retained Build wall fell from 10.675 s to 10.569 s. All four pairs reached
+workers 125–268 ms earlier. Separate traces saved 199 ms across seal and
+digest work. Attribute the remaining 2.2 s of root compute across native
+Build retries before selecting another change.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -224,6 +224,7 @@ Full chronology is pinned to Git commit
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [physical-observation]: wp1225-physical-observation-attribution-2026-11-28.json
 [eager-seal]: wp1225-eager-seal-digests-2026-11-28.json
+[sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

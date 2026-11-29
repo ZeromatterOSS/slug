@@ -1,0 +1,332 @@
+{
+  "source": "fbfbf3d0b43df2693d4c72a5972121fdd8279a95",
+  "scope": "ABBA and BAAB of protected same-input Rust CrateInfo then retained Build with fresh NativeLink per lane. Two separate traced runs account for complete seal and digest work.",
+  "columns": [
+    "lane",
+    "prime_elapsed_ns",
+    "elapsed_ns",
+    "preworker_ns"
+  ],
+  "rows": [
+    [
+      "base-a",
+      12293430649,
+      10626081972,
+      7964100741
+    ],
+    [
+      "candidate-a",
+      12328691474,
+      10588874680,
+      7738265795
+    ],
+    [
+      "candidate-b",
+      12387574050,
+      10298236125,
+      7527778918
+    ],
+    [
+      "base-b",
+      12306240219,
+      10656088618,
+      7795469444
+    ],
+    [
+      "candidate-c",
+      12448949146,
+      10665400484,
+      7801195817
+    ],
+    [
+      "base-c",
+      12432079431,
+      10767152834,
+      7925829625
+    ],
+    [
+      "base-d",
+      12412107784,
+      10650310656,
+      8011942425
+    ],
+    [
+      "candidate-d",
+      12443023653,
+      10721602500,
+      7843351868
+    ]
+  ],
+  "means_order": [
+    "prime_elapsed_ns",
+    "elapsed_ns",
+    "preworker_ns",
+    "combined_prime_and_build_ns"
+  ],
+  "means": {
+    "baseline": [
+      12360964520.75,
+      10674908520,
+      7924335558.75,
+      23035873040.75
+    ],
+    "candidate": [
+      12402059580.75,
+      10568528447.25,
+      7727648099.5,
+      22970588028.0
+    ]
+  },
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "process_cpu_ns",
+    "items"
+  ],
+  "phases": {
+    "baseline": {
+      "SealVerification": [
+        57,
+        244021414,
+        243695119,
+        369
+      ],
+      "SealFrame": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "PhysicalObservation": [
+        406,
+        553080590,
+        552356195,
+        0
+      ],
+      "OwnedPackedDigest": [
+        56,
+        546001166,
+        545298515,
+        794211606
+      ],
+      "ReadFramedDigest": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "OwnedComparison": [
+        12218,
+        200774148,
+        200533317,
+        794337126
+      ],
+      "RootCompute": [
+        670,
+        2166109389,
+        2188623123,
+        0
+      ]
+    },
+    "candidate": {
+      "SealVerification": [
+        57,
+        245062641,
+        244753109,
+        369
+      ],
+      "SealFrame": [
+        159,
+        56391,
+        60990,
+        819893053
+      ],
+      "PhysicalObservation": [
+        406,
+        353566127,
+        352566343,
+        0
+      ],
+      "OwnedPackedDigest": [
+        56,
+        346435748,
+        345476166,
+        794211606
+      ],
+      "ReadFramedDigest": [
+        56,
+        345942218,
+        344984606,
+        794211606
+      ],
+      "OwnedComparison": [
+        64,
+        22660,
+        21060,
+        125520
+      ],
+      "RootCompute": [
+        670,
+        2172124606,
+        2190712850,
+        0
+      ]
+    }
+  },
+  "prime_phases": {
+    "baseline": {
+      "OwnedComparison": [
+        60,
+        23580,
+        22160,
+        121412
+      ],
+      "OwnedPackedDigest": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ReadFramedDigest": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "RootCompute": [
+        1007,
+        3232183138,
+        3268425113,
+        0
+      ],
+      "SealFrame": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "SealVerification": [
+        57,
+        254798070,
+        254535826,
+        369
+      ]
+    },
+    "candidate": {
+      "OwnedComparison": [
+        60,
+        22911,
+        21400,
+        121412
+      ],
+      "OwnedPackedDigest": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ReadFramedDigest": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "RootCompute": [
+        1007,
+        3238642154,
+        3273509070,
+        0
+      ],
+      "SealFrame": [
+        159,
+        67330,
+        70700,
+        819893053
+      ],
+      "SealVerification": [
+        57,
+        243979136,
+        243618928,
+        369
+      ]
+    }
+  },
+  "combined_seal_and_digest_saving_ns": 198524191,
+  "paired_preworker_savings_ns": [
+    225834946,
+    267690526,
+    124633808,
+    168590557
+  ],
+  "checks": {
+    "combined_seal_and_packed_digest_saves_100_ms": true,
+    "both_run_orders_reach_worker_earlier_on_average": true,
+    "prime_same_traced_work_with_less_than_1_ms_for_frames": true,
+    "combined_prime_and_build_mean_improves": true
+  },
+  "validation": "Nine ordinary rooted and six native tests passed. The protected packed-file fixture requires the same actual rooted bytes, raw SHA and decoded history debit with zero second body comparison only on a finalized Archive.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "builds": [
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.LcX7K6/summary.json",
+        "sha256": "e5b59775f03b58dbd81ec2ad7247843cb1e27a0a66f82ada7499e23c3adc9295"
+      },
+      {
+        "path": "/run/media/system/Colossus/dev/.bp.RK6g3k/summary.json",
+        "sha256": "d394fa89661cc46e6a74bf42f6f11ca972aa6d3f9829750d08003eae62736626"
+      }
+    ],
+    "traces": {
+      "baseline": {
+        "summary": {
+          "path": "/run/media/system/Colossus/dev/.bp.a3gInH/summary.json",
+          "sha256": "1835ac2f9dedef4b1b27faaa63c1e165c9652214a28a2540ba55e0a29d2e7460"
+        },
+        "cli_sha256": "34f610199146a37b9348c01ac43f4f217438c56ae45a677b5153b546622742e7",
+        "patch_sha256": "2e3d52d835aa0a14c9b7b2a36d3b73358e25554f3ba15796a0585f1779f6d59c"
+      },
+      "candidate": {
+        "summary": {
+          "path": "/run/media/system/Colossus/dev/.bp.uGyrdG/summary.json",
+          "sha256": "96fac5ef383b545769c1ecac9e01e745d0329ea6e7b4fc0d01ff97a0d1219bd0"
+        },
+        "cli_sha256": "f7d8dc76707263dd8930323e95fc55b08e3819682b0f6af689f1c01a779b4d94",
+        "patch_sha256": "b720391499fe9753b34bb0d181db629a2bddf5661ae6c5976db4286e637ad2cc"
+      }
+    },
+    "baseline_cli_sha256": "d21dbdaca1598cc0aa3c7343ea9e4c33faeac2c8b97e4bf58cce167d6c91f498",
+    "candidate_cli_sha256": "358cb5f1aba4be8b22878d796378f7ed3fcca004bcc971ebc68e22ae218c0eac",
+    "candidate_patch_sha256": "bc944a4c8a41f254271b641dbf4816404e6adb9b12f60daaef30599cc5815c2c",
+    "native_tests_sha256": "7977e9c42385d16b9dd7faed70c5e8db79e2468dc175d0a7da4b54a0bf326908",
+    "protected_startup_sha256": "6b790f6025654287fd04ccead4e230ed29a866cc302740a8347c3da8712002aa",
+    "clean_cli_sha256": "651a6976e9a853e1cb253f19176877275cda9625185ed0b781977adc5006c655",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "clean_protected_startup_sha256": "76415081c898dc05feab248afe41549c09f310829d4b80ec298140285ef145f0"
+  },
+  "compatibility": "Slug-native proof reuse. File digests are still SHA-256 of the actual rooted bytes with the existing decoded-byte history charge.",
+  "ownership": "The post-reap frozen Archive seal compares every canonical file completely and may retain a credited frame for each packed direct member. Current rooted frames, original scope and read-only backing are checked again before publishing. The actor promotes a frame to a digest receipt after association checks. The table holds at most 1024 rows and the full verification path covers absent frames and mismatched certificate digests.",
+  "limits": "The combined CrateInfo and Build wall is sampled over both run orders. Mean priming wall rose by 41 ms. In the separate traced pair, both priming commands made 57 complete seals and compared the same 121,412 bytes with zero packed digest observations. Frame recording cost 67 microseconds in that measurement."
+}

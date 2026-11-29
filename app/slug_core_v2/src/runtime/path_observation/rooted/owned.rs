@@ -1,6 +1,7 @@
 //! Stream verification against an existing owned body. This private kernel
 //! grants no exemption: only the sealed carrier in the batch owner selects it.
 use super::*;
+use crate::runtime::repository_physical_root::ArchiveFileFrame;
 
 /// Private construction requires a complete verified file payload read. The
 /// rooted owner separately proves the backing that can retain the witness.
@@ -49,6 +50,7 @@ pub(super) fn verify_with_frame(
     operation: PathObservationOperation,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
+    sealed_frame: Option<ArchiveFileFrame>,
 ) -> Result<(PathObservationResult, Option<ArchiveDigestReceipt>), RootedObservationError> {
     check(scope, active)?;
     if operation == PathObservationOperation::FileBytes
@@ -58,7 +60,7 @@ pub(super) fn verify_with_frame(
             .poison(SourceServiceError::Limit(SourceCounter::DecodedBytes))
             .into());
     }
-    let _decode = if body.raw_arc().is_none() {
+    let _decode = if body.raw_arc().is_none() && sealed_frame.is_none() {
         Some(reserve(
             scope,
             slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes(),
@@ -88,12 +90,13 @@ pub(super) fn verify_with_frame(
         || before.st_size < 0
         || before.st_size as u64 != body.len() as u64
         || (before.st_mode & 0o7777) as u16 != mode
+        || sealed_frame.is_some_and(|frame| !frame.matches(&before))
     {
         return Err(RootedObservationError::Unstable);
     }
     let mut offset = 0usize;
     let mut callback_error = None;
-    let captured = body.with_range_comparison(|compare| {
+    let mut read = |mut compare: Option<&mut dyn FnMut(usize, &[u8]) -> bool>| {
         let running = || active() && scope.check().is_ok();
         let capture = |chunk: &[u8]| {
             let verified = (|| {
@@ -105,8 +108,14 @@ pub(super) fn verify_with_frame(
                     .checked_add(chunk.len())
                     .filter(|end| *end <= body.len())
                     .ok_or(RootedObservationError::Unstable)?;
-                if !compare(offset, chunk) {
-                    return Err(RootedObservationError::Unstable);
+                if let Some(compare) = &mut compare {
+                    #[cfg(test)]
+                    crate::runtime::repository_workspace_comparison_work_for_test::record_call(
+                        chunk.len(),
+                    );
+                    if !compare(offset, chunk) {
+                        return Err(RootedObservationError::Unstable);
+                    }
                 }
                 if let Some(output) = materialized.bytes.as_mut() {
                     let slots = Arc::get_mut(output).expect("unpublished returned Arc is unique");
@@ -132,7 +141,14 @@ pub(super) fn verify_with_frame(
                 .map(|capture| (capture.metadata, Some(capture.digest))),
             _ => unreachable!("batch owner selects only content operations"),
         }
-    });
+    };
+    // A matching frame on the authenticated frozen backing joins this fresh
+    // exact read to its complete seal comparison against the canonical body.
+    let captured = if sealed_frame.is_some() {
+        read(None)
+    } else {
+        body.with_range_comparison(|compare| read(Some(compare)))
+    };
     if let Some(error) = callback_error {
         return Err(error);
     }
@@ -187,7 +203,8 @@ pub(super) fn verify(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<PathObservationResult, RootedObservationError> {
-    verify_with_frame(root, path, body, mode, operation, scope, active).map(|(result, _)| result)
+    verify_with_frame(root, path, body, mode, operation, scope, active, None)
+        .map(|(result, _)| result)
 }
 
 pub(super) fn verify_prior_digest(

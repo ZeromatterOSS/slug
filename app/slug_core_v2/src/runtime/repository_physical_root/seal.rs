@@ -5,7 +5,19 @@ use std::path::Path;
 
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 
+use super::archive_digests::ArchiveFileEvidence;
 use super::*;
+
+/// Frame from a complete canonical byte comparison on the read-only original
+/// backing after reap. The owning receipt table binds it to its exact member.
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct ArchiveFileFrame(libc::stat);
+
+impl ArchiveFileFrame {
+    pub(in crate::runtime) fn matches(&self, actual: &libc::stat) -> bool {
+        unchanged(&self.0, actual)
+    }
+}
 
 pub(super) fn seal(
     mut builder: RepositoryPhysicalRootBuilder,
@@ -63,18 +75,34 @@ pub(super) fn seal(
         3,
         0,
     )?;
-    if backing_identity_for_quota(&builder.file, builder.native_quota())? != builder.identity {
+    let (identity, flags) =
+        backing_identity_and_flags_for_quota(&builder.file, builder.native_quota())?;
+    if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
     }
     let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
-    verify(&io, state, scope, active)?;
+    let frozen_archive =
+        builder.mode == RepositoryWorkspaceMode::Archive && builder.frozen_archive_quota.is_some();
+    let mut archive_digests = ArchiveDigestReceipts::default();
+    let frames = if frozen_archive {
+        mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+        Some((&mut archive_digests, &builder.resources))
+    } else {
+        None
+    };
+    verify_impl(&io, state, scope, active, frames)?;
     for entry in state.entries() {
         if let RepositoryWorkspaceNode::Link(target) = entry.node() {
             sources.classify(&builder.reservation, entry.path(), target)?;
         }
     }
-    if backing_identity_for_quota(&builder.file, builder.native_quota())? != builder.identity {
+    let (identity, flags) =
+        backing_identity_and_flags_for_quota(&builder.file, builder.native_quota())?;
+    if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
+    }
+    if frozen_archive {
+        mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
     }
     check(scope, active)?;
     let anchor = state
@@ -93,7 +121,7 @@ pub(super) fn seal(
         frozen_archive_quota: builder.frozen_archive_quota,
         source_dependencies,
         _body_coverage: bodies,
-        archive_digests: Default::default(),
+        archive_digests: Mutex::new(archive_digests),
         credit: builder.credit,
     }))
 }
@@ -104,11 +132,21 @@ pub(super) fn verify(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), PhysicalRootError> {
+    verify_impl(io, state, scope, active, None)
+}
+
+fn verify_impl(
+    io: &RootIo<'_>,
+    state: &RepositoryWorkspaceState,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    mut frames: Option<(&mut ArchiveDigestReceipts, &Arc<RepositoryRootResources>)>,
+) -> Result<(), PhysicalRootError> {
     let running = || active() && scope.check().is_ok();
     let mut joined = [0u8; 4096];
     let mut link = [0u8; 4097];
     let mut observed_entries = 1usize;
-    for entry in state.entries() {
+    for (index, entry) in state.entries().iter().enumerate() {
         check(scope, active)?;
         let path = Path::new(entry.path());
         let before = io.lstat(path)?;
@@ -198,6 +236,15 @@ pub(super) fn verify(
                 let captured = captured?;
                 if offset != body.len() || !unchanged(&before, &captured) {
                     return Err(PhysicalRootError::Snapshot);
+                }
+                if body.raw_arc().is_none()
+                    && let Some((receipts, resources)) = frames.as_mut()
+                {
+                    receipts.insert(
+                        index,
+                        ArchiveFileEvidence::Sealed(ArchiveFileFrame(captured)),
+                        resources,
+                    );
                 }
             }
             RepositoryWorkspaceNode::Link(target) => {

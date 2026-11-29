@@ -319,6 +319,10 @@ fn observe_batch(
                 // named open; a failed frame never becomes a successful hit.
                 owned::verify_prior_digest(root, path, receipt, scope, active)?
             } else {
+                let sealed_frame = digests
+                    .as_ref()
+                    .filter(|(_, certificate)| certificate.is_none())
+                    .and_then(|(pending, _)| pending.sealed_frame(entry));
                 let (result, receipt) = owned::verify_with_frame(
                     root,
                     path,
@@ -327,6 +331,7 @@ fn observe_batch(
                     demand.operation(),
                     scope,
                     active,
+                    sealed_frame,
                 )?;
                 if let (Some((pending, _)), Some(receipt)) = (digests, receipt) {
                     pending.record(entry, receipt);

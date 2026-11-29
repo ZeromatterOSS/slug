@@ -14,9 +14,15 @@ use crate::runtime::path_observation::rooted::ArchiveDigestReceipt;
 // this limit or unavailable native credit use the ordinary full read.
 const MAX_ROWS: usize = 1024;
 
+#[derive(Clone, Copy)]
+pub(super) enum ArchiveFileEvidence {
+    Sealed(ArchiveFileFrame),
+    Observed(ArchiveDigestReceipt),
+}
+
 #[derive(Default)]
 pub(super) struct ArchiveDigestReceipts {
-    rows: Vec<(usize, ArchiveDigestReceipt)>,
+    rows: Vec<(usize, ArchiveFileEvidence)>,
     // The actual allocation retires before its bank reservation.
     credit: Option<ResourceCredit>,
 }
@@ -30,7 +36,7 @@ impl fmt::Debug for ArchiveDigestReceipts {
 }
 
 impl ArchiveDigestReceipts {
-    fn get(&self, entry: usize) -> Option<ArchiveDigestReceipt> {
+    fn get(&self, entry: usize) -> Option<ArchiveFileEvidence> {
         self.index(entry).ok().map(|index| self.rows[index].1)
     }
 
@@ -38,19 +44,27 @@ impl ArchiveDigestReceipts {
         self.rows.binary_search_by_key(&entry, |(index, _)| *index)
     }
 
-    fn insert(
+    pub(super) fn insert(
         &mut self,
         entry: usize,
-        receipt: ArchiveDigestReceipt,
+        evidence: ArchiveFileEvidence,
         resources: &Arc<RepositoryRootResources>,
     ) {
-        let Err(index) = self.index(entry) else {
-            return;
+        let index = match self.index(entry) {
+            Ok(index) => {
+                if matches!(self.rows[index].1, ArchiveFileEvidence::Sealed(_))
+                    && matches!(evidence, ArchiveFileEvidence::Observed(_))
+                {
+                    self.rows[index].1 = evidence;
+                }
+                return;
+            }
+            Err(index) => index,
         };
         if self.rows.len() == self.rows.capacity() && !self.grow(resources) {
             return;
         }
-        self.rows.insert(index, (entry, receipt));
+        self.rows.insert(index, (entry, evidence));
     }
 
     fn grow(&mut self, resources: &Arc<RepositoryRootResources>) -> bool {
@@ -59,7 +73,7 @@ impl ArchiveDigestReceipts {
             return false;
         }
         // Hold the previous credit while the replacement allocates/moves.
-        let bytes = capacity * size_of::<(usize, ArchiveDigestReceipt)>() + 64;
+        let bytes = capacity * size_of::<(usize, ArchiveFileEvidence)>() + 64;
         let Ok(credit) = resources.reserve(bytes, 0, 0) else {
             return false;
         };
@@ -84,7 +98,10 @@ impl RepositoryPhysicalRoot {
     }
 
     pub(super) fn archive_digest_receipt(&self, entry: usize) -> Option<ArchiveDigestReceipt> {
-        self.archive_digests.lock().ok()?.get(entry)
+        match self.archive_digests.lock().ok()?.get(entry)? {
+            ArchiveFileEvidence::Observed(receipt) => Some(receipt),
+            ArchiveFileEvidence::Sealed(_) => None,
+        }
     }
 }
 
@@ -123,7 +140,18 @@ impl<'root> PendingArchiveDigestReceipts<'root> {
     }
 
     pub(in crate::runtime) fn record(&mut self, entry: usize, receipt: ArchiveDigestReceipt) {
-        self.receipts.insert(entry, receipt, &self.root.resources);
+        self.receipts.insert(
+            entry,
+            ArchiveFileEvidence::Observed(receipt),
+            &self.root.resources,
+        );
+    }
+
+    pub(in crate::runtime) fn sealed_frame(&self, entry: usize) -> Option<ArchiveFileFrame> {
+        match self.root.archive_digests.lock().ok()?.get(entry)? {
+            ArchiveFileEvidence::Sealed(frame) => Some(frame),
+            ArchiveFileEvidence::Observed(_) => None,
+        }
     }
 
     pub(super) fn publish(self, root: &RepositoryPhysicalRoot) {

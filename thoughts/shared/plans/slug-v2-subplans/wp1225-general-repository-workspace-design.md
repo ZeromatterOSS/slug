@@ -1131,8 +1131,12 @@ Revision checks can reuse a direct General Archive FileDigest after the original
 backing has become read-only at the kernel level. A credited receipt retains the
 first verified raw digest and full file frame for the exact sealed owner and
 scope. Each repeat checks the current selection, rooted descriptor and name.
-Ordinary observations, missing receipts and mismatched digests use the full
-charged read. A sealed Source snapshot can also reuse a selected FileDigest
+The complete post-reap frozen Archive seal can retain a credited frame for a
+packed direct member. Its first digest observation verifies the fresh named
+frame, then hashes the complete rooted byte stream with the existing history
+charge. Association rechecks precede digest receipt publication. Missing frames
+and mismatched certificates use the complete comparison. A sealed Source
+snapshot can also reuse a selected FileDigest
 or FileBytes result after matching its raw SHA and size to the post-reap
 manifest and checking a freshly rooted descriptor and name against the credited
 file frame. An absent or mismatched certificate uses the charged read.

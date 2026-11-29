@@ -177,6 +177,7 @@ fn generation_with_adoption_spec(
         ))
         .unwrap();
     let (body, request_body) = body.into_request();
+    let packed = request_body.raw_arc().is_none();
     let write = command
         .request(
             ticket.reservation(),
@@ -318,9 +319,33 @@ fn generation_with_adoption_spec(
                     // Actual dispatch selects the sealed FD owner. The display
                     // spelling remains absent for every native observation.
                     assert!(!anchor.root().as_path().exists());
+                    let digest_demanded = need
+                        .demands()
+                        .iter()
+                        .any(|demand| demand.operation() == PathObservationOperation::FileDigest);
+                    let reads = crate::runtime::repository_root_io::read_work_for_test::begin();
+                    let comparisons =
+                        crate::runtime::repository_workspace_comparison_work_for_test::begin();
+                    let before = scope.snapshot();
                     let added = materializer
                         .observe_native(token, need.demands().iter().cloned())
                         .unwrap();
+                    if digest_demanded {
+                        let length = body.len() as u64;
+                        assert_eq!(reads.snapshot().digest_payload, length);
+                        assert_eq!(reads.snapshot().digest_sha, length);
+                        assert_eq!(
+                            comparisons.snapshot().comparison_bytes,
+                            if packed && finalize_archive {
+                                0
+                            } else {
+                                length
+                            }
+                        );
+                        let after = scope.snapshot();
+                        assert_eq!(after.source_attempts, before.source_attempts);
+                        assert_eq!(after.decoded_bytes - before.decoded_bytes, length);
+                    }
                     observations = PathObservationEpoch::from_shared(
                         observations
                             .observations()
