@@ -74,9 +74,11 @@ limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
 Native staging, CAS publication and earlier tuning are indexed at
 `935677966`, lines 75–84. [Shared lookahead][framed-lookahead] advanced the
 first worker 342 ms on average and kept full byte and frame checks.
-[Resolver polls][resolver-polls] place 438 ms in MODULE registration waits,
-with 6 ms of active dependency walking. Inspect registration prefix work
-after exact verified reuse. Preserve ordered retries and transient Needs.
+[Resolver polls][resolver-polls] place 438 ms in MODULE registration waits.
+[Registration polls][registration-polls] find 10,803 ordinary package spawns
+beside 3,512 inline matches. Confirm misses against the candidate set. Trial
+bounded key hints from sealed retries in the existing exact-version batch.
+Keep ordinary ordered misses, transient Needs and activation on consumption.
 Keep complete framed reads and both Source manifests.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
@@ -224,6 +226,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
+[registration-polls]: wp1225-registration-active-polls-2026-11-29.json
 [resolver-polls]: wp1225-resolver-active-polls-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json

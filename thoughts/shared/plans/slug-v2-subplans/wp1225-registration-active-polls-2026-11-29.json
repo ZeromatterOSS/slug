@@ -1,0 +1,291 @@
+{
+  "source": "003486502d5084a3a88971c3b3e94ca87ad1487e",
+  "scope": "Protected retained SHA-pinned Rust Build after exact CrateInfo, with fresh NativeLink. Route and Package live-cache and verified-consumption counts select direct dependencies of the observed MODULE registration parent.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9795122080,
+  "first_worker_ns": 7112491683,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "items",
+    "polls",
+    "ready",
+    "active_poll_ns"
+  ],
+  "rows": {
+    "ModuleWorker": [
+      1152,
+      439884775,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ModuleCheck": [
+      460,
+      20461818,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ModuleEvaluate": [
+      459,
+      413875151,
+      0,
+      11839,
+      459,
+      180988651
+    ],
+    "ModuleGraphMatch": [
+      692,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ModuleVerifiedBatch": [
+      460,
+      5506742,
+      0,
+      920,
+      460,
+      2104560
+    ],
+    "ModuleVerifiedReady": [
+      460,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ModuleCompletedPrefix": [
+      458,
+      0,
+      15096,
+      0,
+      0,
+      0
+    ],
+    "RouteAwait": [
+      13430,
+      102200953,
+      0,
+      13954,
+      13430,
+      18322113
+    ],
+    "RouteIntern": [
+      13430,
+      2748840,
+      0,
+      0,
+      0,
+      0
+    ],
+    "RouteLiveHit": [
+      471,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "RouteLiveSpawn": [
+      530,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "RouteUsedVerified": [
+      12940,
+      9972280,
+      0,
+      0,
+      0,
+      0
+    ],
+    "RouteComplete": [
+      12948,
+      0,
+      2623086,
+      0,
+      0,
+      0
+    ],
+    "RouteNeed": [
+      482,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "RouteError": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageAwait": [
+      14270,
+      192698459,
+      0,
+      25072,
+      14270,
+      40626861
+    ],
+    "PackageIntern": [
+      14270,
+      27034506,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageLiveHit": [
+      10,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageLiveSpawn": [
+      10803,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageUsedVerified": [
+      3512,
+      2574708,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageComplete": [
+      13934,
+      0,
+      337423,
+      0,
+      0,
+      0
+    ],
+    "PackageNeed": [
+      336,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageError": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageGraphMatch": [
+      10425,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "PackageEvaluate": [
+      525,
+      210816542,
+      0,
+      1623,
+      525,
+      65199033
+    ],
+    "RegistrationMerge": [
+      27341,
+      44970213,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ApplySingle": [
+      2552,
+      373161,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ApplyWildcard": [
+      12662,
+      44070034,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "interpretation": [
+    "The MODULE registration key evaluated 459 times. Its 414 ms evaluation time includes 181 ms polling this key and 233 ms outside polls. Route awaits are nested inside Package awaits where route selection is necessary.",
+    "The exact-version batch was available for every one of 460 registration dependency checks. The registration parent consumed 12,940 route matches and 3,512 package matches inline. It still spawned 10,803 package workers. The build-wide package-worker count includes 10,425 graph matches and can include work outside registration.",
+    "The 458 MODULE toolchain Needs still revisit 15,096 completed prefix rows. Actual batch consumption stays cheap, about 13 ms across route and package matches. Measure the ordinary package misses against the actual candidate set to confirm why they used a worker."
+  ],
+  "next": [
+    "Test a bounded command-owned set of eligible key IDs from completed retry attempts, ahead of the last complete dependency list. The existing DICE core must verify each hint at the exact requested revision. A hint cannot publish a value, issue work, retain a Need, or record activation on its own.",
+    "Promote candidates only after the native attempt seals a retry and prior worker ownership drains. Keep the existing 128-key request bound, original dependency order, current graph matches only, ordinary ordered misses and exact activation on consumption. Clear the hint owner with the command.",
+    "Use a targeted case with a new package identity absent from the last complete dependency list. Check changed dependencies, unused hints, refusal/cancellation, command replacement, and retention of exact ordered outcomes. Require fewer ordinary package spawns and the existing protected 100 ms first-worker, combined wall and RSS gates."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.9aQfrb/summary.json",
+      "sha256": "369247a073a2fc88b01213d111fca91e22354a363c280d0ce10727e8a73b2a0a"
+    },
+    "probe_script": {
+      "path": "/tmp/slug-wp425-current-registration-polls.g6GfOY/instrument.py",
+      "sha256": "b253567d7122994de42bebc4ce20a107e6bdbeea903a56b0c3cd26e1085fb89c"
+    },
+    "probe_cli_sha256": "51d78f6254f00d615cbc48a6e6e40a619a5ac0b6d9d04f8a9176a9c57a0a1451",
+    "restored_cli_sha256": "6464777e959f2055d4a55c66e2cf785ebfb1e3ccfd956bb2ff3689b97979f0fa",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-current-registration-polls.g6GfOY/restored-qualification.tail",
+      "sha256": "ef749a6473753437d341a3d2c84ed1df5bdc2693c9f27f8f3375f9a9d6fa70ff"
+    }
+  }
+}
