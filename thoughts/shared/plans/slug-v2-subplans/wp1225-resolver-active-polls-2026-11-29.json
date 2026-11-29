@@ -1,0 +1,297 @@
+{
+  "source": "935677966a6f704267b754f7da0e95499ae49e54",
+  "scope": "Protected retained SHA-pinned Rust Build after exact CrateInfo on the same daemon, with fresh NativeLink. Scalar meters select the configured toolchain resolver and its direct dependency checks.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9776615418,
+  "first_worker_ns": 6906026420,
+  "columns": [
+    "calls",
+    "wall_total_ns",
+    "wall_union_ns",
+    "peak_active",
+    "polls",
+    "ready",
+    "active_poll_ns"
+  ],
+  "rows": {
+    "RequestPoll": [
+      769,
+      636414463,
+      619232244,
+      18,
+      1428,
+      769,
+      325761
+    ],
+    "Intern": [
+      769,
+      632873,
+      632873,
+      1,
+      0,
+      0,
+      0
+    ],
+    "Queue": [
+      660,
+      2201275,
+      2195965,
+      2,
+      0,
+      0,
+      0
+    ],
+    "WorkerPoll": [
+      660,
+      617255912,
+      617083571,
+      2,
+      8240,
+      660,
+      43867879
+    ],
+    "Lookup": [
+      660,
+      3633302,
+      3618602,
+      2,
+      0,
+      0,
+      0
+    ],
+    "LookupHit": [
+      170,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "CheckDeps": [
+      490,
+      490342129,
+      490283519,
+      2,
+      0,
+      0,
+      0
+    ],
+    "CheckWalk": [
+      490,
+      490101989,
+      490043699,
+      2,
+      3986,
+      490,
+      6103571
+    ],
+    "VerifiedBatch": [
+      490,
+      82370,
+      82370,
+      1,
+      490,
+      490,
+      43640
+    ],
+    "VerifiedHit": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "DepsChanged": [
+      482,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "DepsUnchanged": [
+      8,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "Evaluate": [
+      482,
+      120005438,
+      120005438,
+      2,
+      3891,
+      482,
+      34660356
+    ],
+    "Publish": [
+      482,
+      583532,
+      583532,
+      1,
+      0,
+      0,
+      0
+    ],
+    "PublishReuse": [
+      8,
+      870882,
+      870882,
+      1,
+      0,
+      0,
+      0
+    ],
+    "DepModuleRegistration": [
+      962,
+      438269748,
+      438269748,
+      1,
+      1902,
+      962,
+      521405
+    ],
+    "DepCommandRegistration": [
+      962,
+      8451182,
+      8451182,
+      1,
+      1906,
+      962,
+      525963
+    ],
+    "DepTargetPlatform": [
+      490,
+      33237732,
+      33232822,
+      2,
+      973,
+      490,
+      480461
+    ],
+    "DepExecutionPlatform": [
+      30,
+      333071,
+      328811,
+      2,
+      47,
+      30,
+      14190
+    ],
+    "DepInventory": [
+      2229,
+      5535619929,
+      102260996,
+      56,
+      2393,
+      1464,
+      764502
+    ],
+    "DepNode": [
+      2958,
+      5532674,
+      5284198,
+      10,
+      3644,
+      2958,
+      718921
+    ],
+    "DepCondition": [
+      448,
+      19753838,
+      745953,
+      64,
+      672,
+      448,
+      187730
+    ],
+    "DepOther": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "TriggerModuleRegistration": [
+      458,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "TriggerInventory": [
+      17,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "TriggerTargetPlatform": [
+      7,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "interpretation": [
+    "Wall unions collapse overlap within a site. They do not sum across sites. Active polling includes synchronous work and wrappers nested in the sampled future. Active time excludes its dependencies while they are suspended or running on other tasks.",
+    "Verifier walking takes 490 ms of interval with 6 ms actively polling the walker. MODULE registration dependency waits occupy 438 ms of interval, compared with 756 ms in the historical trace before registration work was optimized. A dependency span can extend into resolver evaluation when retained after an early changed result.",
+    "MODULE registration still supplies the first changed dependency in 458 of 482 changed resolver checks. Queue, interning, and resolver walk polling leave little time to recover in resolver orchestration itself. Inspect actual registration work after verified batching while preserving transient Needs and exact dependency activation."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.9rdfq5/summary.json",
+      "sha256": "d16bfe845c0be6470ca4a1237dbe05162766c8048ce1d2326d6d570c6b770546"
+    },
+    "probe_script": {
+      "path": "/tmp/slug-wp425-current-resolver-polls.F1AhrQ/instrument.py",
+      "sha256": "a1a86ce912d770bd4ae482eb37b80a13277b773af535b508669b54d174932c5f"
+    },
+    "probe_cli_sha256": "11e7b6047d432926691ab86db5412562c2456a2ada6f55ff33736fbf58ca077e",
+    "restored_cli_sha256": "a1742f928009a228179fccd449ebb839b248192046a241bdabfd0705b0e47372",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-current-resolver-polls.F1AhrQ/restored-qualification.tail",
+      "sha256": "e61ec9c3ee87f3b7480b72400d563a227232e887df6267ded822688b3e9847d0"
+    }
+  }
+}

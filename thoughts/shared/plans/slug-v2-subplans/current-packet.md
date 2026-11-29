@@ -71,14 +71,12 @@ Archive identity and registration receipts are indexed at `25b3ae369`,
 lines 70–75. [First Execute timing][first-execute] places 3.36 s in native
 progress. [Raw replay][source-gzip] lost the XZ cohort under the backing
 limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
-[Source staging][action-staging] took 1.23 s. [ByteStream][source-bytestream]
-[publication timing][source-publication] places 552 of 623 ms before both
-store entries were observed. [Archive timing][archive-snapshot] places 247 of
-370 ms in accepted-body comparison. [Shared lookahead][framed-lookahead]
-advanced the first worker 342 ms on average through exact comparisons and a
-joined, charged helper. [Offline comparison][packed-comparison] and
-[SHA throughput][sha-throughput] record the smaller trials. Next separate active
-DICE evaluation from resolver waiting on the remaining ordered retries.
+Native staging, CAS publication and earlier tuning are indexed at
+`935677966`, lines 75–84. [Shared lookahead][framed-lookahead] advanced the
+first worker 342 ms on average and kept full byte and frame checks.
+[Resolver polls][resolver-polls] place 438 ms in MODULE registration waits,
+with 6 ms of active dependency walking. Inspect registration prefix work
+after exact verified reuse. Preserve ordered retries and transient Needs.
 Keep complete framed reads and both Source manifests.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
@@ -226,13 +224,8 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[sha-throughput]: wp1225-sha-throughput-trial-2026-11-29.json
+[resolver-polls]: wp1225-resolver-active-polls-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
-[packed-comparison]: wp1225-packed-comparison-trial-2026-11-29.json
-[archive-snapshot]: wp1225-archive-snapshot-attribution-2026-11-29.json
-[source-publication]: wp1225-bytestream-publication-attribution-2026-11-29.json
-[source-bytestream]: wp1225-source-bytestream-attribution-2026-11-29.json
-[action-staging]: wp1225-first-execute-action-staging-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
