@@ -46,6 +46,7 @@ struct Tracker {
     rich: Mutex<Vec<RichEvent>>,
     roots: Mutex<Vec<RootEvent>>,
     completed: Mutex<Vec<(RootEvent, bool)>>,
+    ignored_cached_key: Option<Kind>,
 }
 
 impl Tracker {
@@ -55,6 +56,7 @@ impl Tracker {
             rich: Mutex::new(Vec::new()),
             roots: Mutex::new(Vec::new()),
             completed: Mutex::new(Vec::new()),
+            ignored_cached_key: None,
         }
     }
 }
@@ -81,6 +83,10 @@ impl ActivationTracker for Tracker {
 
     fn tracks_rich_activations(&self) -> bool {
         true
+    }
+
+    fn tracks_cached_rich_activation(&self, key: &DynKey) -> bool {
+        self.ignored_cached_key.as_ref() != Some(&Kind::from_dyn_key(key))
     }
 
     fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {
@@ -609,6 +615,39 @@ fn node_for(tracker: &Tracker, kind: Kind) -> DiceNodeId {
         .find(|event| event.key == kind)
         .unwrap_or_else(|| panic!("no rich activation for {kind:?}"))
         .node
+}
+
+#[tokio::test]
+async fn cached_activation_filter_keeps_root_completion_and_dependency_closure()
+-> anyhow::Result<()> {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let tracker = Arc::new(Tracker {
+        ignored_cached_key: Some(Kind::Graph(GraphKey::Left)),
+        ..Tracker::new()
+    });
+    let mut transaction = dice.updater_with_data(user_data(&tracker)).commit().await;
+    transaction.compute(&GraphKey::Left).await?;
+    let left = node_for(&tracker, Kind::Graph(GraphKey::Left));
+    let shared = node_for(&tracker, Kind::Graph(GraphKey::Shared));
+    tracker.rich.lock().unwrap().clear();
+
+    transaction.compute(&GraphKey::Left).await?;
+    assert!(tracker.rich.lock().unwrap().is_empty());
+    assert_eq!(tracker.completed.lock().unwrap()[1].0.node, left);
+    let closure = transaction.activation_closure([left]).await?;
+    let [child, root] = closure.nodes() else {
+        panic!("cached root must retain its dependency");
+    };
+    assert_eq!(child.node(), shared);
+    assert_eq!(root.node(), left);
+    assert_eq!(root.dependencies(), &[shared]);
+
+    transaction.compute(&GraphKey::Shared).await?;
+    let rich = tracker.rich.lock().unwrap();
+    assert_eq!(rich.len(), 1);
+    assert_eq!(rich[0].node, shared);
+    assert_eq!(rich[0].kind, ActivationKind::Reused);
+    Ok(())
 }
 
 #[tokio::test]

@@ -1,0 +1,201 @@
+{
+  "source_base": "abf2664715a7c989505a72c28b9c9dce465c77d0",
+  "source_diff_sha256": "6629054f4ea9092e303f9aa3f32252660e359cf0b7d24dbbe2187bf6481fe7dd",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm and fresh NativeLink per lane",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "before_cli_sha256": "428aee77fefc643452abfb2ce0255044fc16c47b6d2b838c3f99c5c431b6bb16",
+  "candidate_cli_sha256": "43c4178fa1b68702cee5635aa0f005a7cb4975be6b267551a0cf59ccbebe6a5e",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "builds": {
+    "columns": [
+      "lane",
+      "elapsed_ns",
+      "first_worker_ns_after_start",
+      "rss_verified_peak_kib",
+      "rss_conservative_peak_kib",
+      "rss_unverified_samples"
+    ],
+    "rows": [
+      [
+        "base-a",
+        16337890912,
+        13671046686,
+        649680,
+        1226172,
+        3
+      ],
+      [
+        "candidate-a",
+        14807436326,
+        12233641008,
+        659884,
+        1223556,
+        3
+      ],
+      [
+        "candidate-b",
+        14609115123,
+        11884272084,
+        654980,
+        654980,
+        1
+      ],
+      [
+        "base-b",
+        16665094050,
+        13612533341,
+        654896,
+        654896,
+        0
+      ]
+    ],
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.3wwJEa",
+    "summary_sha256": "36f35f4b990a3a083333b3e0e21444057bcb73e9402652fa15810622f179e6da"
+  },
+  "repository_replay": {
+    "invocations": {
+      "calls": 1734,
+      "wall_ns": 620121359
+    },
+    "starlark": {
+      "calls": 1734,
+      "wall_ns": 84425683
+    },
+    "finish": {
+      "calls": 1734,
+      "wall_ns": 519201546
+    },
+    "completed_record_comparison": {
+      "calls": 7440,
+      "wall_ns": 1333107
+    },
+    "evidence": {
+      "installed_sha256": "81dff4ba52295f9a14c3621855d40c3a91b48bb5f52d2cc9a60676b0a2d2e8e8",
+      "summary_sha256": "8115a80f3791827b01cb3bf96ad54d9b10006bbfdc55d40131cfea6b1c22be14",
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.wPRECd",
+      "tracked_probe_patch_sha256": "cbf611b5eccb9f9bdd9552df724d93f73dcdca18aa61065f4a3be441d8497214",
+      "probe_module_patch_sha256": "111d3c535ccf0d13b17ec532a373e0970e782e2243af83472febda8813de1000"
+    }
+  },
+  "realization_digest": {
+    "work": {
+      "all": {
+        "calls": 57,
+        "file_bytes": 820030457,
+        "wall_ns": 513648575
+      },
+      "capacity_refusal": {
+        "calls": 0,
+        "file_bytes": 0,
+        "wall_ns": 0
+      },
+      "repeated_state": {
+        "calls": 0,
+        "file_bytes": 0,
+        "wall_ns": 0
+      }
+    },
+    "evidence": {
+      "installed_sha256": "7f4add8f2fe6ba1229a29b6848450457cf3c4b01887535e9f077bca10722b0e5",
+      "summary_sha256": "28556ac5c471832daaf81975a3f4c212a9a02dde5ecb2c9e76e0293be9b815d6",
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.2cQVw1",
+      "tracked_probe_patch_sha256": "4277b80485403dc8e92c5813bff83cf02b5e161c7afc0ff87cf2c3c46bb1ef04",
+      "probe_module_patch_sha256": "598dddf4c869be2473e14744eaea7342e22117e39f5f73ff5d0a40ba0c38bd23"
+    }
+  },
+  "cached_activation_probes": {
+    "before": {
+      "work": {
+        "actor_lookup": {
+          "calls": 711235,
+          "present": 708058,
+          "wall_ns": 33980435
+        },
+        "caller_query": {
+          "calls": 711108,
+          "present": 707897,
+          "wall_ns": 6058551733
+        },
+        "notify": {
+          "calls": 707897,
+          "present": 707897,
+          "wall_ns": 95615350
+        }
+      },
+      "evidence": {
+        "installed_sha256": "6ffa70d5a9f0856a27bb32b7a819d558767301019dc8277e5913f130811a368b",
+        "summary_sha256": "d57ec852526c82684370acbc4195bb7edae352062c6430f3688df52571e6d947",
+        "artifact_root": "/run/media/system/Colossus/dev/.bp.IduZUf",
+        "tracked_probe_patch_sha256": "a05b2c1c7c7065c37d5ce5682731726ebb794480698e72742e905ed91eb448b2",
+        "probe_module_patch_sha256": "44d724fa6021a2ebb0919a3171894e8925c14a09907e7e78518712830fa3622c"
+      }
+    },
+    "candidate": {
+      "work": {
+        "actor_lookup": {
+          "calls": 40825,
+          "present": 40824,
+          "wall_ns": 2024507
+        },
+        "caller_query": {
+          "calls": 40829,
+          "present": 40824,
+          "wall_ns": 126281696
+        },
+        "notify": {
+          "calls": 40824,
+          "present": 40824,
+          "wall_ns": 11289805
+        }
+      },
+      "evidence": {
+        "installed_sha256": "d4f6405c7b96ca094c494f3a60a9ca0ce944ad77c8a6327c293cdb6007edce9a",
+        "summary_sha256": "fc33227fcbdda674d566e8a76077430b16d8cc1e4f1793b3cd9b805977f386bf",
+        "artifact_root": "/run/media/system/Colossus/dev/.bp.9LCxbG",
+        "tracked_probe_patch_sha256": "a05b2c1c7c7065c37d5ce5682731726ebb794480698e72742e905ed91eb448b2",
+        "probe_module_patch_sha256": "44d724fa6021a2ebb0919a3171894e8925c14a09907e7e78518712830fa3622c"
+      }
+    },
+    "scope": "Caller wall spans overlap across concurrent requests. Actor rows measure verified transition reads."
+  },
+  "controls": {
+    "dice": {
+      "passed": 32,
+      "sha256": "fd9ecdc0c94484824601f7d2dbd1a5bd3cad426a0e4926152e2ecbffe36e178b"
+    },
+    "core": {
+      "passed": 31,
+      "sha256": "6edfacd185cd9756fafe517bd6ad26d5ebf41588df5a95ceb763f32f1aa396bc"
+    }
+  },
+  "cargo_profile_wall": {
+    "focused_test_executables": "4m 44s",
+    "default_and_protected_cli": "2m 45s",
+    "candidate_probe": "2m 02s",
+    "restored_default_and_protected_cli": "2m 03s"
+  },
+  "qualification_sha256": "16e4fad9a9308328f5102e4df1efcb677e28254c713c9fd5341e73d6a2f411c3",
+  "probe_retirement": {
+    "restored_protected_cli_sha256": "0ba77e970019f9f939e394f8266ed6d674382d532a23fdd5b743eb96f6cbb602",
+    "probe_symbol_absent": true,
+    "restored_matches_qualified_binary": false,
+    "restored_qualification_sha256": "b7c932e2278f50cb32029f8192ae51b835fdd5579bd0695841e0585087d93d5c"
+  }
+}

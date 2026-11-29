@@ -55,20 +55,14 @@ cancellation and drain under the original Source deadline before transport or
 recovery. Original Rust commands admitted six scoped HTTP requests each
 (`d05c3753b`). Trace `3f520db2a` identified five checksum-omitted nightly
 tools and a missing pinned tinyjson crate. Keep the original freshness control.
-The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`).
-Deadline traces with zero external Source reads are pinned at `330cf85ae`.
-Held readback retired before cleanup with no AC, Execute or publication.
-EOF on the same runtime reused uploads and published both outputs.
-On 96 inputs, singleton BatchReads fell from 60 to 28 (`d8c38c031`)
-then six (`4ef19b9b2`). Paired streams matched four worker results.
-Paired unary reads preserve the two-response and 1 MiB combined request
-bounds, sorted failures and Source checks. Reply bytes retire before streams.
-The verifier saved 304 ms (`7ec6c504dd57`). Cold and retained Builds
-published the exact probe (`bf97dd61472f`, `85546ae12dbb`).
+The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`). Held
+readback retired before cleanup. EOF on the same runtime reused uploads.
+Paired CAS reads reduced 60 singleton BatchReads to six (`4ef19b9b2`). Keep
+the two-response and 1 MiB request bounds, sorted failures and Source checks.
 General owns its H1/H2 Registry pool through a weak transaction capability.
-Denial or expiry prevents fallback. Live H2 cancellation closed the held
-connection. The same runtime reused a fresh connection for two Registry files
-and retired it on acceptance. Bazel adds only `tower-service`.
+Denial or expiry prevents fallback. Held H2 cancellation closed the connection.
+Cold and retained Builds published the exact probe. Prior transport evidence
+is in `abf266471`, lines 54–71.
 NativeLink 1.7.1 returns `UNIMPLEMENTED` for [CancelOperation][native-cancel].
 Current native controls passed pre-payload quota transfer, last-reader
 release and distinct nested Host proc confinement (`63f755beb75d`,
@@ -83,11 +77,12 @@ Starlark source and matched four pinned CrateInfo rows with empty stderr.
 TAR through the same rooted parser and limits. The bank can evict recordings.
 [Action planning][action-planning] shares the validated forest and source order.
 [Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
-[Preparation timing][prep-phases] measured 7.956 s across 670 DICE root computes.
-Seven archive operations took 0.714 s. [Builtin environment reuse][bzl-env]
-shares the export tree per exact mapping and mode. Retained Build took
-15.908–16.291 s with matching outputs. Module validation visited 39% fewer
-direct edges. Next isolate remaining module validation and repository rule replay.
+[Preparation timing][prep-phases] measured 7.956 s across 670 root computes.
+[Builtin environment reuse][bzl-env] cut direct module edges visited by 39%.
+[Cached activation selection][cached-activation] keeps DICE root closures and
+typed demand callbacks. Ready-hit lookups fell from 711,108 to 40,829. Retained
+Builds matched outputs and mean wall fell from 16.501 s to 14.708 s. Next
+measure root compute and action input staging.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -237,6 +232,7 @@ Full chronology is pinned to Git commit
 [rooted-work]: wp1225-rooted-read-work-2026-11-28.json
 [prep-phases]: wp1225-preparation-phases-2026-11-28.json
 [bzl-env]: wp1225-shared-bzl-environment-2026-11-28.json
+[cached-activation]: wp1225-cached-activation-selection-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

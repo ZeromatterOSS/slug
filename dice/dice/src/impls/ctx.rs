@@ -826,14 +826,7 @@ impl CoreCtx {
             )
             .map_err(DiceError::cancelled)?;
 
-        if cache_hit
-            && self
-                .async_evaluator
-                .user_data
-                .activation_tracker
-                .as_ref()
-                .is_some_and(|tracker| tracker.tracks_rich_activations())
-        {
+        if cache_hit && self.async_evaluator.tracks_cached_rich_activation(dice_key) {
             if let Some(activation_info) = ActivationInfo::new_rich(
                 &self.async_evaluator.dice.key_index,
                 &self.async_evaluator.dice.state_handle,
@@ -1048,12 +1041,7 @@ impl SharedLiveTransactionCtx {
                     .right_future()
             }
         };
-        let tracks_rich_activations = cache_hit
-            && eval
-                .user_data
-                .activation_tracker
-                .as_ref()
-                .is_some_and(|tracker| tracker.tracks_rich_activations());
+        let tracks_rich_activations = cache_hit && eval.tracks_cached_rich_activation(key);
         // Keep root-only callback state inside the existing boxed instrumentation
         // branch. Ordinary nested computes retain their unboxed future layout.
         if tracks_rich_activations || root.is_some() {

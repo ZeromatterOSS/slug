@@ -43,6 +43,18 @@ pub(crate) struct AsyncEvaluator {
 }
 
 impl AsyncEvaluator {
+    pub(crate) fn tracks_cached_rich_activation(&self, key: DiceKey) -> bool {
+        self.user_data
+            .activation_tracker
+            .as_ref()
+            .is_some_and(|tracker| {
+                tracker.tracks_rich_activations()
+                    && tracker.tracks_cached_rich_activation(crate::DynKey::ref_cast(
+                        self.dice.key_index.get(key),
+                    ))
+            })
+    }
+
     pub(crate) fn storage_type(&self, key: DiceKey) -> StorageType {
         let key_erased = self.dice.key_index.get(key);
         match key_erased {

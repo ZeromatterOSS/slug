@@ -51,6 +51,23 @@ enum DemandNodeMetadata {
     ScratchElf(SelectedScratchElfMetadataEpochKey),
 }
 
+fn provided_metadata(key: &DynKey) -> impl Iterator<Item = DemandNodeMetadata> {
+    [
+        key.request_value::<PathObservationDemand>()
+            .map(DemandNodeMetadata::Path),
+        key.request_value::<Arc<RepositoryMaterializationRequest>>()
+            .map(DemandNodeMetadata::Repository),
+        key.request_value::<RepositorySourceScope>()
+            .map(DemandNodeMetadata::Source),
+        key.request_value::<Arc<SelectedExtensionDownloadRequest>>()
+            .map(DemandNodeMetadata::Download),
+        key.request_value::<SelectedScratchElfMetadataEpochKey>()
+            .map(DemandNodeMetadata::ScratchElf),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[derive(Debug)]
 struct WorkspaceDemandState {
     catalogue: SmallMap<DiceNodeId, DemandNodeMetadata>,
@@ -400,25 +417,11 @@ impl WorkspaceDemandOwner {
         node: DiceNodeId,
         key: &DynKey,
     ) -> Result<Option<DemandNodeMetadata>, DemandProvenanceError> {
-        let path = key.request_value::<PathObservationDemand>();
-        let repository = key.request_value::<Arc<RepositoryMaterializationRequest>>();
-        let source = key.request_value::<RepositorySourceScope>();
-        let download = key.request_value::<Arc<SelectedExtensionDownloadRequest>>();
-        let scratch = key.request_value::<SelectedScratchElfMetadataEpochKey>();
-        let supplied = usize::from(scratch.is_some())
-            + usize::from(path.is_some())
-            + usize::from(repository.is_some())
-            + usize::from(source.is_some())
-            + usize::from(download.is_some());
-        if supplied > 1 {
+        let mut supplied = provided_metadata(key);
+        let metadata = supplied.next();
+        if supplied.next().is_some() {
             return Err(DemandProvenanceError::MultipleKeyMetadata { node });
         }
-        let metadata = path
-            .map(DemandNodeMetadata::Path)
-            .or_else(|| repository.map(DemandNodeMetadata::Repository))
-            .or_else(|| source.map(DemandNodeMetadata::Source))
-            .or_else(|| download.map(DemandNodeMetadata::Download))
-            .or_else(|| scratch.map(DemandNodeMetadata::ScratchElf));
         match &metadata {
             Some(DemandNodeMetadata::ScratchElf(cell))
                 if cell.selector().workspace().as_path() != self.workspace.as_path() =>
@@ -524,6 +527,12 @@ impl ActivationTracker for RuntimeActivationTracker {
 
     fn tracks_rich_activations(&self) -> bool {
         true
+    }
+
+    fn tracks_cached_rich_activation(&self, key: &DynKey) -> bool {
+        // Reused keys carry no event batch. Only typed demand metadata is
+        // consumed by this tracker on a ready cache hit.
+        provided_metadata(key).next().is_some()
     }
 
     fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {

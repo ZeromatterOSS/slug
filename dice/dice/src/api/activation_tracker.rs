@@ -271,6 +271,13 @@ pub trait ActivationTracker: Send + Sync + 'static {
         false
     }
 
+    /// Whether a ready cache hit needs a rich activation for this key.
+    /// The decision only filters optional callbacks. DICE still records
+    /// the dependency and completes root activations for every request.
+    fn tracks_cached_rich_activation(&self, _key: &DynKey) -> bool {
+        true
+    }
+
     /// Receives a rich activation without changing the legacy callback contract.
     fn key_activated_rich(&self, _key: &DynKey, _activation: RichActivation<'_>) {}
 
