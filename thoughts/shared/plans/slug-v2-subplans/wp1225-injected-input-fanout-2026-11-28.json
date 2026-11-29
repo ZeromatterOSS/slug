@@ -1,0 +1,129 @@
+{
+  "source": "983981a62c7ca5c6670aa0404736c3bd5ff33dc1",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm and fresh NativeLink",
+  "columns": [
+    "input_family",
+    "attempted",
+    "effective",
+    "reverse_visits",
+    "reverse_changed",
+    "actor_elapsed_ns",
+    "propagation_elapsed_ns"
+  ],
+  "counts": [
+    [
+      "execute_epoch",
+      671,
+      2,
+      0,
+      0,
+      162350,
+      40
+    ],
+    [
+      "filesystem_epoch",
+      671,
+      2,
+      0,
+      0,
+      172660,
+      40
+    ],
+    [
+      "materialization_results",
+      671,
+      57,
+      101162,
+      99964,
+      9930149,
+      9674908
+    ],
+    [
+      "other",
+      95284,
+      6,
+      0,
+      0,
+      12633622,
+      230
+    ],
+    [
+      "path_cell",
+      1295749,
+      960,
+      2111,
+      1042,
+      125771029,
+      328092
+    ],
+    [
+      "path_mode",
+      1342,
+      0,
+      0,
+      0,
+      169451,
+      0
+    ],
+    [
+      "source_snapshot_epoch",
+      671,
+      6,
+      275,
+      262,
+      237090,
+      83690
+    ],
+    [
+      "workspace_epoch",
+      671,
+      205,
+      109348,
+      109348,
+      10791557,
+      9967579
+    ]
+  ],
+  "total": {
+    "attempted": 1395730,
+    "effective": 1238,
+    "reverse_visits": 212896,
+    "reverse_changed": 210616,
+    "actor_elapsed_ns": 159867908,
+    "propagation_elapsed_ns": 20054579
+  },
+  "qualification": "Downstream changed marks are attributed to the input whose update reached them first in ordinary transaction order. They are neither unique across attempts nor exclusive caller latency.",
+  "next_change": {
+    "owner": "General workspace transcript observations across Bzlmod, Loading and Core.",
+    "selection": "Publish command context separately from exact per-reservation transcript cells. Select by workspace, full owner, canonical repository and ordinal, then authenticate full spec and lease as today.",
+    "custody": "Keep the complete epoch for Core admission, full operation history and quotas. Stage exact absence and revocation in the same DICE updater and preserve old committed revisions, legacy epoch consumers and Disabled behavior.",
+    "causal_control": "Publish unrelated repository B while A remains unchanged. Keep A outside the invalidation cascade and preserve A effects, completed closure and events. Change A, replace its specification and revoke its lease to exercise each refusal path.",
+    "retained_build_gate": "Match CrateInfo, four worker outputs and sealed archive proof. Compare fanout counts and balanced Build wall/RSS before accepting."
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "build_wall_ns": 15053042678,
+  "artifact_root": "/run/media/system/Colossus/dev/.bp.ZZBBd3",
+  "raw_summary_sha256": "b27a47ef14c05df89f81b28f28ce0a6ec227fcdb49671e80465a671efd1f9efa",
+  "probe_source_patch_sha256": "e1718a5f8bc63356fb4058c18659f5edc56451ebf5d995f5d842735688ccc00b",
+  "probe_installed_sha256": "c67c49944447a3d91f7dc268fcd690fbbd6d862554f855c0b50611a970d26cf4",
+  "restored_startup_sha256": "04a203d5856f8db3740298db765e164c7febecf223ae277550cfc8a7e8ee3dee",
+  "restored_installed_sha256": "f16b129d2c3193575a1f89b6d275b79d131e481e3a6949963cb0cdfa2fc3c32d"
+}

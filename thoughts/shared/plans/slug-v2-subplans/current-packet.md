@@ -36,17 +36,13 @@ The deadline covers remote I/O. A clock change needs reviewed finite CAS/worker
 supervision, drained readers/jobs, one sticky Source budget, fresh Execute/publication
 checks and cancellation. Held readers and post-cache-miss Host drift blocked
 Execute in NativeLink.
-General ActionChain closes process admission before transport and waits through
-reap, capture and result delivery under the original deadline. Dormant sealed
-backing stays charged. Four native lifecycle and six NativeLink cases passed.
-Observed file registry jobs drain after DICE idle before command recovery
-and with process jobs before ActionChain transport. A real cancelled cquery
-kept its lease Busy until the file worker retired, then resolved the same
-registry module. Scoped HTTPS resolver jobs retain parser credit through
-cancellation and drain under the original Source deadline before transport or
-recovery. Original Rust commands admitted six scoped HTTP requests each
-(`d05c3753b`). Trace `3f520db2a` identified five checksum-omitted nightly
-tools and a missing pinned tinyjson crate. Keep the original freshness control.
+General closes process admission before transport and waits through reap,
+capture and delivery under the original deadline. Dormant sealed backing stays
+charged. Registry file jobs drain after DICE idle and before recovery or
+transport. Scoped HTTPS resolver jobs
+retain parser credit through cancellation and drain under the Source deadline.
+Lifecycle, cancelled cquery and NativeLink evidence is in `983981a62`, lines
+41–54. Keep the original checksum-omitted freshness control.
 The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`). Held
 readback retired before cleanup. EOF on the same runtime reused uploads.
 Paired CAS reads reduced 60 singleton BatchReads to six (`4ef19b9b2`). Keep
@@ -80,8 +76,10 @@ Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
 near 14.7 s. [Body traversal][body-work] found zero consecutive decode repeats.
 [DICE history][dice-history] pruning and lookups took 97 ms. [Dependency waits][dice-waits]
 totaled 33.446 s across overlapping checks. [Two workers][scheduler] averaged
-15.014 s versus 14.993 s. Keep the existing scheduler and attribute invalidation
-fanout by injected input owner.
+15.014 s versus 14.993 s. Keep the existing scheduler. [Injected input fanout][fanout]
+traced 99.4% of downstream invalidations to two epochs. Publish Workspace
+context and exact per-reservation transcripts separately, keeping full native
+epoch admission, revocation and history.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -238,6 +236,7 @@ Full chronology is pinned to Git commit
 [dice-history]: wp1225-dice-history-work-2026-11-28.json
 [dice-waits]: wp1225-dice-dependency-waits-2026-11-28.json
 [scheduler]: wp1225-workspace-scheduler-comparison-2026-11-28.json
+[fanout]: wp1225-injected-input-fanout-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
