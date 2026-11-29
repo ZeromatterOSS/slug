@@ -1,0 +1,139 @@
+{
+  "source": "14e40f9c9a2151e0609a5d374980ed4e164a704c",
+  "scope": "Protected retained Rust Build after matched CrateInfo with fixed scalar timers in Loading and Core.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "wall_ns": 10960273395,
+  "first_worker_ns": 8122013367,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "rows"
+  ],
+  "rows": {
+    "RootCompute": [
+      670,
+      2230321644,
+      669
+    ],
+    "ConfiguredNode": [
+      583,
+      2006473895,
+      0
+    ],
+    "Effect": [
+      568,
+      1202799064,
+      0
+    ],
+    "EffectInvocation": [
+      256,
+      639936334,
+      199
+    ],
+    "Invoke": [
+      1734,
+      612146392,
+      1734
+    ],
+    "StateSetup": [
+      1734,
+      11427270,
+      0
+    ],
+    "ManifestProjection": [
+      1734,
+      10298428,
+      0
+    ],
+    "Evaluator": [
+      1734,
+      80809121,
+      0
+    ],
+    "Replay": [
+      7595,
+      10725664,
+      7440
+    ],
+    "ReplayRequestBuild": [
+      7595,
+      8132281,
+      0
+    ],
+    "ReplayCompare": [
+      7440,
+      1274755,
+      0
+    ]
+  },
+  "interpretation": [
+    "Intervals are inclusive and effect computations may overlap. The synchronous Invoke timer covers the complete invocation, including cleanup and the terminal realization.",
+    "Rows count Need outcomes in RootCompute and EffectInvocation, General Workspace attempts in Invoke and admitted historical records in Replay.",
+    "The evaluator includes the replay kernel. Replay request construction and comparison leave most synchronous invocation cost outside the evaluator and setup."
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4606876,
+      7398400
+    ],
+    [
+      1,
+      4606877,
+      194702336
+    ],
+    [
+      1,
+      4606878,
+      166473728
+    ],
+    [
+      1,
+      4641316,
+      389042688
+    ],
+    [
+      1,
+      4641317,
+      21228544
+    ],
+    [
+      1,
+      4641318,
+      41669120
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.P7YVQW/summary.json",
+      "sha256": "239bf36892f3756ddaecc6a64d848727e294b3f2e59d3718e1ea2ea592eaf654"
+    },
+    "probe_cli_sha256": "81e535f739b915a0bb2fd5d9e366b243680ad386b63ef46538b0c493cd94c3ff",
+    "probe_patch_sha256": "79ce22fa70e7a21c9cf0e54838fcb99ed625e71e9a7f13f4771ad992834e758f",
+    "clean_cli_sha256": "f6e4d640a2b646e1d99cc4cb80147eca5842d6c2955147c2eb757e087829022f",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "clean_protected_startup_sha256": "0e7115ee19f4782f2a208e64e1e6eb1b4dc22dd4e1963fc97c637580d4890e9f"
+  }
+}
