@@ -73,9 +73,11 @@ Earlier preparation receipts are indexed at `03ccf8134`, lines 69–84.
 discarded rows. [Registration accumulation][registration-accumulator] reduced
 merge and seal from 323 to 45 ms and advanced the first worker by 320 ms on
 average. [Route and package reuse][registration-route-reuse] found 27,456
-verified DICE matches across separate workers. Measure the previous complete
-registration dependency set as a bounded lookup batch at the current revision.
-Preserve ordered reads on misses and activation when consumers read a result.
+verified DICE matches across separate workers. [Match batches][registration-match-batch]
+found 16,357 exact consumed keys with current activation provenance in 3.9 ms.
+Reuse these Matches from the previous complete registration dependency set in
+the current live DICE context. Publish activation only on consumption and use
+ordered reads on misses. Apply the receipt's paired timing and lifecycle gates.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -223,6 +225,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
+[registration-match-batch]: wp1225-registration-verified-match-batch-2026-11-28.json
 [registration-route-reuse]: wp1225-registration-route-package-reuse-2026-11-28.json
 [registration-accumulator]: wp1225-registration-observation-accumulator-2026-11-28.json
 [module-registration]: wp1225-module-registration-attribution-2026-11-28.json

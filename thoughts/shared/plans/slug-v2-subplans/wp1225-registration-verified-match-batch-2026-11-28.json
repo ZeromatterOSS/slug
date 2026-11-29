@@ -1,0 +1,90 @@
+{
+  "source": "52ac9ab52355bb5c8734458885bb144ee8b1b8f2",
+  "scope": "Protected pinned Rust Build after matching CrateInfo on the retained daemon. All four exact worker outputs and six unchanged sealed archive backings verified.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "build_ns": 9874066708,
+  "first_worker_ns": 7263432892,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "items"
+  ],
+  "rows": {
+    "AbsentPriorPackage": [10761, 0, 0],
+    "AbsentPriorRoute": [0, 0, 0],
+    "Actor": [460, 2168356, 0],
+    "Batch": [460, 3890026, 0],
+    "DirectPackage": [14270, 0, 0],
+    "DirectRoute": [13430, 0, 0],
+    "MatchWithProvenance": [460, 0, 17054],
+    "MissingCohortPackage": [0, 0, 0],
+    "MissingCohortRoute": [0, 0, 0],
+    "OverLimit": [0, 0, 0],
+    "PreviousKeys": [460, 0, 49220],
+    "PriorUnverifiedPackage": [51, 0, 0],
+    "PriorUnverifiedRoute": [531, 0, 0],
+    "ProvenancePackage": [3458, 0, 0],
+    "ProvenanceRoute": [12899, 0, 0],
+    "VerifiedMatches": [460, 0, 17054],
+    "VerifiedPackage": [3458, 0, 0],
+    "VerifiedRoute": [12899, 0, 0]
+  },
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [1, 4624101, 389042688],
+    [1, 4670481, 21228544],
+    [1, 4670482, 41669120],
+    [1, 4670483, 7398400],
+    [1, 4670484, 194702336],
+    [1, 4670485, 166473728]
+  ],
+  "recording": [
+    "The existing observed MODULE expansion worker received a previous complete value. The probe read its route and package dependency keys in one state-actor request at the current semantic version. It used read-only graph Match and activation-dependency queries and retained only bounded key indices and classification bytes.",
+    "Requests were joined by exact engine, version, live-cache epoch, parent and child key. 12,899 of 13,430 route calls and 3,458 of 14,270 package calls requested a verified prior key with activation provenance. None of the recorded calls lacked a matching live cohort.",
+    "460 batches took 3.890 ms from request to receipt, including 2.168 ms on the state actor. Probe results did not populate the live cache or publish events, and these timings establish opportunity and read cost, not a command-speed saving."
+  ],
+  "candidate_contract": [
+    "Use the active graph version and live-cache epoch. Bind any reusable result and its activation proof to the exact existing key. Cache only already verified graph Matches with their current activation provenance. Retain a bounded set drawn from the previous complete registered dependencies.",
+    "Ordinary computation remains authoritative for unavailable, changed, rejected, foreign or unconsumed rows. Publish activation provenance only when normal traversal consumes a matched result. Preserve key equality, all selected source observations, transient Needs, event closure, and cancellation.",
+    "Acceptance needs ordinary DICE cache-hit and cancellation tests, exact activation closure with unused rows excluded, 45 Loading registration checks, fresh protected Rust proof and paired retained timing. Require at least 100 ms mean first-worker saving, no combined CrateInfo and Build wall regression and no more than two percent peak RSS growth."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.ChsbDK/summary.json",
+      "sha256": "2076538a6cad6d8b02c4d9612793ef9a6ae4f3d2a9d4731b42076361dd457722"
+    },
+    "probe_cli_sha256": "14a2791fd6fbe1754b0160f5c3402c8cdeabc037b89e95215f06f5427c68ed43",
+    "probe_source_sha256": "ab14147908dfd3a8600ba54771d08936d9b9f318c7ee5f3d61b80b42af1b8f28",
+    "restored_cli_sha256": "30b0e49129ed288366ce9b13821304b6c1e3ae4e550d2ebd1068b1425a9e9f3f",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-registration-match-batch.Bxvrmd/restored-qualification.tail",
+      "sha256": "cade091da004af924a738a3688923f24566ea0f004e12e90403a7201a630577c"
+    },
+    "registration_tests": {
+      "path": "/tmp/slug-wp425-registration-reuse.07uMOi/event-tests/registration-tests.tail",
+      "sha256": "2de4978dd29af40c7bb110331b49d065a5c3993286cd2f7cc76fd0fa688545d4"
+    }
+  }
+}
