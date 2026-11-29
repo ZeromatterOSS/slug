@@ -79,9 +79,9 @@ Registration poll and retry trials are indexed at `bd9cddb25`, lines 77–80.
 The [matched timeline][current-retained-gate] places 4.5 s of excess before
 first queue and 1.6 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. [Input batching][declared-source-trial] cut
-digest retries from 72 to 11 and missed timing. [Lstat sites][lstat-producers]
-match 218 of 257 retries to anchored resolution. Measure unresolved suffixes
-before designing bounded native continuation across verified directories.
+digest retries from 72 to 11 and missed timing. [Lstat suffixes][lstat-suffixes]
+found 73 consecutive child demands worth 68 ms of graph time. Split required
+CAS readback into receive, hashing and scheduling before testing a change.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -231,7 +231,7 @@ Full chronology is pinned to Git commit
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
 [declared-source-trial]: wp1225-declared-source-window-trial-2026-11-29.json
-[lstat-producers]: wp1225-lstat-retry-producers-2026-11-29.json
+[lstat-suffixes]: wp1225-anchored-lstat-suffixes-2026-11-29.json
 [framed-lookahead]: wp1225-framed-lookahead-acceptance-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json
 [source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json

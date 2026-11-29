@@ -1,0 +1,163 @@
+{
+  "source": "c2e11c01de2344c67433ea40c74497e7410406e8",
+  "scope": "Protected retained pinned Rust Build after exact CrateInfo. Match actual outgoing Lstat-only demands to the observed anchored resolver. Join each matched head to the native path epoch after successful progress.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 9282359645,
+  "first_worker_ns": 6444110368,
+  "producer_receipt": "wp1225-lstat-retry-producers-2026-11-29.json",
+  "columns": [
+    "attempts_containing_row",
+    "demands",
+    "whole_root_compute_ns",
+    "sum_lexical_suffix_components"
+  ],
+  "rows": {
+    "Conflict": [
+      2,
+      2,
+      120789879,
+      0
+    ],
+    "ConsecutiveChild": [
+      72,
+      73,
+      67730878,
+      29
+    ],
+    "Overflow": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "PrefixDirectoryFourPlus": [
+      5,
+      5,
+      15519699,
+      23
+    ],
+    "PrefixDirectoryOne": [
+      61,
+      62,
+      93362242,
+      62
+    ],
+    "PrefixDirectoryThree": [
+      3,
+      3,
+      3148711,
+      9
+    ],
+    "PrefixDirectoryTwo": [
+      5,
+      5,
+      17960617,
+      10
+    ],
+    "PrefixMissing": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "PrefixOther": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "PrefixSymlink": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "Redirected": [
+      2,
+      2,
+      2465208,
+      0
+    ],
+    "SharedSlice": [
+      224,
+      224,
+      246785105,
+      0
+    ],
+    "Terminal": [
+      186,
+      267,
+      322917674,
+      0
+    ],
+    "Total": [
+      257,
+      346,
+      444201400,
+      0
+    ],
+    "TypedMatch": [
+      33,
+      120,
+      197416295,
+      0
+    ],
+    "Unmatched": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "verified_prefix_directory_demands": 75,
+  "subsequent_child_demands_on_immediately_following_attempt": 73,
+  "interpretation": [
+    "Shared slices take priority. A typed match uses full demand equality. A conflict has multiple exact matches with different requested paths or different lexical route state. Unmatched records include other observation producers.",
+    "Terminal and prefix rows use the caller's unredirected lexical path. Prefix-directory rows require the actual captured head to be a directory. Remaining lexical components describe a possible continuation envelope. Subsequent child rows additionally match the same logical path and namespace in consecutive graph attempts.",
+    "Whole-attempt stopwatch times are inclusive. One attempt may contribute to multiple rows. The cohort measures discovery geometry and does not time an optimization.",
+    "The trace confirms 75 directory heads and 73 consecutive child demands. The latter account for 68 ms of graph time. Continuation would touch only part of this work and would require new across-phase scheduling and ownership. Prioritize the measured 1.85 s of required CAS readback across the four exact action closures. Split ByteStream receipt polling, waiting, hashing and batch scheduling before selecting a transport change."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.SKwIVP/summary.json",
+      "sha256": "b61a4f63ffe964d4f202a23d05b0898163ab9d1fb9c3848e721284a69fb673c5"
+    },
+    "probe": {
+      "path": "/tmp/slug-wp425-anchored-lstat-suffixes.LVkAbF/probe.rs",
+      "sha256": "f048d32bbaf444c854f4f3289979b0f9ffa95111a91ceb250d9827a671e899cc"
+    },
+    "instrument": {
+      "path": "/tmp/slug-wp425-anchored-lstat-suffixes.LVkAbF/instrument.py",
+      "sha256": "40d0bb84fd2dfd09042ce2c19f3c5b20150901fc9cde1128acffc7ef75c5af8e"
+    },
+    "probe_sha256": "558803e650b0af03db8426154a36faf6b93c574864bfab581e4cdc08202c4f79",
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-anchored-lstat-suffixes.LVkAbF/restored-qualification.tail",
+      "sha256": "73ac39ad32ffbac98c37e8dafbb7e7ebf1500e910bc18820f7f7b7d6de73d927"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
