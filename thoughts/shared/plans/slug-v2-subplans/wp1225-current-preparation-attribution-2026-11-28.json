@@ -383,5 +383,144 @@
     "raw_perf_sha256": "8ffb6796349d393b7867b01f428bd975b8a58f63928c840cf8c88bb5c7696df2",
     "raw_perf_bytes": 514396,
     "qualification": "Exclusive symbol shares mix root computation and native progress. Caller counts and elapsed cost require separate attribution."
+  },
+  "caller_sample": {
+    "scope": "Exclusive leaves and nearest recorded Slug frames before first observed staging, including native progress",
+    "columns": [
+      "frame",
+      "sample_count",
+      "weighted_cycles"
+    ],
+    "sample_count": 856,
+    "weighted_cycles": 34529687623,
+    "callers": {
+      "SHA-256": [
+        [
+          "slug_core_v2::runtime::repository_root_io::RootIo::read_file",
+          42,
+          2244346956
+        ],
+        [
+          "slug_bzlmod_v2::repository_workspace::body::RepositoryWorkspaceBody::for_each_chunk",
+          23,
+          1349044957
+        ],
+        [
+          "slug_core_v2::runtime::repository_physical_root::source::input::Capture::read_chunks",
+          12,
+          546840867
+        ],
+        [
+          "slug_core_v2::runtime::repository_archive_checksum::ExpectedArchiveChecksum::update",
+          10,
+          493874360
+        ],
+        [
+          "slug_core_v2::runtime::repository_physical_root::archive::verify_capture",
+          7,
+          331204562
+        ],
+        [
+          "slug_bzlmod_v2::builtin_repository::file_sha256",
+          1,
+          152328345
+        ]
+      ],
+      "Inflate": [
+        [
+          "slug_core_v2::runtime::repository_io::source_service::read_counted",
+          31,
+          1524474650
+        ]
+      ],
+      "Body decode": [
+        [
+          "slug_bzlmod_v2::repository_workspace::body::range_comparison::packed_range_eq",
+          38,
+          1540735524
+        ],
+        [
+          "slug_bzlmod_v2::repository_workspace::body::RepositoryWorkspaceBody::for_each_chunk",
+          21,
+          1235375542
+        ]
+      ]
+    },
+    "sampling": {
+      "frequency_hz": 89,
+      "stack_bytes": 2048,
+      "decoder_frame_limit": 24,
+      "first_ns_after_start": 1404866,
+      "last_ns_before_cutoff": 7802110,
+      "window_sha256": "8cdd57b541448d17bf8cead222b099a5e799cc309e906a063f5f98a2cc4ba1e9",
+      "raw_perf_bytes": 2373988,
+      "raw_perf_sha256": "8084639042278d04e77e67dc2da98dd8733ad3aee602fe096e4d49e8a4ff491a"
+    },
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.2Hjube",
+    "raw_summary_sha256": "c8e175057955c61c9be537c01775b6a0af1ae0f143dc529db608dea6a045b941",
+    "build_wall_ns": 15437718278,
+    "installed_sha256": "04a9e8d5b0e6de6f918bf666f78cb5b369f18b5812ee19c112020e59fff4c98a"
+  },
+  "rooted_digest_callers": {
+    "source": "1f14447f8bbf0fca89da89e28a3c1aa5f927edd3",
+    "scope": "Complete rooted streams in the retained Build. Kernel and caller intervals overlap.",
+    "columns": [
+      "site",
+      "calls",
+      "bytes",
+      "chunks",
+      "wall_ns"
+    ],
+    "rows": [
+      [
+        "DigestKernel",
+        8323,
+        1292515394,
+        27341,
+        826202303
+      ],
+      [
+        "OwnedFileBytes",
+        88,
+        142616,
+        87,
+        662042
+      ],
+      [
+        "OwnedFileDigest",
+        96,
+        794252686,
+        12194,
+        563915653
+      ],
+      [
+        "RoutedOwnedRead",
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "SourceTreeFileDigest",
+        8218,
+        498203294,
+        15138,
+        309556454
+      ],
+      [
+        "UnownedFileDigest",
+        9,
+        59414,
+        9,
+        119051
+      ]
+    ],
+    "probe_patch_sha256": "17916200f0f69d9344b37d82f2ff1a19008171ad277fd38411b725ef5fbbb27b",
+    "restored_startup_sha256": "90c1bd8b1d799849f8bdca7a313588a89d77ba857e75c12948ef37d3d45b27c2",
+    "restored_installed_sha256": "f5271008034f92bbdea14d79b1341c45df612d5c526616cb6cddb5b6e9b6bded",
+    "artifact_root": "/run/media/system/Colossus/dev/.bp.T1Ej7C",
+    "raw_summary_sha256": "585ee772885be553f28ddf124350ec647fcfa198812d8ca97e7dd9ecc572cc06",
+    "build_wall_ns": 14965956667,
+    "installed_sha256": "36eae0cd2ae396a426db40cd412084d2e892bd34ea74bdfee9692061905101f4"
   }
 }

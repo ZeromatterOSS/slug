@@ -82,10 +82,10 @@ TAR through the same rooted parser and limits. The bank can evict recordings.
 typed demand callbacks. Ready-hit lookups fell from 711,108 to 40,829. Retained
 Builds matched outputs and mean wall fell from 16.501 s to 14.708 s.
 [Current attribution][current-attribution] measured 5.682 s across 670 root
-computes (7.956 s [earlier][prep-phases]). Readback took 1.940 s and source
-uploads took 1.347 s. Inline upload took 0.292 s for 27 KB over 78 RPCs.
-Pre-staging cycle samples point to SHA-256 and Body decode. Attribute their
-callers before changing them and assess bounded inline upload batches.
+computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA work
+supplied digests. Source upload and readback took 3.287 s. Inline upload took
+0.292 s for 27 KB over 78 RPCs. Next group adjacent inline CAS uploads under
+the existing wire and payload bounds, with digest-matched results.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
