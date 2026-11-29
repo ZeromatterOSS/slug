@@ -76,10 +76,12 @@ repeated in distinct owners. [Pinned Archive reuse][pinned-archive-reuse]
 carried two digests from accepted frozen roots after [complete content
 proof][pinned-archive-proof] on fresh native captures. It avoided hashing
 819.9 MB and brought the first worker forward
-501–530 ms in the retained pairs. [Configured retries][configured-retries] spent
-921 ms awaiting toolchain resolution across overlapping calls. Resolver bodies
-occupied 119 ms. Attribute the gap to DICE lookup, dependency checks and worker
-scheduling before changing reuse.
+501–530 ms in the retained pairs. [Configured retries][configured-retries]
+isolated toolchain resolution waits. [Resolver dependencies][resolver-deps]
+measured 756 ms checking MODULE registration projections, which first
+changed in 458 of 482 resolver invalidations. Split that interval by
+registration family and producer stage. Preserve transient Needs, ordered
+registration and the current source and event dependencies.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -230,6 +232,7 @@ Full chronology is pinned to Git commit
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
 [configured-retries]: wp1225-configured-retry-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
 [pinned-archive-proof]: wp1225-pinned-archive-content-proof-2026-11-28.json

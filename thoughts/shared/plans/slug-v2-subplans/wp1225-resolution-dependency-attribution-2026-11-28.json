@@ -1,0 +1,157 @@
+{
+  "source": "eb82974232f2c0e4e119f4e5381e4d6d9a21935a",
+  "scope": "Two protected retained Builds on the same functional source after matching CrateInfo on the retained daemon. Instrumentation observes ConfiguredToolchainResolutionObservationKey only.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "columns": [
+    "calls",
+    "wall_total_ns",
+    "wall_union_ns",
+    "peak_active"
+  ],
+  "phase_trace": {
+    "build_wall_ns": 10009118085,
+    "first_worker_ns": 7224310774,
+    "rows": {
+      "CheckDeps": [490, 820509887, 820458747, 2],
+      "DepExecutionPlatform": [30, 324441, 320281, 2],
+      "DepOther": [7559, 6385502932, 886140148, 64],
+      "DepRegistration": [0, 0, 0, 0],
+      "DepTargetPlatform": [490, 33568091, 33566631, 2],
+      "DepsChanged": [482, 0, 0, 0],
+      "DepsUnchanged": [8, 0, 0, 0],
+      "Evaluate": [482, 120589696, 120589696, 2],
+      "FinishedTask": [660, 0, 0, 0],
+      "Intern": [769, 506562, 506562, 1],
+      "Lookup": [660, 3559467, 3545217, 2],
+      "LookupCompute": [0, 0, 0, 0],
+      "LookupHit": [170, 0, 0, 0],
+      "Predecessor": [0, 0, 0, 0],
+      "Publish": [482, 522272, 522272, 1],
+      "PublishReuse": [8, 365931, 365931, 1],
+      "Queue": [660, 1937589, 1932349, 2],
+      "Request": [769, 968089140, 950871196, 18],
+      "ResolveTask": [660, 947142277, 946982317, 2],
+      "Worker": [660, 946996066, 946841456, 2]
+    },
+    "six_sealed_archive_backings": [
+      [1, 4606943, 389042688],
+      [1, 4606944, 21228544],
+      [1, 4606945, 41669120],
+      [1, 4606946, 7398400],
+      [1, 4606947, 194702336],
+      [1, 4606948, 166473728]
+    ],
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.tFks2b/summary.json",
+      "sha256": "c22000e5e11963a5176e5458921d038d1563388b71cfed7b6dc6177b06a29b72"
+    },
+    "instrumented_cli_sha256": "b623630dc31d3ae6ce6a8d946d1ce87dc52b2eae19b441dd8f5235f4ceab06ed",
+    "probe_script_sha256": "80980a0c5f6173e3d66a1690a47a87557433b493f58ac0898f93e5d8f57eaf75",
+    "restored_cli_sha256": "6de0e26b332280db2c2840d943184260a8a6b83e6a20a7a422a7c40e6fccc3ba",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-resolution-worker-attribution.tFDqMS/restored-qualification.tail",
+      "sha256": "681e281022e0c9263571d27378f67ed90aecb8bd554a81e59ccd34382779270c"
+    }
+  },
+  "dependency_trace": {
+    "build_wall_ns": 9995110752,
+    "first_worker_ns": 7239285650,
+    "rows": {
+      "CheckDeps": [490, 807509935, 807459005, 2],
+      "DepCommandRegistration": [962, 7395259, 7395259, 1],
+      "DepCondition": [448, 19386060, 709813, 64],
+      "DepExecutionPlatform": [30, 318781, 315051, 2],
+      "DepInventory": [2229, 5495744600, 101442019, 56],
+      "DepModuleRegistration": [962, 756069212, 756069212, 1],
+      "DepNode": [2958, 5394971, 5184251, 10],
+      "DepOther": [0, 0, 0, 0],
+      "DepTargetPlatform": [490, 34007478, 34006028, 2],
+      "DepsChanged": [482, 0, 0, 0],
+      "DepsUnchanged": [8, 0, 0, 0],
+      "Evaluate": [482, 118304710, 118304710, 2],
+      "FinishedTask": [660, 0, 0, 0],
+      "Intern": [769, 494812, 494812, 1],
+      "Lookup": [660, 3465501, 3451561, 2],
+      "LookupCompute": [0, 0, 0, 0],
+      "LookupHit": [170, 0, 0, 0],
+      "Predecessor": [0, 0, 0, 0],
+      "Publish": [482, 542572, 542572, 1],
+      "PublishReuse": [8, 372142, 372142, 1],
+      "Queue": [660, 1989549, 1984199, 2],
+      "Request": [769, 952279932, 935470521, 18],
+      "ResolveTask": [660, 931842827, 931680716, 2],
+      "TriggerCommandRegistration": [0, 0, 0, 0],
+      "TriggerCondition": [0, 0, 0, 0],
+      "TriggerExecutionPlatform": [0, 0, 0, 0],
+      "TriggerInventory": [17, 0, 0, 0],
+      "TriggerModuleRegistration": [458, 0, 0, 0],
+      "TriggerNode": [0, 0, 0, 0],
+      "TriggerOther": [0, 0, 0, 0],
+      "TriggerTargetPlatform": [7, 0, 0, 0],
+      "Worker": [660, 931691077, 931536656, 2]
+    },
+    "six_sealed_archive_backings": [
+      [1, 4624063, 389042688],
+      [1, 4635312, 7398400],
+      [1, 4667447, 21228544],
+      [1, 4667448, 41669120],
+      [1, 4667449, 194702336],
+      [1, 4667450, 166473728]
+    ],
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.k6rMcP/summary.json",
+      "sha256": "07e5f766305fc26f3e14de1193a1b1d933ed0325026e0bd3d0610e134b343235"
+    },
+    "instrumented_cli_sha256": "ba01aa43a272dd788874e5399faae2d1f631fe9354c821800b98119b5c506f1f",
+    "probe_script_sha256": "fe29677b6b8b62a5e55ea3bf79a8107cbb9e5f81e5b93c1166627947b6c24fa4",
+    "restored_cli_sha256": "8e0f7867daaa3685057f04d213a9293dd13075d31d0fa993d1d59ed5cff4b52d",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-resolution-frontier-attribution.4MGzJa/restored-qualification.tail",
+      "sha256": "5857548afa0c13e944bc61ccfd6dfe3bd699a526c5e04c387c7168730ae0fa65"
+    }
+  },
+  "first_changed_dependency_families": {
+    "CommandRegistration": 0,
+    "Condition": 0,
+    "ExecutionPlatform": 0,
+    "Inventory": 17,
+    "ModuleRegistration": 458,
+    "Node": 0,
+    "Other": 0,
+    "TargetPlatform": 7
+  },
+  "scope_notes": [
+    "Intervals include suspension. Unions collapse overlap within a row and cannot be added across rows. Peak active is a daemon-lifetime maximum.",
+    "The worker validates the previous complete value. Changed checks run the current resolver, and the current resolver can return a transient Need. Trigger counts follow the actual short-circuit result through the serial and parallel dependency traversals.",
+    "The phase trace grouped semantic registration result projections in DepOther because their key type names are ModuleResultProjection and CommandResultProjection. The dependency trace counts those names directly.",
+    "The timed dependency rows include in-flight checks started while traversing a previous dependency tree. A dependency row can accumulate time past an early changed result while evaluation still keeps continuables alive."
+  ]
+}
