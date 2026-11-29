@@ -7084,6 +7084,10 @@ impl WorkspaceRuntime {
                 } else {
                     self.request_revision.commit(updater).await
                 };
+                guard
+                    .command()
+                    .path_input_ledger
+                    .confirm_attempt(&guard.command().path_observations);
                 finish_probe_phase!(attempt_phase);
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
@@ -7318,6 +7322,7 @@ impl WorkspaceRuntime {
                     }
                 }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
+                    guard.command().path_input_ledger.forget_attempt();
                     if let Some(epoch) = epoch {
                         guard
                             .command
@@ -8465,13 +8470,15 @@ impl NativeDemandCommand<'_> {
             &self.inputs,
             self.workspace_status.as_ref(),
             self.repository_results.clone(),
-            self.path_observations.clone(),
-            &self.path_input_ledger,
             &self.materialization_input_ledger,
             &self.repository_environment_frontier,
             &self.prior.repository_environment_frontier,
         )
         .map_err(NativeDemandSessionError::Injection)?;
+        self.path_input_ledger
+            .inject_attempt(updater, &self.path_observations)
+            .context("injecting exact path inputs")
+            .map_err(NativeDemandSessionError::Injection)?;
         inject_selected_extension_downloads(
             updater,
             &self.runtime.workspace,
@@ -8891,13 +8898,15 @@ impl NativeDemandCommand<'_> {
                         &prior.inputs,
                         None,
                         prior.repository_results,
-                        prior.path_observations,
-                        &self.path_input_ledger,
                         &self.materialization_input_ledger,
                         &prior.repository_environment_frontier,
                         &self.repository_environment_frontier,
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
+                    self.path_input_ledger
+                        .inject(&mut updater, &prior.path_observations)
+                        .context("restoring exact path inputs")
+                        .map_err(NativeDemandSessionError::Restoration)?;
                     inject_selected_extension_downloads(
                         &mut updater,
                         &self.runtime.workspace,
@@ -9778,13 +9787,16 @@ fn prepare_selected_native_demand_snapshot(
         &snapshot.inputs,
         None,
         snapshot.repository_results.clone(),
-        snapshot.path_observations.clone(),
-        &command.path_input_ledger,
         &command.materialization_input_ledger,
         &snapshot.repository_environment_frontier,
         &command.prior.repository_environment_frontier,
     )
     .map_err(NativeDemandSessionError::Injection)?;
+    command
+        .path_input_ledger
+        .inject(&mut updater, &snapshot.path_observations)
+        .context("injecting selected path inputs")
+        .map_err(NativeDemandSessionError::Injection)?;
     inject_selected_extension_downloads(
         &mut updater,
         &command.runtime.workspace,
@@ -9935,8 +9947,6 @@ fn inject_native_demand_snapshot(
     inputs: &NativeDemandInputBundle,
     workspace_status: Option<&Arc<super::workspace_status_inputs::WorkspaceStatusCapture>>,
     repository_results: RepositoryMaterializationResultEpoch,
-    path_observations: PathObservationEpoch,
-    path_input_ledger: &path_inputs::NativePathInputLedger,
     materialization_input_ledger: &materialization_inputs::NativeMaterializationInputLedger,
     repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     replaced_repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
@@ -10026,10 +10036,7 @@ fn inject_native_demand_snapshot(
             RepositoryMaterializationResultEpochKey { workspace },
             repository_results,
         )])
-        .context("injecting complete repository workset")?;
-    path_input_ledger
-        .inject(updater, &path_observations)
-        .context("injecting exact path inputs")
+        .context("injecting complete repository workset")
 }
 
 /// Open a one-shot workspace runtime and evaluate injected root observations.

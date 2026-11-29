@@ -53,7 +53,7 @@ async fn discarded_selected_updater_keeps_union_for_abort_revocation_and_restora
         .inject(&mut abandoned, &epoch(never_committed.clone(), b"unused"))
         .unwrap();
     drop(abandoned);
-    assert_eq!(ledger.staged.lock().unwrap().len(), 3);
+    assert_eq!(ledger.state.lock().unwrap().known.len(), 3);
 
     let mut restore = dice.updater();
     ledger.inject(&mut restore, &prior).unwrap();
@@ -129,4 +129,112 @@ async fn selected_subset_revokes_surplus_and_successor_does_not_resurrect_it() {
             .unwrap(),
         PathOutcome::Need(_)
     ));
+}
+
+#[tokio::test]
+async fn attempt_deltas_follow_confirmed_inputs_through_retry_and_restoration() {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let remove = demand("remove");
+    let replace = demand("replace");
+    let added = demand("added");
+    let fixed = demand("fixed");
+    let canceled = demand("canceled");
+    let workset = |rows: &[(PathObservationDemand, &[u8])]| {
+        PathObservationEpoch::new(rows.iter().map(|(demand, bytes)| {
+            (
+                demand.clone(),
+                PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(*bytes))),
+            )
+        }))
+        .unwrap()
+    };
+    let initial = workset(&[
+        (remove.clone(), b"old"),
+        (replace.clone(), b"before"),
+        (fixed.clone(), b"same"),
+    ]);
+    let desired = workset(&[
+        (added.clone(), b"new"),
+        (replace.clone(), b"after"),
+        (fixed.clone(), b"same"),
+    ]);
+    let ledger = NativePathInputLedger::new(&initial);
+    let mut init = dice.updater();
+    ledger.inject_attempt(&mut init, &initial).unwrap();
+    let mut historical = init.commit().await;
+    ledger.confirm_attempt(&initial);
+
+    let mut discarded = dice.updater();
+    ledger
+        .inject_attempt(
+            &mut discarded,
+            &workset(&[
+                (canceled.clone(), b"discarded"),
+                (replace.clone(), b"after"),
+            ]),
+        )
+        .unwrap();
+    drop(discarded);
+
+    let mut update = dice.updater();
+    ledger.inject_attempt(&mut update, &desired).unwrap();
+    let mut applied = update.commit().await;
+    ledger.confirm_attempt(&desired);
+    for key in [&remove, &replace, &added, &fixed] {
+        let old = historical
+            .compute(&PathObservationKey::new(key.clone()))
+            .await
+            .unwrap();
+        match (old, initial.get(key)) {
+            (PathOutcome::Complete(actual), Some(expected)) => assert_eq!(&actual, expected),
+            (PathOutcome::Need(needs), None) => {
+                assert_eq!(needs.demands(), std::slice::from_ref(key))
+            }
+            (outcome, expected) => {
+                panic!("unexpected historical outcome {outcome:?} for {expected:?}")
+            }
+        }
+        assert_eq!(
+            applied
+                .compute(&PathObservationInputKey::new(key.clone()))
+                .await
+                .unwrap()
+                .as_ref(),
+            desired.get(key),
+        );
+    }
+    let mut same = dice.updater();
+    ledger.inject_attempt(&mut same, &desired.clone()).unwrap();
+    let same = same.commit().await;
+    assert!(same.equivalent(&applied));
+
+    let mut newer = dice.updater();
+    ledger.inject(&mut newer, &initial).unwrap();
+    drop(newer.commit().await);
+    ledger.forget_attempt();
+    let mut retry = dice.updater();
+    ledger.inject_attempt(&mut retry, &desired).unwrap();
+    let mut retried = retry.commit().await;
+    assert_eq!(
+        retried
+            .compute(&PathObservationInputKey::new(replace.clone()))
+            .await
+            .unwrap()
+            .as_ref(),
+        desired.get(&replace),
+    );
+
+    let mut restore = dice.updater();
+    ledger.inject(&mut restore, &initial).unwrap();
+    let mut restored = restore.commit().await;
+    for key in [remove, replace, added, fixed, canceled] {
+        assert_eq!(
+            restored
+                .compute(&PathObservationInputKey::new(key.clone()))
+                .await
+                .unwrap()
+                .as_ref(),
+            initial.get(&key),
+        );
+    }
 }

@@ -1,8 +1,4 @@
-//! Command-scoped revocation ledger for exact raw path inputs.
-//!
-//! This retains demand identities only. DICE owns each observed value; it no
-//! longer retains a copy of every accumulated map for every demand retry.
-
+//! Command-scoped staging and recovery for exact raw path inputs.
 use std::sync::Mutex;
 
 use dice::DiceTransactionUpdater;
@@ -11,13 +7,39 @@ use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::small_set::SmallSet;
 
 pub(super) struct NativePathInputLedger {
-    staged: Mutex<SmallSet<PathObservationDemand>>,
+    state: Mutex<StagedPathInputs>,
+}
+
+struct StagedPathInputs {
+    known: SmallSet<PathObservationDemand>,
+    committed_attempt: Option<PathObservationEpoch>,
+}
+
+impl StagedPathInputs {
+    fn inject_full(
+        &mut self,
+        updater: &mut DiceTransactionUpdater,
+        desired: &PathObservationEpoch,
+    ) -> anyhow::Result<()> {
+        // Known includes abandoned staging so recovery can revoke every
+        // possible provisional input. No lock survives past staging.
+        self.known.extend(desired.observations().keys().cloned());
+        slug_workspace_v2::inject_path_observation_inputs(
+            updater,
+            desired,
+            self.known.iter().cloned(),
+        )?;
+        Ok(())
+    }
 }
 
 impl NativePathInputLedger {
     pub(super) fn new(prior: &PathObservationEpoch) -> Self {
         Self {
-            staged: Mutex::new(prior.observations().keys().cloned().collect()),
+            state: Mutex::new(StagedPathInputs {
+                known: prior.observations().keys().cloned().collect(),
+                committed_attempt: None,
+            }),
         }
     }
 
@@ -26,20 +48,51 @@ impl NativePathInputLedger {
         updater: &mut DiceTransactionUpdater,
         desired: &PathObservationEpoch,
     ) -> anyhow::Result<()> {
-        // Keep a conservative union even if staging fails or a prepared
-        // updater is discarded. Acceptance and abort must revoke every input
-        // that could have been published by this command. No guard survives
-        // this synchronous staging call; commit and compute run unlocked.
-        let mut staged = self.staged.lock().expect("path input ledger poisoned");
-        for demand in desired.observations().keys() {
-            staged.insert(demand.clone());
+        self.state
+            .lock()
+            .expect("path input ledger poisoned")
+            .inject_full(updater, desired)
+    }
+
+    pub(super) fn inject_attempt(
+        &self,
+        updater: &mut DiceTransactionUpdater,
+        desired: &PathObservationEpoch,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.lock().expect("path input ledger poisoned");
+        let StagedPathInputs {
+            known,
+            committed_attempt,
+        } = &mut *state;
+        if let Some(committed) = committed_attempt {
+            slug_workspace_v2::inject_path_observation_input_delta(
+                updater,
+                committed,
+                desired,
+                |demand| {
+                    known.insert(demand.clone());
+                },
+            )?;
+            Ok(())
+        } else {
+            state.inject_full(updater, desired)
         }
-        slug_workspace_v2::inject_path_observation_inputs(
-            updater,
-            desired,
-            staged.iter().cloned(),
-        )?;
-        Ok(())
+    }
+
+    /// Called by the exclusive native command after the attempt updater commits.
+    pub(super) fn confirm_attempt(&self, desired: &PathObservationEpoch) {
+        self.state
+            .lock()
+            .expect("path input ledger poisoned")
+            .committed_attempt = Some(desired.clone());
+    }
+
+    /// A revision retry may publish independently of the attempt updater.
+    pub(super) fn forget_attempt(&self) {
+        self.state
+            .lock()
+            .expect("path input ledger poisoned")
+            .committed_attempt = None;
     }
 }
 

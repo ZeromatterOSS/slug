@@ -1,0 +1,146 @@
+{
+  "source": "82a2e1e3f2164c532f4ecda3a578148bfb1dafc2",
+  "compatibility": "Slug-native incremental publication of exact raw path inputs",
+  "ownership": "Only a completed native attempt commit confirms a delta baseline. Core preserves a conservative union for full restoration and clears the confirmed baseline on source or version retry. The first attempt, selected publication and restoration install complete worksets.",
+  "validation": [
+    "Seventeen focused tests cover discarded staging, exact additions/removals/replacements, historical transactions, independent revision recovery, source drift and lifecycle rollback.",
+    "Five completed retained Builds matched exact CrateInfo and all four pinned worker outputs. Each retained daemon kept its six sealed archive backings.",
+    "Protected startup passed for the candidate and the clean rebuild after removing temporary counters."
+  ],
+  "build_columns": [
+    "lane",
+    "wall_ns",
+    "first_worker_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib",
+    "unverified_samples"
+  ],
+  "build_rows": [
+    [
+      "base-a",
+      11364150448,
+      8569074116,
+      655692,
+      655692,
+      1
+    ],
+    [
+      "candidate-a",
+      10532242863,
+      7827402854,
+      655860,
+      655860,
+      0
+    ],
+    [
+      "candidate-b",
+      10781939335,
+      7902585904,
+      656384,
+      656384,
+      0
+    ],
+    [
+      "base-b",
+      11565272240,
+      8602084183,
+      657700,
+      657700,
+      1
+    ]
+  ],
+  "means_wall_then_first_worker_ns": {
+    "base": [
+      11464711344,
+      8585579149.5
+    ],
+    "candidate": [
+      10657091099,
+      7864994379
+    ]
+  },
+  "publication": {
+    "columns": [
+      "attempted",
+      "effective",
+      "reverse_changed"
+    ],
+    "baseline_path_cells": [
+      1295749,
+      960,
+      1223
+    ],
+    "candidate_path_cells": [
+      4474,
+      960,
+      1256
+    ],
+    "baseline_totals": [
+      1468542,
+      1623,
+      3748
+    ],
+    "candidate_totals": [
+      175929,
+      1623,
+      3748
+    ],
+    "attempt_injection_rows": {
+      "columns": [
+        "calls",
+        "wall_ns",
+        "process_cpu_ns"
+      ],
+      "baseline": [
+        670,
+        681960049,
+        678804030
+      ],
+      "candidate": [
+        670,
+        143594633,
+        143088752
+      ]
+    },
+    "qualification": "The span covers attempt staging and confirmation of its commit. Publication and timing counters came from a separate completed instrumented Build.",
+    "raw": {
+      "path": "/run/media/system/Colossus/dev/.bp.OzpvS7/summary.json",
+      "sha256": "69de8f9e7e5d7fee7cd30d9acfdc03e9ddfd3213a9c5265c3a08805294022c27"
+    },
+    "probe_cli_sha256": "9a797686a417d58a872f93d9cf4396171fc1c89be4903c08386db300f86f2a47",
+    "probe_patch_sha256": "85d7c23cf369b0a6e4e24428e1e4c34bd99a79c74e86c52a12026defeb7b5200"
+  },
+  "baseline_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+  "candidate_cli_sha256": "a10129e6b488df08d629e6b59d91372c5ce8da536250f58b9c5e65e25c20ee28",
+  "clean_cli_sha256": "4f14503b812765bf57ec209b76eb2e110d170d33f8369a9db262fc8e29635f29",
+  "rebuilt_elf_differing_sections": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "candidate_startup_sha256": "a9c98bbc1b01e48896e0f6deb1ed9be33f6b607242066d8e8ff98b95d6489068",
+  "clean_startup_sha256": "b284bde557428a19f9e1c55b8f5c692b52b5c6c3832f094b473a809a51e14db3",
+  "raw": {
+    "path": "/run/media/system/Colossus/dev/.bp.yFFZYf/summary.json",
+    "sha256": "c3b5934496092d5d7b42059f82d23ed8e76b45cf24eddf47c4603a6488d21b9a"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ]
+}

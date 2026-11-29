@@ -610,4 +610,6 @@ pub use path_observation::PathObservationInputMode;
 #[doc(hidden)]
 pub use path_observation::PathObservationInputModeKey;
 #[doc(hidden)]
+pub use path_observation::inject_path_observation_input_delta;
+#[doc(hidden)]
 pub use path_observation::inject_path_observation_inputs;

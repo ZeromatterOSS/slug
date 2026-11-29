@@ -1429,6 +1429,28 @@ impl fmt::Display for PathObservationInputInjectionError {
     }
 }
 impl std::error::Error for PathObservationInputInjectionError {}
+fn validate_path_input(
+    demand: &PathObservationDemand,
+    result: &PathObservationResult,
+) -> Result<(), PathObservationInputInjectionError> {
+    if let PathObservationResult::InputImage(image) = result {
+        if image.issued_path().as_path() != demand.path().as_path() {
+            return Err(PathObservationInputInjectionError::InvalidEpoch(
+                PathObservationEpochError::InputImagePathMismatch(demand.dupe()),
+            ));
+        }
+    }
+    if demand.operation() != result.operation() {
+        return Err(PathObservationInputInjectionError::InvalidEpoch(
+            PathObservationEpochError::OperationMismatch {
+                demand: demand.dupe(),
+                result_operation: result.operation(),
+            },
+        ));
+    }
+    Ok(())
+}
+
 /// Inject one complete desired workset and revoke every known removed demand in
 /// the same updater. `known` must include all prior committed/provisional cells.
 /// This transports observed raw inputs; it performs no IO or source authorization.
@@ -1441,21 +1463,7 @@ pub fn inject_path_observation_inputs(
     // Epoch constructors enforce these invariants. Recheck the whole supplied
     // workset before mutating the updater, without constructing another map.
     for (demand, result) in desired.observations() {
-        if let PathObservationResult::InputImage(image) = result.as_ref() {
-            if image.issued_path().as_path() != demand.path().as_path() {
-                return Err(PathObservationInputInjectionError::InvalidEpoch(
-                    PathObservationEpochError::InputImagePathMismatch(demand.dupe()),
-                ));
-            }
-        }
-        if demand.operation() != result.operation() {
-            return Err(PathObservationInputInjectionError::InvalidEpoch(
-                PathObservationEpochError::OperationMismatch {
-                    demand: demand.dupe(),
-                    result_operation: result.operation(),
-                },
-            ));
-        }
+        validate_path_input(demand, result)?;
     }
     let mut updates = desired
         .observations()
@@ -1488,6 +1496,56 @@ pub fn inject_path_observation_inputs(
             PathObservationInputModeProjectionKey,
             PathObservationInputMode::PerDemand,
         )])
+        .map_err(|_| PathObservationInputInjectionError::Injection)
+}
+
+/// Update the exact cells that differ from a confirmed per-demand publication.
+/// The caller owns the committed baseline and its publication mode.
+#[doc(hidden)]
+pub fn inject_path_observation_input_delta(
+    updater: &mut dice::DiceTransactionUpdater,
+    committed: &PathObservationEpoch,
+    desired: &PathObservationEpoch,
+    mut record_staged: impl FnMut(&PathObservationDemand),
+) -> Result<(), PathObservationInputInjectionError> {
+    if Arc::ptr_eq(&committed.observations, &desired.observations) {
+        return Ok(());
+    }
+
+    use std::cmp::Ordering;
+    let mut previous = committed.observations().iter().peekable();
+    let mut desired = desired.observations().iter().peekable();
+    let mut updates = Vec::new();
+    loop {
+        let order = match (previous.peek(), desired.peek()) {
+            (Some((old, _)), Some((new, _))) => old.cmp(new),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        let (demand, result) = match order {
+            Ordering::Less => (previous.next().unwrap().0, None),
+            Ordering::Greater => {
+                let (demand, value) = desired.next().unwrap();
+                (demand, Some(value))
+            }
+            Ordering::Equal => {
+                let (_, old_value) = previous.next().unwrap();
+                let (demand, value) = desired.next().unwrap();
+                if old_value == value {
+                    continue;
+                }
+                (demand, Some(value))
+            }
+        };
+        if let Some(result) = result {
+            validate_path_input(demand, result)?;
+            record_staged(demand);
+        }
+        updates.push((PathObservationInputKey::new(demand.dupe()), result.cloned()));
+    }
+    updater
+        .changed_to(updates)
         .map_err(|_| PathObservationInputInjectionError::Injection)
 }
 
