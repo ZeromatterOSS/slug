@@ -60,8 +60,7 @@ Managed Server checks the pinned directory, mount and namespace at admission
 and dispatch. The protected CLI passed foreign-root refusal, cold contention,
 generation retirement and Generic coexistence. Both routes capture bounded
 Starlark source and matched four pinned CrateInfo rows with empty stderr.
-Pinned retained Build, Archive reuse, action planning, rooted reads, builtin
-environment reuse, cached activation, CAS batching and scheduler receipts are in
+Earlier retained Build, Source, CAS and scheduler receipts are indexed at
 `41dfe1c8f`, lines 63–79.
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
@@ -82,8 +81,9 @@ spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
 including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
 942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
 Build results. [Packed Source replay][packed-source] exceeded backing headroom.
-[Current Source and Archive phases][source-archive-phases] place 193–198 ms
-in compressed capture verification. Test one full check after kernel sealing.
+[Source and Archive phases][source-archive-phases] put 193–198 ms in compressed
+capture verification. [Sealed capture replay][sealed-capture] saved 80 ms
+locally. Scope a shared native capture owner with a full post-seal digest check.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -234,6 +234,7 @@ Full chronology is pinned to Git commit
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
 [packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
+[sealed-capture]: wp1225-sealed-compressed-capture-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json

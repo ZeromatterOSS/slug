@@ -1,0 +1,195 @@
+{
+  "source": "5f3a14b9698be67df2b49575daa9e1cb6d962ba4",
+  "prior_attribution": "wp1225-current-source-archive-phases-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Local pinned archive capture replay with eleven real compressed inputs. Both variants copy and hash actual source bytes, check the open source frame before and after, and rehash the new capture to exact EOF. Sealed adds immutable descriptor proof before the first full rehash and checks the same frame and all seals again.",
+  "toolchain": "nightly-2025-09-14, offline locked release",
+  "manifest_columns": [
+    "name",
+    "bytes",
+    "compressed_sha256",
+    "named_capture_verify_passes"
+  ],
+  "manifest": [
+    [
+      "apple_support.1.24.2.tar.gz",
+      106895,
+      "8625cc7b7b2952e38101e17b4a9e7c043b3a79f55d26e4772819891998725e16",
+      3
+    ],
+    [
+      "rules_cc-0.2.17.tar.gz",
+      380004,
+      "283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a",
+      3
+    ],
+    [
+      "rules_kotlin-v1.9.6.tar.gz",
+      23089629,
+      "3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43",
+      3
+    ],
+    [
+      "rules_rust-0.73.0.tar.gz",
+      67196890,
+      "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2",
+      3
+    ],
+    [
+      "cargo-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      10713480,
+      "cbc76e93946fb4658b692f9d71dbd4861f942b5b2bf6e34b072ba708d00e89e8",
+      1
+    ],
+    [
+      "clippy-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      4589980,
+      "98bb5375ef6648d6e59fe8558e12df854e73653db2b6c7ee8891ffa0336f7622",
+      1
+    ],
+    [
+      "llvm-tools-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      40619320,
+      "7302ec9a0447d5e21d918428b629a1d76ff934a562660e19b275fad707cf83dc",
+      1
+    ],
+    [
+      "rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      29467756,
+      "9a0a34cc7a11eb74f408ab7a5eafd063bcce3726c9bb89351ed7f2811fa35b1a",
+      1
+    ],
+    [
+      "rustc-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      83872880,
+      "0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7",
+      1
+    ],
+    [
+      "rustfmt-nightly-x86_64-unknown-linux-gnu.tar.xz",
+      2473860,
+      "bb48a8124f84818dab540701952e4cf5506045000baa975b6046d54aeac87d5d",
+      1
+    ],
+    [
+      "tinyjson-2.5.1.crate",
+      13479,
+      "9ab95735ea2c8fd51154d01e39cf13912a78071c2d89abc49a7ef102a7dd725a",
+      1
+    ]
+  ],
+  "columns": [
+    "capture",
+    "wall_ns",
+    "copy_and_seal_ns",
+    "verification_ns",
+    "full_capture_checks"
+  ],
+  "rows": [
+    [
+      "named",
+      337868094,
+      139559669,
+      192149550,
+      19
+    ],
+    [
+      "sealed",
+      254992735,
+      136543676,
+      112187603,
+      11
+    ],
+    [
+      "sealed",
+      256884973,
+      137946771,
+      112754485,
+      11
+    ],
+    [
+      "named",
+      338599109,
+      141017088,
+      190866214,
+      19
+    ],
+    [
+      "sealed",
+      261931334,
+      140714854,
+      113870720,
+      11
+    ],
+    [
+      "named",
+      337988225,
+      139622708,
+      191701420,
+      19
+    ],
+    [
+      "named",
+      335523116,
+      138042193,
+      191201275,
+      19
+    ],
+    [
+      "sealed",
+      256136930,
+      137349628,
+      112586265,
+      11
+    ]
+  ],
+  "pair_delta_sealed_minus_named_ns": [
+    -82875359,
+    -81714136,
+    -76056891,
+    -79386186
+  ],
+  "mean_delta_ns": -80008143,
+  "median_verify_ns": {
+    "named": 191451348,
+    "sealed": 112670375
+  },
+  "observations": [
+    "Exact SHA and EOF passed for all captures. The sealed variant uses F_SEAL_WRITE, F_SEAL_GROW, F_SEAL_SHRINK and F_SEAL_SEAL. Writes and length changes on original and duplicate descriptors failed with EPERM.",
+    "One post-seal check conservatively preserves the actual destination digest proof. The two Source checks can consume the unchanged descriptor identity and seals. The generated Archive path still performs one destination check. This removes eight reads of 181546836 bytes in the modeled workload.",
+    "The replay has no extraction, native scope, root admission, URLs or manifest scans. Fresh source policy, compressed and decoded limits, active and cancellation checks, both manifests and the writable Archive history need production-path validation.",
+    "Use one native capture owner through current ordered distdir, file and scoped HTTPS producers. Reserve the existing compressed backing and control first. The owner binds live scope and actual EOF/length/SHA to the sealed descriptor. Consumers recheck scope and frame at the existing boundaries before and after extraction. Keep omitted-checksum HTTPS command-fresh and ordinary non-native acquisition behavior. Check failed seal or open, wrong hash, changed input, exact limits, release and current protected Build before integration."
+  ],
+  "raw": {
+    "archives.tsv": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/archives.tsv",
+      "bytes": 1920,
+      "sha256": "a731c8dcbcecca202481400dea511b963f032fd1dcd7750006b467ee2afb9839"
+    },
+    "replay.tsv": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/replay.tsv",
+      "bytes": 316,
+      "sha256": "41fe37ed284e1a1a2af6b6240eac19a9a72dcb4f10d9e15a317099514498bda3"
+    },
+    "src/main.rs": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/src/main.rs",
+      "bytes": 5333,
+      "sha256": "76087e642853fe96f7a1ea2f8f0b25f167246a0bd6b2c53884a92ea798b76c02"
+    },
+    "Cargo.toml": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/Cargo.toml",
+      "bytes": 189,
+      "sha256": "bbab3e47a87cc24714508f7c8781385d2a2e3be16324c07ca25ac46454d94a56"
+    },
+    "Cargo.lock": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/Cargo.lock",
+      "bytes": 4859,
+      "sha256": "bda33ecd85778ec078157c01340a46f6e3c479e5a09232e23adf6d87639edc7a"
+    },
+    "build.tail": {
+      "path": "/tmp/slug-wp425-compressed-capture.Dwto29/build.tail",
+      "bytes": 675,
+      "sha256": "b13b0f0e95de4559ea2a55c25e074452111dda90d68572cf187407212452d53e"
+    }
+  }
+}
