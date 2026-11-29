@@ -1,0 +1,93 @@
+{
+  "source": "2473aaf95d38d2dd5c8c73c97dd21bfbc4c21d95",
+  "reference_source": "7325038575ed4fe9072f73b1037cfd6390e0e108",
+  "prior": ["wp1225-lstat-retry-dice-edges-2026-11-29.json", "wp1225-registration-retry-hints-trial-2026-11-29.json", "wp1225-packaged-retries-2026-11-29.json"],
+  "scope": "Locked offline nightly-2025-09-14 release-symbols Rust O3. Two reference and two candidate installed Builds in ABBA order. Each Build reuses the exact CrateInfo daemon and starts with empty NativeLink 1.7.1 stores.",
+  "trial": "The ordered Loading owner resolves each canonical route before computing its package row. The private DICE row key depends on the existing exact package observation and returns its result and epoch. Completed positive label batches stay shared until terminal publication. Needs and unsuccessful rows remain transient. The existing owner still applies package observations, warnings and typed errors in row order.",
+  "thresholds": {
+    "mean_first_worker_saving_ns": 100000000,
+    "min_mean_combined_saving_ns": 0,
+    "max_mean_peak_rss_ratio": 1.02
+  },
+  "validation": "All lanes matched the pinned CrateInfo, all four action and output digest/length tuples, and the published executable. All kept the authenticated installed daemon, the exact bundled sealed helper, six sealed XZ backings and one packed Source through Build. Full XZ and decoded Source digests match the prior profile. The candidate and rebuilt stock both passed one-shot, retained and contended installed Cquery.",
+  "images": {
+    "reference": {
+      "sha256": "aa193614c45b286bd3075665786c4d16837ca943289e6f7c7aa056285274bd66",
+      "embedded_helper_sha256": "ef4a5b7f1343172d35ad3924777a1fad4b4ec32bc4803dab6325826723863be9",
+      "helper_bytes": 815680,
+      "direct_refusals": 3,
+      "probe_marker_present": false
+    },
+    "candidate": {
+      "sha256": "55ae2a9fb2205861d7dc80ad854b1c63b586204285d48f91a05af136d3e7402f",
+      "embedded_helper_sha256": "a2e4c7abd4065fab4e8400f25dd5d57dd1f40ceb27a5b5685d4d03e6148394e3",
+      "helper_bytes": 815688,
+      "direct_refusals": 3,
+      "probe_marker_present": false
+    },
+    "restored": {
+      "sha256": "ebbcc5fb1b52bd8e17ea318dae87a3ca8c5d6b46c7085981bdf8c3ace80b1b4f",
+      "embedded_helper_sha256": "1c3c836e23a411f183e9eb8d1caa714080d56cd7a82c87cde61bcd272a577f3a",
+      "helper_bytes": 815680,
+      "direct_refusals": 3,
+      "probe_marker_present": false
+    }
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "lane_columns": ["lane", "first_queue_ns", "first_worker_ns", "prime_ns", "build_ns", "verified_peak_kib"],
+  "lanes": [
+    ["0-reference", 5016552477, 5107696481, 11066508371, 7010423640, 650620],
+    ["1-candidate", 4845619344, 4978916311, 11059502634, 6883961059, 654000],
+    ["2-candidate", 4804193153, 4907887465, 11046996725, 6824723880, 650088],
+    ["3-reference", 4815208546, 4915440735, 11180723244, 6807140281, 652432]
+  ],
+  "paired_columns": ["queue_saving_ns", "worker_saving_ns", "prime_saving_ns", "build_saving_ns", "combined_saving_ns", "peak_rss_ratio"],
+  "pairs": [
+    [170933133, 128780170, 7005737, 126462581, 133468318, 1.0051950447265685],
+    [11015393, 7553270, 133726519, -17583599, 116142920, 0.996407288422395]
+  ],
+  "means": [90974263, 68166720, 70366128, 54439491, 124805619, 1.0008011665744818],
+  "passes": false,
+  "layout_bytes": {
+    "slug_trial_observed_registration_row_key": 256,
+    "slug_trial_inline_pattern": 184,
+    "slug_canonical_label": 96,
+    "zabel_canonical_registration_row": 20,
+    "scope": "Slug sizes come from DWARF in the candidate installed image. Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a src/toolchain/registered_labels_projection.zig asserts 20 bytes for canonical row fields stored as typed IDs. Slug key size includes its owner, exact route input and ordinal. Layout excludes heap allocations."
+  },
+  "decision": "Retired the trial after the mean first-worker saving reached 68 ms against the 100 ms target. Combined time improved by 125 ms and mean peak RSS ratio was 1.001. One paired Build improved by 126 ms and the other took 18 ms longer. The tracked Rust source was restored and the stock installed image was rebuilt and qualified.",
+  "next": "Move repeated registration row construction to a reusable owner with compact shared canonical rows. Keep the current observed route and package dependencies, ordered errors and events, and validate allocation and first-worker impact under the same O3 retained gate.",
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/tmp/slug-registration-row-reuse.VHS4L7/contract.txt", 956, "96c08f8470155768600c6b05663439d53e6ee7749812d2d18f9991611bcce019"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/candidate.patch", 12988, "9ed3afda230c0ab3d0a90b2ee5f52d0e582c745b1b01066176e3e758195dca25"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/candidate-build.tail", 16384, "f6115fa2983ff40e72ad72b735d414d37f303ce7ef3646048b8e84af32f2e685"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/candidate-qualification.tail", 156, "02f58e5e0a79055c291f05092207d710f3f06d46ca9effb580326f5f2c8a7907"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/probe-run.tail", 436, "7a1ced27e10caa9c250d124615426054b5168b0a6671b9ae1f578b7b37401fa7"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/evaluation.json", 1283, "f51a84293678a031718bc6df615cb3298b5e12dd8263ee5169333dbcd95c267b"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/row-layout.tail", 1802, "4314bf3564b21742ce737dfbf1cb0d5b548bde56bf077770625783e4c1ff7f90"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/layout.tail", 1414, "4b44ecb7b6eeaf6a88ab7a0e7ce345339c33994dc9544905ff29c2551049891e"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/restored-build.tail", 16384, "cba5e3840929d1fdd8732876bea2eff78ede872cb7db1a69dfdd72d3f4b39abe"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/restored-qualification.tail", 156, "00df9cd1524015019b185fe1e84e9a39fa7360054493a21046b099f3c1a391c9"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/summary.json", 12098, "1f4412c0413c6546e5f15516457c177c882a2ddc613948ef09e8da112bf3b15d"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/0-reference/measurement.json", 2479, "98dd366d03eb3c4f2a7760050883e16e2c7b3573e73f0e488f91311324b998e1"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/0-reference/build.window.json", 155, "09b62b05e4b6ffc75404ff1dbed647dd8f783d112cf7f904d91fba1c5e0ddeaa"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/0-reference/replay-sha.json", 775, "9ebc54f4e49122bc990f9ca774b9275df17dd5796a59a48b6c1570002ebe5b22"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/0-reference/packed-seals.json", 284, "e3df9c15d535e1f225aafd22f067ad2fcf5508a55c62ca986d81130957054ce3"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/1-candidate/measurement.json", 2476, "5d2117880aefe5812205737a20ee5f955efd2042a3061a693c78dc50ac63fb50"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/1-candidate/build.window.json", 155, "c029ca61d7cbbee23f4005e3e2987ec3a0874ff401dc088c2177b1adfa75cf0a"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/1-candidate/replay-sha.json", 775, "36acf1c7111f7c745183507b10863e3367eff1c988fe48489f84ecd5c5786818"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/1-candidate/packed-seals.json", 284, "6df117029ca014bdfc90c02dd383bb88814e2dcbbc9c55c3b4c875036011dae8"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/2-candidate/measurement.json", 2479, "a07e7d9c869de631cd829594b1795b12d9dca44fb46ca374c7a4a0b5a5829dca"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/2-candidate/build.window.json", 155, "8cc4f3e1bc02098cce5af7f9ff7c0f9225a7e14904e2dead4fd51af064c54e8d"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/2-candidate/replay-sha.json", 775, "7b647996a25dfb585c8185e82497dbe9c8398f94af3fd675bd9c320a78a032a0"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/2-candidate/packed-seals.json", 284, "33acc1b0e058ce2b54478aab873e2cb8219a77f88ecacfa9566bb25f932d7ed1"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/3-reference/measurement.json", 2478, "03017029a4acbbad66a88a8a026d49147e4507c9320e56dbc7af3e314cda0b9c"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/3-reference/build.window.json", 155, "492d1219836da7ef7847f8e157cb7434761b45005a6c76f59c017adb167e35f6"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/3-reference/replay-sha.json", 775, "12a026654b0c7bfcc2b8ffc8ecb229c7537a9befbde4fdc2132612ce7c227cde"],
+    ["/run/media/system/Colossus/dev/.bp.YZG0DN/3-reference/packed-seals.json", 284, "1d9726478bf1a485560a88a9a66041a7c7d9b1e6c8e61c7207da3ea5d18e00d5"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/reference-image.json", 250, "cae7bb2f9a3d3eed9637d6e1f8846a56a09757511abf6dec3c211773f7c01d7b"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/candidate-image.json", 250, "a20ad85534eb77f9143d86ef046d7a717178a00fcfe7550d066536b4bf1014f7"],
+    ["/tmp/slug-registration-row-reuse.VHS4L7/restored-image.json", 250, "96aac0a0b864141fc8aa862efe10f19be5b3a34844b981bff0681cbe1b83abb9"]
+  ]
+}
