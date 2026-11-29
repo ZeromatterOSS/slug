@@ -1,3 +1,5 @@
+use triomphe::ThinArc;
+
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -59,37 +61,50 @@ impl RepositorySourceSnapshotEntry {
 }
 
 /// A complete captured source image. File sizes constrain physical admission;
-/// only digest/tree metadata is retained in this pure allocation.
+/// the reservation pointer and canonical digest rows share one allocation.
+#[repr(transparent)]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
-pub struct RepositorySourceSnapshotState {
-    reservation: Arc<RepositorySourceSnapshotReservation>,
-    entries: Arc<[RepositorySourceSnapshotEntry]>,
-}
+pub struct RepositorySourceSnapshotState(
+    ThinArc<Arc<RepositorySourceSnapshotReservation>, RepositorySourceSnapshotEntry>,
+);
+impl dupe::Dupe for RepositorySourceSnapshotState {}
+
 impl RepositorySourceSnapshotState {
     pub fn new(
         reservation: Arc<RepositorySourceSnapshotReservation>,
         entries: Vec<RepositorySourceSnapshotEntry>,
     ) -> Result<Self, RepositoryWorkspaceError> {
         Self::retained_storage_bytes_for(&reservation, &entries)?;
-        Ok(Self {
-            reservation,
-            entries: entries.into(),
-        })
+        let tree = ThinArc::try_from_header_and_iter(reservation, entries.into_iter())
+            .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
+        Ok(Self(tree))
     }
     pub fn reservation(&self) -> &Arc<RepositorySourceSnapshotReservation> {
-        &self.reservation
+        &self.0.header.header
     }
     pub fn entries(&self) -> &[RepositorySourceSnapshotEntry] {
-        &self.entries
+        &self.0.slice
     }
+    /// Process-local address for exact allocation coverage. The caller must
+    /// retain the state while an address is in use.
+    #[doc(hidden)]
+    pub fn allocation_identity(&self) -> *const () {
+        self.0.ptr().cast()
+    }
+
+    #[doc(hidden)]
+    pub fn same_allocation(&self, other: &Self) -> bool {
+        self.allocation_identity() == other.allocation_identity()
+    }
+
     pub fn entry(&self, path: &str) -> Option<&RepositorySourceSnapshotEntry> {
-        self.entries
+        self.entries()
             .binary_search_by(|e| e.path().cmp(path))
             .ok()
-            .map(|i| &self.entries[i])
+            .map(|i| &self.entries()[i])
     }
     pub fn file_bytes(&self) -> u64 {
-        self.entries
+        self.entries()
             .iter()
             .map(|e| match e.node {
                 RepositorySourceSnapshotNode::File(d) => d.size_bytes(),
@@ -109,7 +124,7 @@ impl RepositorySourceSnapshotState {
     pub fn retained_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         add(
             self.tree_storage_bytes()?,
-            self.reservation.retained_storage_bytes()?,
+            self.reservation().retained_storage_bytes()?,
         )
     }
     /// The entire tree allocation, excluding its independently covered source
@@ -117,17 +132,18 @@ impl RepositorySourceSnapshotState {
     pub fn tree_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         // Once published, entries are immutable and have passed full tree
         // admission. Recount their actual allocation capacities for each owner.
-        self.entries
-            .iter()
-            .try_fold(Self::metadata_base(self.entries.len())?, |bytes, entry| {
-                add(bytes, entry.metadata_bytes()?)
-            })
+        self.entries().iter().try_fold(
+            Self::metadata_base(self.entries().len())?,
+            |bytes, entry| add(bytes, entry.metadata_bytes()?),
+        )
     }
 
     fn metadata_base(entries: usize) -> Result<usize, RepositoryWorkspaceError> {
+        // The row allocation already charges two words for the refcount and
+        // length, alignment and allocator overhead. Add the reservation pointer.
         add(
-            array::<Self>(1)?,
             array::<RepositorySourceSnapshotEntry>(entries)?,
+            std::mem::size_of::<Arc<RepositorySourceSnapshotReservation>>(),
         )
     }
     fn validate_entries(

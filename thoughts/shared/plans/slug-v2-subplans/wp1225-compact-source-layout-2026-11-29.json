@@ -1,0 +1,250 @@
+{
+  "scope": "Protected ABBA and BAAB. In each lane a new Slug daemon runs pinned CrateInfo followed by retained Build against empty NativeLink 1.7.1 stores.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "3f7aef5e57fe3e6256991e414c3a7f609097393f4fd364f0f199a2f92a044883",
+    "baseline": "bed6be61d8d6590c5670eecf69771ccd988174ae0d7bd38e7febe8c6728fe564"
+  },
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "lanes_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11288684521,
+      7461195926,
+      5439992126,
+      660740
+    ],
+    [
+      "candidate",
+      11189474856,
+      7246378691,
+      5179257542,
+      664092
+    ],
+    [
+      "candidate",
+      11249808581,
+      7183549477,
+      5162600767,
+      659048
+    ],
+    [
+      "baseline",
+      11366838666,
+      7270022674,
+      5187341154,
+      659372
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11204589015,
+      7180143064,
+      5181771562,
+      660688
+    ],
+    [
+      "baseline",
+      11262822641,
+      7346057869,
+      5303669446,
+      659140
+    ],
+    [
+      "baseline",
+      11298600240,
+      7367979934,
+      5164928677,
+      659488
+    ],
+    [
+      "candidate",
+      11225614816,
+      7292908882,
+      5164288454,
+      657652
+    ]
+  ],
+  "pairs_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      99209665,
+      214817235,
+      314026900,
+      260734584,
+      1.0050730998577353
+    ],
+    [
+      117030085,
+      86473197,
+      203503282,
+      24740387,
+      0.9995086233567698
+    ],
+    [
+      58233626,
+      165914805,
+      224148431,
+      121897884,
+      1.0023485147313165
+    ],
+    [
+      72985424,
+      75071052,
+      148056476,
+      640223,
+      0.9972160221262555
+    ]
+  ],
+  "means": [
+    86864700,
+    135569072.25,
+    222433772.25,
+    102003269.5,
+    1.0010365650180193
+  ],
+  "source": {
+    "stock": "720b935b31f4716f5e334a05a93260ccfe44c525",
+    "sparse_preparation": "d8f39d0a452506c3cac8dbe5e4a9ca3f5c130801",
+    "packed_source_production_diff_sha256": "0d62434d0bd972bd27b1478516f2b0e0e41c82c2dcb7636a57314ad30399920e"
+  },
+  "donor": {
+    "commit": "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+    "optional_storage": "src/dice/source_certificates.zig",
+    "packed_header_and_rows": "src/dice/source_dependency_layout.zig"
+  },
+  "allocation_probe": {
+    "scope": "Release allocator calls with prebuilt operands. Requested bytes are measured at the allocator boundary.",
+    "baseline": {
+      "repository_constructor_allocs": 10,
+      "repository_constructor_bytes": 820,
+      "path_constructor_allocs": 7,
+      "path_constructor_bytes": 336,
+      "path_union_allocs": 2,
+      "path_union_bytes": 496,
+      "needs_handle_bytes": 112,
+      "source_state_value_bytes": 24
+    },
+    "candidate": {
+      "repository_constructor_allocs": 4,
+      "repository_constructor_bytes": 400,
+      "path_constructor_allocs": 0,
+      "path_constructor_bytes": 0,
+      "path_union_allocs": 2,
+      "path_union_bytes": 496,
+      "needs_handle_bytes": 112,
+      "source_state_value_bytes": 8
+    },
+    "source_tree": {
+      "layout": "The reservation pointer and canonical rows share one allocation.",
+      "retained_allocations_for_header_and_rows": {
+        "baseline": 2,
+        "candidate": 1
+      }
+    }
+  },
+  "tests": {
+    "focused_exact": {
+      "bzlmod": 35,
+      "core": 7,
+      "loading": 14,
+      "analysis": 4
+    },
+    "focused_elapsed_seconds": {
+      "bzlmod": 0.04,
+      "core": 0.04,
+      "loading": 0.03,
+      "analysis": 0.0
+    },
+    "supervised_native_exact": 5,
+    "native_elapsed_seconds": 0.53,
+    "installed_one_shot_retained_contended": "passed"
+  },
+  "decision": "Adopt the compact layout. The allocator probe establishes the reduction in requested bytes. The protected paired comparison measures end-to-end timing and RSS. The 1.25\u00d7 Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/abba/trial-receipt.json",
+      7733,
+      "1d21b3a9c361529b6c1b049d105ab38edf159f351ba6fc004c2d84513c1809e6"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/baab/trial-receipt.json",
+      7731,
+      "efc8c4d99c4dd6c0647669cf9a2955162e5c0dd83455f498a2c3b9c22fa27c2b"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/layout-baseline.tail",
+      211,
+      "2269ac5c4b5777912f70aaeb7d9d7e2e559dbac790ee91e84f4b05ac65a868ad"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/layout-candidate.tail",
+      207,
+      "387468a5a191cd6dc98cac00778e1bb43a26547f83dab311f0f99ce8251d7204"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/slug_bzlmod_v2-tests.tail",
+      4616,
+      "3595a6f87a8db178ea4434c12d99c24237a68a72c11d33fd4e80c2163e5233ba"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/slug_core_v2-tests.tail",
+      1128,
+      "e7479b7bd8361facf8f2479193e2f7a9fa67bb820b4b4ba045fd5c7ae6dbf20f"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/slug_loading_v2-tests.tail",
+      2215,
+      "f003bf46617f29075a3ec669a3b81e0088f56908bd62b307bb63475f68186ea2"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/slug_analysis_v2-tests.tail",
+      653,
+      "9c9be54e8fec2185c124f7f5424f9d44664dcdbfaa3a876e041471412d7fe516"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/native.tail",
+      927,
+      "c55578eebb7f082c6652d83e067ffd908f679732ffcf0de5ac955f2d341c170e"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/native-preflight.tail",
+      35,
+      "c4940bab9ece3915e56984cc23f31f3921a1d7f3a943067031daa5ceaa6c7cab"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/qualification.tail",
+      156,
+      "ca44aaf9b39dcf47b6a45a638dff5aa180beb5967dbe49ae3e4804c10b3c6b16"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/measure.rs",
+      2868,
+      "1c4351cecd29fbfd513a11c40f34284d187d74f9e2131fd6c0e01a1f975d540e"
+    ],
+    [
+      "/tmp/slug-wp425-compact-source.UJYuB8/production-diff.sha256",
+      68,
+      "49293378a845fa0bb1f4e9475f1f65e90484f127e1597ebfb6f6ad3ef1fee69a"
+    ]
+  ]
+}

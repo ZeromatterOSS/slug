@@ -13,27 +13,25 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
     let source = crate::runtime::dice::workspace_source_request_for_test(workspace.path(), 17);
     let display = NormalizedAbsolutePath::new("/__slug_repositories__/s1/partition").unwrap();
     // Pure metadata only; this probe creates no native root or completion.
-    let state = Arc::new(
-        RepositorySourceSnapshotState::new(
-            Arc::new(
-                RepositorySourceSnapshotReservation::new(
-                    source,
-                    display.clone(),
-                    PathObservationInstanceId::new(41),
-                )
-                .unwrap(),
-            ),
-            vec![
-                RepositorySourceSnapshotEntry::new(
-                    "".into(),
-                    0o755,
-                    RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap(),
-    );
+    let state = RepositorySourceSnapshotState::new(
+        Arc::new(
+            RepositorySourceSnapshotReservation::new(
+                source,
+                display.clone(),
+                PathObservationInstanceId::new(41),
+            )
+            .unwrap(),
+        ),
+        vec![
+            RepositorySourceSnapshotEntry::new(
+                "".into(),
+                0o755,
+                RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
     let epoch = RepositorySourceSnapshotEpoch::fresh(state.reservation().workspace().clone(), 17)
         .unwrap()
         .with_snapshot(state)

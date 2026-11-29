@@ -585,11 +585,13 @@ attributes/methods, listings and reserved-path string read roundtrips explicitly
 refuse; they acquire no Host fallback. Ordinary module and .bzl acquisition retain their existing producers
 and final consistency certificates. Exposed paths are never rebased afterward.
 
-The manifest retains complete canonical paths, modes, kinds, literal links and
-FileContentDigest(size, SHA256), without file-body Arcs. Native sealing verifies
-the complete actual tree after all transforms, including membership and framed
-same-FD content. General exact body/history semantics remain unchanged. Bounded
-exact manifest comparisons run outside actor locks and check scope/activity.
+The manifest packs the reservation pointer and canonical path, mode, kind,
+literal link and FileContentDigest(size, SHA256) rows in one shared allocation.
+The state handle is one word. Its packed allocation is prepaid on the command
+bank before publication. Native sealing verifies the complete actual tree after
+all transforms, including membership and framed same-FD content. General
+retains exact body and history semantics. Exact manifest comparisons run outside
+actor locks with bounded work and check scope and activity.
 Partial Read/Seek is not an independent SHA proof; full-stream digest/EOF checks
 are required for future Source CAS/image publication, whose original-route
 integration remains open. Data retains original scope, credits and

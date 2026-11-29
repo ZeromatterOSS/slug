@@ -103,7 +103,7 @@ fn native_captured_source_transport_rejects_foreign_epochs_metadata_and_scopes_a
         Node::File(FileContentDigest::new([0x55; 32], digest_a.size_bytes()).unwrap()),
     )
     .unwrap();
-    let forged_state = Arc::new(State::new(a.reservation().clone(), entries).unwrap());
+    let forged_state = State::new(a.reservation().clone(), entries).unwrap();
     let forged_epoch = RepositorySourceSnapshotEpoch::fresh(normalized.clone(), a_lease)
         .unwrap()
         .with_snapshot(forged_state)

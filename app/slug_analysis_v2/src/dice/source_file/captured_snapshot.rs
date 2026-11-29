@@ -24,7 +24,7 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub(super) struct CapturedSourceSnapshot {
-    pub(super) state: Option<Arc<RepositorySourceSnapshotState>>,
+    pub(super) state: Option<RepositorySourceSnapshotState>,
     pub(super) observations: PathObservationEpoch,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]

@@ -9,7 +9,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct RepositorySourceSnapshotEpoch {
     context: Option<(NormalizedAbsolutePath, u64)>,
-    states: Arc<[Arc<RepositorySourceSnapshotState>]>,
+    states: Arc<[RepositorySourceSnapshotState]>,
 }
 impl RepositorySourceSnapshotEpoch {
     pub fn fresh(
@@ -36,13 +36,13 @@ impl RepositorySourceSnapshotEpoch {
     pub fn lease(&self) -> Option<u64> {
         self.context.as_ref().map(|(_, l)| *l)
     }
-    pub fn states(&self) -> Option<&[Arc<RepositorySourceSnapshotState>]> {
+    pub fn states(&self) -> Option<&[RepositorySourceSnapshotState]> {
         self.context.as_ref().map(|_| self.states.as_ref())
     }
     pub fn find(
         &self,
         request: &RepositorySourceSnapshotRequest,
-    ) -> Result<Option<&Arc<RepositorySourceSnapshotState>>, RepositoryWorkspaceError> {
+    ) -> Result<Option<&RepositorySourceSnapshotState>, RepositoryWorkspaceError> {
         let (workspace, lease) = self
             .context
             .as_ref()
@@ -64,7 +64,7 @@ impl RepositorySourceSnapshotEpoch {
     }
     pub fn with_snapshot(
         &self,
-        state: Arc<RepositorySourceSnapshotState>,
+        state: RepositorySourceSnapshotState,
     ) -> Result<Self, RepositoryWorkspaceError> {
         let request = state.reservation().request();
         if let Some(previous) = self.find(request)? {
@@ -105,7 +105,7 @@ impl RepositorySourceSnapshotEpoch {
     pub fn retained_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         let mut bytes = add(
             std::mem::size_of::<Self>(),
-            array::<Arc<RepositorySourceSnapshotState>>(self.states.len())?,
+            array::<RepositorySourceSnapshotState>(self.states.len())?,
         )?;
         if let Some((w, _)) = &self.context {
             bytes = add(bytes, path_bytes(w)?)?;

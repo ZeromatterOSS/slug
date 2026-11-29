@@ -49,20 +49,18 @@ async fn source_projection_uses_exact_request_state_and_context_without_absence_
         )
         .unwrap(),
     );
-    let state = Arc::new(
-        RepositorySourceSnapshotState::new(
-            reservation,
-            vec![
-                RepositorySourceSnapshotEntry::new(
-                    "".into(),
-                    0o755,
-                    RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap(),
-    );
+    let state = RepositorySourceSnapshotState::new(
+        reservation,
+        vec![
+            RepositorySourceSnapshotEntry::new(
+                "".into(),
+                0o755,
+                RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
     let published = empty.with_snapshot(state.clone()).unwrap();
     let dice = Dice::builder().build(DetectCycles::Enabled);
     let base = RepositorySourceSnapshotEpochKey::new(workspace());
@@ -81,23 +79,21 @@ async fn source_projection_uses_exact_request_state_and_context_without_absence_
     let mut tx = update.commit().await;
     let opaque = tx.compute_opaque(&base).await.unwrap();
     let found = tx.projection(&opaque, &key).unwrap().unwrap();
-    assert!(Arc::ptr_eq(found.state().unwrap(), &state));
+    assert!(found.state().unwrap().same_allocation(&state));
     assert_ne!(found, missing);
     assert_eq!(found.request(), &request);
-    let different_mode = Arc::new(
-        RepositorySourceSnapshotState::new(
-            state.reservation().clone(),
-            vec![
-                RepositorySourceSnapshotEntry::new(
-                    "".into(),
-                    0o700,
-                    RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap(),
-    );
+    let different_mode = RepositorySourceSnapshotState::new(
+        state.reservation().clone(),
+        vec![
+            RepositorySourceSnapshotEntry::new(
+                "".into(),
+                0o700,
+                RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
     let changed_epoch = RepositorySourceSnapshotEpoch::fresh(workspace(), 7)
         .unwrap()
         .with_snapshot(different_mode)

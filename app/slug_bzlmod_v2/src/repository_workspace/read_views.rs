@@ -50,7 +50,7 @@ impl RepositoryWorkspaceStoragePartition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepositoryWorkspaceReadViewStateRef<'a> {
     Workspace(&'a Arc<RepositoryWorkspaceState>),
-    Source(&'a Arc<crate::RepositorySourceSnapshotState>),
+    Source(&'a crate::RepositorySourceSnapshotState),
 }
 
 #[derive(Clone, PartialEq, Eq, Allocative)]
@@ -60,7 +60,7 @@ pub enum RepositoryWorkspaceReadView {
         state: Arc<RepositoryWorkspaceState>,
     },
     Source {
-        state: Arc<crate::RepositorySourceSnapshotState>,
+        state: crate::RepositorySourceSnapshotState,
     },
 }
 impl fmt::Debug for RepositoryWorkspaceReadView {
@@ -85,7 +85,7 @@ impl RepositoryWorkspaceReadView {
         Ok(Self::Workspace { repo_spec, state })
     }
     pub fn from_source(
-        state: Arc<crate::RepositorySourceSnapshotState>,
+        state: crate::RepositorySourceSnapshotState,
     ) -> Result<Self, RepositoryWorkspaceError> {
         state.retained_storage_bytes()?;
         Ok(Self::Source { state })
@@ -127,7 +127,7 @@ impl RepositoryWorkspaceReadView {
             _ => None,
         }
     }
-    pub fn source_state(&self) -> Option<&Arc<crate::RepositorySourceSnapshotState>> {
+    pub fn source_state(&self) -> Option<&crate::RepositorySourceSnapshotState> {
         match self {
             Self::Source { state } => Some(state),
             _ => None,

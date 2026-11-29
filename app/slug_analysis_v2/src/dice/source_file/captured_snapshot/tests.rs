@@ -62,7 +62,7 @@ async fn request(
 fn state(
     request: Arc<RepositorySourceSnapshotRequest>,
     file: bool,
-) -> Arc<RepositorySourceSnapshotState> {
+) -> RepositorySourceSnapshotState {
     let reservation = Arc::new(
         RepositorySourceSnapshotReservation::new(
             request,
@@ -89,7 +89,7 @@ fn state(
             .unwrap(),
         );
     }
-    Arc::new(RepositorySourceSnapshotState::new(reservation, entries).unwrap())
+    RepositorySourceSnapshotState::new(reservation, entries).unwrap()
 }
 async fn publish(
     tx: dice::DiceTransaction,
@@ -160,7 +160,7 @@ async fn committed_uncaptured_to_captured_source_replaces_host_path_and_preserve
     let source = state(request, true);
     let mut tx = publish(tx, 11, sources.with_snapshot(source.clone()).unwrap()).await;
     let present = selected(tx.compute(&key()).await.unwrap());
-    assert!(Arc::ptr_eq(present.state.as_ref().unwrap(), &source));
+    assert!(present.state.as_ref().unwrap().same_allocation(&source));
     let LoadingPreparationOutcome::Need(needs) =
         resolve_source_input_observed(&mut tx, &workspace(), &label()).await
     else {

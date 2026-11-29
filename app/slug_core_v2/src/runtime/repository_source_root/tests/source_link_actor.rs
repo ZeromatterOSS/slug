@@ -103,10 +103,9 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
         )
         .unwrap();
     let native = &command.epoch().transcripts().unwrap()[0];
-    let foreign_source =
-        Arc::new(State::new(a.reservation().clone(), a.state().entries().to_vec()).unwrap());
-    assert_eq!(foreign_source.as_ref(), a.state().as_ref());
-    assert!(!Arc::ptr_eq(&foreign_source, a.state()));
+    let foreign_source = State::new(a.reservation().clone(), a.state().entries().to_vec()).unwrap();
+    assert_eq!(&foreign_source, a.state());
+    assert!(!foreign_source.same_allocation(a.state()));
     let mut foreign = RepositoryWorkspaceTranscript::new(
         reservation.clone(),
         native.initial().entry("").unwrap().mode(),
@@ -157,14 +156,12 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
         ResultValue::Exists(true)
     ));
     assert!(
-        Arc::ptr_eq(
-            command.epoch().transcripts().unwrap()[0]
-                .current()
-                .source_bindings()[0]
-                .source_state()
-                .unwrap(),
-            a.state()
-        ),
+        command.epoch().transcripts().unwrap()[0]
+            .current()
+            .source_bindings()[0]
+            .source_state()
+            .unwrap()
+            .same_allocation(a.state()),
         "native history must retain covered canonical Source allocation"
     );
     let request = command

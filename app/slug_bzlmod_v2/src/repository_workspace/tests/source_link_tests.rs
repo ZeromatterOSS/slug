@@ -38,7 +38,7 @@ fn source(instance: u64, lease: u64) -> RepositoryWorkspaceReadView {
         .unwrap()
     };
     let digest = FileContentDigest::new(Sha256::digest(b"data").into(), 4).unwrap();
-    RepositoryWorkspaceReadView::from_source(Arc::new(
+    RepositoryWorkspaceReadView::from_source(
         RepositorySourceSnapshotState::new(
             reservation,
             vec![
@@ -54,7 +54,7 @@ fn source(instance: u64, lease: u64) -> RepositoryWorkspaceReadView {
             ],
         )
         .unwrap(),
-    ))
+    )
     .unwrap()
 }
 fn link(path: &str, target: &str) -> RepositoryWorkspaceEntry {
@@ -341,9 +341,9 @@ fn source_link_identity_and_callback_include_full_projection_not_just_target_tex
     let mut entries = original.entries().to_vec();
     entries[2] =
         SourceEntry::new(entries[2].path().into(), 0o755, entries[2].node().clone()).unwrap();
-    let b = RepositoryWorkspaceReadView::from_source(Arc::new(
+    let b = RepositoryWorkspaceReadView::from_source(
         RepositorySourceSnapshotState::new(original.reservation().clone(), entries).unwrap(),
-    ))
+    )
     .unwrap();
     let t = transcript();
     let make = |view| {
@@ -491,9 +491,9 @@ fn source_link_content_identity_hashes_full_image_and_prunes_deleted_source_imag
             }
             _ => unreachable!(),
         }
-        let changed = RepositoryWorkspaceReadView::from_source(Arc::new(
+        let changed = RepositoryWorkspaceReadView::from_source(
             RepositorySourceSnapshotState::new(original.reservation().clone(), entries).unwrap(),
-        ))
+        )
         .unwrap();
         let changed = add_link(
             &transcript(),

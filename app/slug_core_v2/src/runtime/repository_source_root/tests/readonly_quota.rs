@@ -320,7 +320,7 @@ impl ProcessLaunch for CheckedFinalize {
 
 struct Fixture {
     builder: Option<SourceRootBuilder>,
-    state: Option<Arc<State>>,
+    state: Option<State>,
     state_credit: Option<ResourceCredit>,
     command: RepositoryWorkspaceCommand,
     ticket: ReservedSourceSnapshot,

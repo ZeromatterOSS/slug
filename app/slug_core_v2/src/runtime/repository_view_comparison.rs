@@ -18,7 +18,7 @@ enum ComparedState {
         _state: Arc<RepositoryWorkspaceState>,
     },
     Source {
-        _state: Arc<RepositorySourceSnapshotState>,
+        _state: RepositorySourceSnapshotState,
     },
 }
 type BodyKey = (
@@ -297,14 +297,18 @@ impl<'a> ViewComparison<'a> {
     /// domain. Every tree field and full source reservation still compares.
     pub(in crate::runtime) fn source_state_equal(
         &mut self,
-        left: &Arc<RepositorySourceSnapshotState>,
-        right: &Arc<RepositorySourceSnapshotState>,
+        left: &RepositorySourceSnapshotState,
+        right: &RepositorySourceSnapshotState,
     ) -> Result<bool, PhysicalRootError> {
         self.check()?;
-        if Arc::ptr_eq(left, right) {
+        if left.same_allocation(right) {
             return Ok(true);
         }
-        let key = (1, Arc::as_ptr(left) as usize, Arc::as_ptr(right) as usize);
+        let key = (
+            1,
+            left.allocation_identity() as usize,
+            right.allocation_identity() as usize,
+        );
         if let Some((_, _, equal)) = self.states.get(&key) {
             return Ok(*equal);
         }

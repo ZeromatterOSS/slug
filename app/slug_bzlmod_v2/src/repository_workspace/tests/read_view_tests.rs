@@ -762,39 +762,36 @@ fn source_digest_view_is_exact_bounded_and_not_mutable_process_body_history() {
         .unwrap(),
     );
     let make = |digest| {
-        Arc::new(
-            State::new(
-                reservation.clone(),
-                vec![
-                    Entry::new("".into(), 0o755, Node::Directory).unwrap(),
-                    Entry::new(
-                        "a".into(),
-                        0o644,
-                        Node::File(
-                            slug_workspace_v2::FileContentDigest::new(digest, 64 * 1024 * 1024)
-                                .unwrap(),
-                        ),
-                    )
-                    .unwrap(),
-                    Entry::new(
-                        "b".into(),
-                        0o644,
-                        Node::File(
-                            slug_workspace_v2::FileContentDigest::new([2; 32], 1024 * 1024)
-                                .unwrap(),
-                        ),
-                    )
-                    .unwrap(),
-                ],
-            )
-            .unwrap(),
+        State::new(
+            reservation.clone(),
+            vec![
+                Entry::new("".into(), 0o755, Node::Directory).unwrap(),
+                Entry::new(
+                    "a".into(),
+                    0o644,
+                    Node::File(
+                        slug_workspace_v2::FileContentDigest::new(digest, 64 * 1024 * 1024)
+                            .unwrap(),
+                    ),
+                )
+                .unwrap(),
+                Entry::new(
+                    "b".into(),
+                    0o644,
+                    Node::File(
+                        slug_workspace_v2::FileContentDigest::new([2; 32], 1024 * 1024).unwrap(),
+                    ),
+                )
+                .unwrap(),
+            ],
         )
+        .unwrap()
     };
     let source = make([1; 32]);
     let view = RepositoryWorkspaceReadView::from_source(source.clone()).unwrap();
     assert!(view.workspace_state().is_none());
     assert!(view.repo_spec().is_none());
-    assert!(Arc::ptr_eq(view.source_state().unwrap(), &source));
+    assert!(view.source_state().unwrap().same_allocation(&source));
     let partition = view.storage_partition().unwrap();
     assert!(partition.source_state_bytes() < 64 * 1024);
     let t = complete_execute(&transcript(), manifest(vec![view.clone()]));
@@ -815,7 +812,7 @@ fn source_digest_view_is_exact_bounded_and_not_mutable_process_body_history() {
             ) = (a, b)
             {
                 source_calls += 1;
-                assert!(!Arc::ptr_eq(a, b));
+                assert!(!a.same_allocation(b));
             }
             Ok::<_, ()>(a == b)
         }),

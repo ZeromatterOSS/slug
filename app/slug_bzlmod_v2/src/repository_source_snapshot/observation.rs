@@ -20,7 +20,7 @@ fn validate_context(
 pub struct RepositorySourceSnapshotObservation {
     context: Arc<RepositoryWorkspaceContext>,
     request: Arc<RepositorySourceSnapshotRequest>,
-    state: Option<Arc<RepositorySourceSnapshotState>>,
+    state: Option<RepositorySourceSnapshotState>,
 }
 impl RepositorySourceSnapshotObservation {
     pub fn from_epoch(
@@ -44,7 +44,7 @@ impl RepositorySourceSnapshotObservation {
     pub fn request(&self) -> &Arc<RepositorySourceSnapshotRequest> {
         &self.request
     }
-    pub fn state(&self) -> Option<&Arc<RepositorySourceSnapshotState>> {
+    pub fn state(&self) -> Option<&RepositorySourceSnapshotState> {
         self.state.as_ref()
     }
 }

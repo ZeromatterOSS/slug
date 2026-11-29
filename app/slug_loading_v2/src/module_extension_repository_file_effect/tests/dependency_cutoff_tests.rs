@@ -231,7 +231,7 @@ async fn unchanged_a(
     (stage, before, counter.count.load(Ordering::Relaxed))
 }
 
-async fn builtin_state(lease: u64) -> Arc<slug_bzlmod_v2::RepositorySourceSnapshotState> {
+async fn builtin_state(lease: u64) -> slug_bzlmod_v2::RepositorySourceSnapshotState {
     // Same genuine mapping/catalog producer pattern as the existing repository
     // context Source snapshot fixture. No native owner/authority is constructed.
     use slug_bzlmod_v2::RepositorySourceSnapshotEntry as Entry;
@@ -303,7 +303,7 @@ async fn builtin_state(lease: u64) -> Arc<slug_bzlmod_v2::RepositorySourceSnapsh
         )
         .unwrap();
     entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
-    Arc::new(slug_bzlmod_v2::RepositorySourceSnapshotState::new(reservation, entries).unwrap())
+    slug_bzlmod_v2::RepositorySourceSnapshotState::new(reservation, entries).unwrap()
 }
 
 async fn original_dependency_cutoffs(scoped: bool) {

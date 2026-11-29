@@ -72,7 +72,7 @@ pub(super) struct WorkspaceReplay {
         SmallMap<slug_identity_v2::CanonicalRepoName, RepositoryMaterializationEpochEntry>,
     sources: SmallMap<
         slug_identity_v2::CanonicalRepoName,
-        Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>,
+        slug_bzlmod_v2::RepositorySourceSnapshotState,
     >,
     #[allocative(skip)]
     pub(super) error: Option<RepositoryRuleInvocationError>,

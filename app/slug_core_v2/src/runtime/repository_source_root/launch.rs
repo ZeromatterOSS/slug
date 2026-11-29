@@ -194,7 +194,7 @@ pub(in crate::runtime::repository_physical_root) struct FinalizedSource {
 }
 pub(in crate::runtime::repository_physical_root) struct SourceFinalize {
     builder: SourceRootBuilder,
-    state: Arc<State>,
+    state: State,
     state_credit: ResourceCredit,
     incoming: Option<SourceMountSeed>,
     writable_archive_parent: WritableArchiveParent,
@@ -207,7 +207,7 @@ pub(in crate::runtime::repository_physical_root) struct SourceFinalize {
 impl SourceFinalize {
     pub(in crate::runtime::repository_physical_root) fn new(
         mut builder: SourceRootBuilder,
-        state: Arc<State>,
+        state: State,
         state_credit: ResourceCredit,
         observer: super::super::progress::command::RepositoryWorkspaceRetirementObserver,
     ) -> Result<Self, PhysicalRootError> {

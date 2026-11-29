@@ -24,7 +24,7 @@ impl RepositoryWorkspaceCommand {
     pub(in crate::runtime) fn source_links_for_declared(
         &self,
         snapshot: &SelectedProcessSources,
-        declared: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<SourceLinkSet>, PhysicalRootError> {
@@ -33,7 +33,7 @@ impl RepositoryWorkspaceCommand {
             return Err(PhysicalRootError::Resource);
         }
         // The borrowed scan allocates nothing. A comparison memo may retain
-        // foreign Arcs only after their complete allocation guard is admitted.
+        // foreign states only after their complete allocation guard is admitted.
         let mut foreign = 0usize;
         for state in declared {
             let slot = self
@@ -50,7 +50,7 @@ impl RepositoryWorkspaceCommand {
                 .projection()
                 .source_state()
                 .ok_or(PhysicalRootError::Reservation)?;
-            if !Arc::ptr_eq(canonical, state) {
+            if !canonical.same_allocation(state) {
                 foreign = add(
                     foreign,
                     state

@@ -150,7 +150,7 @@ impl Hash for RepositoryWorkspaceOperationId {
 pub struct RepositoryWorkspaceOperationDemand {
     request: Arc<RepositoryWorkspaceRequest>,
     selected: Arc<[RepositoryMaterializationEpochEntry]>,
-    prefix_source_states: Arc<[Arc<crate::RepositorySourceSnapshotState>]>,
+    prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
 }
 impl fmt::Debug for RepositoryWorkspaceOperationDemand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -171,7 +171,7 @@ impl RepositoryWorkspaceOperationDemand {
     pub fn new_with_sources(
         request: Arc<RepositoryWorkspaceRequest>,
         selected: Arc<[RepositoryMaterializationEpochEntry]>,
-        prefix_source_states: Arc<[Arc<crate::RepositorySourceSnapshotState>]>,
+        prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
     ) -> Result<Self, RepositoryWorkspaceError> {
         if selected
             .len()
@@ -341,7 +341,7 @@ impl RepositoryWorkspaceOperationDemand {
     pub fn selected_entries(&self) -> &[RepositoryMaterializationEpochEntry] {
         &self.selected
     }
-    pub fn declared_sources(&self) -> &[Arc<crate::RepositorySourceSnapshotState>] {
+    pub fn declared_sources(&self) -> &[crate::RepositorySourceSnapshotState] {
         &self.prefix_source_states
     }
 }

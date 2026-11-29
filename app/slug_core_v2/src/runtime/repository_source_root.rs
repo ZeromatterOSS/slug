@@ -24,7 +24,7 @@ pub(in crate::runtime) use reader::RepositorySourceReader;
 
 pub(in crate::runtime) struct RepositorySourceRoot {
     pub(super) file: File,
-    state: Arc<State>,
+    state: State,
     pub(super) identity: RootIdentity,
     pub(super) frozen_archive_quota: Option<FrozenArchiveQuota>,
     pub(super) resources: Arc<RepositoryRootResources>,
@@ -107,7 +107,7 @@ impl SealedSourceSnapshot {
     pub(in crate::runtime) fn root(&self) -> &Arc<RepositorySourceRoot> {
         &self.root
     }
-    pub(in crate::runtime) fn state(&self) -> &Arc<State> {
+    pub(in crate::runtime) fn state(&self) -> &State {
         &self.root.state
     }
     pub(in crate::runtime) fn reservation(&self) -> &Arc<Reservation> {
@@ -138,7 +138,7 @@ impl RepositorySourceRoot {
     ) -> Option<Arc<crate::runtime::repository_io::source_snapshots::SourceSnapshotClaim>> {
         self.backing.source_snapshot_claim()
     }
-    pub(in crate::runtime) fn state(&self) -> &Arc<State> {
+    pub(in crate::runtime) fn state(&self) -> &State {
         &self.state
     }
     pub(in crate::runtime) fn reservation(&self) -> &Arc<Reservation> {
@@ -346,7 +346,7 @@ impl SourceRootBuilder {
     }
     pub(super) fn seal(
         self,
-        expected: Arc<State>,
+        expected: State,
         host_observations: PathObservationEpoch,
         scope: &Arc<SourceServiceScope>,
         active: &(dyn Fn() -> bool + Sync),

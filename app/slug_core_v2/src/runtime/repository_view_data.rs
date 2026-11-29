@@ -84,7 +84,7 @@ impl NativeReadViewData {
             view.source_state(),
         ) {
             (Some(a), Some(b), None, None) => Arc::ptr_eq(a, b),
-            (None, None, Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None, Some(a), Some(b)) => a.same_allocation(b),
             _ => false,
         }
     }

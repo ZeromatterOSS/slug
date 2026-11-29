@@ -157,7 +157,7 @@ async fn builtin(
         )
         .unwrap();
     entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
-    let state = Arc::new(RepositorySourceSnapshotState::new(reservation.clone(), entries).unwrap());
+    let state = RepositorySourceSnapshotState::new(reservation.clone(), entries).unwrap();
     let epoch = Arc::new(
         RepositorySourceSnapshotEpoch::fresh(workspace, lease)
             .unwrap()
@@ -495,10 +495,11 @@ async fn general_source_symlink_preserves_projection_and_admits_directory_and_da
                         assert!(view.workspace_state().is_none());
                         assert!(view.repo_spec().is_none());
                         assert_eq!(need.declared_sources().len(), 1);
-                        assert!(Arc::ptr_eq(
-                            view.source_state().unwrap(),
-                            &snapshots.states().unwrap()[0]
-                        ));
+                        assert!(
+                            view.source_state()
+                                .unwrap()
+                                .same_allocation(&snapshots.states().unwrap()[0])
+                        );
                         epoch = complete_symlink(&epoch, &need);
                     }
                     RepositoryWorkspaceOperation::Exists(path) => {

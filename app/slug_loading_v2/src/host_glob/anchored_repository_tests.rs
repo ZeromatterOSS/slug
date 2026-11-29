@@ -483,32 +483,30 @@ async fn source_route(
         )
         .unwrap(),
     );
-    let state = Arc::new(
-        RepositorySourceSnapshotState::new(
-            reservation,
-            vec![
-                RepositorySourceSnapshotEntry::new(
-                    "".into(),
-                    0o755,
-                    RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-                RepositorySourceSnapshotEntry::new(
-                    "dir".into(),
-                    0o755,
-                    RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-                RepositorySourceSnapshotEntry::new(
-                    "dir/leaf".into(),
-                    0o644,
-                    RepositorySourceSnapshotNode::File(FileContentDigest::new([9; 32], 4).unwrap()),
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap(),
-    );
+    let state = RepositorySourceSnapshotState::new(
+        reservation,
+        vec![
+            RepositorySourceSnapshotEntry::new(
+                "".into(),
+                0o755,
+                RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+            RepositorySourceSnapshotEntry::new(
+                "dir".into(),
+                0o755,
+                RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+            RepositorySourceSnapshotEntry::new(
+                "dir/leaf".into(),
+                0o644,
+                RepositorySourceSnapshotNode::File(FileContentDigest::new([9; 32], 4).unwrap()),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
     let source = RepositoryWorkspaceReadView::from_source(state).unwrap();
     let transcript = realization.transcript();
     let target = "/__slug_repositories__/glob-source/dir";

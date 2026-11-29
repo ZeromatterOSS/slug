@@ -3475,6 +3475,7 @@ dependencies = [
  "starlark_map",
  "tempfile",
  "tokio",
+ "triomphe",
  "url",
 ]
 

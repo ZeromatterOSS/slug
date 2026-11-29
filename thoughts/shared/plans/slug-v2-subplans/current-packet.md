@@ -6,22 +6,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-Sparse preparation omits seven empty map allocations per path-only Need. Pack
-captured Source headers and rows next. [Backing][backing-sample] measured 3.65 s
-before upload versus Bazel’s 0.33 s. Match operations across CrateInfo and Build
-with fresh authority. [Retained gate][current-retained-gate] shows 3.51–3.87 s extra before queue.
+[Compact layout][compact-layout] packs Source rows and omits empty maps.
+Build averaged 136 ms faster in four pairs.
+[Backing][backing-sample] puts Slug at 3.65 s before upload versus 0.33 s for Bazel.
+Match CrateInfo and Build work with fresh authority. The
+[retained gate][current-retained-gate] has a 3.51–3.87 s pre-queue gap.
 
-The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and actions
-across cold, warm, edition change and restoration. Bank refund, HTTPS freshness,
-retained readers and Archive exact/+1 passed. Protected `21f271d4b` passed
-confinement, ten NativeLink and 57 CLI provenance rows. [Stage 8][stage8]
-matched four CrateInfo cases per route.
+Inactive [CrateInfo][rust-oracle] and actions matched cold, warm, after an
+edition change and after restoration. [Stage 8][stage8] matched four cases per
+route. `21f271d4b` covers confinement, ten NativeLink and 57 CLI provenance rows,
+bank refunds, HTTPS, held readers and Archive exact/+1.
 
-Core rechecks sources before REAPI failures with empty stdout and at most 1 MiB
-of inline or verified CAS stderr. Loading preserves operands, source, ordered
-loads and consumed globs. Registration reuses results with current observations.
-Query certifies Host cycles in live DICE. Rooted observations check descriptor
-identity, search access and source.
+Core rechecks sources before REAPI failures with empty stdout and up to 1 MiB of
+inline or verified CAS stderr. Loading preserves operands, source, ordered loads
+and consumed globs. Registration reuses results with current observations.
+Query certifies Host cycles. Rooted observations check FD identity and search access.
 
 Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
 ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
@@ -214,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
+[compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json

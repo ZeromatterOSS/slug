@@ -96,6 +96,10 @@ fn digest_state_enforces_exact_file_and_total_limits_without_body_retention() {
 
 #[test]
 fn closed_state_sizing_counts_path_and_replaced_link_capacity() {
+    assert_eq!(
+        std::mem::size_of::<RepositorySourceSnapshotState>(),
+        std::mem::size_of::<usize>()
+    );
     let r = reservation(7, 1);
     let capture = |capacity| {
         let mut path = CompactString::with_capacity(capacity);
@@ -230,24 +234,25 @@ fn complete_tree_rejects_missing_parents_aliases_and_escaping_literal_links() {
 
 #[test]
 fn snapshot_epoch_is_command_bound_and_rejects_replay_and_revocation() {
-    let state = Arc::new(
+    let state =
         RepositorySourceSnapshotState::new(reservation(7, 1), vec![root(), file("data", 1)])
-            .unwrap(),
-    );
+            .unwrap();
     let epoch =
         RepositorySourceSnapshotEpoch::fresh(NormalizedAbsolutePath::new("/workspace").unwrap(), 7)
             .unwrap();
     assert!(epoch.find(&request(7)).unwrap().is_none());
     let epoch = epoch.with_snapshot(state.clone()).unwrap();
-    assert!(Arc::ptr_eq(
-        epoch.find(&request(7)).unwrap().unwrap(),
-        &state
-    ));
-    assert_eq!(epoch.clone(), epoch.with_snapshot(state).unwrap());
-    let changed = Arc::new(
-        RepositorySourceSnapshotState::new(reservation(7, 2), vec![root(), file("data", 1)])
-            .unwrap(),
+    assert!(
+        epoch
+            .find(&request(7))
+            .unwrap()
+            .unwrap()
+            .same_allocation(&state)
     );
+    assert_eq!(epoch.clone(), epoch.with_snapshot(state).unwrap());
+    let changed =
+        RepositorySourceSnapshotState::new(reservation(7, 2), vec![root(), file("data", 1)])
+            .unwrap();
     assert_eq!(
         epoch.with_snapshot(changed).unwrap_err(),
         RepositoryWorkspaceError::ReplayConflict

@@ -166,7 +166,7 @@ async fn workspace_policy_default_and_cached_switches_are_dice_observed() {
     }
 }
 
-fn builtin_source_state(lease: u64, digest: u8) -> Arc<crate::RepositorySourceSnapshotState> {
+fn builtin_source_state(lease: u64, digest: u8) -> crate::RepositorySourceSnapshotState {
     let route = Arc::new(crate::HostCanonicalRepositoryRoute::builtin(
         NormalizedAbsolutePath::new("/workspace").unwrap(),
         crate::HostBuiltinBazelToolsRepositoryMapping::testing(),
@@ -182,35 +182,33 @@ fn builtin_source_state(lease: u64, digest: u8) -> Arc<crate::RepositorySourceSn
         )
         .unwrap(),
     );
-    Arc::new(
-        crate::RepositorySourceSnapshotState::new(
-            reservation,
-            vec![
-                crate::RepositorySourceSnapshotEntry::new(
-                    "".into(),
-                    0o755,
-                    crate::RepositorySourceSnapshotNode::Directory,
-                )
-                .unwrap(),
-                crate::RepositorySourceSnapshotEntry::new(
-                    "data".into(),
-                    0o644,
-                    crate::RepositorySourceSnapshotNode::File(
-                        slug_workspace_v2::FileContentDigest::new([digest; 32], 1).unwrap(),
-                    ),
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap(),
+    crate::RepositorySourceSnapshotState::new(
+        reservation,
+        vec![
+            crate::RepositorySourceSnapshotEntry::new(
+                "".into(),
+                0o755,
+                crate::RepositorySourceSnapshotNode::Directory,
+            )
+            .unwrap(),
+            crate::RepositorySourceSnapshotEntry::new(
+                "data".into(),
+                0o644,
+                crate::RepositorySourceSnapshotNode::File(
+                    slug_workspace_v2::FileContentDigest::new([digest; 32], 1).unwrap(),
+                ),
+            )
+            .unwrap(),
+        ],
     )
+    .unwrap()
 }
 
 #[test]
 fn operation_demand_authenticates_independent_source_declarations_against_execute_manifest() {
     let t = transcript();
     let source = builtin_source_state(7, 1);
-    let with = |sources: Vec<Arc<crate::RepositorySourceSnapshotState>>| {
+    let with = |sources: Vec<crate::RepositorySourceSnapshotState>| {
         let RepositoryWorkspaceOperation::Execute(command) = execute() else {
             panic!("execute fixture")
         };
@@ -294,7 +292,7 @@ fn source_declarations_keep_nonexecute_prefixes_and_refuse_alias_foreign_limit_a
         original.try_union(&changed),
         Err(SourcePreparationNeedsError::ConflictingWorkspaceOperation { .. })
     ));
-    let refused_sources: [Arc<[Arc<crate::RepositorySourceSnapshotState>]>; 2] = [
+    let refused_sources: [Arc<[crate::RepositorySourceSnapshotState]>; 2] = [
         Arc::from([builtin_source_state(8, 1)]),
         Arc::from([source.clone(), source.clone()]),
     ];

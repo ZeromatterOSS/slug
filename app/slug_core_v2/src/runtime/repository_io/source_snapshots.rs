@@ -232,7 +232,7 @@ impl RepositoryMaterializer {
         ticket: &ReservedSourceSnapshot,
         sealed: crate::runtime::repository_physical_root::source::SealedSourceSnapshot,
         scope: &Arc<SourceServiceScope>,
-    ) -> Result<Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>, RepositorySessionError> {
+    ) -> Result<slug_bzlmod_v2::RepositorySourceSnapshotState, RepositorySessionError> {
         self.check_command_scope(token, scope)?;
         if ticket.token != token
             || sealed.reservation() != ticket.reservation()

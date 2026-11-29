@@ -429,7 +429,7 @@ fn initialize_requested(
         let state = actor
             .adopt_source_snapshot(token, &ticket, receipt, scope)
             .unwrap();
-        assert!(Arc::ptr_eq(&state, root.state()));
+        assert!(state.same_allocation(root.state()));
         (token, command, root)
     })
 }

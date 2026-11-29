@@ -7,7 +7,7 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub(crate) enum RepositoryWorkspaceSourceBinding {
-    Source(Arc<RepositorySourceSnapshotState>),
+    Source(RepositorySourceSnapshotState),
     Materialized(RepositoryMaterializationEpochEntry),
 }
 pub(crate) type PreparedRepositoryWorkspaceBindings =

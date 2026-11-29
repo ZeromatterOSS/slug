@@ -84,7 +84,7 @@ impl SelectedProcessSources {
                     && data
                         .projection()
                         .source_state()
-                        .is_some_and(|state| Arc::ptr_eq(row.root.state(), state))
+                        .is_some_and(|state| row.root.state().same_allocation(state))
             });
         }
         self.rows.iter().any(|row| {
@@ -167,7 +167,7 @@ impl RepositoryMaterializer {
         token: RepositorySessionToken,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<SelectedProcessSources, PhysicalRootError> {
@@ -378,7 +378,7 @@ impl RepositoryMaterializer {
         request: RepositoryWorkspaceRequest,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<RepositoryWorkspaceCommand, PhysicalRootError> {
@@ -406,7 +406,7 @@ impl RepositoryMaterializer {
         request: RepositoryWorkspaceRequest,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         source_epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
         readers: &Arc<crate::runtime::native_source_access::NativeReaderResources>,
         scope: &Arc<SourceServiceScope>,
@@ -435,7 +435,7 @@ impl RepositoryMaterializer {
         request: RepositoryWorkspaceRequest,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         source_epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
         readers: &Arc<crate::runtime::native_source_access::NativeReaderResources>,
         scope: &Arc<SourceServiceScope>,
@@ -464,7 +464,7 @@ impl RepositoryMaterializer {
         request: RepositoryWorkspaceRequest,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         source_epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
         readers: &Arc<crate::runtime::native_source_access::NativeReaderResources>,
         runtime: &tokio::runtime::Runtime,
@@ -554,7 +554,7 @@ impl RepositoryMaterializer {
         request: RepositoryWorkspaceRequest,
         selected: &[Arc<RepositoryMaterializationRequest>],
         results: &RepositoryMaterializationResultEpoch,
-        declared_sources: &[Arc<slug_bzlmod_v2::RepositorySourceSnapshotState>],
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         current_sources: Option<(
             &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
             &Arc<crate::runtime::native_source_access::NativeReaderResources>,

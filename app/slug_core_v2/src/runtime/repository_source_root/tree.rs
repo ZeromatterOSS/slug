@@ -79,12 +79,11 @@ impl CapturedTree {
         self,
         reservation: Arc<Reservation>,
         resources: &Arc<RepositoryRootResources>,
-    ) -> Result<(Arc<State>, ResourceCredit), PhysicalRootError> {
+    ) -> Result<(State, ResourceCredit), PhysicalRootError> {
         let bytes = State::retained_storage_bytes_for(&reservation, &self.entries)
             .map_err(PhysicalRootError::Protocol)?;
-        let credit = resources.reserve(add(bytes, arc_bytes::<State>()?)?, 0, 0)?;
-        let state =
-            Arc::new(State::new(reservation, self.entries).map_err(PhysicalRootError::Protocol)?);
+        let credit = resources.reserve(bytes, 0, 0)?;
+        let state = State::new(reservation, self.entries).map_err(PhysicalRootError::Protocol)?;
         Ok((state, credit))
     }
 }
