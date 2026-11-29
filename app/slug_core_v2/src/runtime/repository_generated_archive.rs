@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
-use flate2::read::MultiGzDecoder;
 use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 #[cfg(not(all(
     target_os = "linux",
@@ -289,13 +288,9 @@ fn extract_with_destination_and_limits(
             )
         }
         GeneratedRepositoryArchiveFormat::TarGz => {
-            // flate2 bounds each optional extra/name/comment header field to
-            // 65535 bytes. Reserve their storage before the constructor parses
-            // the first header; later concatenated members reuse the decoder.
-            let _gzip_header_credit =
-                source_service::buffer(scope, 256 * 1024).map_err(materialization)?;
+            let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
             extract_tar(
-                MultiGzDecoder::new(capture),
+                decoder,
                 root,
                 strip_prefix,
                 active,

@@ -1,0 +1,171 @@
+{
+  "baseline_source": "2700564192c8324328e606960b9dc01956d5f439",
+  "scope": "Protected pinned Rust Build following CrateInfo on each fresh retained daemon. Untraced ABBA comparison, exact four worker outputs and six unchanged sealed archive backings per lane.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "thresholds": {
+    "mean_first_worker_saving_ns_min": 100000000,
+    "mean_combined_saving_ns_min": 0,
+    "mean_peak_rss_ratio_max": 1.02
+  },
+  "columns": [
+    "lane",
+    "prime_elapsed_ns",
+    "preworker_ns",
+    "elapsed_ns",
+    "combined_ns",
+    "accounted_peak_kib",
+    "verified_peak_kib"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      11808360635,
+      7063283545,
+      9706127613,
+      21514488248,
+      1226536,
+      654824
+    ],
+    [
+      "candidate-a",
+      11663710317,
+      6664024774,
+      9562754709,
+      21226465026,
+      657336,
+      657336
+    ],
+    [
+      "candidate-b",
+      11757366398,
+      6886592443,
+      9741868880,
+      21499235278,
+      656128,
+      656128
+    ],
+    [
+      "base-b",
+      12065187176,
+      6884557555,
+      9819853652,
+      21885040828,
+      656812,
+      656812
+    ]
+  ],
+  "paired_savings_ns": [
+    [
+      144650318,
+      399258771,
+      143372904,
+      288023222
+    ],
+    [
+      307820778,
+      -2034888,
+      77984772,
+      385805550
+    ]
+  ],
+  "mean_first_worker_saving_ns": 198611941.5,
+  "mean_combined_saving_ns": 336914386,
+  "mean_peak_rss_ratio": {
+    "accounted_peak_kib": 0.6974090821239622,
+    "verified_peak_kib": 1.0013936793439644
+  },
+  "baseline_cli_sha256": "94d9c4f01ebf6b8eb0ca7a6c54d3c2afe315eb7770c1b8f991796f851d760a10",
+  "candidate_cli_sha256": "2321eace04b41ef863bb0f53a19b53f8f439e073301041474a000445cf4bfa34",
+  "checks": {
+    "core": 56,
+    "reapi": 5
+  },
+  "allocations": {
+    "columns": [
+      "allocations",
+      "peak_bytes"
+    ],
+    "rows": {
+      "raw_inflate": [
+        1,
+        47552
+      ],
+      "maximum_headers_and_reset": [
+        60,
+        285119
+      ],
+      "invalid_second_crc": [
+        63,
+        285119
+      ]
+    },
+    "decoder_reservation_bytes": 65536,
+    "header_and_input_reservation_bytes": 262144
+  },
+  "decoder": {
+    "flate2": "1.1.9",
+    "zlib-rs": "0.6.8"
+  },
+  "lock_sha256": {
+    "Cargo.lock": "43f81208720878d2ad0548a908fdd9db8a50f6894bb346870851b806422b70d9",
+    "Cargo.Bazel.lock": "29b2230147a2b6a7a7424d4b6802104269e234ae00c24fc7be642d20e07ee67c",
+    "MODULE.bazel.lock": "bcdda78dd82aab5fd7ab1796985a78322b50178dceed7669c1b20173c2634302"
+  },
+  "raw": {
+    "paired": {
+      "path": "/run/media/system/Colossus/dev/.bp.xa4qEe/summary.json",
+      "sha256": "979a12fff7ce4eba3c89ad8e5e8442ee55063517ea37be0971a88003f2b00f00"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/qualification.tail",
+      "sha256": "24e5633883066a1044cb2e65331a675be2bc422ba380dd9719b72c877a60fb24"
+    },
+    "core_tests": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/core-tests.tail",
+      "sha256": "a0a51b65e5e87f68b9d7d6c423c261e50de77de7c3840240a067e0a9272685e5"
+    },
+    "reapi_tests": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/reapi-tests.tail",
+      "sha256": "765536a6d8b386fcce2195565b37f39ac24f0327f84ad61acd1a93e5ae9b0c01"
+    },
+    "allocator": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/allocator.tail",
+      "sha256": "9205bb7e7cc169d3db973a208387a9602de15c64ea6a87068bf5a1104b861d2a"
+    },
+    "allocator_source": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/allocator/src/main.rs",
+      "sha256": "07a1ab7b0eeff10b90d48e963c59e686c8bad907f194a30c0058ad6d35447f37"
+    },
+    "bazel_locked": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/bazel-locked.tail",
+      "sha256": "bfc8feeabd37c43db57aaec084561779b9d041edc784a202d16c65673e7db281"
+    },
+    "bazel_decoder_path": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/bazel-decoder-path.tail",
+      "sha256": "be8a1a718d0f5912cf392a1917888b2e0b05cb99b6b5020fb2f9b0902800c5ac"
+    },
+    "bazel_decoder_build": {
+      "path": "/tmp/slug-wp425-rust-gzip-backend.Y58Xad/bazel-decoder-build.tail",
+      "sha256": "4588b76ba19ff5b0c7f5d006653de044ac64ee894b130d5a244679b9d6c75e41"
+    }
+  },
+  "thresholds_passed": true
+}

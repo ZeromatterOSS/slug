@@ -3006,6 +3006,15 @@ Execute12 accepted then Execute13 pending at typed SourceWorkDeadline; exact168/
 cleanup. Prefix progress is not causal speed or completed-command RSS. Attribute
 current reached work next; no blind repeat or presumed API repair.
 
+### Charged gzip decoding
+
+BCR and generated archives share `flate2` framing and the Rust `zlib-rs`
+inflater. Reserve 256 KiB for headers and input and 64 KiB for codec state
+before construction. The owned decoder drops before both charges release.
+Preserve complete trailer validation, streaming byte limits, rooted writes
+and both Source manifests. The
+[gzip backend receipt](wp1225-rust-gzip-backend-acceptance-2026-11-29.json) pins the lock and validation evidence.
+
 ### Bounded actual XZ decoder allocations
 
 Implementation status: independent design/source/final review ACCEPT;

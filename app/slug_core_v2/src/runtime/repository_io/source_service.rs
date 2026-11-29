@@ -1,8 +1,11 @@
 //! Diagnostic source accounting; none of these helpers mints source authority.
+use std::io::BufReader;
 use std::io::Read;
 use std::io::Write;
 use std::io::{self};
 use std::sync::Arc;
+
+use flate2::bufread::MultiGzDecoder;
 
 use crate::runtime::dice::source_service::SourceBufferReservation;
 pub(in crate::runtime) use crate::runtime::dice::source_service::SourceBufferSite;
@@ -58,6 +61,120 @@ pub(in crate::runtime) fn decoder(
     scope
         .map(|s| s.reserve_decoder(bytes).map_err(|e| e.to_string()))
         .transpose()
+}
+
+// flate2 1.1.9 retains one member header with three fields capped at 65,535
+// bytes each. Include Vec growth and the explicit compressed input buffer.
+const GZIP_INPUT_BYTES: usize = 8 * 1024;
+const GZIP_HEADER_BYTES: usize = 256 * 1024;
+// zlib-rs 0.6.8 allocates one aligned inflate state and 32 KiB history
+// window. Gzip member reset reuses that state.
+const GZIP_DECODER_BYTES: usize = 64 * 1024;
+
+pub(in crate::runtime) fn gzip_decoder<R: Read>(
+    input: R,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<impl Read + use<R>, String> {
+    // The constructor can read and allocate while parsing the first header.
+    let header = buffer(scope, GZIP_HEADER_BYTES)?;
+    let credit = decoder(scope, GZIP_DECODER_BYTES)?;
+    Ok(ScopedGzipDecoder {
+        stream: MultiGzDecoder::new(BufReader::with_capacity(GZIP_INPUT_BYTES, input)),
+        _header: header,
+        _decoder: credit,
+    })
+}
+
+struct ScopedGzipDecoder<R: Read> {
+    // Drop the codec and its header before releasing either charge.
+    stream: MultiGzDecoder<BufReader<R>>,
+    _header: Option<SourceBufferReservation>,
+    _decoder: Option<SourceDecoderReservation>,
+}
+
+impl<R: Read> Read for ScopedGzipDecoder<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(output)
+    }
+}
+
+#[cfg(test)]
+mod gzip_tests {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use flate2::Compression;
+    use flate2::GzBuilder;
+
+    use super::*;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    fn scope(buffer_bytes: usize, decoder_bytes: usize) -> Arc<SourceServiceScope> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        SourceServiceScope::new_for_test(
+            slug_workspace_v2::NormalizedAbsolutePath::new("/workspace").unwrap(),
+            deadline,
+            deadline + Duration::from_secs(1),
+            SourceServiceLimits {
+                live_buffer_bytes: buffer_bytes,
+                live_decoder_bytes: decoder_bytes,
+                ..SourceServiceLimits::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gzip_member_validation_keeps_credits_until_drop() {
+        let mut member = GzBuilder::new()
+            .extra(vec![42; 65_535])
+            .filename(vec![b'f'; 65_535])
+            .comment(vec![b'c'; 65_535])
+            .write(Vec::new(), Compression::fast());
+        member.write_all(b"payload").unwrap();
+        let member = member.finish().unwrap();
+        let mut gzip = member.clone();
+        gzip.extend(&member);
+
+        let scope = scope(GZIP_HEADER_BYTES, GZIP_DECODER_BYTES);
+        let mut decoder = gzip_decoder(gzip.as_slice(), Some(&scope)).unwrap();
+        let mut output = Vec::new();
+        decoder.read_to_end(&mut output).unwrap();
+        assert_eq!(output, b"payloadpayload");
+        assert_eq!(scope.snapshot().live_buffer_bytes, GZIP_HEADER_BYTES);
+        assert_eq!(scope.snapshot().live_decoder_bytes, GZIP_DECODER_BYTES);
+        drop(decoder);
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        assert_eq!(scope.snapshot().live_decoder_bytes, 0);
+
+        let footer = gzip.len() - 8;
+        gzip[footer] ^= 1;
+        let mut decoder = gzip_decoder(gzip.as_slice(), Some(&scope)).unwrap();
+        assert!(decoder.read_to_end(&mut Vec::new()).is_err());
+        drop(decoder);
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        assert_eq!(scope.snapshot().live_decoder_bytes, 0);
+    }
+
+    #[test]
+    fn gzip_denied_credits_prevent_header_reads() {
+        struct Unreadable;
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("gzip header read before admission");
+            }
+        }
+
+        for (buf, codec) in [
+            (GZIP_HEADER_BYTES - 1, GZIP_DECODER_BYTES),
+            (GZIP_HEADER_BYTES, GZIP_DECODER_BYTES - 1),
+        ] {
+            let scope = scope(buf, codec);
+            assert!(gzip_decoder(Unreadable, Some(&scope)).is_err());
+            assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+            assert_eq!(scope.snapshot().live_decoder_bytes, 0);
+        }
+    }
 }
 
 /// Bound the decoder request BEFORE read. At the exact service cap only a

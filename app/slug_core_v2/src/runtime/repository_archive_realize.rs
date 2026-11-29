@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
-use flate2::read::MultiGzDecoder;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -181,9 +180,9 @@ fn extract_to(
     capture
         .seek(SeekFrom::Start(0))
         .map_err(|error| materialization(format!("seeking verified archive capture: {error}")))?;
-    let decoder = MultiGzDecoder::new(capture);
-    let _decoder_buffer_credit =
+    let _parser_buffer_credit =
         source_service::buffer(scope, 64 * 1024 + 1024).map_err(materialization)?;
+    let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
     let mut tar = BoundedTarReader::new(decoder, active, scope);
     let mut namespace = BTreeMap::<String, EntryKind>::new();
     let mut symlinks = Vec::new();
