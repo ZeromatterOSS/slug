@@ -1,0 +1,80 @@
+{
+  "source": "7d4d64dab36c5bec52de15f42fed5eb2049f4d50",
+  "scope": "Protected retained Rust Build after the pinned CrateInfo prime with fresh NativeLink. Source spans completed before the first transport Execute.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [1, 4635435, 7398400],
+    [1, 4641555, 389042688],
+    [1, 4641556, 21228544],
+    [1, 4641557, 41669120],
+    [1, 4641558, 194702336],
+    [1, 4641559, 166473728]
+  ],
+  "build_wall_ns": 9468977491,
+  "first_worker_ns": 6797630148,
+  "columns": [
+    "pre_execute_calls",
+    "pre_execute_wall_ns",
+    "process_cpu_ns"
+  ],
+  "rows": {
+    "SourceSnapshot": [4, 1062652276, 1033942787],
+    "SourceInputCapture": [4, 91284762, 91007319],
+    "SourceBootstrap": [4, 971321734, 942792598],
+    "SourcePopulate": [4, 776460659, 774428753],
+    "SourceArchiveVerify": [8, 79771237, 79748142],
+    "SourceArchiveExtract": [4, 527005967, 525257348],
+    "SourceArchiveOverlay": [4, 264672, 264740],
+    "BcrTarRead": [23043, 412762932, 411842394],
+    "BcrTarWrite": [7569, 33456642, 33435883],
+    "SourceManifestWritable": [4, 167082324, 166789604],
+    "SourceFinalize": [4, 179364612, 165692105],
+    "SourceManifestFrozen": [4, 164223854, 163919936],
+    "SourceAdoption": [4, 20500, 118270]
+  },
+  "interpretation": [
+    "Four actual gzip Source archives extracted into freshly initialized roots. Extract time includes decoding, parsing and filesystem operations. BCR tar read and write spans cover the shared BCR reader, including byte charging and discarded input. Their timings do not isolate decompression.",
+    "The writable and frozen complete manifest scans took 167 and 164 ms. Retain both."
+  ],
+  "candidate_contract": [
+    "Verify the exact compressed SHA and format cohort between CrateInfo and Build. Extend the existing charged optional decoded archive replay owner with a separate gzip identity for verified Source archives.",
+    "Use fresh compressed capture and verification, current scope and existing backing, decoder, decoded-byte and FD bounds. Record only after validated gzip EOF and accepted TAR processing. Feed a replay through the same parser, rooted writes, hash and manifest acceptance. Keep ordinary decode for misses and failed admission.",
+    "Qualify exact Source contents, ordering, malformed input, bounds, cancellation and lifecycle, including unchanged XZ replay custody. Measure retained protected ABBA with the exact pinned worker outputs, at least 100 ms mean first-worker saving, no combined CrateInfo and Build regression and at most 2 percent peak RSS growth."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.nLHLRl/summary.json",
+      "sha256": "a4a1aea1fa61528cfd74c2bd6071f329c5fbab9e93d5e8d98355e962cb73b0da"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-source-bootstrap-parts.8AS65v/restored-qualification.tail",
+      "sha256": "0993bc81936cb079593707c67a4bb788e43598a69db75ba55a06dd7221a46745"
+    },
+    "probe_cli_sha256": "6d4a4969c3ae5a4e763c926a1174b8fa570040008a9a1c76a42d10a08b90d4d8",
+    "probe_patches_sha256": "b4e1f9d94e10b7d685993223870faa00049071f8f1597861d6886e0371724164",
+    "restored_cli_sha256": "94d9c4f01ebf6b8eb0ca7a6c54d3c2afe315eb7770c1b8f991796f851d760a10",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
