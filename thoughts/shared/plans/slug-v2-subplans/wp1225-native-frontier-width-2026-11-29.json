@@ -1,0 +1,262 @@
+{
+  "source": "fca743a340903de923c40c3a5170b9a866d18618",
+  "prior": [
+    "wp1225-retained-gate-after-ack-2026-11-29.json",
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-native-retry-cohorts-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Rust Builds per probe after exact CrateInfo and with fresh verifying NativeLink 1.7.1. Fixed scalar rows authenticate the daemon binary, exact four ordered worker Action/output digests and six unchanged sealed XZ backings.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "installed_sha256": {
+    "reference": "397e6d6a88b5259f9edbbd0a1f7edb183bb0f1785f1f4c95ab66fa09afbe0f3f",
+    "startup": "6b43cc91df549f6762291a561ad4a4cbe662be1c790c38753922b45653e5a890",
+    "pairs": "27362beec21b8eb8907631af15a48ad93663ed656e98eaaac5f7bc53880302dd",
+    "restored": "5c5cdfba1f57b6b08a3a5acb7ff926afe227c4bab913a337063462a8de933bc3"
+  },
+  "restored_elf_differences": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "lane_columns": [
+    "probe/lane",
+    "retained_pid",
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_rss_kib"
+  ],
+  "lanes": [
+    [
+      "startup/0-slug",
+      748421,
+      7938223626,
+      5901492955,
+      660388
+    ],
+    [
+      "startup/1-slug",
+      749725,
+      7949088703,
+      5824880591,
+      654988
+    ],
+    [
+      "pairs/0-slug",
+      753031,
+      7765698284,
+      5726417962,
+      655776
+    ],
+    [
+      "pairs/1-slug",
+      754371,
+      7758645373,
+      5752149970,
+      654428
+    ]
+  ],
+  "phase_columns": [
+    "calls completed before first Execute",
+    "inclusive wall_ns before first Execute"
+  ],
+  "startup": {
+    "startup/0-slug": {
+      "RootCompute": [670, 1338194741],
+      "AttemptInjectionRevision": [670, 119861255],
+      "IdleDrain": [669, 32073117],
+      "NativeProgress": [669, 2631967829],
+      "NeedRepository": [56, 341717589],
+      "NeedPath": [406, 389934857],
+      "WorkspaceProgress": [207, 1899428216],
+      "WorkspacePreflight": [207, 4154827],
+      "ReserveAndInitialize": [57, 181730052],
+      "SourceSnapshot": [4, 772067164],
+      "SourceInputCapture": [4, 88926589],
+      "SourceBootstrap": [4, 683090055],
+      "SourceManifestWritable": [4, 112728180],
+      "SourceManifestFrozen": [4, 111775397],
+      "SourceArchiveVerify": [8, 10911],
+      "SourceArchiveExtract": [4, 424888630],
+      "OperationArchive": [7, 575018835],
+      "ArchiveAcquire": [7, 91828340],
+      "ArchiveVerifyCapture": [7, 75011655],
+      "ArchiveExtract": [7, 146383138],
+      "ArchiveSnapshot": [7, 260464786],
+      "OperationExecute": [25, 245460045],
+      "OperationFile": [111, 117601218],
+      "PhysicalSeal": [57, 158414136],
+      "TransportStart": [1, 60473273],
+      "ActionInputStage": [110, 1656889697],
+      "ActionSourceCheck": [1, 5004142],
+      "ActionCacheProbe": [1, 2712192]
+    },
+    "startup/1-slug": {
+      "RootCompute": [670, 1346164643],
+      "AttemptInjectionRevision": [670, 121324641],
+      "IdleDrain": [669, 31463531],
+      "NativeProgress": [669, 2639454959],
+      "NeedRepository": [56, 340599753],
+      "NeedPath": [406, 392541029],
+      "WorkspaceProgress": [207, 1905442894],
+      "WorkspacePreflight": [207, 4139542],
+      "ReserveAndInitialize": [57, 182533266],
+      "SourceSnapshot": [4, 774066951],
+      "SourceInputCapture": [4, 88074353],
+      "SourceBootstrap": [4, 685942388],
+      "SourceManifestWritable": [4, 112940163],
+      "SourceManifestFrozen": [4, 112822031],
+      "SourceArchiveVerify": [8, 12100],
+      "SourceArchiveExtract": [4, 425781134],
+      "OperationArchive": [7, 573885950],
+      "ArchiveAcquire": [7, 91587359],
+      "ArchiveVerifyCapture": [7, 74771964],
+      "ArchiveExtract": [7, 146581490],
+      "ArchiveSnapshot": [7, 259627262],
+      "OperationExecute": [25, 249407224],
+      "OperationFile": [111, 118042556],
+      "PhysicalSeal": [57, 156082905],
+      "TransportStart": [1, 60539354],
+      "ActionInputStage": [110, 1562605286],
+      "ActionSourceCheck": [1, 4968172],
+      "ActionCacheProbe": [1, 2838112]
+    }
+  },
+  "width_columns": [
+    "nonempty Build frontiers",
+    "rows",
+    "process maximum width",
+    "Build frontiers wider than one",
+    "rows in Build frontiers wider than one"
+  ],
+  "widths": {
+    "startup/0-slug": {
+      "deferred_repository_rows": [0, 0, 0, 0, 0],
+      "new_archive_operations": [7, 7, 1, 0, 0],
+      "new_executes": [25, 25, 1, 0, 0],
+      "new_family_width": [207, 212, 2, 5, 10],
+      "new_finalizations": [56, 57, 2, 1, 2],
+      "new_general_work": [207, 216, 2, 9, 18],
+      "new_other_operations": [121, 123, 2, 2, 4],
+      "new_source_or_archive": [11, 11, 1, 0, 0],
+      "new_source_snapshots": [4, 4, 1, 0, 0],
+      "new_workspace_reservations": [55, 57, 2, 2, 4],
+      "raw_general_work": [207, 216, 2, 9, 18],
+      "raw_source_snapshots": [4, 4, 1, 0, 0],
+      "raw_workspace_operations": [148, 155, 2, 7, 14],
+      "raw_workspace_reservations": [55, 57, 2, 2, 4]
+    },
+    "startup/1-slug": {
+      "deferred_repository_rows": [0, 0, 0, 0, 0],
+      "new_archive_operations": [7, 7, 1, 0, 0],
+      "new_executes": [25, 25, 1, 0, 0],
+      "new_family_width": [207, 212, 2, 5, 10],
+      "new_finalizations": [56, 57, 2, 1, 2],
+      "new_general_work": [207, 216, 2, 9, 18],
+      "new_other_operations": [121, 123, 2, 2, 4],
+      "new_source_or_archive": [11, 11, 1, 0, 0],
+      "new_source_snapshots": [4, 4, 1, 0, 0],
+      "new_workspace_reservations": [55, 57, 2, 2, 4],
+      "raw_general_work": [207, 216, 2, 9, 18],
+      "raw_source_snapshots": [4, 4, 1, 0, 0],
+      "raw_workspace_operations": [148, 155, 2, 7, 14],
+      "raw_workspace_reservations": [55, 57, 2, 2, 4]
+    }
+  },
+  "pair_columns": [
+    "observed pairs",
+    "distinct lexical roots",
+    "first operations summed ns",
+    "second operations summed ns",
+    "sum of shorter operation in each pair ns"
+  ],
+  "pair_geometry": {
+    "pairs/0-slug": {
+      "pairs": {
+        "Reservation:Reservation": [2, 2, 8318996, 6506290, 6506290],
+        "Archive:Execute": [2, 2, 159749366, 13081266, 13081266],
+        "Archive:Other": [3, 3, 292047303, 506452, 506452],
+        "Other:Other": [2, 2, 171840, 79400, 79400],
+        "Finalization:Finalization": [1, 1, 3307734, 3189794, 3189794]
+      },
+      "ideal_saved_total_ns": 23363202
+    },
+    "pairs/1-slug": {
+      "pairs": {
+        "Reservation:Reservation": [2, 2, 8439647, 6672789, 6672789],
+        "Archive:Execute": [2, 2, 161444332, 13363170, 13363170],
+        "Archive:Other": [3, 3, 306227075, 505252, 505252],
+        "Other:Other": [2, 2, 177761, 77381, 77381],
+        "Finalization:Finalization": [1, 1, 3251194, 3331604, 3251194]
+      },
+      "ideal_saved_total_ns": 23869786
+    }
+  },
+  "interpretation": [
+    "Root compute takes 1.34–1.35 s, native progress 2.63–2.64 s and staging before the first Execute 1.56–1.66 s. The timers nest inside their command and phase owners.",
+    "Four Source snapshots take 772–774 ms. Seven Archive operations take 574–575 ms. None of these eleven advances shares a frontier with another Source or Archive advance. Nine of 207 General frontiers complete two operations. One of 56 materialization frontiers finalizes two repositories.",
+    "Each measured pair has distinct root spellings. Perfectly overlapping every pair could save only 23–24 ms of the recorded work, before checking shared inputs, resource peaks, error order and scheduling costs. Leave admission and execution serial.",
+    "Reuse the Path cohort attribution. Separate first rooted FileDigest reads by backing and seal receipt to find which work remains before changing acquisition or verification."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.n0y6pV/summary.json",
+      4151,
+      "6a2212078ffaa9da36f7baafcf57511d4d41d3c1d20a122615d69b11fd075af0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.n0y6pV/0-slug/native-phases.json",
+      8191,
+      "375b5102fd89b155cebaafbf00e001aa025898ed155c27c963a21142c2b15238"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.n0y6pV/0-slug/frontiers.json",
+      975,
+      "3fc13a71babc0f6f135dce657d73f55ec9137ca1de8fd5cbbc17d9ef42b0d376"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.n0y6pV/1-slug/native-phases.json",
+      8191,
+      "107e2229b9c5e7710ada6b984c1793ca4debb33cd29e02bd0a027767d2182781"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.n0y6pV/1-slug/frontiers.json",
+      975,
+      "3fc13a71babc0f6f135dce657d73f55ec9137ca1de8fd5cbbc17d9ef42b0d376"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.xi8rdg/summary.json",
+      4153,
+      "9b608f833dfb00f9b40e1608fcef4962a5e67760cf0649ed1f83984dce080b0a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.xi8rdg/0-slug/native-phases.json",
+      926,
+      "caf0193020ffbcba0496384730cda28a03815015a97e671859fda27361e127e9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.xi8rdg/1-slug/native-phases.json",
+      926,
+      "e96e1753f95fbaa620180b63bb4af0e88b53c8c496a4f287713271147a23fad0"
+    ],
+    [
+      "/tmp/slug-wp425-after-ack-frontiers.GvqtIW/extend.py",
+      7223,
+      "8ac1e4abbccdd8fb14de6c4109d263b7ffc64617d2524da31dc9574f6b0bc73f"
+    ],
+    [
+      "/tmp/slug-wp425-native-frontier-pairs.nZS7nE/instrument.py",
+      5853,
+      "2504fb37af0b61f176ba93cacf39af4dc81e03aba2a91b76da39ec3f0503c3a0"
+    ],
+    [
+      "/tmp/slug-wp425-native-frontier-pairs.nZS7nE/restored-qualification.tail",
+      154,
+      "ee266414bec89947d4b8d4e1f0dfbab068db22f8b89b12086424ce9013e1c1db"
+    ]
+  ]
+}

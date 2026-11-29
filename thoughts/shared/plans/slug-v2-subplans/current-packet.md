@@ -42,16 +42,15 @@ The SHA-pinned variant matched CrateInfo and four actions (`3efd37aaa`). Held
 readback retired before cleanup. EOF on the same runtime reused uploads.
 Paired CAS reads reduced 60 singleton BatchReads to six (`4ef19b9b2`). Keep
 the two-response and 1 MiB request bounds, sorted failures and Source checks.
-General owns its H1/H2 Registry pool through a weak transaction capability.
-Denial or expiry prevents fallback. Held H2 cancellation closed the connection.
-Cold and retained Builds published the exact probe. Prior transport evidence
-is in `abf266471`, lines 54–71.
+General owns its H1/H2 Registry pool. A weak transaction capability gates
+access. Held H2 cancellation closed the connection. Prior transport and exact
+publication evidence is at `abf266471`, lines 54–71.
 [NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
 Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
 `67e975d54431`). Both launcher descriptors remain charged until drop.
-Managed admission and dispatch attest the pinned directory, mount and namespace.
-Protected foreign-root refusal, cold contention, generation retirement and
-Generic coexistence passed. Earlier checks are indexed at `41dfe1c8f`, lines 54–79.
+Managed admission and dispatch attest directory, mount and namespace. Protected
+foreign-root refusal, contention, retirement and Generic coexistence passed.
+Earlier checks are at `41dfe1c8f`, lines 54–79.
 Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materialization]
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
@@ -72,18 +71,17 @@ including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
 942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
 Build results. [Packed Source replay][packed-source] exceeded backing headroom.
 [Source and Archive phases][source-archive-phases] attributed 193–198 ms to
-compressed capture verification. The [local replay][sealed-capture] led to
-[native sealed captures][native-capture]. The shared owner hashes the anonymous
+compressed capture verification. [Local replay][sealed-capture] led to [native sealed captures][native-capture]. The shared owner hashes the anonymous
 FD to EOF after all four seals, then rechecks seal, frame and scope before and
 after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
 Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
-[CAS replay][cas-ack] isolated 40–42 ms stalls. [Prompt ACKs][ack-connector]
-saved 0.86–1.44 s. Reattribute startup and test independent Source/Workspace
-work only after proving its dependencies and admission.
-Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
-rooted reads, codec and history checks. Compare equal work for timing.
+[Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved
+0.85–1.44 s. [Ready frontiers][native-frontier-width] offer at most 24 ms of
+ideal overlap. Attribute rooted FileDigest reads by backing and seal evidence.
+Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
+history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
 syntax, global path caches and concurrent Archive batching.
@@ -233,6 +231,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
+[native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json
