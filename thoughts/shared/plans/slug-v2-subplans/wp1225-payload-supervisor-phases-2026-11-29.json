@@ -1,0 +1,122 @@
+{
+  "source": "adf325c52f4b07b8862406c0830003e482581509",
+  "scope": "Two O3 installed Slug profiles of pinned Rust Build after exact CrateInfo retained the same daemon per lane. Each Build used an empty NativeLink 1.7.1 CAS and Action Cache. Each recorded one FirstExecute and 24 ContinueExecute operations, with one read-only view per operation.",
+  "prior": ["wp1225-installed-native-execute-phases-2026-11-29.json", "wp1225-native-child-exit-acceptance-2026-11-29.json", "wp1225-packaged-retries-2026-11-29.json"],
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    },
+    "cli_sha256": "cff57be322527130dfa10eed9a44ccf4fe5df3fca4311eae638fc4d524bb8197",
+    "embedded_helper_sha256": "142b7b37e0f6728b0c628c9f4f9be045da4f27431c5ac887ac840559b1ad1f73"
+  },
+  "measurement": "The paired instrumented daemon and bundled helper use six reserved words of the authenticated successful Execute Done frame for bounded numeric telemetry. The normal exit status validator consumes the unchanged status fields. Reap proof, cancellation, seccomp, sandboxing and deadlines keep their original checks. The probe uses wait4 with rusage on the existing wait4 syscall path and reads the daemon ledger after Build.",
+  "measurement_correction": "The initial probe reached the normal-status validator with the diagnostic words still present and failed CrateInfo. The measured variant validates the diagnostic fields and passes a separate status record to the unchanged normal-status validator. Both measured lanes then matched the exact pinned CrateInfo.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "validation": "Both runs matched pinned CrateInfo, all four worker action and output digest/length tuples and published probe. They retained their authenticated daemon, exact bundled helper, six sealed XZ descriptors and one packed Source. Their sealed Archive hashes and decoded Source proof match the packaged retry profile.",
+  "build_columns": ["Build ns", "first remote queue ns", "accounted peak KiB"],
+  "runtime_mode_columns": ["mode (2 FirstExecute, 3 ContinueExecute)", "readonly views", "operations"],
+  "helper_columns": ["sum", "minimum", "median", "maximum"],
+  "slow_payload_columns": ["zero-based ordinal", "parent Ack to Done ns", "helper setup ns", "fork to main reap ns", "quiescence ns", "child user ns", "child system ns", "signal FD started", "signal FD disabled", "timeout polls", "signal polls", "other children reaped", "parent boundary residual ns"],
+  "timing_boundaries": ["Helper setup runs from receive Ack to the fork call. Fork to main reap includes kernel creation, child execution and the supervisor observing the main result. Quiescence ends just before sending Done after the namespace and exec-error channel proof.", "Child CPU totals sum user and system time returned by wait4. CPU time can overlap across children. The parent boundary residual also includes command handoff, Done delivery, and observation overhead."],
+  "lanes": [
+    {
+      "lane": "0-slug",
+      "build": [8395942117, 5905847597, 650040],
+      "runtime_modes": [
+        [2, 1, 1],
+        [3, 1, 24]
+      ],
+      "total_execute_ns": 236404775,
+      "parent_Ack_to_Done_ns": 150666838,
+      "helper_stats": {
+        "helper_setup_ns": [918398, 32140, 36240, 45550],
+        "fork_to_main_reap_ns": [149101377, 785233, 5973803, 14107945],
+        "quiescence_ns": [407923, 12430, 14490, 34450],
+        "child_user_ns": [105457000, 0, 3536000, 11542000],
+        "child_system_ns": [41502000, 0, 1279000, 5315000],
+        "signal_fd_started": [25, 1, 1, 1],
+        "signal_fd_disabled": [0, 0, 0, 0],
+        "timeout_polls": [4, 0, 0, 1],
+        "signal_polls": [25, 1, 1, 1],
+        "additional_children": [0, 0, 0, 0],
+        "parent_boundary_residual_ns": [239140, 7430, 8500, 13680]
+      },
+      "slow_payloads": [
+        [4, 13317181, 38990, 13250941, 14670, 11542000, 1614000, 1, 0, 1, 1, 0, 12580],
+        [5, 13604182, 36750, 13538612, 20320, 10650000, 2801000, 1, 0, 1, 1, 0, 8500],
+        [21, 13369392, 32480, 13312852, 13910, 10397000, 2789000, 1, 0, 1, 1, 0, 10150],
+        [23, 14167255, 34930, 14107945, 14490, 10041000, 3932000, 1, 0, 1, 1, 0, 9890]
+      ]
+    },
+    {
+      "lane": "1-slug",
+      "build": [8162066420, 5740872977, 650604],
+      "runtime_modes": [
+        [2, 1, 1],
+        [3, 1, 24]
+      ],
+      "total_execute_ns": 233745952,
+      "parent_Ack_to_Done_ns": 149249555,
+      "helper_stats": {
+        "helper_setup_ns": [950253, 32450, 36840, 56910],
+        "fork_to_main_reap_ns": [147578371, 784983, 5952673, 14055444],
+        "quiescence_ns": [434570, 12630, 15470, 32780],
+        "child_user_ns": [105244000, 0, 4039000, 11416000],
+        "child_system_ns": [40297000, 0, 1100000, 5040000],
+        "signal_fd_started": [25, 1, 1, 1],
+        "signal_fd_disabled": [0, 0, 0, 0],
+        "timeout_polls": [4, 0, 0, 1],
+        "signal_polls": [25, 1, 1, 1],
+        "additional_children": [0, 0, 0, 0],
+        "parent_boundary_residual_ns": [286361, 7760, 9020, 46210]
+      },
+      "slow_payloads": [
+        [4, 13464892, 41880, 13396642, 15870, 10759000, 2565000, 1, 0, 1, 1, 0, 10500],
+        [5, 13215491, 40310, 13150811, 15170, 8774000, 4253000, 1, 0, 1, 1, 0, 9200],
+        [21, 13089801, 34060, 13029421, 15810, 7826000, 5040000, 1, 0, 1, 1, 0, 10510],
+        [23, 14124444, 35150, 14055444, 13500, 11416000, 2538000, 1, 0, 1, 1, 0, 20350]
+      ]
+    }
+  ],
+  "findings": ["In each lane, 148–149 ms of the parent 149–151 ms interval ran from fork invocation to main-child reap. Child rusage accounted for 145.5–147.0 ms. Helper setup took 0.9–1.0 ms, PID 1 quiescence 0.4 ms, and the parent boundary residual 0.2–0.3 ms.", "All 25 supervisors installed their SIGCHLD wakeup FD, observed one signal poll each, and kept the FD through Done. The same four payloads exceeded 13 ms and accounted for the four timeout polls in each lane. Each of those payloads recorded 12.9–14.0 ms of child CPU.", "The profiling Builds took 8.16–8.40 s. Use the separately measured stock retained Bazel comparison for wall-time and RSS decisions."],
+  "restored_stock": {
+    "sha256": "871d3d301683610ecb8cbd69962c14f244b139ac9d68f9e1f6c334a500208872",
+    "embedded_helper_sha256": "b73ec2e42b162e30fe92df062f0f4843b012a06ab8885178d248cd1739b8ac5b",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false,
+    "validation": "Removed both profiling endpoints. The rebuilt stock installed CLI passed one-shot, retained and contended Cquery with confinement, workspace isolation and the sealed helper witness."
+  },
+  "decision": "Keep the current Execute lifecycle. Prioritize the remaining stock retained Build gap using the matched Bazel timing decomposition.",
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/probe.rs", 2874, "06dd294325dff9ae8efc804a7a03733ad1a40052b0702eb2c8fa397d2d10565a"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/instrument.py", 10672, "6cfeb023ae1b0ecafa9007f004ee7ff92be0b373d5a44153b2f15d7f6ab9cf09"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/read-probe.py", 3499, "1e42dd252ebaacbad115c78b98aaaebf457ebeec504c9a12721d2eca7ae1439c"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/profile.json", 132, "55d0be45418055969b1b6e3571bd3981c52379ecf1cb20845416980f46779b07"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/probe-compile.tail", 16384, "b5619452fa19b27368209f6cd721ef3e8d0268fc5dfa6d3543bb52ce3b5baee2"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/probe-run.tail", 198, "aebd3f0aa812df8ebce3b9dbb4f6c628f5edbc470b3e8d9a14b87283c9cc9cd3"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/rejected-prime.stderr", 247, "f873b7491c586fd365215dcf857ac42c6ab38e7f7ae6eb7f90e5b3f1ae76bd39"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/phases-summary.json", 4080, "831a3c40189d006e97547649047d134a1bdeb503ac3be82331c4ffc15571d81c"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/restored-image.json", 250, "17c8018b19cbcaa5b91aa66b4fd1f145c6f8382b549e23c6b01b8973d993205b"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/restored-build.tail", 16384, "85944e1317ed94283e460dbe2cd54a394c5a0d22b2565d2f3f2cf80797ab0ca2"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/restored-qualification.tail", 156, "52186b672ece532dfe9dea81299b877ba8a781620fc468cfa83a9406dae0014f"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/summary.json", 6053, "e0db1c680e1283a7b85e67145aca9ea49a2533005016f5463e1d26c46395bcdd"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/0-slug/execute-phases.json", 11840, "68c51b44301a7fcb549a01e22687c4148fc7a3f9ab85bc973b7e329f79fc90e7"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/0-slug/measurement.json", 2444, "9f91a2021efe4590666390e6e30987944d72d623a0a368c84367fde7bc36a3af"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/0-slug/build.window.json", 155, "905b50a905a4ab8f08cea792c4b3924991806fac22184691faec4435fa28e3de"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/0-slug/replay-sha.json", 775, "c508bf359be0d4f657cc4d39a8c0560030e406a6b41a1669ad46017df9c4ebd8"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/0-slug/packed-seals.json", 284, "4adbe154ac64e0841e9daec0f3a31737134e9a1777541fb4985ec64003cf868f"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/1-slug/execute-phases.json", 11849, "42092ffb530d88e7e72e7a8d7062ad661f2658f3da5671f7f6e6f8e3d4a37d9d"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/1-slug/measurement.json", 2444, "da8be0f3f5d78d21479ce57bc87370629f87e82710cd186a915ed9f15ef19bff"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/1-slug/build.window.json", 155, "987c3ba8e5799a36d57d3eb2b35d7da75d268ceffac03c4ffef246b95eb48803"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/1-slug/replay-sha.json", 775, "72b7ffe7959b6830de6362186e7f9d2d17b8e6cdb2cd46e659d15ccf440ed903"],
+    ["/run/media/system/Colossus/dev/.bp.yZ2DCy/1-slug/packed-seals.json", 284, "95208566eda40c3f3dff787ba4a600de3b1c2c652a2213622fc5cf4695b73741"]
+  ]
+}

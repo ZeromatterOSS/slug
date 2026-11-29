@@ -1,0 +1,101 @@
+{
+  "source": "adf325c52f4b07b8862406c0830003e482581509",
+  "scope": "Uninstrumented installed Slug at Rust O3 and pinned Bazel 9.2 in Bazel, Slug, Slug, Bazel order. Each lane begins with the exact pinned CrateInfo command, carries that authenticated daemon generation into the measured Build and uses a fresh NativeLink 1.7.1 CAS and Action Cache. Bazel uses its preinstalled distribution.",
+  "prior": ["wp1225-current-o3-prequeue-2026-11-29.json", "wp1225-payload-supervisor-phases-2026-11-29.json", "wp1225-packaged-retries-2026-11-29.json"],
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    }
+  },
+  "validation": "All four retained installs matched exact CrateInfo, four verified named worker outputs and the published executable. Slug action digest/length tuples and full XZ and packed Source proofs also matched the previous qualified fixture. Each Slug daemon retained its embedded sealed helper through Build.",
+  "measurement": "Build wall runs from CLI launch to exit. The first queue and the per-action boundaries come from verified NativeLink action metadata. RSS uses the Slug accounted peak over the Bazel verified lower bound with shared launcher address spaces counted once. Both wall and RSS ratio limits are 1.25.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binaries": {
+    "slug": "871d3d301683610ecb8cbd69962c14f244b139ac9d68f9e1f6c334a500208872",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "lane_columns": ["lane", "CrateInfo ns", "Build ns", "before first queue ns", "between actions ns", "queue to worker complete ns", "after final worker ns", "accounted peak KiB", "verified peak KiB"],
+  "lanes": [
+    ["0-bazel", 10916345204, 3102294263, 1781771575, 403881935, 878742096, 37901047, 972248, 972248],
+    ["1-slug", 11012927438, 6830817601, 4792384371, 1027377852, 910049786, 101008522, 651228, 651228],
+    ["2-slug", 10970473392, 6863427807, 4784894473, 1034019408, 946122945, 98392471, 654324, 654324],
+    ["3-bazel", 10603709832, 3024250820, 1663776117, 409157806, 909085983, 42232724, 1077616, 1077616]
+  ],
+  "pair_columns": ["wall ratio", "RSS ratio", "prequeue excess ns", "between actions excess ns", "queue to worker complete excess ns", "after final worker excess ns"],
+  "pairs": [
+    [2.2018599855174346, 0.6698167545729073, 3010612796, 623495917, 31307690, 63107475],
+    [2.269463816165883, 0.6071958842481923, 3121118356, 624861602, 37036962, 56159747]
+  ],
+  "comparisons": [
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6698167545729073,
+      "wall_pass": false,
+      "wall_ratio": 2.2018599855174346
+    },
+    {
+      "rss_pass": true,
+      "rss_ratio": 0.6071958842481923,
+      "wall_pass": false,
+      "wall_ratio": 2.269463816165883
+    }
+  ],
+  "bazel_phases": {
+    "sources": ["lib/profiler/ProfilerTask.java", "lib/bazel/repository/RepositoryFetchFunction.java", "lib/remote/GrpcRemoteExecutor.java"],
+    "scope": "Pinned Bazel release 9.2.0 JSON trace intervals aligned to the exact NativeLink first queue.",
+    "columns": ["lane", "prime_fetch_events", "build_fetch_events", "before_upload_ns", "upload_ns", "queue_ns"],
+    "rows": [
+      ["0-bazel", 184, 0, 338338575, 1442099000, 1781771575],
+      ["3-bazel", 184, 0, 343963117, 1318102000, 1663776117]
+    ],
+    "trace_digest_columns": ["lane", "command", "compressed_bytes", "sha256"],
+    "trace_digests": [
+      ["0-bazel", "CrateInfo", 25912, "e62478144234efa5a19a3e463b8cffe1973a236a8b2d652144befb173e86a774"],
+      ["0-bazel", "Build", 17472, "0d075cf62555036bc104ecc489a343c74dbe39ba788bb5492b6fb33979b856fa"],
+      ["3-bazel", "CrateInfo", 25956, "7e1ae1ded3c356691de937ba7b8b4eb4e7adaefa5d71a6f0c8514ae1582c34a9"],
+      ["3-bazel", "Build", 17525, "c986135a1ab3f179eef242231d12da04479fd7077f74e2a9e9b11a0295565457"]
+    ]
+  },
+  "findings": ["The Build wall ratio is 2.20–2.27×. The accounted RSS ratio is 0.61–0.67× and passes in both pairs.", "Slug queues the first action 3.01–3.12 seconds later, about 81% of the wall difference. The additional time between actions is about 0.624 seconds in both pairs.", "Both Bazel CrateInfo traces contain 184 repository fetch events. Build emits zero and reaches the first upload at 338–344 ms after CLI launch. That upload takes 1.32–1.44 s."],
+  "decision": "The retained wall gate remains open. Attribute the current prequeue timeline at the local input preparation and certified CAS upload boundary while preserving fresh effects and verified readback.",
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/stock-gate/verified.json", 1428, "a5850f23ab853b26682d00ff25117b2aab24b5d2628e67afc2c3ce3fdebcadc1"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/stock-gate/comparison.tail", 617, "95f3aa1798ba37c1d45f34d44e4f462d0b98a2df4ca85df6859b5e879564fb05"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/stock-gate/retained.py", 15061, "f57d0c02c1a72ded1cb3bfc3431eed281c3cd3966162f8196080db153da9ecf6"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/stock-gate/bazel-phases.json", 1280, "538b95bf315b0fb2a9296d316b08d74343c6fcd92a513fe2475aa7f3e10912d5"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/profile.json", 132, "55d0be45418055969b1b6e3571bd3981c52379ecf1cb20845416980f46779b07"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/restored-image.json", 250, "17c8018b19cbcaa5b91aa66b4fd1f145c6f8382b549e23c6b01b8973d993205b"],
+    ["/tmp/slug-payload-supervisor-phases.hxhmz4/restored-qualification.tail", 156, "52186b672ece532dfe9dea81299b877ba8a781620fc468cfa83a9406dae0014f"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/summary.json", 7964, "a39ee37f0ecaf1b2baf6041bf342a3aeab0afd48a81caa54233545ddf626255b"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/0-bazel/measurement.json", 1518, "71176de720c6eed4ee8600a8af10679d46d9f340a9d59d0e1e9b3b3b83483676"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/0-bazel/timeline.json", 1203, "ae52607d5ef58ff94c636b46ed1817a1de22e563b1f9ddae4619976418b644de"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/0-bazel/build.window.json", 155, "8d89235fec97dbfc2310ed6811943a365a49dfa936f7a3de76b4c70d645983a6"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/0-bazel/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/measurement.json", 1521, "637504cc81cb594fac66338e7544199055dbb11dc4904792d1d3be55daf3d5ac"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/timeline.json", 1203, "ea8cd0fd0a105541726679a9bac43aaa5a9b77af5f5615f046e2e6daf89968bf"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/build.window.json", 155, "e6fd52bcc865fe0c34fb2da4e0a0c7c78476472cc73b36c1002b4641e42b31f4"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/sealed.json", 862, "3ed660e7efa34086e0b095de268f12ad79841ad2fd770f1c9d171982363e19b7"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/replay-sha.json", 775, "c70058025359a3600edf51c6d5f8352f2f0002ef102ae040095b61c461b973b9"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/1-slug/packed-seals.json", 284, "b43a9004a11dabb732b8c32cf6240e11734fc9eaf2719022dfdedcbb86d1c267"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/measurement.json", 1522, "c7a38137fc1824be2bf1304b5692c3fa74fcc770440491f1abda00ad837fce34"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/timeline.json", 1203, "dbc163a610cd3157f8afb91c0185bb5bcb7a6415ab66e2b59ca95c874120bea0"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/build.window.json", 155, "a2da96b44dd7b7e0d1c296a05d84d78a8d380a794f63c59647d70b0e7204769b"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/sealed.json", 862, "3590751a95f0a7ab2477c484f42b5b567ab4702563976ace1e521583dba0fd2d"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/replay-sha.json", 775, "165976809fda3501a3b94cfcab0ed2239271b5bdef6d4cc9dc36a88e001da266"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/2-slug/packed-seals.json", 284, "a88cb703fc9c6339ff6823b1e2abdc0d629d2f55fa4dbe9e155cbcf879529f28"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/3-bazel/measurement.json", 1520, "5ebe21bb3288292d1382a3b84814408ccec4189726f2afebe1a2189b5e5e7090"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/3-bazel/timeline.json", 1203, "b32e9ff116f3e87a60ca01eec7ae3b6132ac946aa11cd750e9069542bcc93f92"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/3-bazel/build.window.json", 155, "6ea9d484f9653fe386cf3a3f18e27384bb65c3e26917a9b12ef718a59d21e13e"],
+    ["/run/media/system/Colossus/dev/.bp.dC2WO2/3-bazel/prime.stdout", 154, "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"]
+  ]
+}
