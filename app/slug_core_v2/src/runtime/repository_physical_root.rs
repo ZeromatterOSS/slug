@@ -12,6 +12,7 @@ use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use slug_bzlmod_v2::PinnedArchiveContentIdentity;
 use slug_bzlmod_v2::RepositoryWorkspaceBody;
 use slug_bzlmod_v2::RepositoryWorkspaceBodyAllocation;
 use slug_bzlmod_v2::RepositoryWorkspaceBodyBuildError;
@@ -258,6 +259,7 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
     origin_scope: Arc<SourceServiceScope>,
     frozen_archive_quota: Option<FrozenArchiveQuota>,
     source_dependencies: Arc<NativeReadViewDependencies>,
+    pinned_archive_content_identity: Option<PinnedArchiveContentIdentity>,
     // Only final-state allocations; complete historical bodies have a separate
     // native request guard. State payloads retire before these shared leases.
     _body_coverage: Option<NativeBodySet>,

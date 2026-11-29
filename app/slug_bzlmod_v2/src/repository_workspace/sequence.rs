@@ -299,13 +299,25 @@ impl RepositoryWorkspaceRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative, dupe::Dupe)]
+#[derive(Debug, Clone, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceTranscript {
     reservation: Arc<RepositoryWorkspaceReservation>,
     initial: Arc<RepositoryWorkspaceState>,
     records: Arc<[Arc<RepositoryWorkspaceRecord>]>,
     retention: RepositoryWorkspaceRetention,
+    // Derived solely from the immutable current state. Never part of history equality.
+    source_identity_hint: Option<[u8; 32]>,
 }
+impl PartialEq for RepositoryWorkspaceTranscript {
+    fn eq(&self, other: &Self) -> bool {
+        self.reservation == other.reservation
+            && self.retention == other.retention
+            && self.initial == other.initial
+            && self.records == other.records
+    }
+}
+impl Eq for RepositoryWorkspaceTranscript {}
+
 impl RepositoryWorkspaceTranscript {
     /// Exact comparison whose every state edge uses the caller's bounded
     /// comparator. No digest substitutes for structural equality.
@@ -323,12 +335,14 @@ impl RepositoryWorkspaceTranscript {
             initial,
             records,
             retention,
+            ..
         } = self;
         let Self {
             reservation: other_reservation,
             initial: other_initial,
             records: other_records,
             retention: other_retention,
+            ..
         } = other;
         if reservation != other_reservation
             || retention != other_retention
@@ -421,6 +435,7 @@ impl RepositoryWorkspaceTranscript {
             initial,
             records: Arc::from([]),
             retention,
+            source_identity_hint: None,
         })
     }
     pub fn reservation(&self) -> &Arc<RepositoryWorkspaceReservation> {
@@ -910,6 +925,7 @@ impl RepositoryWorkspaceTranscript {
             initial: self.initial.clone(),
             records: records.into(),
             retention,
+            source_identity_hint: None,
         })
     }
     /// Complete retained realization plus fixed digest construction scratch.
@@ -930,14 +946,48 @@ impl RepositoryWorkspaceTranscript {
         if consumed != self.records.len() {
             return Err(RepositoryWorkspaceError::UnusedRecords);
         }
-        let source_identity =
-            crate::source_preparation::workspace_identity::derive_workspace_source_identity(
-                self.current(),
-            );
+        use crate::source_preparation::workspace_identity as identity;
+        let source_identity = self.source_identity_hint.map_or_else(
+            || identity::derive_workspace_source_identity(self.current()),
+            identity::format_workspace_source_digest,
+        );
         Ok(RepositoryWorkspaceRealization {
             transcript: self.clone(),
             source_identity,
         })
+    }
+
+    fn is_pinned_archive(&self) -> bool {
+        if self.current().mode() != RepositoryWorkspaceMode::Archive
+            || !self.current().source_bindings().is_empty()
+        {
+            return false;
+        }
+        let mut archives =
+            self.records
+                .iter()
+                .filter_map(|record| match record.request.operation() {
+                    RepositoryWorkspaceOperation::Archive(archive) => Some(archive),
+                    _ => None,
+                });
+        archives
+            .next()
+            .is_some_and(|first| first.expected_sha256().is_some())
+            && archives.all(|archive| archive.expected_sha256().is_some())
+    }
+
+    /// Preserve the exact content checksum across fresh admissions only when the
+    /// complete current hash input can be proved equal without decoding bodies.
+    #[doc(hidden)]
+    pub fn reuse_pinned_archive_identity(&mut self, prior: &PinnedArchiveContentIdentity) {
+        if self.is_pinned_archive()
+            && crate::source_preparation::workspace_identity::same_unbound_workspace_content(
+                self.current(),
+                &prior.state,
+            )
+        {
+            self.source_identity_hint = Some(prior.digest);
+        }
     }
 }
 
@@ -1059,6 +1109,15 @@ fn validate_result(
     Ok(())
 }
 
+/// Pure content proof tied to its immutable state. Native callers establish
+/// sealing, acceptance and current capture independently.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct PinnedArchiveContentIdentity {
+    state: Arc<RepositoryWorkspaceState>,
+    digest: [u8; 32],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct RepositoryWorkspaceRealization {
     transcript: RepositoryWorkspaceTranscript,
@@ -1109,6 +1168,18 @@ impl RepositoryWorkspaceRealization {
 
     pub fn source_identity(&self) -> &Arc<str> {
         &self.source_identity
+    }
+    #[doc(hidden)]
+    pub fn pinned_archive_content_identity(&self) -> Option<PinnedArchiveContentIdentity> {
+        if !self.transcript.is_pinned_archive() {
+            return None;
+        }
+        let mut digest = [0; 32];
+        hex::decode_to_slice(self.source_identity.as_bytes(), &mut digest).ok()?;
+        Some(PinnedArchiveContentIdentity {
+            state: self.final_state().clone(),
+            digest,
+        })
     }
     pub fn storage_partition(
         &self,

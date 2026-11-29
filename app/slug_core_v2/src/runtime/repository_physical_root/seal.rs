@@ -108,6 +108,11 @@ pub(super) fn seal(
     let anchor = state
         .resolution_anchor()
         .map_err(PhysicalRootError::Protocol)?;
+    let pinned_archive_content_identity = if frozen_archive && bodies.is_some() {
+        realization.pinned_archive_content_identity()
+    } else {
+        None
+    };
     Ok(Arc::new(RepositoryPhysicalRoot {
         file: builder.file,
         state: state.clone(),
@@ -120,6 +125,7 @@ pub(super) fn seal(
         origin_scope: builder.origin_scope,
         frozen_archive_quota: builder.frozen_archive_quota,
         source_dependencies,
+        pinned_archive_content_identity,
         _body_coverage: bodies,
         archive_digests: Mutex::new(archive_digests),
         credit: builder.credit,

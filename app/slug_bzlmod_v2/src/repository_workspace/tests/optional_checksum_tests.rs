@@ -89,6 +89,96 @@ fn general_archive_omission_retains_actual_digest_and_exact_history_replay() {
 }
 
 #[test]
+fn pinned_archive_identity_requires_exact_complete_content() {
+    use crate::source_preparation::workspace_identity::source_identity_derivation_count;
+
+    let mut packed = RepositoryWorkspaceBodyBuilder::new(128).unwrap();
+    packed.append(&[7; 128], &mut |_| Ok::<(), ()>(())).unwrap();
+    let packed = packed.finish().unwrap();
+    let entries = || {
+        vec![
+            root(),
+            RepositoryWorkspaceEntry::new(
+                "link".into(),
+                0o777,
+                RepositoryWorkspaceNode::Link("out".into()),
+            )
+            .unwrap(),
+            file("out", packed.clone()),
+            file("raw", Vec::from(b"raw").into()),
+        ]
+    };
+    let finish = |transcript: &RepositoryWorkspaceTranscript, checksum, entries| {
+        let request = transcript
+            .request(RepositoryWorkspaceOperation::Archive(archive(checksum)))
+            .unwrap();
+        transcript
+            .complete(
+                request,
+                RepositoryWorkspaceResult::Archive(checksum.unwrap_or([9; 32])),
+                RepositoryWorkspaceMode::Archive,
+                entries,
+            )
+            .unwrap()
+    };
+    let previous = finish(&transcript(), Some([1; 32]), entries())
+        .realize(1)
+        .unwrap();
+    let proof = previous.pinned_archive_content_identity().unwrap();
+    let next =
+        RepositoryWorkspaceTranscript::new(reservation_with(8, 12, limits()), 0o755).unwrap();
+    let mut matched = finish(&next, Some([2; 32]), entries());
+    let unhinted = matched.realize(1).unwrap();
+    let before = source_identity_derivation_count();
+    matched.reuse_pinned_archive_identity(&proof);
+    assert!(matched.realize(0).is_err());
+    let reused = matched.realize(1).unwrap();
+    assert_eq!(source_identity_derivation_count(), before);
+    assert_eq!(reused, unhinted);
+    assert_ne!(reused, previous);
+    assert_eq!(reused.source_identity(), previous.source_identity());
+
+    let changed_mode = RepositoryWorkspaceEntry::new(
+        "out".into(),
+        0o755,
+        RepositoryWorkspaceNode::File(packed.clone()),
+    )
+    .unwrap();
+    let changed_link = RepositoryWorkspaceEntry::new(
+        "link".into(),
+        0o777,
+        RepositoryWorkspaceNode::Link("raw".into()),
+    )
+    .unwrap();
+    for (index, entry) in [
+        (1, changed_link),
+        (2, changed_mode),
+        (2, file("out", vec![8; 128].into())),
+        (3, file("renamed", Vec::from(b"raw").into())),
+    ] {
+        let mut changed = entries();
+        changed[index] = entry;
+        let mut changed = finish(&matched, Some([3; 32]), changed);
+        let before = source_identity_derivation_count();
+        changed.reuse_pinned_archive_identity(&proof);
+        assert_ne!(
+            changed.realize(2).unwrap().source_identity(),
+            previous.source_identity()
+        );
+        assert_eq!(source_identity_derivation_count(), before + 1);
+    }
+
+    let mut omitted = finish(&matched, None, entries());
+    omitted = finish(&omitted, Some([4; 32]), entries());
+    let before = source_identity_derivation_count();
+    omitted.reuse_pinned_archive_identity(&proof);
+    let omitted = omitted.realize(3).unwrap();
+    assert_eq!(source_identity_derivation_count(), before + 1);
+    assert_eq!(omitted.source_identity(), previous.source_identity());
+    assert!(omitted.pinned_archive_content_identity().is_none());
+}
+
+#[test]
 fn archive_expected_option_layout_is_included_in_operation_metadata() {
     #[allow(dead_code)]
     struct OriginalArchive {

@@ -1,8 +1,9 @@
 //! Compare final data from an accepted generation with a fresh rooted file.
-//! Only the credited immutable body can survive in the new generation.
+//! Reuse is limited to credited immutable bodies and their verified content identity.
 use std::path::Path;
 
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
 use super::*;
 
@@ -59,6 +60,17 @@ impl AcceptedFinalBodySource {
 }
 
 impl AcceptedBodyComparison<'_> {
+    pub(in crate::runtime::repository_physical_root) fn reuse_archive_content_identity(
+        &self,
+        transcript: &mut RepositoryWorkspaceTranscript,
+    ) {
+        if self.source.current.as_ref() == transcript.reservation().as_ref()
+            && let Some(prior) = &self.source.prior.pinned_archive_content_identity
+        {
+            transcript.reuse_pinned_archive_identity(prior);
+        }
+    }
+
     pub(in crate::runtime::repository_physical_root) fn capture(
         &mut self,
         candidates: &mut NativeBodyCandidates,

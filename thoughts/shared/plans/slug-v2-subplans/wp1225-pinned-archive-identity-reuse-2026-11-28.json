@@ -1,0 +1,140 @@
+{
+  "reference_source": "a957fa49c01b40f6f5ebf5aaf75afe99d3be4835",
+  "scope": "Protected pinned Rust Build after exact CrateInfo on each retained daemon and a fresh NativeLink. Each run preserved the same six live sealed archive backings and the four exact published outputs.",
+  "compatibility": "Slug-native cache of the identical v2 content digest. Pure exact proof follows freshly rooted admission; operation history and materialization equality are unchanged.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "identity": {
+    "columns": [
+      "calls",
+      "wall_ns",
+      "logical_file_bytes"
+    ],
+    "reference": [
+      57,
+      516828952,
+      820030457
+    ],
+    "candidate_full_sha": [
+      55,
+      159640,
+      132104
+    ],
+    "candidate_reuse": [
+      2,
+      1620,
+      819898353
+    ],
+    "reference_method": "Uses the earlier instrumented retained run from the same host and identical production source. Identity spans count the same complete digest calls, wall interval and ordered file bytes.",
+    "reuse_timer": "Reuse timing includes formatting the already-proved digest and counting file lengths. Proof occurs during fresh snapshot completion.",
+    "candidate_trace_cli_sha256": "a5a1d4ab3ec8edb22aa7aa0bd84aa06d23e2dbd42b8cfc2ed6d41f7b6b3ed705",
+    "candidate_trace": {
+      "path": "/run/media/system/Colossus/dev/.bp.Cyamyx/summary.json",
+      "sha256": "929ee2343c067d2c64c145c4f4e9a300fc9675c110b5fef3e5dfc9151f447566"
+    }
+  },
+  "untraced": {
+    "columns": [
+      "prime_elapsed_ns",
+      "preworker_ns",
+      "elapsed_ns",
+      "combined_ns"
+    ],
+    "paired_savings_ns": [
+      [
+        -2030027,
+        529663677,
+        629063057,
+        627033030
+      ],
+      [
+        -80302099,
+        500815589,
+        812612872,
+        732310773
+      ]
+    ],
+    "builds": [
+      [
+        "base-a",
+        12450222114,
+        7756710092,
+        10458709773,
+        22908931887,
+        652884
+      ],
+      [
+        "candidate-a",
+        12452252141,
+        7227046415,
+        9829646716,
+        22281898857,
+        659244
+      ],
+      [
+        "candidate-b",
+        12546877343,
+        7401865507,
+        10069654461,
+        22616531804,
+        658992
+      ],
+      [
+        "base-b",
+        12466575244,
+        7902681096,
+        10882267333,
+        23348842577,
+        653716
+      ]
+    ]
+  },
+  "binary_sha256": {
+    "reference": "9182d13f38cd222ddfcf7b14550b1662fb5fe6d401fa5ec012446600ab4dcfa8",
+    "candidate": "a158e488ad07ace1a80aadd8a025e3b0c68a190f81f6d755f0b403c208870f4d"
+  },
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "verification": {
+    "bzlmod_tests": 75,
+    "core_native_tests": 19,
+    "clean_installed_startup": [
+      "one-shot",
+      "retained",
+      "contended"
+    ],
+    "probe_symbol_absent": [
+      "slug CLI",
+      "installed qualification executable"
+    ],
+    "logs": [
+      {
+        "path": "/tmp/slug-wp425-pinned-content-identity.OlCftX/qualification.tail",
+        "sha256": "79a9201ce621f3bc5817b4fa051106c10b3cf194ff98c508116b9c7cadb4a1c9"
+      },
+      {
+        "path": "/tmp/slug-wp425-pinned-content-identity.OlCftX/bzlmod-focused.tail",
+        "sha256": "8f371e4815c745c9c529d6fcd7b55867d0629735240861f4b3f3b896cb54dbec"
+      },
+      {
+        "path": "/tmp/slug-wp425-pinned-content-identity.OlCftX/native-tests.tail",
+        "sha256": "9ecc31d09c9d1618be1ddea84cf9edea14a5f20bb46eb7a32f4491a487c8a59b"
+      }
+    ]
+  }
+}

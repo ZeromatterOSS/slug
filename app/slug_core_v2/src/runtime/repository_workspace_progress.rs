@@ -255,7 +255,7 @@ impl RepositoryWorkspaceProgress {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         writes: Option<CompletedWrites<'_>>,
-        accepted: Option<&mut AcceptedBodyComparison<'_>>,
+        mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         // Result (which can own a newly captured body) precedes incoming
         // candidates, including capture refusal before completion is entered.
@@ -294,14 +294,14 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
             write_proof.as_ref(),
-            accepted,
+            accepted.as_deref_mut(),
         )?;
         drop(writes);
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(capture);
         #[cfg(all(test, feature = "native-probe-observer"))]
         let _record = span(Phase::Record, 0);
-        let next = snapshot
+        let mut next = snapshot
             .with_body_candidates(input.incoming.candidates)
             .complete_active(
                 self.transcript(),
@@ -310,6 +310,9 @@ impl RepositoryWorkspaceProgress {
                 self.transcript.dependencies.clone(),
                 active,
             )?;
+        if let Some(accepted) = accepted {
+            accepted.reuse_archive_content_identity(&mut next.transcript);
+        }
         self.transcript = next;
         self.link_sources = None;
         Ok(self)

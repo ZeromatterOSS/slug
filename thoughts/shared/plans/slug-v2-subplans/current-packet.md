@@ -71,15 +71,14 @@ manifest at `1c6220b8c`.
 [Sealed file frames][sealed-archive-frames] saved 199 ms across seal and
 digest reads. [Root retry attribution][root-retry-attribution] measured
 1.951 s of configured-node analysis within 2.178 s of root compute.
-[Workspace identity][source-identity-repetition] measured 517 ms over 820 MB.
-All 57 content digests recurred across CrateInfo and Build in distinct state
-owners. [Pinned Archive proof][pinned-archive-proof] found two exact complete
-matches over 819.9 MB using freshly captured bodies. Carry the v2 digest from a
-prior accepted frozen Archive root into the fresh transcript after exact
-framed-content comparison. Preserve full history, source integrity and current
-Host and Execute observations. Require at least 700 MB and 300 ms less digest
-traversal, earlier first worker in both retained pairs and no sustained combined
-CrateInfo and Build regression.
+[Workspace identity][source-identity-repetition] found all 57 source digests
+repeated in distinct owners. [Pinned Archive reuse][pinned-archive-reuse]
+carried two digests from accepted frozen roots after [complete content
+proof][pinned-archive-proof] on fresh native captures. It avoided hashing
+819.9 MB and brought the first worker forward
+501–530 ms in the retained pairs. Inspect which
+dependencies dominate configured-node retry time and where successful DICE
+work can survive fresh observation revisions.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -173,7 +172,7 @@ Production activation, its Rust REAPI gate and full Slug closure remain open
 under the [bootstrap readiness matrix][readiness]. CrateInfo RSS was
 0.753×–1.118× Bazel (`1e87600ed`). Count verified shared address spaces once.
 Cold Build RSS was 0.591×, with wall 26.755/13.799 s (`c9ecdce9e189`).
-The [current paired gate][current-retained-gate] passed retained RSS at
+The [paired gate before Archive reuse][current-retained-gate] passed retained RSS at
 0.660×–0.667×. Slug took 10.502–10.925 s and Bazel took 2.853–3.146 s.
 First worker startup was at 7.760–8.118 s for Slug and 1.654–1.939 s for
 Bazel. The 1.25× Build latency gate remains open.
@@ -230,6 +229,7 @@ Full chronology is pinned to Git commit
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
 [pinned-archive-proof]: wp1225-pinned-archive-content-proof-2026-11-28.json
 [current-retained-gate]: wp1225-current-retained-bazel-gate-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml

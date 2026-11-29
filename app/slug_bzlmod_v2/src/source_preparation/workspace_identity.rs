@@ -350,6 +350,32 @@ std::thread_local! {
 pub(crate) fn source_identity_derivation_count() -> usize {
     SOURCE_IDENTITY_DERIVATIONS.get()
 }
+
+/// Sufficient equality for the v2 hash input, using the same ordered fields
+/// as the encoder. Separate packed allocations leave full hashing to the caller.
+pub(crate) fn same_unbound_workspace_content(
+    current: &crate::RepositoryWorkspaceState,
+    prior: &crate::RepositoryWorkspaceState,
+) -> bool {
+    use crate::RepositoryWorkspaceNode as Node;
+
+    current.source_bindings().is_empty()
+        && prior.source_bindings().is_empty()
+        && current.entries().len() == prior.entries().len()
+        && current.entries().iter().zip(prior.entries()).all(|(a, b)| {
+            a.path() == b.path()
+                && a.mode() == b.mode()
+                && match (a.node(), b.node()) {
+                    (Node::Directory, Node::Directory) => true,
+                    (Node::File(a), Node::File(b)) => {
+                        a.ptr_eq(b) || a.raw_arc().zip(b.raw_arc()).is_some_and(|(a, b)| a == b)
+                    }
+                    (Node::Link(a), Node::Link(b)) => a == b,
+                    _ => false,
+                }
+        })
+}
+
 pub(crate) fn derive_workspace_source_identity(
     state: &crate::RepositoryWorkspaceState,
 ) -> Arc<str> {
@@ -406,13 +432,11 @@ pub(crate) fn derive_workspace_source_identity(
             }
         }
     }
-    let digest: [u8; 32] = hash.finalize().into();
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        write!(&mut text, "{byte:02x}").unwrap();
-    }
-    text.into()
+    format_workspace_source_digest(hash.finalize().into())
+}
+
+pub(crate) fn format_workspace_source_digest(digest: [u8; 32]) -> Arc<str> {
+    hex::encode(digest).into()
 }
 
 #[cfg(test)]
