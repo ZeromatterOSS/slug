@@ -1,0 +1,157 @@
+{
+  "source": "e5b349a6d087e6dabdb7897126e54afa47e2b8fa",
+  "scope": "Protected retained Rust Build after matching CrateInfo on the same daemon.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "wall_ns": 10609040067,
+  "first_worker_ns": 7946499003,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "process_cpu_ns",
+    "items"
+  ],
+  "rows": {
+    "RootCompute": [
+      670,
+      2177647722,
+      2198461207,
+      669
+    ],
+    "RootNeed": [
+      669,
+      143552,
+      138130,
+      406
+    ],
+    "SingletonCompute": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "OtherObservedCompute": [
+      598,
+      2004268709,
+      2027035022,
+      0
+    ],
+    "ConfigurationPreparation": [
+      598,
+      8162211,
+      8108379,
+      598
+    ],
+    "SingletonInputs": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "RootAnchor": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "RootPackageLoad": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "ConfiguredBranch": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "AnalysisPreparation": [
+      583,
+      4156993,
+      4195967,
+      0
+    ],
+    "ConfiguredNode": [
+      583,
+      1950745082,
+      1973277699,
+      0
+    ],
+    "ActionClosure": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "interpretation": [
+    "Most root work waits for configured-node analysis and its dependencies. These timings are inclusive and do not assign exclusive time to the analysis key.",
+    "RootCompute items count Need outcomes. RootNeed items count path-only Needs. ConfigurationPreparation items count nonempty overlays.",
+    "This fixture uses the observed Build root. The neutral singleton implementation was never entered."
+  ],
+  "sealed_archive_backings_before_and_after": [
+    [
+      1,
+      4606866,
+      41669120
+    ],
+    [
+      1,
+      4606867,
+      7398400
+    ],
+    [
+      1,
+      4606868,
+      194702336
+    ],
+    [
+      1,
+      4606869,
+      166473728
+    ],
+    [
+      1,
+      4641309,
+      389042688
+    ],
+    [
+      1,
+      4641310,
+      21228544
+    ]
+  ],
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.eMlxBx/summary.json",
+      "sha256": "ca8ad7e842b9fe4461f1143888482e9d44b71d9b5c477c3025e82415773a6220"
+    },
+    "probe_cli_sha256": "389830f40f81a50e166a10b76056372d2738f036fbc5eda2dcc8d26b7bb95c4f",
+    "probe_patch_sha256": "ba6bddfdba2418cf5814aab0f35298f672928498faa27d23993d3f90dd85b4d7",
+    "clean_cli_sha256": "117c6afbb5fb5f38e59d70eb8d88f2ad784a9f44bd68b284c5b457bb529389c0",
+    "clean_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "clean_protected_startup_sha256": "291d3c9b75f1094a90e2309fdf537357c2849d4c62e51ce1493ad48612c8da16"
+  }
+}

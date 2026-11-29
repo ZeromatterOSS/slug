@@ -74,8 +74,9 @@ wall. [Sealed file frames][sealed-archive-frames] preserve actual rooted SHA,
 full seal comparison and decoded-byte charges. Across two run orders, mean
 retained Build wall fell from 10.675 s to 10.569 s. All four pairs reached
 workers 125–268 ms earlier. Separate traces saved 199 ms across seal and
-digest work. Attribute the remaining 2.2 s of root compute across native
-Build retries before selecting another change.
+digest work. [Root retry attribution][root-retry-attribution] measured
+1.951 s of configured-node analysis within 2.178 s of root compute. Trace
+repository-rule evaluation, replay, and input preparation in this workload.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -225,6 +226,7 @@ Full chronology is pinned to Git commit
 [physical-observation]: wp1225-physical-observation-attribution-2026-11-28.json
 [eager-seal]: wp1225-eager-seal-digests-2026-11-28.json
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
+[root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
