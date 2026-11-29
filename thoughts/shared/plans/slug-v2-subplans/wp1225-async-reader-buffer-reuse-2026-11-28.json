@@ -1,0 +1,94 @@
+{
+  "source_baseline": "0d78963a03f5f74ae5e06ff03b7b9883f149f261",
+  "candidate": "Reuse one charged 64 KiB buffer across consecutive blocking read jobs until EOF or failure.",
+  "scope": "Protected retained Rust Build ABBA after exact CrateInfo prewarm and fresh NativeLink",
+  "columns": [
+    "lane",
+    "wall_ns",
+    "first_worker_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib",
+    "unverified_samples"
+  ],
+  "rows": [
+    [
+      "base-a",
+      11583789556,
+      8637334486,
+      663912,
+      663912,
+      2
+    ],
+    [
+      "candidate-a",
+      11348794042,
+      8675144433,
+      654588,
+      1223464,
+      1
+    ],
+    [
+      "candidate-b",
+      11617740349,
+      8763893258,
+      659300,
+      659300,
+      1
+    ],
+    [
+      "base-b",
+      11477856544,
+      8694129977,
+      656332,
+      656332,
+      0
+    ]
+  ],
+  "means_wall_then_first_worker_ns": {
+    "base": [
+      11530823050,
+      8665732231.5
+    ],
+    "candidate": [
+      11483267195.5,
+      8719518845.5
+    ]
+  },
+  "decision": "Retain the existing per-job buffer lifetime. The candidate reached its first worker later in both pairs and extended the idle buffer charge.",
+  "validation": [
+    "Sixteen exact nonignored tests covered partial read and EOF, resource retirement, cancellation, verified wire offsets, digest/size refusal and held-reader drain.",
+    "Candidate and restored binaries passed protected one-shot, retained and contended startup.",
+    "All four Builds reproduced the four pinned worker outputs and retained the same six sealed archive backings per daemon.",
+    "One candidate lane had a conservative RSS peak from incomplete shared-address-space comparisons. Its verified peak was 654,588 KiB."
+  ],
+  "next": "Evaluate two overlapping verified source uploads using the existing reader bank, exact digest-order failure selection, original deadline and reader drain before readback.",
+  "raw": {
+    "path": "/run/media/system/Colossus/dev/.bp.XurO7N/summary.json",
+    "sha256": "9fbf4b1115067a402233367c10122a897eccc7d1d50b38964f65737cf731c628"
+  },
+  "baseline_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+  "candidate_cli_sha256": "7bec24dd5510fde0b8b0fe5cf2e60c7ccdd56c86834e9d52b0ae0bbe5887810e",
+  "candidate_patch_sha256": "99488fc8a61d42a287f8a241f50d435ebcd322aebe8994da20fe34691b244b48",
+  "candidate_startup_sha256": "7aaa9269eb2c3c6f364ce0e1d01bd8f25e26753d2fa1f6250e5e8862ab060e0c",
+  "restored_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+  "restored_startup_sha256": "414f0c96991391393d140d4154f74858585d39ac9177b0ae23b925740fd4ca83",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ]
+}

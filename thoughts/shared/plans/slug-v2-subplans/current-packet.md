@@ -77,9 +77,11 @@ provisional workset.
 [Pre-worker attribution][preworker] measured 2.22 s of root compute and
 3.57 s of native progress. The first remote action opened and uploaded 58
 rooted sources in 1.73 s for 606 MB. Source archive population took 0.59 s.
-Try reusing the existing charged 64 KiB buffer across async reader jobs.
-Keep one blocking owner, the current bank, verified EOF and SHA, and the
-original deadline and reader drain. Recheck protected same-input Builds.
+[Buffer reuse][reader-buffer] passed correctness checks and reached the first
+worker later in both pairs. Keep the existing per-job buffer lifetime.
+Evaluate two overlapping verified source uploads within the current reader
+bank. Preserve digest-order errors, original deadlines, and reader drain
+before required readback. Compare protected same-input Builds.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -226,6 +228,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [preworker]: wp1225-post-split-preworker-attribution-2026-11-28.json
+[reader-buffer]: wp1225-async-reader-buffer-reuse-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
