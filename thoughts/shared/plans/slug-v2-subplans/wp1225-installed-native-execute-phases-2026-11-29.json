@@ -1,0 +1,157 @@
+{
+  "source": "bf866d9bccfa1486c61f38ff468cb9ddee55b793",
+  "scope": "Two installed Linux x86-64 profiles on the pinned retained Rust Build after exact CrateInfo. NativeLink 1.7.1 stores start empty. Fixed per-operation timing rows in the authenticated daemon record completed Execute phases on the same monotonic clock. Each operation begins and ends before first queue.",
+  "prior": ["wp1225-native-execute-phases-2026-11-29.json", "wp1225-packaged-retries-2026-11-29.json", "wp1225-native-child-exit-acceptance-2026-11-29.json", "wp1225-confined-bundled-helper-2026-11-29.json", "wp1225-compact-registration-rows-trial-2026-11-29.json"],
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    },
+    "cli_sha256": "611d9428cde806b6fcc4f4edc090cdea4d44040e4ab68c58fc9674142d69c8f9",
+    "embedded_helper_sha256": "15245e85756af3592ac421c687beba3610cbdabf5c5a60f68aea2fe655de8b55"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "validation": "Both lanes matched exact CrateInfo, all four previous worker action and output digest and length tuples and the published executable. Both retained the same daemon generation, embedded sealed helper, six sealed XZ descriptors and one packed Source. XZ and decoded Source proofs matched the prior profile.",
+  "build_columns": ["Build ns", "first remote queue ns", "accounted peak KiB"],
+  "runtime_mode_columns": ["typed mode", "readonly views", "operations"],
+  "runtime_modes": {
+    "2": "FirstExecute",
+    "3": "ContinueExecute"
+  },
+  "phase_columns": ["sum ns", "minimum ns", "median ns", "maximum ns"],
+  "closed_poll_columns": ["calls", "ns"],
+  "longest_operation_columns": ["operation ordinal from zero", "ns"],
+  "partition": {
+    "admission": "Operation entry to installed process owner run. Includes transcript preparation, selected views and manifest, current source checks and launch selection.",
+    "launch_to_hello": "Process owner run to authenticated Hello. Includes parent launch resources, thread scheduling, host mirror and plan creation, launcher spawn and helper startup.",
+    "lease_and_authorization": "Hello to the sent payload Ack. Includes Ready, authority and successor verification, and the exact readonly view successor.",
+    "payload_to_done": "Sent payload Ack to validated Done. Includes helper startup of the payload, its execution, terminal namespace supervision and delivery of Done.",
+    "drain_and_capture": "Validated Done to published updated transcript. Includes EOF and monitor reap proof, result capture, rooted snapshot and caller checks."
+  },
+  "lanes": [
+    {
+      "lane": "0-slug",
+      "build": [6848757640, 4871750438, 654416],
+      "runtime_modes": [
+        [2, 1, 1],
+        [3, 1, 24]
+      ],
+      "total_execute_ns": 235378693,
+      "longest_operation": [5, 17267407],
+      "closed_poll": [23, 9930],
+      "phase_stats": {
+        "Views": [54830, 1720, 1940, 6710],
+        "ViewManifestReady": [123320, 4250, 4380, 14570],
+        "ProcessRun": [3141835, 100911, 123931, 162951],
+        "ThreadSpawn": [20520, 620, 690, 1540],
+        "WorkerEnter": [924985, 25880, 30480, 97970],
+        "PlanReady": [3545650, 91631, 108950, 365181],
+        "LauncherReturned": [3739966, 112751, 129150, 298272],
+        "HelloValidated": [51909781, 1843017, 1934028, 3404613],
+        "ReadyFrame": [4027956, 148130, 158460, 202991],
+        "AuthoritySent": [64740, 1730, 2150, 5940],
+        "SuccessorVerified": [1093325, 37921, 41411, 78051],
+        "PayloadAuthorized": [1057981, 36880, 39380, 60730],
+        "DoneValidated": [149991865, 834783, 6071204, 13940564],
+        "Reaped": [5063889, 120811, 199660, 283671],
+        "StreamsCaptured": [5700, 150, 200, 490],
+        "SnapshotComplete": [9927929, 211561, 406702, 509742],
+        "ResultReceived": [515931, 17200, 20380, 25790],
+        "ViewsRechecked": [75030, 2660, 2880, 5020],
+        "OperationComplete": [93460, 2670, 4040, 5470]
+      },
+      "partition": {
+        "admission": [3319985, 110591, 130211, 171131],
+        "launch_to_hello": [60140902, 2085728, 2227428, 3999176],
+        "lease_and_authorization": [6244002, 225071, 241911, 347712],
+        "payload_to_done": [149991865, 834783, 6071204, 13940564],
+        "drain_and_capture": [15681939, 482552, 639212, 728753]
+      }
+    },
+    {
+      "lane": "1-slug",
+      "build": [6824080124, 4793129834, 656400],
+      "runtime_modes": [
+        [2, 1, 1],
+        [3, 1, 24]
+      ],
+      "total_execute_ns": 231938618,
+      "longest_operation": [4, 16938325],
+      "closed_poll": [22, 13180],
+      "phase_stats": {
+        "Views": [48701, 1710, 1810, 2941],
+        "ViewManifestReady": [116941, 4230, 4360, 8490],
+        "ProcessRun": [3099601, 93330, 126471, 138231],
+        "ThreadSpawn": [19450, 610, 680, 1830],
+        "WorkerEnter": [811736, 26300, 30900, 68821],
+        "PlanReady": [3037829, 91530, 102980, 280931],
+        "LauncherReturned": [3409941, 110221, 127310, 296401],
+        "HelloValidated": [51037780, 1868198, 1938868, 2878281],
+        "ReadyFrame": [3917785, 144800, 155141, 173941],
+        "AuthoritySent": [53800, 1810, 1950, 3820],
+        "SuccessorVerified": [1058534, 37250, 40370, 70450],
+        "PayloadAuthorized": [1001483, 36580, 38630, 63680],
+        "DoneValidated": [149158659, 824093, 6033053, 13610853],
+        "Reaped": [4954418, 170191, 198971, 261701],
+        "StreamsCaptured": [5370, 140, 200, 520],
+        "SnapshotComplete": [9555636, 211401, 377692, 510722],
+        "ResultReceived": [493083, 16650, 19720, 24950],
+        "ViewsRechecked": [73290, 2500, 2860, 4300],
+        "OperationComplete": [84581, 2580, 2950, 4450]
+      },
+      "partition": {
+        "admission": [3265243, 104721, 132591, 144351],
+        "launch_to_hello": [58316736, 2111598, 2199029, 3423293],
+        "lease_and_authorization": [6031602, 222760, 237561, 308881],
+        "payload_to_done": [149158659, 824093, 6033053, 13610853],
+        "drain_and_capture": [15166378, 440022, 597063, 723743]
+      }
+    }
+  ],
+  "payload_at_least_13_ms_ordinals": [4, 5, 21, 23],
+  "historical_payload": {
+    "source": "a50f142118e22cbd752cdfc8da82ce7e68f0380e",
+    "same_phase_ns": [304754635, 10521270, 10566980, 20628768],
+    "scope": "Earlier implementation before the SIGCHLD wakeup and helper packaging. Historical context from an independently profiled Build."
+  },
+  "findings": ["Each run executed 25 fresh operations. One was FirstExecute and 24 were ContinueExecute. All carried one readonly view. Total measured time was 232–235 ms, 3.4% of Build wall time.", "Payload Ack to validated Done occupied 149–150 ms, about 64% of Execute time. Median was about 6 ms and the same four operation ordinals took at least 13 ms in both lanes.", "The previous profile before the PID1 wakeup placed those 25 operations in 10–11 and 20–21 ms bands. The installed profile shows a wider distribution with the new supervisor and helper.", "Process owner through authenticated Hello cost 58–60 ms. Helper startup after launcher return accounted for 51–52 ms of that sum; mirror and plan preparation accounted for 3.0–3.5 ms.", "Lease transfer and payload authorization took about 6 ms. Done through publication took 15–16 ms, including 9.6–9.9 ms in finish_reaped and 5.0–5.1 ms to the reap proof. The parent closed-stream polls together occupied 10–13 microseconds."],
+  "source_review": ["Slug repository_process_helper/supervisor.rs resolves executable candidates and creates argv and environment views before fork. Trusted PID1 waits on SIGCHLD readiness, reaps the namespace and then sends Done. The parent Ack-to-Done interval spans those operations.", "Pinned Bazel 9.2 StarlarkExecutionResult.Builder.execute creates Command with the effective environment and sends stdout and stderr through its recorder. Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a observed_repository_rule_local_execute_provider.zig calls std.process.run with authenticated paths, owned results and a timeout. Slug additionally accounts for its confined helper and verified successor protocol."],
+  "next": "Attribute helper setup, payload lifetime and PID1 quiescence within Ack to Done. Preserve lease authorization, exec-policy checks, fresh payload work, complete reap and command deadlines. The 1.25× matched retained Bazel gate remains open.",
+  "restored_stock": {
+    "sha256": "13a9234852e03df8ba48566bbbd5dd5143981efb1d452de4a0eb9d007a8f5d97",
+    "embedded_helper_sha256": "88279a96b76d634756d6db65522a2bbc8e03e201410dea686ff1396d5e7d2771",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false,
+    "validation": "Original Rust source restored. Installed one-shot, retained and contended Cquery passed confinement, workspace isolation and sealed helper checks."
+  },
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/tmp/slug-native-execute-phases.AoTf4R/probe.rs", 2645, "2b8b67f1c7e3c3a6b43122b21357985bf68473fed48e3c5e8128ca90a36dd9c0"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/instrument.py", 6009, "9197b6e8163486dbb3f3aca92e52e4df8a22de8b88b2f095bc89d03d72caa6a0"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/read-probe.py", 2735, "abe48613723acf8a56ab2e4bcc85e1508da20a5d3d52e87243d1e7a5e309957a"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/profile.json", 132, "55d0be45418055969b1b6e3571bd3981c52379ecf1cb20845416980f46779b07"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/probe-compile.tail", 16384, "aeaa3bfcb83574203a9f86f14c8cb0dbece389438426d1aa5d1d41490e58deba"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/probe-run.tail", 198, "5a786368e9c378fb72e8efeb5803895c472d0766e19c603397cc6d3cc6351ef2"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/phases-summary.json", 2585, "4b602530763f7cf9f1623f583168f584cc2d1ee5035df9c5e90c6229ae7e0a4c"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/restored-build.tail", 16384, "fb1a20b3dff6130682120a8d12612376e3738ed85fc8f220aa524abcdf03117f"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/restored-image.json", 250, "3a68d086a7cfb62144105a87b9cc95f5f2be930553069d72ba35e3becbab63c3"],
+    ["/tmp/slug-native-execute-phases.AoTf4R/restored-qualification.tail", 156, "8ea9bf95541547ed57beab7f859acb9202883252e80922d6b4c42809a40ede53"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/summary.json", 6054, "0f7f87e64df9cd932667f06ca4857a949d9c3dc7b6a4106468792515e547d27f"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/0-slug/execute-phases.json", 8416, "47fae875f143d55c879c9066c80838d89c2532213143dbdbeb1b69d0774f7185"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/0-slug/measurement.json", 2444, "d739ce5d97e5ad0f756645c51171b61eb74f9ebc3733b539dcff458514f4294e"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/0-slug/build.window.json", 155, "38fe6a5f423465c5b4852d6cd2fffe288294612d626ddc9c5e030de1c20de1ce"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/0-slug/replay-sha.json", 775, "89989775013001735b6fe9a466213682020331271454da32c1c165202654a3ae"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/0-slug/packed-seals.json", 284, "2de43e51a4fe5ef5eaf6b18320b3bafc7bf992d67bc9b3589780d82d1de3c472"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/1-slug/execute-phases.json", 8409, "a42e7a480b8cb8ec8f726cb7439d81c3d4af187fc301729e6682cca79b93f71b"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/1-slug/measurement.json", 2445, "792abe25334dbeb3c80d5b9dbfe4471e94edbb4339a57ccd45adaef26477130b"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/1-slug/build.window.json", 155, "d3dfaaa414d890a32e716aafac18f076fd1749372574dd413bc816b554b65ced"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/1-slug/replay-sha.json", 775, "00e949768cb63a3b3575d09067170322e82b9957d41249e0eae92633f98ae1cc"],
+    ["/run/media/system/Colossus/dev/.bp.CflWXj/1-slug/packed-seals.json", 284, "9352d9a9030195a50b2c5968c895b9e344410c211b263e423e8cde102ebd8ace"]
+  ]
+}

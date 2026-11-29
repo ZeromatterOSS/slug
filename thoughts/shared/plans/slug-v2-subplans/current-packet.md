@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Helper packages][helper-packaging] pass retained Rust.
-Partition the 25 native Execute retries.
+Split payload and supervisor time.
 
 [CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -57,7 +57,7 @@ retirement and both manifests. [Phase profile][source-archive-phases].
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Compact rows][registration-rows] saved 59 ms to worker vs 100 ms.
+[Execute][execute-phases] spends 149–150 ms from authorization to Done.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
@@ -213,7 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [helper-packaging]: wp1225-helper-packaging-2026-11-29.json
-[registration-rows]: wp1225-compact-registration-rows-trial-2026-11-29.json
+[execute-phases]: wp1225-installed-native-execute-phases-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
