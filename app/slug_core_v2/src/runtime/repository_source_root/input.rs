@@ -474,7 +474,7 @@ impl SourceRootInput {
         mut self,
         builder: &SourceRootBuilder,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<tree::CapturedTree, PhysicalRootError> {
         builder.check(scope, active)?;
         if !Arc::ptr_eq(&self.scope, scope)

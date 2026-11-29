@@ -1,0 +1,125 @@
+{
+  "source": "80107a78768cc3b4ff3e32f3bf37282f6d278624",
+  "scope": "Protected retained pinned Rust Build after exact CrateInfo. Four ABBA lanes use fresh NativeLink stores and one daemon per prime/Build pair.",
+  "predecessor_receipts": [
+    "wp1225-source-manifest-phases-2026-11-29.json",
+    "wp1225-source-manifest-file-sizes-2026-11-29.json"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "baseline_cli_sha256": "57d11c04262e321b060437c201a4c1e9b297392bddb407a22090a3598514b6c2",
+  "candidate_cli_sha256": "386fbb4747c9cc51d8c258c3e6888d7f7d9a0bab6934a45d04a72f2f92a88e44",
+  "named_worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings_per_lane": 6,
+  "thresholds": {
+    "min_mean_first_worker_saving_ns": 75000000,
+    "min_mean_combined_crateinfo_build_saving_ns": 0,
+    "max_mean_verified_rss_ratio": 1.02,
+    "max_helpers": 2,
+    "helper_stack_bytes": 262144,
+    "minimum_file_bytes": 4194304
+  },
+  "columns": [
+    "lane",
+    "crateinfo_ns",
+    "build_ns",
+    "first_worker_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib",
+    "unverified_samples"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      11657347906,
+      9646048263,
+      6794170341,
+      655156,
+      655156,
+      1
+    ],
+    [
+      "candidate-a",
+      11625107057,
+      9484434466,
+      6532571963,
+      656080,
+      656080,
+      3
+    ],
+    [
+      "candidate-b",
+      11560063286,
+      9439848143,
+      6501021996,
+      658484,
+      658484,
+      3
+    ],
+    [
+      "base-b",
+      11749641515,
+      9780223563,
+      6792012443,
+      651580,
+      651580,
+      1
+    ]
+  ],
+  "pair_first_worker_and_combined_savings_ns": [
+    [
+      261598378,
+      193854646
+    ],
+    [
+      290990447,
+      529953649
+    ]
+  ],
+  "mean_first_worker_saving_ns": 276294412.5,
+  "mean_combined_crateinfo_build_saving_ns": 361904147.5,
+  "mean_verified_rss_ratio": 1.0059904984633468,
+  "scope_and_invariants": [
+    "Slug-native scheduling within the closed writable or post-reap frozen Source root. Both manifests hash all rooted regular bytes with the original SHA-256, size, EOF, no-follow and opened/named frame checks. Canonical entry order and every discovery frame comparison still apply.",
+    "The current file can overlap up to two already-framed large regulars. Stack, controls and temporary FDs are reserved from the existing native bank before spawn and refunded after all joins. The original traversal consumes results and refreshes the names at their original slots. Insufficient credits or unavailable threads leave the serial read available. Host scans and the copy route use the serial walk.",
+    "Observed command savings include ordinary whole-command variation. This comparison establishes the protected ABBA result, with a separate Bazel gate still open."
+  ],
+  "focused_core_checks": [
+    "runtime::repository_physical_root::source::tree::digest_window::tests::cross_directory_results_reopen_the_current_frame_and_refund_helpers",
+    "runtime::repository_physical_root::source::tree::digest_window::tests::refusal_and_inactive_slot_keep_order_and_serial_fallback",
+    "runtime::repository_physical_root::source::tests::digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replacement",
+    "runtime::repository_physical_root::source::tests::digest_tree_rewalk_detects_restored_directory_membership_and_refuses_unsafe_sources",
+    "runtime::repository_physical_root::seal::verification_tests::complete_tree_contents_stream_preserves_bytes_refusals_and_required_digest",
+    "runtime::repository_physical_root::snapshot::tests::observed_comparison_tests::early_mismatch_never_hides_late_eof_name_frame_or_cancel_refusal"
+  ],
+  "raw": {
+    "protected_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.oGHaoS/summary.json",
+      "sha256": "362a6e69043d7a514519369fcba5fe60f524f97b4be52e3e59d1551f14e5a7ee"
+    },
+    "installed_qualification": {
+      "path": "/tmp/slug-wp425-source-digest-window.mbfRyu/qualification.tail",
+      "sha256": "506ce1cba1b32a8a48c3371d5a01756d0204c90bba999f46fc7547e820dba74e"
+    },
+    "core_results": {
+      "path": "/tmp/slug-wp425-source-digest-window.mbfRyu/core-results.tail",
+      "sha256": "2ad9ba00ffd9f135e113c287894ccacc0e950cede54c0849a343c60817faf69c"
+    }
+  }
+}

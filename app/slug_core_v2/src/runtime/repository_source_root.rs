@@ -322,7 +322,7 @@ impl SourceRootBuilder {
     pub(super) fn capture(
         &self,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<tree::CapturedTree, PhysicalRootError> {
         #[cfg(all(test, feature = "native-probe-observer"))]
         let probe = crate::runtime::probe_observer::capture();
@@ -336,7 +336,8 @@ impl SourceRootBuilder {
             });
         self.check(scope, active)?;
         let io = RootIo::new(&self.file, limits(&self.reservation)?)?;
-        let captured = tree::capture(&io, &self.reservation, None, &self.resources, scope, active)?;
+        let captured =
+            tree::capture_native(&io, &self.reservation, &self.resources, scope, active)?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(span) = capture_span {
             span.finish();
@@ -348,7 +349,7 @@ impl SourceRootBuilder {
         expected: Arc<State>,
         host_observations: PathObservationEpoch,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<SealedSourceSnapshot, PhysicalRootError> {
         self.check(scope, active)?;
         if self.reservation != *expected.reservation() || self.seed.is_some() {

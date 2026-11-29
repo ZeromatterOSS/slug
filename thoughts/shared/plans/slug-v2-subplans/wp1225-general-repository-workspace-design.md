@@ -3015,6 +3015,16 @@ Preserve complete trailer validation, streaming byte limits, rooted writes
 and both Source manifests. The
 [gzip backend receipt](wp1225-rust-gzip-backend-acceptance-2026-11-29.json) pins the lock and validation evidence.
 
+### Closed Source manifest digest window
+
+The writable and post-reap frozen Source captures can hash two already-framed
+regulars of at least 4 MiB alongside the current file. Prepay each 256 KiB
+stack, controls and three temporary FDs from the native bank without eviction.
+Join before advancing the walk and recheck the named frame at its original
+slot. Both manifests keep complete rooted reads, SHA-256, EOF and discovery
+frames. Host/copy captures use the serial walk. Admission or spawn refusal
+keeps serial service. [Protected receipt](wp1225-source-digest-window-acceptance-2026-11-29.json).
+
 ### Bounded actual XZ decoder allocations
 
 Implementation status: independent design/source/final review ACCEPT;

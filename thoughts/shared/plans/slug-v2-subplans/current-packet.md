@@ -78,10 +78,9 @@ first worker 342 ms on average and kept full byte and frame checks.
 [Batch membership][package-membership] found 10,424 exact graph matches on
 keys absent from the batch. [Retry hints][retry-hint-trial] retired after
 cutting spawns from 10,803 to 379 and missing the timing gate.
-[Source manifest timing][source-manifest-phases] places 194 of 334 ms in SHA-256.
-[File sizes][source-file-sizes] put 193 MB across eleven directories per pass.
-Test bounded cross-directory hashing on the closed native root. Keep complete
-framed reads and both Source manifests.
+[Source digest window][source-digest-window] advanced the first worker 276 ms
+with both complete framed manifests. Compare retained preparation against Bazel
+before first Execute to locate the remaining critical-path gap.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -228,8 +227,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[source-manifest-phases]: wp1225-source-manifest-phases-2026-11-29.json
-[source-file-sizes]: wp1225-source-manifest-file-sizes-2026-11-29.json
+[source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [retry-hint-trial]: wp1225-registration-retry-hints-trial-2026-11-29.json
 [package-membership]: wp1225-package-batch-membership-2026-11-29.json
 [resolver-polls]: wp1225-resolver-active-polls-2026-11-29.json

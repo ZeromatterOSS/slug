@@ -5,6 +5,9 @@ use std::os::unix::ffi::OsStrExt;
 
 use super::*;
 
+#[path = "tree/digest_window.rs"]
+mod digest_window;
+
 pub(in crate::runtime::repository_physical_root) struct CapturedTree {
     entries: Vec<Entry>,
     stats: Vec<libc::stat>,
@@ -92,6 +95,49 @@ pub(super) fn capture(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<CapturedTree, PhysicalRootError> {
+    capture_tree(
+        source,
+        reservation,
+        resources,
+        scope,
+        CaptureAccess::Ordinary(destination, active),
+    )
+}
+
+/// SourceRootBuilder supplies an exclusive populated root or its post-reap
+/// read-only successor. Host observation and copying use `capture`.
+pub(super) fn capture_native(
+    source: &RootIo<'_>,
+    reservation: &Arc<Reservation>,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<CapturedTree, PhysicalRootError> {
+    capture_tree(
+        source,
+        reservation,
+        resources,
+        scope,
+        CaptureAccess::Native(active),
+    )
+}
+
+enum CaptureAccess<'a, 'root> {
+    Ordinary(Option<&'a RootIo<'root>>, &'a dyn Fn() -> bool),
+    Native(&'a (dyn Fn() -> bool + Sync)),
+}
+
+fn capture_tree(
+    source: &RootIo<'_>,
+    reservation: &Arc<Reservation>,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    access: CaptureAccess<'_, '_>,
+) -> Result<CapturedTree, PhysicalRootError> {
+    let (destination, active, native): (_, &dyn Fn() -> bool, _) = match access {
+        CaptureAccess::Ordinary(destination, active) => (destination, active, None),
+        CaptureAccess::Native(active) => (None, active, Some(active)),
+    };
     check(scope, active)?;
     let credit = resources.reserve(8 * 1024 * 1024, 0, 0)?;
     let _scratch = resources.reserve(2 * IO_SCRATCH, 8, 0)?;
@@ -117,6 +163,10 @@ pub(super) fn capture(
     );
     stats.push(root);
     let running = || active() && scope.check().is_ok();
+    let native_running = native.map(|active| move || active() && scope.check().is_ok());
+    let mut digest_window = native_running
+        .as_ref()
+        .map(|_| digest_window::DigestWindow::new());
     let mut total = 0u64;
     let mut names = 0usize;
     let mut index = 0;
@@ -180,6 +230,12 @@ pub(super) fn capture(
                 })?;
             }
             Node::File(_) => {
+                let ahead = digest_window
+                    .as_mut()
+                    .zip(native_running.as_ref())
+                    .and_then(|(window, running)| {
+                        window.read(source, &entries, index, resources, running)
+                    });
                 let entry = &mut entries[index];
                 let path = Path::new(entry.path());
                 let mut output = destination
@@ -190,17 +246,20 @@ pub(super) fn capture(
                         )
                     })
                     .transpose()?;
-                let captured = source.read_file(path, &running, |bytes| {
-                    if let Some(file) = &mut output {
-                        crate::runtime::repository_io::source_service::write_counted(
-                            file,
-                            bytes,
-                            &running,
-                            Some(scope),
-                        )?;
-                    }
-                    Ok(())
-                })?;
+                let captured = match ahead {
+                    Some(capture) => capture?,
+                    None => source.read_file(path, &running, |bytes| {
+                        if let Some(file) = &mut output {
+                            crate::runtime::repository_io::source_service::write_counted(
+                                file,
+                                bytes,
+                                &running,
+                                Some(scope),
+                            )?;
+                        }
+                        Ok(())
+                    })?,
+                };
                 if !super::super::seal::unchanged(&framed, &captured.metadata) {
                     return Err(PhysicalRootError::Snapshot);
                 }
