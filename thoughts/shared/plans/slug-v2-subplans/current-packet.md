@@ -81,7 +81,9 @@ Builds matched outputs and mean wall fell from 16.501 s to 14.708 s.
 computes ([earlier][prep-phases] 7.956 s). All 1.293 GB of rooted SHA supplied
 required digests. [Inline CAS batches][inline-cas] sent 78 blobs in 32 RPCs.
 Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
-near 14.7 s. Next attribute repeated Body traversal in workspace progress.
+near 14.7 s. [Body traversal][body-work] decoded 3.21 GB across distinct
+verification stages, with zero consecutive block repeats in comparisons. Next
+measure DICE activation-history retirement across demand attempts.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -234,6 +236,7 @@ Full chronology is pinned to Git commit
 [cached-activation]: wp1225-cached-activation-selection-2026-11-28.json
 [current-attribution]: wp1225-current-preparation-attribution-2026-11-28.json
 [inline-cas]: wp1225-inline-cas-upload-batches-2026-11-28.json
+[body-work]: wp1225-body-traversal-work-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

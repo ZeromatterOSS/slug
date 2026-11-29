@@ -1,0 +1,87 @@
+{
+  "source": "0f04e75b8a52bd3a24ef92bf15b27cbdef0675d9",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm and fresh NativeLink",
+  "columns": [
+    "decode_owner",
+    "decodes",
+    "logical_bytes",
+    "encoded_bytes",
+    "consecutive_decodes",
+    "consecutive_bytes",
+    "wall_ns"
+  ],
+  "rows": [
+    [
+      "Construct",
+      5,
+      4395,
+      1518,
+      0,
+      0,
+      4080
+    ],
+    [
+      "OwnedDigest",
+      12006,
+      784643264,
+      386004428,
+      0,
+      0,
+      198725148
+    ],
+    [
+      "Seal",
+      12470,
+      809734456,
+      393723595,
+      0,
+      0,
+      202379490
+    ],
+    [
+      "Snapshot",
+      12470,
+      809734456,
+      393723595,
+      0,
+      0,
+      204174258
+    ],
+    [
+      "Stream",
+      12470,
+      809734456,
+      393723595,
+      0,
+      0,
+      203065654
+    ]
+  ],
+  "qualification": "Consecutive decode counts refer to the same compressed block within one prepared comparator. Counts include distinct verification stages. Stream contains canonical identity and uncategorized body traversal. Timings sum time inside the codec.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "build_wall_ns": 14957311730,
+  "artifact_root": "/run/media/system/Colossus/dev/.bp.HfwH0j",
+  "raw_summary_sha256": "f21fa740a24c0a0126f38e4b3dac29eefced53380218027c647501e76343862e",
+  "probe_patch_sha256": "36a725c88e13f41f8dc284b58b5f221a803e477c1dcb96c88aaf0a47119cbe0b",
+  "probe_installed_sha256": "4fd5e0e23f1f86e30c1e7cbd35e8f53ed4acf838e17c542c9409f737f5daa216",
+  "restored_startup_sha256": "0972ab067678d59cb160b4e99c20ab5b9d64c16ab2e1f659c33d96984f1a8405",
+  "restored_installed_sha256": "b0acba542ab68f5377d547587498c16cf6b1d5e65707da4e84cb502d8a65a6cd"
+}
