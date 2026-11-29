@@ -1,0 +1,165 @@
+{
+  "source": "ccdfa717a1454c5a52c559d3633e5e1f8931643c",
+  "prior": "wp1225-current-prequeue-partition-2026-11-29.json",
+  "scope": "Two exact CrateInfo-primed retained Rust Builds with fresh NativeLink 1.7.1. The daemon records boundaries for the first staged remote action; the worker action record supplies first queue.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "1ade49449e11f2da5ff7919f52d1edcd916da76778478c0ee78bb63a988c32a0",
+    "stock_rebuild": "33b935b1976e7fe10f78a69e25474c66556612495e0ddfc68a52800dd7c68ea3"
+  },
+  "validation": "Exact CrateInfo, four ordered Actions and worker outputs, probe publication, six decoded XZ digests and decoded packed Source agree. Stock loadable ELF matches after probe removal.",
+  "boundary_columns": [
+    "upload_loop_ns",
+    "first_reader_ns",
+    "upload_complete_ns",
+    "readback_complete_ns",
+    "action_cache_ns",
+    "execute_call_ns",
+    "first_queue_ns",
+    "build_ns",
+    "accounted_peak_kib"
+  ],
+  "boundaries": [
+    [3876046599, 3881831712, 5114212851, 5429879714, 5434970505, 5437607616, 5437867257, 7587163462, 661724],
+    [4046204196, 4052094930, 5242325286, 5560916351, 5565969551, 5568765993, 5568979424, 7624049123, 661184]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "phases": [
+    {
+      "ActionCache": [1, 143941, 0],
+      "Inline": [23, 104335408, 12381],
+      "LocalReader": [1, 2839411, 35],
+      "RequiredReadback": [1, 315663623, 606150033],
+      "RootedReader": [58, 1130915603, 606137617]
+    },
+    {
+      "ActionCache": [1, 133231, 0],
+      "Inline": [23, 86863135, 12381],
+      "LocalReader": [1, 4994410, 35],
+      "RequiredReadback": [1, 318588215, 606150033],
+      "RootedReader": [58, 1104191155, 606137617]
+    }
+  ],
+  "differences_columns": [
+    "reader_to_upload_complete_ns",
+    "required_readback_ns",
+    "readback_complete_to_queue_ns",
+    "execute_call_to_queue_ns"
+  ],
+  "differences": [
+    [1232381139, 315666863, 7987543, 259641],
+    [1190230356, 318591065, 8063073, 213431]
+  ],
+  "decision": "First-action uploads take 1.19\u20131.23 s after the first reader. Required readback takes 316\u2013319 ms. The remaining certification, AC and dispatch take 8 ms. Test wire-message coalescing without changing rooted read size, serial custody, full verification or store configuration.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/summary.json",
+      5979,
+      "ba103a5d385a3fd721fadd1bb653ba82b9f3a040352957b19dc4d34a7f452444"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/measurement.json",
+      2410,
+      "c7298465a5705deb4f76f810585b2cf2b45608f65179919e4bea8d600425965a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/timeline.json",
+      1203,
+      "934bda85520fc7363ab429455693b24d3e0bef9c25a159f6af6e64b15374f8a3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/replay-sha.json",
+      775,
+      "f86f9cda00a2707779ec330a4e243598c852d7ee6abda1a6d80c1e4a14ccbf51"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/packed-seals.json",
+      284,
+      "9a6dbc7912817f3ecd829a757044ee7106ae700ba08d9b45c7776a77ca3b4367"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/preupload.json",
+      618,
+      "fae4518ab46957246253c6aa3899b38c4b9c8f5625de656bde9950736193cb18"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/build.window.json",
+      155,
+      "5ef0893fc86d161ffa29bfa86ff05040c857fa9122c39b7ebd0f7304f3b8afeb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/0-slug/nativelink.ready",
+      2060,
+      "112f37335520e2ed5448ba33202c2d9f8897abf20faeeb9348df01d23069152c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/measurement.json",
+      2412,
+      "5623485229de0bf7959cb77235f38f5e1d4b3eb875fbc82272061037c7fa83df"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/timeline.json",
+      1203,
+      "b3e06f96e18e53f8c8e6983c0bb91092effe28aa008b7e93ea7213584a5b8687"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/replay-sha.json",
+      775,
+      "d30f0204a3520e9144477ffe89d5487dde3360950f6db69f9f4496cdb79f6d3f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/packed-seals.json",
+      284,
+      "db6590765f39506f8f2ce2887d619de075bfdf34160c6153662977fd905a917b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/preupload.json",
+      617,
+      "6dc663cd3dd58ad67771adb3e7312f15fd441b1c7073d9e381cd47daf636e681"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/build.window.json",
+      155,
+      "88509b2cc99e7a3507980d29bcfacaa3df0c96057365c8d20b5b3c956adc45f1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LMv7Or/1-slug/nativelink.ready",
+      2060,
+      "753e33abaa3e8bcc66fff9963595dcc85e46024124d43d1476c2e40a9ae525c0"
+    ],
+    [
+      "/tmp/slug-wp425-reader-to-queue.S7Bdkk/probe-run.tail",
+      196,
+      "17e45fa44beb43456fe15e2bb8f600414f2597b41676b6260c1b2d242eb08994"
+    ],
+    [
+      "/tmp/slug-wp425-reader-to-queue.S7Bdkk/probe-compile.tail",
+      16384,
+      "ee6371638af35407cb3ec48d6a10043afd28b88ee311fa3dc51f22c666683364"
+    ],
+    [
+      "/tmp/slug-wp425-reader-to-queue.S7Bdkk/rebuilt-elf-differences.tail",
+      1,
+      "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    ]
+  ]
+}

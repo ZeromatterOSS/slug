@@ -60,9 +60,9 @@ saved 205 ms on average before first queue.
 saved 207 ms. [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 ms in finalizers. [Workspace retries][workspace-graph] take 530–536 ms.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
-[Native sealed capture][native-capture] cut [verification][source-archive-phases]
-to 113–114 ms. Hash to sealed EOF, check frame and scope, and drop FD before credit.
-Keep both manifests and original file, ordered distdir and HTTPS acquisition.
+[Sealed capture][native-capture] cuts [verification][source-archive-phases] to
+113–114 ms. Keep sealed EOF, frame and scope checks, FD-before-credit retirement,
+both manifests and file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Earlier pre-upload][preupload-native], [ready width][native-frontier-width],
@@ -70,20 +70,20 @@ Keep both manifests and original file, ordered distdir and HTTPS acquisition.
 [Immutable overlap][immutable-overlap] found 296–297 ms of repeat inflate.
 [Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
 [Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
-[Retained overlap][retained-overlap] found four fresh Sources with equal manifests.
-[Configured retries][configured-outcomes] led to [package inventory][configured-edges].
-[Payload projection][package-projection] saves 283 ms in Build and retains current observations.
-[Current pre-queue][current-prequeue] spends 2.40–2.44 s in native and 1.11–1.12 s
-in graph. The first reader starts 1.53–1.73 s before queue. Split that interval
-at upload, required readback and Execute. Keep fresh inputs and Process checks.
-Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
-history. Time equal work.
+[Retained Sources][retained-overlap] repeat four fresh manifests. [Retry outcomes][configured-outcomes]
+led to [package inventory][configured-edges]. Its [projection][package-projection]
+saves 283 ms in Build while retaining current observations.
+[Current pre-queue][current-prequeue] spends 2.40–2.44 s in native preparation and
+1.11–1.12 s in graph. [First-action uploads][reader-to-queue] take 1.19–1.23 s and
+required readback 316–319 ms. Trial larger ByteStream messages while preserving
+64 KiB rooted reads, serial uploads, full verification and freshness.
+Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
 syntax, global path caches and concurrent Archive batching.
 
 Prior receipts at `124b41411`. [XZ][xz-design], [six archives][xz-receipt],
-[Archive][frontier] and [Registration][registration].
+[Archive][frontier], [Registration][registration].
 
 ## Outcome and compatibility
 
@@ -219,6 +219,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [current-prequeue]: wp1225-current-prequeue-partition-2026-11-29.json
+[reader-to-queue]: wp1225-reader-to-queue-partition-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
