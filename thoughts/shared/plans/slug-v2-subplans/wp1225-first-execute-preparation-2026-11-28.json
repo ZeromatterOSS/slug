@@ -1,0 +1,314 @@
+{
+  "source": "fe99eee089535d83682b7590a4a84bf6f64242b0",
+  "scope": "Protected retained Build after the pinned CrateInfo prime. Bounded measurement of spans completed before the first transport Execute entry. NativeLink worker metadata supplies the first-worker time.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "sealed_archive_backings": [
+    [
+      1,
+      4641545,
+      389042688
+    ],
+    [
+      1,
+      4641546,
+      21228544
+    ],
+    [
+      1,
+      4641547,
+      41669120
+    ],
+    [
+      1,
+      4641548,
+      7398400
+    ],
+    [
+      1,
+      4641549,
+      194702336
+    ],
+    [
+      1,
+      4641550,
+      166473728
+    ]
+  ],
+  "build_wall_ns": 9877047408,
+  "first_worker_ns": 7003189943,
+  "columns": [
+    "site",
+    "pre_execute_calls",
+    "pre_execute_wall_ns",
+    "calls",
+    "wall_ns",
+    "process_cpu_ns"
+  ],
+  "command": [
+    [
+      "CommandPreflight",
+      1,
+      6305334,
+      1,
+      6305334,
+      5688269
+    ],
+    [
+      "AttemptInjectionRevision",
+      670,
+      121524271,
+      670,
+      121524271,
+      122007559
+    ],
+    [
+      "RootCompute",
+      670,
+      1344608461,
+      670,
+      1344608461,
+      1374932038
+    ],
+    [
+      "IdleDrain",
+      669,
+      32293522,
+      670,
+      32871755,
+      36851319
+    ],
+    [
+      "NativeProgress",
+      669,
+      3362285140,
+      669,
+      3362285140,
+      2561815844
+    ]
+  ],
+  "native_progress": [
+    [
+      "WorkspaceProgress",
+      207,
+      2518696468,
+      207,
+      2518696468,
+      1894179018
+    ],
+    [
+      "NeedRepository",
+      56,
+      436508191,
+      56,
+      436508191,
+      270926450
+    ],
+    [
+      "NeedPath",
+      406,
+      406190367,
+      406,
+      406190367,
+      395843966
+    ],
+    [
+      "NeedEnvironment",
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "workspace_progress": [
+    [
+      "ReserveAndInitialize",
+      57,
+      186073496,
+      57,
+      186073496,
+      20957552
+    ],
+    [
+      "SourceSnapshot",
+      4,
+      1082427214,
+      4,
+      1082427214,
+      1032217809
+    ],
+    [
+      "SourceInputCapture",
+      4,
+      112058694,
+      4,
+      112058694,
+      91750699
+    ],
+    [
+      "SourceBootstrap",
+      4,
+      970316700,
+      4,
+      970316700,
+      939782770
+    ],
+    [
+      "SourceAdoption",
+      4,
+      20940,
+      4,
+      20940,
+      656820
+    ],
+    [
+      "OperationArchive",
+      7,
+      709914764,
+      7,
+      709914764,
+      685671335
+    ],
+    [
+      "OperationExecute",
+      25,
+      402369031,
+      25,
+      402369031,
+      17672899
+    ],
+    [
+      "OperationFile",
+      111,
+      130384729,
+      111,
+      130384729,
+      130175333
+    ],
+    [
+      "FilesystemSnapshot",
+      123,
+      122737012,
+      123,
+      122737012,
+      122546605
+    ]
+  ],
+  "archive_progress": [
+    [
+      "ArchiveCapture",
+      7,
+      200719557,
+      7,
+      200719557,
+      177675843
+    ],
+    [
+      "ArchiveAcquire",
+      7,
+      124879193,
+      7,
+      124879193,
+      101972859
+    ],
+    [
+      "ArchiveVerifyCapture",
+      7,
+      75814244,
+      7,
+      75814244,
+      75678304
+    ],
+    [
+      "ArchiveExtract",
+      7,
+      147783532,
+      7,
+      147783532,
+      147442638
+    ],
+    [
+      "ArchiveSnapshot",
+      7,
+      360083511,
+      7,
+      360083511,
+      359228174
+    ]
+  ],
+  "transport": [
+    [
+      "TransportStart",
+      1,
+      62529661,
+      1,
+      62529661,
+      60400257
+    ],
+    [
+      "ActionInputStage",
+      110,
+      1855522081,
+      121,
+      3753794427,
+      1730547712
+    ],
+    [
+      "ActionSourceCheck",
+      1,
+      5249320,
+      4,
+      14701176,
+      14675836
+    ],
+    [
+      "ActionCacheProbe",
+      1,
+      2403059,
+      4,
+      9620157,
+      9234868
+    ]
+  ],
+  "interpretation": [
+    "Nested rows overlap. The workspace and archive groups decompose their parent phases. RootCompute covers attempts whose own original graph work can overlap within a poll.",
+    "Native progress is the largest measured startup phase. Workspace progress accounts for 2.52 seconds of that work. Source snapshot bootstrap is its largest measured leaf.",
+    "Measure archive population and the required writable and frozen manifest scans inside current Source bootstrap before selecting the next runtime change. Keep current source observations, actual writes, quiescence, and full manifest acceptance."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.wPdahM/summary.json",
+      "sha256": "d456d58fdb68094c4b1200db4665713ca5ef0bf9754c90dd91f2bb4a9efbae59"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-current-startup-shares.4qzRdU/restored-qualification.tail",
+      "sha256": "7303509655439c71a1828346ef697ea8d475aac06e0b99c82cea6058596118cb"
+    },
+    "probe_build_sha256": "e4815e689f3c1d90040d07353c543a22610399dfb84adf1c2cd82652055704ba",
+    "probe_patches_sha256": "82b418de51b9ddb509b6e66d632f934866a818187af3c4ab1ff9ced9c6f4481d",
+    "restored_cli_sha256": "94d9c4f01ebf6b8eb0ca7a6c54d3c2afe315eb7770c1b8f991796f851d760a10",
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}

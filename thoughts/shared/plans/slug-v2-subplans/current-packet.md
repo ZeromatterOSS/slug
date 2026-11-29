@@ -75,8 +75,10 @@ merge and seal from 323 to 45 ms and advanced the first worker by 320 ms on
 average. [Verified registration batches][registration-verified-dependencies] advanced the
 first worker by 223 ms and saved 61 ms combined on the protected paired run.
 DICE publishes exact activation on consumption. Loading uses ordinary ordered
-requests for misses and preserves transient Needs. Attribute the largest
-remaining first-worker interval before choosing further work.
+requests for misses and preserves transient Needs. [First Execute timing][first-execute]
+places 3.36 s in native progress, including 2.52 s in Workspace and 970 ms
+in Source bootstrap. Measure Source archive population and the complete
+writable and frozen manifest scans before choosing the next change.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -228,6 +230,7 @@ Full chronology is pinned to Git commit
 [module-registration]: wp1225-module-registration-attribution-2026-11-28.json
 [resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
+[first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-bazel-after-registration-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
