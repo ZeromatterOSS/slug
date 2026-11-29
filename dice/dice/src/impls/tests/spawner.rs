@@ -28,9 +28,16 @@ use crate::api::key::Key;
 use crate::api::user_data::UserComputationData;
 use crate::impls::dice::Dice;
 
-struct MySpawner(AtomicUsize);
+#[derive(Default)]
+pub(super) struct CountingSpawner(AtomicUsize);
 
-impl<S> Spawner<S> for MySpawner {
+impl CountingSpawner {
+    pub(super) fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl<S> Spawner<S> for CountingSpawner {
     fn spawn(
         &self,
         _ctx: &S,
@@ -64,7 +71,7 @@ impl Key for K {
 #[tokio::test]
 async fn uses_custom_spawner() {
     let dice = Dice::builder().build(DetectCycles::Disabled);
-    let spawner = Arc::new(MySpawner(AtomicUsize::new(0)));
+    let spawner = Arc::new(CountingSpawner::default());
 
     let mut data = UserComputationData::new();
     data.spawner = spawner.dupe();
@@ -74,5 +81,5 @@ async fn uses_custom_spawner() {
 
     ctx.compute(&K).await.unwrap();
 
-    assert_eq!(spawner.0.load(Ordering::SeqCst), 1);
+    assert_eq!(spawner.count(), 1);
 }

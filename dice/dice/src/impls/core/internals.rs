@@ -19,6 +19,7 @@ use crate::ActivationClosure;
 use crate::ActivationClosureError;
 use crate::ActivationClosureNode;
 use crate::DiceNodeId;
+use crate::HashMap;
 use crate::HashSet;
 use crate::api::key::InvalidationSourcePriority;
 use crate::api::storage_type::StorageType;
@@ -31,6 +32,8 @@ use crate::impls::core::graph::storage::ValueReusable;
 use crate::impls::core::graph::storage::VersionedGraph;
 use crate::impls::core::graph::types::VersionedGraphKey;
 use crate::impls::core::graph::types::VersionedGraphResult;
+use crate::impls::core::state::MAX_VERIFIED_DEPENDENCIES;
+use crate::impls::core::state::VerifiedGraphMatch;
 use crate::impls::core::versions::VersionEpoch;
 use crate::impls::core::versions::VersionTracker;
 use crate::impls::core::versions::introspection::VersionIntrospectable;
@@ -126,6 +129,50 @@ impl CoreState {
                     .then_some(dependencies)
                     .flatten(),
             )
+        }
+    }
+
+    pub(super) fn verified_dependency_matches(
+        &self,
+        version: VersionNumber,
+        epoch: VersionEpoch,
+        keys: Vec<DiceKey>,
+    ) -> HashMap<DiceKey, VerifiedGraphMatch> {
+        if keys.len() > MAX_VERIFIED_DEPENDENCIES
+            || self.version_tracker.should_reject(version)
+            || !self.version_tracker.is_relevant(version, epoch)
+        {
+            return HashMap::default();
+        }
+        keys.into_iter()
+            .filter_map(|key| {
+                let key_at_version = VersionedGraphKey::new(version, key);
+                let (VersionedGraphResult::Match(value), Some(dependencies)) =
+                    self.graph.get_with_activation(key_at_version)
+                else {
+                    return None;
+                };
+                Some((
+                    key,
+                    VerifiedGraphMatch {
+                        value,
+                        dependencies,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn record_consumed_match(
+        &mut self,
+        key: VersionedGraphKey,
+        epoch: VersionEpoch,
+        dependencies: Arc<SeriesParallelDeps>,
+    ) {
+        if !self.version_tracker.should_reject(key.v)
+            && self.version_tracker.is_relevant(key.v, epoch)
+        {
+            self.graph.record_verified_match(key, dependencies);
         }
     }
 
@@ -504,6 +551,52 @@ mod tests {
         core.drop_ctx_at_version(v);
         let res = update(&mut core, epoch, v);
         assert_eq!(res.err(), Some(CancellationReason::OutdatedEpoch));
+    }
+
+    #[test]
+    fn verified_dependency_batch_rejects_misses_and_retired_epochs() -> anyhow::Result<()> {
+        let mut core = CoreState::new();
+        let version = core.current_version();
+        let (epoch, cache) = core.ctx_at_version(version);
+        let key = DiceKey { index: 0 };
+        let missing = DiceKey { index: 1 };
+        let key_at_version = VersionedGraphKey::new(version, key);
+        core.update_computed(
+            key_at_version,
+            epoch,
+            StorageType::Normal,
+            DiceValidValue::testing_new(DiceKeyValue::<K>::new(1)),
+            ValueReusable::EqualityBased,
+            Arc::new(SeriesParallelDeps::None),
+            TrackedInvalidationPaths::clean(),
+        )?;
+
+        let batch = core.verified_dependency_matches(version, epoch, vec![key, missing]);
+        assert_eq!(batch.len(), 1);
+        assert!(batch.contains_key(&key));
+        core.drop_ctx_at_version(version);
+        assert!(cache.is_cancelled());
+        let (reopened, active) = core.ctx_at_version(version);
+        assert_ne!(epoch, reopened);
+        assert!(
+            core.verified_dependency_matches(version, epoch, vec![key])
+                .is_empty()
+        );
+        assert_eq!(
+            core.verified_dependency_matches(version, reopened, vec![key])
+                .len(),
+            1
+        );
+
+        core.unstable_drop_everything();
+        assert!(active.graph_cleared());
+        core.record_consumed_match(key_at_version, reopened, batch[&key].dependencies.clone());
+        assert!(
+            core.verified_dependency_matches(version, reopened, vec![key])
+                .is_empty()
+        );
+        assert_eq!(core.activation_history_len(key), 0);
+        Ok(())
     }
 
     async fn make_completed_task(key: DiceKey, val: usize) -> DiceTask {

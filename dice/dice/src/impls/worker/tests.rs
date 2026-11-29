@@ -173,6 +173,7 @@ async fn test_detecting_changed_dependencies() -> anyhow::Result<()> {
             &SeriesParallelDeps::serial_from_vec(vec![DiceKey { index: 100 }]),
             VersionNumber::new(0),
             &KeyComputingUserCycleDetectorData::Untracked,
+            None,
         )
         .await?
         .is_changed()
@@ -201,6 +202,7 @@ async fn test_detecting_changed_dependencies() -> anyhow::Result<()> {
             &SeriesParallelDeps::serial_from_vec(vec![DiceKey { index: 100 }]),
             VersionNumber::new(1),
             &KeyComputingUserCycleDetectorData::Untracked,
+            None,
         )
         .await?
         .is_changed()
@@ -232,6 +234,7 @@ async fn test_detecting_changed_dependencies() -> anyhow::Result<()> {
             &SeriesParallelDeps::serial_from_vec(vec![DiceKey { index: 200 }]),
             VersionNumber::new(1),
             &KeyComputingUserCycleDetectorData::Untracked,
+            None,
         )
         .await?
         .is_changed()
@@ -963,7 +966,7 @@ async fn test_check_dependencies_stops_at_changed() -> anyhow::Result<()> {
     let deps = SeriesParallelDeps::serial_from_vec(keys);
     let cycles = KeyComputingUserCycleDetectorData::Untracked;
     let check_deps_result =
-        check_dependencies(&eval, ParentKey::None, &deps, prev_version, &cycles).await?;
+        check_dependencies(&eval, ParentKey::None, &deps, prev_version, &cycles, None).await?;
 
     match check_deps_result {
         CheckDependenciesResult::Changed { continuables } => {
@@ -1127,8 +1130,15 @@ async fn test_check_dependencies_can_eagerly_check_all_parallel_deps() -> anyhow
     let deps = deps.collect_deps();
     let cycles = KeyComputingUserCycleDetectorData::Untracked;
 
-    let check_deps_result =
-        check_dependencies(&eval, ParentKey::None, &deps.deps, prev_version, &cycles).await?;
+    let check_deps_result = check_dependencies(
+        &eval,
+        ParentKey::None,
+        &deps.deps,
+        prev_version,
+        &cycles,
+        None,
+    )
+    .await?;
 
     match check_deps_result {
         CheckDependenciesResult::Changed { continuables } => {

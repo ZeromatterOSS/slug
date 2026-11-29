@@ -32,6 +32,7 @@ struct Data {
     /// Completed tasks lazily moved into `completed` from this map.
     storage: DashMap<DiceKey, DiceTask, FxBuildHasher>,
     is_cancelled: AtomicBool,
+    graph_cleared: AtomicBool,
 }
 
 #[derive(Allocative, Clone, Dupe)]
@@ -130,7 +131,7 @@ impl SharedCache {
             dashmap::mapref::entry::Entry::Vacant(e) => DiceTaskRef::Vacant(e),
         };
 
-        if self.data.is_cancelled.load(Ordering::Acquire) {
+        if self.is_cancelled() {
             return DiceTaskRef::TransactionCancelled;
         }
 
@@ -143,8 +144,21 @@ impl SharedCache {
                 storage: DashMap::default(),
                 completed: ShardedLockFreeRawTable::new(),
                 is_cancelled: AtomicBool::new(false),
+                graph_cleared: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub(crate) fn graph_cleared(&self) -> bool {
+        self.data.graph_cleared.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_graph_cleared(&self) {
+        self.data.graph_cleared.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.data.is_cancelled.load(Ordering::Acquire)
     }
 
     pub(crate) fn active_tasks_count(&self) -> usize {

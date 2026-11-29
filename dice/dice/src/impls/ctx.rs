@@ -52,11 +52,15 @@ use crate::ctx::DiceComputationsImpl;
 use crate::ctx::LinearRecomputeDiceComputationsImpl;
 use crate::impls::cache::DiceTaskRef;
 use crate::impls::cache::SharedCache;
+use crate::impls::core::graph::types::VersionedGraphKey;
 use crate::impls::core::state::CoreStateHandle;
+use crate::impls::core::state::VerifiedDependencyMatches;
+use crate::impls::core::state::VerifiedGraphMatch;
 use crate::impls::core::versions::VersionEpoch;
 use crate::impls::deps::RecordedDeps;
 use crate::impls::deps::RecordingDepsTracker;
 use crate::impls::dice::Dice;
+use crate::impls::dice_log;
 use crate::impls::evaluator::AsyncEvaluator;
 use crate::impls::evaluator::SyncEvaluator;
 use crate::impls::events::DiceEventDispatcher;
@@ -65,6 +69,7 @@ use crate::impls::key::DiceKey;
 use crate::impls::key::ParentKey;
 use crate::impls::opaque::OpaqueValueModern;
 use crate::impls::task::PreviouslyCancelledTask;
+use crate::impls::task::inline_dice_task;
 use crate::impls::task::promise::DicePromise;
 use crate::impls::task::sync_dice_task;
 use crate::impls::transaction::ActiveTransactionGuard;
@@ -550,6 +555,7 @@ pub(crate) enum ModernComputeCtx<'a> {
 #[derive(Allocative)]
 pub(crate) struct CoreCtx {
     async_evaluator: AsyncEvaluator,
+    verified_matches: Option<Arc<VerifiedDependencyMatches>>,
     parent_key: ParentKey,
     #[allocative(skip)]
     cycles: KeyComputingUserCycleDetectorData,
@@ -602,8 +608,9 @@ impl ModernComputeCtx<'_> {
         parent_key: ParentKey,
         cycles: KeyComputingUserCycleDetectorData,
         async_evaluator: AsyncEvaluator,
+        verified_matches: Option<Arc<VerifiedDependencyMatches>>,
     ) -> ModernComputeCtx<'static> {
-        Self::new_with_root_ordinal(parent_key, cycles, async_evaluator, None)
+        Self::new_inner(parent_key, cycles, async_evaluator, None, verified_matches)
     }
 
     fn new_root(
@@ -612,24 +619,27 @@ impl ModernComputeCtx<'_> {
         async_evaluator: AsyncEvaluator,
         root_request_ordinal: Arc<AtomicU64>,
     ) -> ModernComputeCtx<'static> {
-        Self::new_with_root_ordinal(
+        Self::new_inner(
             parent_key,
             cycles,
             async_evaluator,
             Some(root_request_ordinal),
+            None,
         )
     }
 
-    fn new_with_root_ordinal(
+    fn new_inner(
         parent_key: ParentKey,
         cycles: KeyComputingUserCycleDetectorData,
         async_evaluator: AsyncEvaluator,
         root_request_ordinal: Option<Arc<AtomicU64>>,
+        verified_matches: Option<Arc<VerifiedDependencyMatches>>,
     ) -> ModernComputeCtx<'static> {
         ModernComputeCtx::Owned {
             dep_trackers: RecordingDepsTracker::new(TrackedInvalidationPaths::clean()),
             ctx_data: CoreCtx {
                 async_evaluator,
+                verified_matches,
                 parent_key,
                 cycles,
                 evaluation_data: Mutex::new(EvaluationData::none()),
@@ -787,6 +797,7 @@ impl CoreCtx {
                 self.cycles
                     .subrequest(dice_key, &self.async_evaluator.dice.key_index),
                 activation,
+                self.verified_matches.as_deref(),
             )
             .map_ok(move |res| (dice_key, res))
     }
@@ -959,8 +970,9 @@ impl SharedLiveTransactionCtx {
         parent_key: ParentKey,
         eval: &AsyncEvaluator,
         cycles: UserCycleDetectorData,
+        verified_matches: Option<&VerifiedDependencyMatches>,
     ) -> impl Future<Output = CancellableResult<DiceComputedValue>> + use<> {
-        self.compute_opaque_with_root(key, parent_key, eval, cycles, None)
+        self.compute_opaque_with_root(key, parent_key, eval, cycles, None, verified_matches)
     }
 
     fn compute_opaque_with_root(
@@ -970,6 +982,7 @@ impl SharedLiveTransactionCtx {
         eval: &AsyncEvaluator,
         cycles: UserCycleDetectorData,
         root: Option<RootActivation>,
+        verified_matches: Option<&VerifiedDependencyMatches>,
     ) -> impl Future<Output = CancellableResult<DiceComputedValue>> + use<> {
         let mut cache_hit = false;
         let res: CancellableResult<DicePromise> = match self.cache.get(key) {
@@ -1009,21 +1022,37 @@ impl SharedLiveTransactionCtx {
                 }
             }
             DiceTaskRef::Vacant(vacant) => {
-                debug!(msg = "shared state is empty, spawning new task", k = ?key, v = ?self.version, v_epoch = ?self.version_epoch);
+                let matched = verified_matches.and_then(|batch| {
+                    let state = &eval.dice.state_handle;
+                    if state.graph_clear_pending() || self.cache.graph_cleared() {
+                        return None;
+                    }
+                    batch.get(self.live_context_id(state.engine_id()), parent_key, key)
+                });
+                if let Some(matched) = matched {
+                    let (task, completion) = inline_dice_task(key);
+                    // Joiners use the same task. Release the shard before calling the tracker.
+                    drop(vacant.insert(task));
+                    completion
+                        .finish(self.consume_verified_match(key, eval, matched))
+                        .map(DicePromise::ready)
+                } else {
+                    debug!(msg = "shared state is empty, spawning new task", k = ?key, v = ?self.version, v_epoch = ?self.version_epoch);
 
-                let eval = eval.dupe();
-                let events =
-                    DiceEventDispatcher::new(eval.user_data.tracker.dupe(), eval.dice.dupe());
+                    let eval = eval.dupe();
+                    let events =
+                        DiceEventDispatcher::new(eval.user_data.tracker.dupe(), eval.dice.dupe());
 
-                let task =
-                    DiceTaskWorker::spawn(key, self.version_epoch, eval, cycles, events, None);
+                    let task =
+                        DiceTaskWorker::spawn(key, self.version_epoch, eval, cycles, events, None);
 
-                // While we wouldn't have canceled the task, it could've already finished with a canceled result.
-                let result = task.depended_on_by(parent_key);
-                if result.is_ok() {
-                    vacant.insert(task);
+                    // While we wouldn't have canceled the task, it could've already finished with a canceled result.
+                    let result = task.depended_on_by(parent_key);
+                    if result.is_ok() {
+                        vacant.insert(task);
+                    }
+                    result
                 }
-                result
             }
             DiceTaskRef::TransactionCancelled => Err(CancellationReason::TransactionCancelled),
         };
@@ -1081,6 +1110,47 @@ impl SharedLiveTransactionCtx {
         } else {
             future.left_future()
         }
+    }
+
+    fn consume_verified_match(
+        &self,
+        key: DiceKey,
+        eval: &AsyncEvaluator,
+        matched: &VerifiedGraphMatch,
+    ) -> CancellableResult<DiceComputedValue> {
+        if self.cache.is_cancelled() {
+            return Err(CancellationReason::TransactionCancelled);
+        }
+
+        if self.cache.graph_cleared() {
+            return Err(CancellationReason::Rejected);
+        }
+
+        // The batch captured the value and its provenance together. The vacant
+        // slot gives this request sole ownership of publishing that result for
+        // the live version, even if the graph has since advanced.
+        let log_started = dice_log::now_if_enabled();
+        let state = &eval.dice.state_handle;
+        state.record_consumed_match(
+            VersionedGraphKey::new(self.version, key),
+            self.version_epoch,
+            matched.dependencies.dupe(),
+        );
+        if let Some(activation_info) = ActivationInfo::new_rich(
+            &eval.dice.key_index,
+            state,
+            &eval.user_data.activation_tracker,
+            self.version,
+            key,
+            matched.dependencies.iter_keys(),
+            ActivationKind::Reused,
+        ) {
+            activation_info.notify_rich_only();
+        }
+        if log_started.is_some() {
+            dice_log::record(eval.dice.key_index.get(key), "hit", log_started);
+        }
+        Ok(matched.value.dupe())
     }
 
     /// Compute "projection" based on deriving value

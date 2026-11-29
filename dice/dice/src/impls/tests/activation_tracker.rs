@@ -38,6 +38,7 @@ use crate::api::key::Key;
 use crate::api::projection::DiceProjectionComputations;
 use crate::api::projection::ProjectionKey;
 use crate::api::user_data::UserComputationData;
+use crate::impls::tests::spawner::CountingSpawner;
 
 #[derive(Default, Allocative)]
 struct Tracker {
@@ -296,6 +297,7 @@ enum GraphKey {
     Right,
     Branch,
     DelayedBranch,
+    BatchedBranch,
 }
 
 #[async_trait]
@@ -324,12 +326,28 @@ impl Key for GraphKey {
                     ctx.compute(&Self::OldLeaf).await.unwrap();
                 }
             }
+            Self::BatchedBranch => {
+                let selected = ctx.compute(&Selector).await.unwrap();
+                ctx.compute(&Self::Left).await.unwrap();
+                if !selected {
+                    ctx.compute(&Self::Right).await.unwrap();
+                } else {
+                    ctx.compute(&Self::NewLeaf).await.unwrap();
+                }
+            }
             Self::OldLeaf | Self::NewLeaf | Self::Shared => {}
         }
     }
 
     fn equality(_x: &Self::Value, _y: &Self::Value) -> bool {
         true
+    }
+    fn batch_verified_dependencies(&self) -> bool {
+        matches!(self, Self::BatchedBranch)
+    }
+
+    fn allow_batched_verified_match(&self) -> bool {
+        matches!(self, Self::Left | Self::Right)
     }
 }
 
@@ -1266,6 +1284,65 @@ async fn activation_closure_is_exact_version_and_excludes_abandoned_branches() -
             .iter()
             .any(|node| node.node() == old_leaf)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_dependency_batch_only_activates_requested_matches() -> anyhow::Result<()> {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let old_tracker = Arc::new(Tracker::new());
+    let mut updater = dice.updater_with_data(user_data(&old_tracker));
+    updater.changed_to(vec![(Selector, false)])?;
+    let mut old = updater.commit().await;
+    old.compute(&GraphKey::BatchedBranch).await?;
+    let branch = node_for(&old_tracker, Kind::Graph(GraphKey::BatchedBranch));
+    let selector = node_for(&old_tracker, Kind::Selector);
+    let left = node_for(&old_tracker, Kind::Graph(GraphKey::Left));
+    let right = node_for(&old_tracker, Kind::Graph(GraphKey::Right));
+    let shared = node_for(&old_tracker, Kind::Graph(GraphKey::Shared));
+
+    let tracker = Arc::new(Tracker {
+        ignored_cached_key: Some(Kind::Graph(GraphKey::Left)),
+        ..Tracker::new()
+    });
+    let spawner = Arc::new(CountingSpawner::default());
+    let mut data = user_data(&tracker);
+    data.spawner = spawner.dupe();
+    let mut updater = dice.updater_with_data(data);
+    updater.changed_to(vec![(Selector, true)])?;
+    let mut current = updater.commit().await;
+
+    current.compute(&GraphKey::BatchedBranch).await?;
+    let new_leaf = node_for(&tracker, Kind::Graph(GraphKey::NewLeaf));
+    // The parent, selector and fresh leaf need workers. The verified Left joins the
+    // live cache directly and the abandoned Right never starts.
+    assert_eq!(spawner.count(), 3);
+    let rich = tracker.rich.lock().unwrap().clone();
+    let reused = rich.iter().find(|event| event.node == left).unwrap();
+    assert_eq!(reused.kind, ActivationKind::Reused);
+    assert_eq!(reused.version, current.version());
+    assert_eq!(reused.dependencies, [shared]);
+    assert!(!rich.iter().any(|event| event.node == right));
+    assert_eq!(dice.state_handle.activation_history_len(left).await, 2);
+    assert_eq!(dice.state_handle.activation_history_len(right).await, 1);
+
+    let closure = current.activation_closure([branch]).await?;
+    assert_eq!(
+        closure
+            .nodes()
+            .iter()
+            .map(|node| node.node())
+            .collect::<Vec<_>>(),
+        [selector, shared, left, new_leaf, branch],
+    );
+    assert_eq!(
+        closure.nodes().last().unwrap().dependencies(),
+        &[selector, left, new_leaf]
+    );
+
+    current.compute(&GraphKey::Left).await?;
+    assert_eq!(tracker.rich.lock().unwrap().len(), rich.len());
+    assert_eq!(spawner.count(), 3);
     Ok(())
 }
 

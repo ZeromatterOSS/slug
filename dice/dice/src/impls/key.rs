@@ -295,6 +295,10 @@ pub(crate) trait DiceKeyDyn: Allocative + Display + Send + Sync + 'static {
 
     fn storage_type(&self) -> StorageType;
 
+    fn batch_verified_dependencies(&self) -> bool;
+
+    fn allow_batched_verified_match(&self) -> bool;
+
     fn provide<'a>(&'a self, demand: &mut Demand<'a>);
 }
 
@@ -334,6 +338,14 @@ where
 
     fn storage_type(&self) -> StorageType {
         K::storage_type()
+    }
+
+    fn batch_verified_dependencies(&self) -> bool {
+        K::batch_verified_dependencies(self)
+    }
+
+    fn allow_batched_verified_match(&self) -> bool {
+        K::allow_batched_verified_match(self)
     }
 
     fn provide<'a>(&'a self, demand: &mut Demand<'a>) {

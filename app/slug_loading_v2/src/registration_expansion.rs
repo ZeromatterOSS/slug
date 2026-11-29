@@ -1372,6 +1372,10 @@ impl Key for ModuleRegistrationExpansionKey {
 
 #[async_trait]
 impl Key for ModuleRegistrationExpansionObservationKey {
+    fn batch_verified_dependencies(&self) -> bool {
+        self.family() == ModuleRegistrationFamily::Toolchains
+    }
+
     type Value = SourcePreparationOutcome<
         Result<ObservedModuleRegistrationExpansion, ModuleRegistrationExpansionObservationError>,
     >;

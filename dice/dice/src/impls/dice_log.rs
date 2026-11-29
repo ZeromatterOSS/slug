@@ -11,9 +11,9 @@
 //! DICE compute-outcome side channel (Plan 21.1).
 //!
 //! When `SLUG_LOG_DICE` is set to a path, every key passing through
-//! `DiceTaskWorker::do_work` emits one CSV row describing whether the key was
-//! a cache hit (direct version match), reused (deps re-checked, unchanged),
-//! or a miss (compute function ran). Diffing two back-to-back warm runs
+//! a graph lookup emits one CSV row describing whether the key was a cache hit
+//! (direct version match), reused (deps re-checked, unchanged), or a miss
+//! (compute function ran). Diffing two back-to-back warm runs
 //! isolates keys that are being spuriously invalidated.
 //!
 //! Disabled by default; zero cost when the env var is unset — the

@@ -1796,6 +1796,17 @@ The [accumulator receipt](wp1225-registration-observation-accumulator-2026-11-28
 and RSS. Earlier [two-epoch union evidence](wp1225-registration-union-acceptance-2026-11-10.json)
 and its contract are preserved at `67cf2ea0b`, lines 1786–1841 of this file.
 
+### Verified registration dependency batches
+
+The observed MODULE toolchain expansion opts in with canonical load routes and
+package inventories. DICE reads up to 128 unique prior dependencies within
+one engine, version, live-cache epoch and parent. A normal request may fill a
+vacant live-cache slot with the exact verified value and its activation
+dependencies. DICE records exact-version provenance on consumption. Ordered
+verification, occupied slots, misses and transient outcomes keep ordinary
+DICE handling. Graph clear and epoch retirement fence the batch.
+The [retained acceptance receipt](wp1225-registration-verified-dependencies-2026-11-28.json) includes lifecycle and exact Rust output checks.
+
 ### Ordered metadata prerequisite discovery
 
 Select bounded serial lookahead in module and command registration rows, through

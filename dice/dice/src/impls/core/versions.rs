@@ -174,6 +174,9 @@ impl VersionTracker {
     }
 
     pub(crate) fn clear(&mut self) {
+        for active in self.active_versions.values() {
+            active.per_transaction_data.mark_graph_cleared();
+        }
         self.current.inc();
         self.invalid_before = self.current;
     }

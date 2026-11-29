@@ -10,6 +10,8 @@
 
 use std::any::Any;
 
+use dice_error::result::CancellableResult;
+use dice_error::result::CancellationReason;
 use dice_futures::owning_future::OwningFuture;
 use dice_futures::spawn::spawn_dropcancel;
 use dice_futures::spawner::Spawner;
@@ -17,11 +19,13 @@ use dupe::Dupe;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 
+use crate::arc::Arc;
 use crate::impls::key::DiceKey;
 use crate::impls::task::dice::Cancellations;
 use crate::impls::task::dice::DiceTask;
 use crate::impls::task::dice::DiceTaskInternal;
 use crate::impls::task::handle::DiceTaskHandle;
+use crate::impls::value::DiceComputedValue;
 
 pub(crate) mod dice;
 pub(crate) mod handle;
@@ -69,6 +73,43 @@ pub(crate) unsafe fn sync_dice_task(key: DiceKey) -> DiceTask {
     DiceTask {
         internal,
         cancellations: Cancellations::not_cancellable(),
+    }
+}
+
+/// Reserve a shared task whose result will be supplied in the caller's synchronous request.
+/// Dropping the completion guard wakes waiters even if the activation tracker panics.
+pub(crate) fn inline_dice_task(key: DiceKey) -> (DiceTask, InlineDiceTaskCompletion) {
+    let task = unsafe {
+        // SAFETY: the returned guard completes the task, including during unwinding.
+        sync_dice_task(key)
+    };
+    let completion = InlineDiceTaskCompletion(Some(task.internal.dupe()));
+    (task, completion)
+}
+
+pub(crate) struct InlineDiceTaskCompletion(Option<Arc<DiceTaskInternal>>);
+
+impl InlineDiceTaskCompletion {
+    pub(crate) fn finish(
+        mut self,
+        result: CancellableResult<DiceComputedValue>,
+    ) -> CancellableResult<DiceComputedValue> {
+        let internal = self.0.take().unwrap();
+        match result {
+            Ok(value) => internal.set_value(value),
+            Err(reason) => {
+                internal.report_terminated(reason);
+                Err(reason)
+            }
+        }
+    }
+}
+
+impl Drop for InlineDiceTaskCompletion {
+    fn drop(&mut self) {
+        if let Some(internal) = self.0.take() {
+            internal.report_terminated(CancellationReason::HandleDropped);
+        }
     }
 }
 

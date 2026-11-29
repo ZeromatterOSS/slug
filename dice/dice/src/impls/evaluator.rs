@@ -20,6 +20,7 @@ use crate::api::projection::DiceProjectionComputations;
 use crate::api::storage_type::StorageType;
 use crate::api::user_data::UserComputationData;
 use crate::ctx::DiceComputationsImpl;
+use crate::impls::core::state::VerifiedDependencyMatches;
 use crate::impls::ctx::ModernComputeCtx;
 use crate::impls::ctx::SharedLiveTransactionCtx;
 use crate::impls::deps::graph::SeriesParallelDeps;
@@ -69,6 +70,7 @@ impl AsyncEvaluator {
         key: DiceKey,
         state: DiceWorkerStateEvaluating,
         cycles: KeyComputingUserCycleDetectorData,
+        verified_matches: Option<Arc<VerifiedDependencyMatches>>,
     ) -> CancellableResult<DiceWorkerStateFinishedEvaluating> {
         let key_erased = self.dice.key_index.get(key);
 
@@ -78,6 +80,7 @@ impl AsyncEvaluator {
                     ParentKey::Some(key), // within this key's compute, this key is the parent
                     cycles,
                     self.dupe(),
+                    verified_matches,
                 )));
 
                 let value = key_dyn
@@ -105,6 +108,7 @@ impl AsyncEvaluator {
                         ParentKey::Some(key), // the parent requesting the projection base is the projection itself
                         self,
                         cycles.subrequest(proj.base(), &self.dice.key_index),
+                        None,
                     )
                     .await?;
 

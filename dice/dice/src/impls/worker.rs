@@ -12,6 +12,7 @@
 
 use std::any::Any;
 use std::future;
+use std::sync::Arc as SharedArc;
 
 use dice_error::result::CancellableResult;
 use dice_error::result::CancellationReason;
@@ -27,6 +28,7 @@ use gazebo::variants::VariantName;
 use itertools::Either;
 use tracing::Instrument;
 
+use crate::HashSet;
 use crate::api::activation_tracker::ActivationData;
 use crate::api::activation_tracker::ActivationKind;
 use crate::api::storage_type::StorageType;
@@ -34,6 +36,8 @@ use crate::arc::Arc;
 use crate::impls::core::graph::types::VersionedGraphKey;
 use crate::impls::core::graph::types::VersionedGraphResult;
 use crate::impls::core::state::CoreStateHandle;
+use crate::impls::core::state::MAX_VERIFIED_DEPENDENCIES;
+use crate::impls::core::state::VerifiedDependencyMatches;
 use crate::impls::core::versions::VersionEpoch;
 use crate::impls::deps::graph::SeriesParallelDeps;
 use crate::impls::deps::iterator::SeriesParallelDepsIteratorItem;
@@ -43,6 +47,7 @@ use crate::impls::evaluator::KeyEvaluationResult;
 use crate::impls::evaluator::SyncEvaluator;
 use crate::impls::events::DiceEventDispatcher;
 use crate::impls::key::DiceKey;
+use crate::impls::key::DiceKeyErased;
 use crate::impls::key::ParentKey;
 use crate::impls::task::PreviouslyCancelledTask;
 use crate::impls::task::dice::DiceTask;
@@ -216,6 +221,7 @@ impl DiceTaskWorker {
         // deps_check_continuables needs to capture these and so they need to outlive it.
         let cycles;
         let mismatch;
+        let verified_matches;
         let (task_state, deps_check_continuables) = match deps_to_check {
             Some(mismatch2) => {
                 let (task_state, cycles2) = task_state.checking_deps(handle, &self.eval);
@@ -228,12 +234,17 @@ impl DiceTaskWorker {
                     scopeguard::defer! {
                         self.event_dispatcher.check_deps_finished(self.k);
                     }
+                    verified_matches = self
+                        .verified_dependency_matches(&state_handle, &mismatch.deps_to_validate)
+                        .await
+                        .map(SharedArc::new);
                     check_dependencies(
                         &self.eval,
                         ParentKey::Some(self.k),
                         &mismatch.deps_to_validate,
                         mismatch.prev_verified_version,
                         &cycles,
+                        verified_matches.as_deref(),
                     )
                     .await?
                 };
@@ -281,6 +292,7 @@ impl DiceTaskWorker {
                 }
             }
             None => {
+                verified_matches = None;
                 let (task_state, cycles2) = task_state.lookup_dirtied(handle, &self.eval);
                 cycles = cycles2;
                 (task_state, None)
@@ -291,7 +303,9 @@ impl DiceTaskWorker {
             state,
             activation_data,
             result,
-        } = self.compute(handle, task_state, &cycles).await?;
+        } = self
+            .compute(handle, task_state, &cycles, verified_matches.dupe())
+            .await?;
 
         // explicitly drop this here to make it clear that its important that we hold onto it, it
         // otherwise appears unused, but we don't want to cancel anything that it has started requesting
@@ -344,11 +358,48 @@ impl DiceTaskWorker {
         res.map(|res| state.cached(res, activation_info))
     }
 
+    async fn verified_dependency_matches(
+        &self,
+        state: &CoreStateHandle,
+        deps: &SeriesParallelDeps,
+    ) -> Option<VerifiedDependencyMatches> {
+        let index = &self.eval.dice.key_index;
+        let DiceKeyErased::Key(parent) = index.get(self.k) else {
+            return None;
+        };
+        if !parent.batch_verified_dependencies() {
+            return None;
+        }
+        let mut keys = HashSet::default();
+        for key in deps.iter_keys() {
+            if let DiceKeyErased::Key(candidate) = index.get(key) {
+                if candidate.allow_batched_verified_match() {
+                    keys.insert(key);
+                    if keys.len() > MAX_VERIFIED_DEPENDENCIES {
+                        return None;
+                    }
+                }
+            }
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        state
+            .verified_dependency_matches(
+                self.eval.per_live_version_ctx.get_version(),
+                self.version_epoch,
+                self.k,
+                keys.into_iter().collect(),
+            )
+            .await
+    }
+
     async fn compute(
         &self,
         handle: &mut DiceTaskHandle<'_>,
         task_state: DiceWorkerStateEvaluating,
         cycles: &KeyComputingUserCycleDetectorData,
+        verified_matches: Option<SharedArc<VerifiedDependencyMatches>>,
     ) -> CancellableResult<DiceWorkerStateFinishedEvaluating> {
         self.event_dispatcher.compute_started(self.k);
         scopeguard::defer! {
@@ -359,7 +410,7 @@ impl DiceTaskWorker {
         debug!(msg = "running evaluator");
 
         self.eval
-            .evaluate(handle, self.k, task_state, cycles.clone())
+            .evaluate(handle, self.k, task_state, cycles.clone(), verified_matches)
             .await
     }
 
@@ -401,7 +452,7 @@ impl DiceTaskWorker {
 /// Used for checking if dependencies have changed since the previously checked version.
 #[cfg_attr(debug_assertions, instrument(
     level = "debug",
-    skip(eval, cycles),
+    skip(eval, cycles, verified_matches),
     fields(version = %eval.per_live_version_ctx.get_version(), version = %version)
 ))]
 async fn check_dependencies<'a>(
@@ -410,6 +461,7 @@ async fn check_dependencies<'a>(
     deps: &'a SeriesParallelDeps,
     version: VersionNumber,
     cycles: &'a KeyComputingUserCycleDetectorData,
+    verified_matches: Option<&'a VerifiedDependencyMatches>,
 ) -> CancellableResult<CheckDependenciesResult<'a>> {
     async fn drain_continuables<
         'a,
@@ -435,13 +487,23 @@ async fn check_dependencies<'a>(
         deps: impl Iterator<Item = SeriesParallelDepsIteratorItem<'a>> + Send + 'a,
         version: VersionNumber,
         cycles: &'a KeyComputingUserCycleDetectorData,
+        verified_matches: Option<&'a VerifiedDependencyMatches>,
     ) -> BoxFuture<'a, CancellableResult<CheckDependenciesResult<'a>>> {
         let mut invalidation_paths = TrackedInvalidationPaths::clean();
         async move {
             for v in deps {
                 match v {
                     SeriesParallelDepsIteratorItem::Key(k) => {
-                        match check_dependency(eval, parent_key, *k, cycles, version).await {
+                        match check_dependency(
+                            eval,
+                            parent_key,
+                            *k,
+                            cycles,
+                            version,
+                            verified_matches,
+                        )
+                        .await
+                        {
                             Ok(CheckDependencyResult::NoChange(dep_paths)) => {
                                 invalidation_paths.update(dep_paths);
                             }
@@ -458,8 +520,15 @@ async fn check_dependencies<'a>(
                     SeriesParallelDepsIteratorItem::Parallel(p) => {
                         let mut futures: FuturesUnordered<_> = p
                             .map(|deps| {
-                                check_dependencies_series(eval, parent_key, deps, version, cycles)
-                                    .boxed()
+                                check_dependencies_series(
+                                    eval,
+                                    parent_key,
+                                    deps,
+                                    version,
+                                    cycles,
+                                    verified_matches,
+                                )
+                                .boxed()
                             })
                             .collect();
 
@@ -493,7 +562,15 @@ async fn check_dependencies<'a>(
 
     trace!(deps = ?deps);
 
-    check_dependencies_series(eval, parent_key, deps.iter(), version, cycles).await
+    check_dependencies_series(
+        eval,
+        parent_key,
+        deps.iter(),
+        version,
+        cycles,
+        verified_matches,
+    )
+    .await
 }
 
 enum CheckDependencyResult {
@@ -507,14 +584,16 @@ async fn check_dependency(
     dep: DiceKey,
     cycles: &KeyComputingUserCycleDetectorData,
     version: VersionNumber,
+    verified_matches: Option<&VerifiedDependencyMatches>,
 ) -> CancellableResult<CheckDependencyResult> {
     let dep_result = eval
         .per_live_version_ctx
         .compute_opaque(
             dep,
             parent_key,
-            &eval,
+            eval,
             cycles.subrequest(dep, &eval.dice.key_index),
+            verified_matches,
         )
         .await?;
 

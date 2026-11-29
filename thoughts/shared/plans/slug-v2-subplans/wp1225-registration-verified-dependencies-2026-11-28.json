@@ -1,0 +1,125 @@
+{
+  "baseline_source": "55592c6925c1890896495115cee8464664156a42",
+  "scope": "Protected pinned Rust Build following CrateInfo on each fresh retained daemon. Untraced ABBA comparison, exact four worker outputs and six unchanged sealed archive backings per lane.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "thresholds": {
+    "mean_first_worker_saving_ns_min": 100000000,
+    "mean_combined_saving_ns_min": 0,
+    "mean_peak_rss_ratio_max": 1.02
+  },
+  "columns": [
+    "lane",
+    "prime_elapsed_ns",
+    "preworker_ns",
+    "elapsed_ns",
+    "combined_ns",
+    "accounted_peak_kib",
+    "verified_peak_kib"
+  ],
+  "lanes": [
+    [
+      "base-a",
+      11836996201,
+      7402787296,
+      10183670622,
+      22020666823,
+      1222404,
+      654660
+    ],
+    [
+      "candidate-a",
+      12197672785,
+      6953342079,
+      9700236714,
+      21897909499,
+      658496,
+      658496
+    ],
+    [
+      "candidate-b",
+      12125187445,
+      6981929371,
+      9795594823,
+      21920782268,
+      659272,
+      659272
+    ],
+    [
+      "base-b",
+      12110631449,
+      6977688774,
+      9809151625,
+      21919783074,
+      651008,
+      651008
+    ]
+  ],
+  "paired_savings_ns": [
+    [
+      -360676584,
+      449445217,
+      483433908,
+      122757324
+    ],
+    [
+      -14555996,
+      -4240597,
+      13556802,
+      -999194
+    ]
+  ],
+  "mean_first_worker_saving_ns": 222602310,
+  "mean_combined_saving_ns": 60879065,
+  "mean_peak_rss_ratio": {
+    "accounted_peak_kib": 0.7034053374271116,
+    "verified_peak_kib": 1.0092672869366486
+  },
+  "baseline_cli_sha256": "30b0e49129ed288366ce9b13821304b6c1e3ae4e550d2ebd1068b1425a9e9f3f",
+  "candidate_cli_sha256": "78366db0b7fb75dca0cd425b7c56f53d01185e84adf1444a26b4c951231af817",
+  "checks": {
+    "dice": 56,
+    "loading": 45,
+    "dice_full": 123
+  },
+  "raw": {
+    "paired": {
+      "path": "/run/media/system/Colossus/dev/.bp.eYeP5r/summary.json",
+      "sha256": "b924e0c8aa1b06961b44856671503e9ca6c3260580c3ad511c33c4f40179b6b6"
+    },
+    "startup": {
+      "path": "/tmp/slug-wp425-verified-dependencies.ejTqol/qualification.tail",
+      "sha256": "57950e3dfb9b4738a19bfc757d26837922417348d6f15ee6e2e62ea2daa16bc1"
+    },
+    "dice_tests": {
+      "path": "/tmp/slug-wp425-verified-dependencies.ejTqol/dice-tests.tail",
+      "sha256": "7829881b8ca43d5dc1410d04f2451efd63c53c4aecb91eba50e524171fb55fdb"
+    },
+    "dice_full_tests": {
+      "path": "/tmp/slug-wp425-verified-dependencies.ejTqol/dice-full-tests.tail",
+      "sha256": "4327d38a564fb8c1afecdc47cab84e0d967866f59b41f03e1bfef32a4198e476"
+    },
+    "loading_tests": {
+      "path": "/tmp/slug-wp425-verified-dependencies.ejTqol/loading-tests.tail",
+      "sha256": "2de4978dd29af40c7bb110331b49d065a5c3993286cd2f7cc76fd0fa688545d4"
+    }
+  },
+  "thresholds_passed": true
+}

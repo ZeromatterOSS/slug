@@ -556,6 +556,10 @@ impl Key for HostCanonicalRepositoryLoadRouteKey {
 
 #[async_trait]
 impl Key for HostCanonicalRepositoryLoadRouteObservationKey {
+    fn allow_batched_verified_match(&self) -> bool {
+        true
+    }
+
     type Value = SourcePreparationOutcome<
         Result<
             ObservedHostCanonicalRepositoryLoadRoute,

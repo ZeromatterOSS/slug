@@ -71,6 +71,17 @@ pub trait Key: Allocative + Debug + Display + Clone + Eq + Hash + Send + Sync + 
         false
     }
 
+    /// Read a bounded batch of verified matches from this key's previous dependencies.
+    /// Requests still follow normal dependency order, and missing matches use ordinary lookup.
+    fn batch_verified_dependencies(&self) -> bool {
+        false
+    }
+
+    /// Allow an opted-in parent to batch this key's already verified graph match.
+    fn allow_batched_verified_match(&self) -> bool {
+        false
+    }
+
     fn storage_type() -> StorageType {
         StorageType::Normal
     }

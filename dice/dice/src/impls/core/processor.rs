@@ -88,6 +88,21 @@ impl StateProcessor {
                 include_activation_dependencies,
                 resp,
             } => drop(resp.send(self.state.lookup_key(key, include_activation_dependencies))),
+            StateRequest::VerifiedDependencyMatches {
+                version,
+                epoch,
+                keys,
+                resp,
+            } => {
+                drop(resp.send(self.state.verified_dependency_matches(version, epoch, keys)));
+            }
+            StateRequest::RecordConsumedMatch {
+                key,
+                epoch,
+                dependencies,
+            } => {
+                self.state.record_consumed_match(key, epoch, dependencies);
+            }
             StateRequest::ActivationDependencies { version, key, resp } => {
                 drop(resp.send(self.state.activation_dependencies(version, key)));
             }
@@ -155,7 +170,10 @@ impl StateProcessor {
             StateRequest::GetTasksPendingCancellation { resp } => {
                 let _ignored = resp.send(self.state.get_tasks_pending_cancellation());
             }
-            StateRequest::UnstableDropEverything => self.state.unstable_drop_everything(),
+            StateRequest::UnstableDropEverything { channel } => {
+                self.state.unstable_drop_everything();
+                channel.graph_cleared();
+            }
             StateRequest::Metrics { resp } => {
                 let _ignored = resp.send(self.state.metrics());
             }

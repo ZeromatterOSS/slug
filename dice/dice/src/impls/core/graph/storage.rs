@@ -235,9 +235,9 @@ impl VersionedGraph {
         }
     }
 
-    /// Looks up a semantic graph entry and records exact-version provenance for a graph match.
-    pub(crate) fn lookup(
-        &mut self,
+    /// Reads a semantic graph entry and its verified provenance without publishing a lookup.
+    pub(crate) fn get_with_activation(
+        &self,
         key: VersionedGraphKey,
     ) -> (VersionedGraphResult, Option<Arc<SeriesParallelDeps>>) {
         let result = self.get(key);
@@ -249,13 +249,27 @@ impl VersionedGraph {
         } else {
             None
         };
+        (result, dependencies)
+    }
+
+    /// Looks up a semantic graph entry and records exact-version provenance for a graph match.
+    pub(crate) fn lookup(
+        &mut self,
+        key: VersionedGraphKey,
+    ) -> (VersionedGraphResult, Option<Arc<SeriesParallelDeps>>) {
+        let (result, dependencies) = self.get_with_activation(key);
         if let Some(dependencies) = &dependencies {
-            self.record_activation_transition(
-                key,
-                ActivationTransition::Verified(dependencies.dupe()),
-            );
+            self.record_verified_match(key, dependencies.dupe());
         }
         (result, dependencies)
+    }
+
+    pub(crate) fn record_verified_match(
+        &mut self,
+        key: VersionedGraphKey,
+        dependencies: Arc<SeriesParallelDeps>,
+    ) {
+        self.record_activation_transition(key, ActivationTransition::Verified(dependencies));
     }
 
     /// updates the cached value based on the given key and versions. The value

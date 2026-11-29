@@ -8,6 +8,10 @@
  * above-listed licenses.
  */
 
+use std::sync::Arc as SharedArc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
 use allocative::Allocative;
 use derivative::Derivative;
 use dice_error::result::CancellableResult;
@@ -21,7 +25,9 @@ use tokio::sync::oneshot::{self};
 
 use crate::ActivationClosure;
 use crate::ActivationClosureError;
+use crate::DiceLiveContextId;
 use crate::DiceNodeId;
+use crate::HashMap;
 use crate::api::key::InvalidationSourcePriority;
 use crate::api::storage_type::StorageType;
 use crate::arc::Arc;
@@ -36,6 +42,7 @@ use crate::impls::core::versions::introspection::VersionIntrospectable;
 use crate::impls::ctx::SharedLiveTransactionCtx;
 use crate::impls::deps::graph::SeriesParallelDeps;
 use crate::impls::key::DiceKey;
+use crate::impls::key::ParentKey;
 use crate::impls::task::dice::TerminationObserver;
 use crate::impls::transaction::ActiveTransactionGuard;
 use crate::impls::transaction::ChangeType;
@@ -45,17 +52,65 @@ use crate::impls::value::TrackedInvalidationPaths;
 use crate::metrics::Metrics;
 use crate::versions::VersionNumber;
 
+pub(crate) const MAX_VERIFIED_DEPENDENCIES: usize = 128;
+
+/// Bounded snapshot of graph matches for a single parent's previous dependency traversal.
+#[derive(Allocative)]
+pub(crate) struct VerifiedDependencyMatches {
+    context: DiceLiveContextId,
+    parent: ParentKey,
+    matches: HashMap<DiceKey, VerifiedGraphMatch>,
+}
+
+impl VerifiedDependencyMatches {
+    pub(crate) fn get(
+        &self,
+        context: DiceLiveContextId,
+        parent: ParentKey,
+        key: DiceKey,
+    ) -> Option<&VerifiedGraphMatch> {
+        if self.context == context && self.parent == parent {
+            self.matches.get(&key)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Allocative, Debug)]
+pub(crate) struct VerifiedGraphMatch {
+    pub(crate) value: DiceComputedValue,
+    pub(crate) dependencies: Arc<SeriesParallelDeps>,
+}
+
 /// A handle to the core state that allows sending requests
 #[derive(Clone)]
 pub(crate) struct CoreStateHandle {
-    tx: UnboundedSender<StateRequest>,
+    channel: SharedArc<CoreStateChannel>,
     engine: u64,
     // should this handle hold onto the thread and terminate it when all of Dice is dropped?
 }
 
+pub(super) struct CoreStateChannel {
+    tx: UnboundedSender<StateRequest>,
+    pending_graph_clears: AtomicUsize,
+}
+
+impl CoreStateChannel {
+    pub(super) fn graph_cleared(&self) {
+        self.pending_graph_clears.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl CoreStateHandle {
     pub(super) fn new(tx: UnboundedSender<StateRequest>, engine: u64) -> Self {
-        Self { tx, engine }
+        Self {
+            channel: SharedArc::new(CoreStateChannel {
+                tx,
+                pending_graph_clears: AtomicUsize::new(0),
+            }),
+            engine,
+        }
     }
 
     pub(crate) fn node_id(&self, key: DiceKey) -> DiceNodeId {
@@ -67,7 +122,7 @@ impl CoreStateHandle {
     }
 
     fn request(&self, message: StateRequest) {
-        self.tx.send(message).expect("dice runner died");
+        self.channel.tx.send(message).expect("dice runner died");
     }
 
     fn call<T>(
@@ -131,6 +186,46 @@ impl CoreStateHandle {
             },
             recv,
         )
+    }
+
+    pub(crate) async fn verified_dependency_matches(
+        &self,
+        version: VersionNumber,
+        epoch: VersionEpoch,
+        parent: DiceKey,
+        keys: Vec<DiceKey>,
+    ) -> Option<VerifiedDependencyMatches> {
+        let (resp, recv) = oneshot::channel();
+        let matches = self
+            .call(
+                StateRequest::VerifiedDependencyMatches {
+                    version,
+                    epoch,
+                    keys,
+                    resp,
+                },
+                recv,
+            )
+            .await;
+        (!matches.is_empty()).then(|| VerifiedDependencyMatches {
+            context: DiceLiveContextId::new(self.engine, version, epoch),
+            parent: ParentKey::Some(parent),
+            matches,
+        })
+    }
+
+    /// Queue exact-version provenance before making a consumed match visible in the live cache.
+    pub(crate) fn record_consumed_match(
+        &self,
+        key: VersionedGraphKey,
+        epoch: VersionEpoch,
+        dependencies: Arc<SeriesParallelDeps>,
+    ) {
+        self.request(StateRequest::RecordConsumedMatch {
+            key,
+            epoch,
+            dependencies,
+        });
     }
 
     pub(crate) fn activation_dependencies(
@@ -251,9 +346,20 @@ impl CoreStateHandle {
         self.call(StateRequest::GetTasksPendingCancellation { resp }, recv)
     }
 
+    pub(crate) fn graph_clear_pending(&self) -> bool {
+        self.channel.pending_graph_clears.load(Ordering::Acquire) != 0
+    }
+
     /// For unstable take
     pub(crate) fn unstable_drop_everything(&self) {
-        self.request(StateRequest::UnstableDropEverything)
+        // A batched match must respect a clear already queued ahead of its
+        // consumption, even while the processor is still handling other work.
+        self.channel
+            .pending_graph_clears
+            .fetch_add(1, Ordering::AcqRel);
+        self.request(StateRequest::UnstableDropEverything {
+            channel: self.channel.dupe(),
+        });
     }
 
     /// Collect metrics
@@ -329,6 +435,17 @@ pub(super) enum StateRequest {
         include_activation_dependencies: bool,
         resp: Sender<(VersionedGraphResult, Option<Arc<SeriesParallelDeps>>)>,
     },
+    VerifiedDependencyMatches {
+        version: VersionNumber,
+        epoch: VersionEpoch,
+        keys: Vec<DiceKey>,
+        resp: Sender<HashMap<DiceKey, VerifiedGraphMatch>>,
+    },
+    RecordConsumedMatch {
+        key: VersionedGraphKey,
+        epoch: VersionEpoch,
+        dependencies: Arc<SeriesParallelDeps>,
+    },
     ActivationDependencies {
         version: VersionNumber,
         key: DiceKey,
@@ -378,7 +495,10 @@ pub(super) enum StateRequest {
         resp: Sender<Vec<TerminationObserver>>,
     },
     /// For unstable take
-    UnstableDropEverything,
+    UnstableDropEverything {
+        #[derivative(Debug = "ignore")]
+        channel: SharedArc<CoreStateChannel>,
+    },
     /// Collect metrics
     Metrics { resp: Sender<Metrics> },
     /// Collects the introspectable dice state
@@ -396,4 +516,30 @@ pub(super) enum StateRequest {
         #[derivative(Debug = "ignore")]
         resp: Sender<(std::sync::Arc<CoreState>, Sender<std::convert::Infallible>)>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+
+    use super::StateRequest;
+    use super::init_state;
+
+    #[tokio::test]
+    async fn queued_graph_clear_fences_batch_consumption() {
+        let state = init_state();
+        let (resp, recv) = oneshot::channel();
+        let (snapshot, release) = state
+            .call(StateRequest::MakeAvailableForAllocative { resp }, recv)
+            .await;
+        drop(snapshot);
+
+        state.unstable_drop_everything();
+        state.unstable_drop_everything();
+        assert!(state.graph_clear_pending());
+
+        drop(release);
+        state.current_version().await;
+        assert!(!state.graph_clear_pending());
+    }
 }

@@ -7571,6 +7571,10 @@ impl Key for RepositoryPackageLoadObservationKey {
 
 #[async_trait]
 impl Key for RepositoryPackageInventoryObservationKey {
+    fn allow_batched_verified_match(&self) -> bool {
+        true
+    }
+
     type Value = SourcePreparationOutcome<
         Result<ObservedRepositoryPackageInventory, ObservedPathFrontierError>,
     >;
