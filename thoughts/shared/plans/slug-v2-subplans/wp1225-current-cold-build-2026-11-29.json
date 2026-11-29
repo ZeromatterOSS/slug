@@ -123,7 +123,7 @@
     ],
     "findings": [
       "Ordinary commands execute on the CLI process with invocation-owned allocation. Watch mode has a separate session path.",
-      "A persisted archive leaf requires complete digest validation per process. Same-process restores compare a listed-tree stamp and use complete validation after changes."
+      "Verified copy restores digest-check on first use and after a changed candidate stamp. The selected registry direct-root route instead leases a canonical durable root after checking its record and ownership."
     ]
   },
   "raw_columns": [

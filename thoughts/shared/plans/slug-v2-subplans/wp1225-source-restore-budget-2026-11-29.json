@@ -1,0 +1,291 @@
+{
+  "source": "2a74dfce714bfbdc9d9a7a8e3b39618fc4fe6ea7",
+  "prior": [
+    "wp1225-current-o3-prequeue-2026-11-29.json",
+    "wp1225-native-packed-source-replay-2026-11-29.json",
+    "wp1225-bcr-borrowed-paths-2026-11-29.json",
+    "wp1225-current-cold-build-2026-11-29.json"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "1435c41efc57d4653f372964396e88c8ad30ac274063013d9b189aaa85cd9006",
+    "probe": "627425eda294ead98983db7ff6efbdad57d7a776d036c0eafa96d3268881057d",
+    "stock_rebuilt": "7f95b8453db504c8e76e88d7f7271a919ab802063c79f520a8d3a7359b1720dc"
+  },
+  "profile": [
+    [
+      "installed_repository_qualification",
+      "3",
+      2
+    ],
+    [
+      "slug_bzlmod_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_cli_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_core_v2",
+      "3",
+      2
+    ]
+  ],
+  "contract": "Run two O3 retained Source Builds after exact CrateInfo in separate daemon generations. Require clean NativeLink stores, all four worker outputs, and the six decoded XZ and one packed BCR backing witnesses. Read the native bank under actual reservation and growth, the one packed replay borrow, and accepted post-reap Source quota facts. Model one private raw restore backing as an addition or replacement under the same bank. Compare a compact packed restore against the measured placement, both complete manifest reads, and the maximum same-bank playback envelope. Distinguish whole-Build residency from retiring a single-use carrier after replay. Keep fresh native Source ownership and complete verification. No accounting policy changes.",
+  "validation": "Both independent retained O3 lanes match exact CrateInfo, all four ordered worker actions and outputs, the published probe, and physical/content witnesses for all seven sealed memos. NativeLink stores start empty. Probe begins after CrateInfo and observes one native bank, one packed replay and four accepted post-reap Source quota transitions in each Build.",
+  "budget_probe": "Counters observe each positive committed bank debit and packed read entry and exit. The packed charge remains live throughout each Build as witnessed by the same sealed descriptor identity. Source allocation and quota facts are recorded only after the complete frozen seal and backing commit.",
+  "rebuilt_elf_sections_changed": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "lanes": [
+    {
+      "elapsed_ns": 7231155407,
+      "first_queue_ns": 5144163484,
+      "peak_rss_kib": 657296
+    },
+    {
+      "elapsed_ns": 7039439509,
+      "first_queue_ns": 5038967418,
+      "peak_rss_kib": 661600
+    }
+  ],
+  "bank_both_lanes": {
+    "at_packed_close": 8549130240,
+    "at_packed_open": 8549130240,
+    "backing_refusals": 0,
+    "foreign_banks": 0,
+    "frozen_sources": 4,
+    "limit_bytes": 8589934592,
+    "packed_debit": 101056512,
+    "packed_reads": 1,
+    "peak_build_backing": 8578494464,
+    "peak_during_packed_read": 8549130240,
+    "peak_through_packed_read": 8578494464,
+    "sources": [
+      {
+        "live_bytes": 2887680,
+        "quota_bytes": 8388608,
+        "quota_inodes": 8192,
+        "used_inodes": 492
+      },
+      {
+        "live_bytes": 913408,
+        "quota_bytes": 8388608,
+        "quota_inodes": 8192,
+        "used_inodes": 169
+      },
+      {
+        "live_bytes": 25702400,
+        "quota_bytes": 67108864,
+        "quota_inodes": 8192,
+        "used_inodes": 119
+      },
+      {
+        "live_bytes": 231497728,
+        "quota_bytes": 268435456,
+        "quota_inodes": 8192,
+        "used_inodes": 4898
+      }
+    ]
+  },
+  "model_columns": [
+    "cover_window",
+    "peak_with_stock_packed_bytes",
+    "spare_bytes",
+    "max_replacement_bytes",
+    "raw_measured_layout_shortfall_bytes",
+    "existing_lease_shortfall_bytes"
+  ],
+  "model": [
+    [
+      "Build",
+      8578494464,
+      11440128,
+      112496640,
+      119001088,
+      155938816
+    ],
+    [
+      "Build start through end of packed replay",
+      8578494464,
+      11440128,
+      112496640,
+      119001088,
+      155938816
+    ],
+    [
+      "packed replay borrow only",
+      8549130240,
+      40804352,
+      141860864,
+      89636864,
+      126574592
+    ]
+  ],
+  "model_scope": "Same fixture, fixed bank and fresh Source roots. Replacement removes exactly one current packed debit. The raw copy uses the same allocated layout as the largest realized tree; holding an existing frozen lease pays its full quota. This is an optimistic byte budget. It excludes metadata, additional mounts and any preparatory overlap. A disk-only cache or a compressed alternate format has separate costs.",
+  "prior_phase_ns": {
+    "SourcePopulate": [
+      301770855,
+      302658489
+    ],
+    "SourceArchiveVerify": [
+      39882436,
+      40065027
+    ],
+    "SourceManifestWritable": [
+      101558184,
+      101163702
+    ],
+    "SourceManifestFrozen": [
+      99815610,
+      100298032
+    ]
+  },
+  "sources": [
+    "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a, src/repo/persisted_archive_source_realization_cache.zig:196,505. The verified copy route validates bodies on the first restore and uses a candidate stamp on memoized restores. The direct durable route decodes the selected source record and leases the canonical immutable root without copying or hashing repository payload.",
+    "Zabel src/repo/session_durable_archive_materialization.zig:49 and src/bzlmod/session_selected_registry_materialization.zig:2344 use that direct durable path for selected registry archives.",
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a, src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryFetchFunction.java:252. The existing tree or private local contents candidate can be used after checking its recorded inputs."
+  ],
+  "decision": [
+    "The 231497728-byte realized Source layout needs 119001088 bytes above the most generous full-Build replacement allowance. Even a carrier opened only during packed replay is short by 89636864 bytes. Retaining the existing frozen root costs 268435456 bytes under current custody.",
+    "The direct root reuse path has a different ownership contract from Slug\u2019s fresh native Source reservation. A packed replacement would have to fit 112496640 bytes at current pressure and still verify the current input and both fresh manifests. Keep the established packed residency.",
+    "Attribute and reduce redundant frame buffering in packed replay before adding a second representation. The retained Bazel wall gate remains open."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/summary.json",
+      5980,
+      "fbec2c4f6f073ebe89ef4407e06832ee7565596fb40541cb520f1705c2fe8fa7"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/measurement.json",
+      2411,
+      "1dc4c39bea15a7fad7d87f493d6a8f77acfea6f010726ee6293cb3d622e99d9f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/build.window.json",
+      155,
+      "ceaffd006be30d433c1d4c146fc636718a7af2108fc4ba5237ad82d32c27fe0d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/timeline.json",
+      1203,
+      "4d521e95b998797364d6cd983df4b98dcf076ca521f3dc14488ff0e82b4fb941"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/packed-seals.json",
+      284,
+      "56edaab61c6d722da4f318c76683dcca206c264f14087e58dd6be6ed7ae82f12"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/replay-sha.json",
+      775,
+      "aab90d26f71cd01f084b03e81d7de1b4df56015ccc45e29e74e8d86ec403c454"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/source-restore-budget.json",
+      861,
+      "d8d4ea1119e47c50fa6609eed9397370f2fa476dc239eff3a6626e8adb52ffb4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/0-slug/nativelink.ready",
+      2060,
+      "561c95a67b6dbd37f120e848285d39b03d163de182569ae777b229e55fd1e3e2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/measurement.json",
+      2412,
+      "61f2dd24e4a384af63a1f497999f494acc2ddc676941701854b0574f26509be2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/build.window.json",
+      155,
+      "fc20521b1cf5f17efb2446eddddaeec368534cd3b12bced5a547e46286021b5c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/timeline.json",
+      1203,
+      "98a7318f28eda7beed73a30bd5c508dcc5b3759e20c7edfbc38a525edbf6f65d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/packed-seals.json",
+      284,
+      "54a9ee930b4cd47cd4d258b3a6cb52579e7431424a3d4dff13df411ee02d6295"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/replay-sha.json",
+      775,
+      "cdd0eda4454e84391c759db9df4d0908b64523fd5fb625583e47ca784c97ee55"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/source-restore-budget.json",
+      861,
+      "d8d4ea1119e47c50fa6609eed9397370f2fa476dc239eff3a6626e8adb52ffb4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.cRVX4v/1-slug/nativelink.ready",
+      2060,
+      "d9ec329abd08d5b0e2b38a110362fd06d98f00386cb87eab006449de0f2a1c6b"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/decision-rule.txt",
+      742,
+      "4c788223dfe4e6f768ec2608e0cd4f6be65deab2349dcf4d7b339b8c64ae1fcf"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/probe-run.tail",
+      198,
+      "0ad1dd361d862c885d9985de7af53f8d0615a43175d18abf361e0cfdaeb80988"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/probe-compile.tail",
+      16384,
+      "740595fdf9ea111b14cb289a75634c7d6b51e99cbe5df09a3c954a353dccce04"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/restored-build.tail",
+      16384,
+      "7fba2493fc2c06613d27fdfadda12a32cb7d866939b7956ec2c350b4579f9892"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/probe.rs",
+      2790,
+      "a43ad15bfde09405663eb948df430cda6e3d9f3ceb4551cf95c55dc01c2d5dae"
+    ],
+    [
+      "/tmp/slug-wp425-source-restore-budget.3MraXE/instrument.py",
+      3701,
+      "275e48c93c4f22685b615f5eed2c67acf6250322cca2eaf63ceab8f4d56fd7d3"
+    ]
+  ]
+}
