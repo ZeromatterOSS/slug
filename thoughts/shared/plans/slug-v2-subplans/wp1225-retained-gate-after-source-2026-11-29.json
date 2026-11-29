@@ -1,0 +1,229 @@
+{
+  "source": "a5b6e019f8a517d5ad807eafeafb9cf3b797b503",
+  "prior": [
+    "wp1225-retained-gate-after-ack-2026-11-29.json",
+    "wp1225-source-manifest-parent-reuse-2026-11-29.json"
+  ],
+  "scope": "Two matched stock retained Bazel 9.2 and Slug pairs in ABBA order, after pinned CrateInfo. Fresh NativeLink 1.7.1, empty CAS and Action Cache per Build.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "comparison_ceiling": 1.25,
+  "lane_columns": [
+    "lane",
+    "build_ns",
+    "first_queue_ns",
+    "between_actions_ns",
+    "queue_to_worker_completed_ns",
+    "after_final_worker_ns",
+    "accounted_peak_rss_kib",
+    "verified_peak_rss_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      2980658031,
+      1519542143,
+      407206285,
+      1011537300,
+      42374203,
+      978336,
+      978336
+    ],
+    [
+      "1-slug",
+      7442641499,
+      5387649326,
+      1022416173,
+      929056370,
+      103522050,
+      656504,
+      656504
+    ],
+    [
+      "2-slug",
+      7362858711,
+      5217881770,
+      1041994428,
+      999615013,
+      103369750,
+      657792,
+      657792
+    ],
+    [
+      "3-bazel",
+      3206600595,
+      1711510996,
+      406395841,
+      1049277966,
+      39417422,
+      806096,
+      806096
+    ]
+  ],
+  "pair_columns": [
+    "wall_ratio",
+    "rss_ratio_using_verified_bazel_lower_bound",
+    "prequeue_excess_ns",
+    "between_actions_excess_ns",
+    "worker_excess_ns",
+    "publish_tail_excess_ns",
+    "prequeue_budget_ns_at_measured_postqueue_time"
+  ],
+  "pairs": [
+    [
+      2.496979331944034,
+      0.6710414417950479,
+      3868107183,
+      615209888,
+      -82480930,
+      61147847,
+      1670830366
+    ],
+    [
+      2.2961570962348055,
+      0.8160219130227665,
+      3506370774,
+      635598587,
+      -49662953,
+      63952328,
+      1863273803
+    ]
+  ],
+  "validation": "Exact CrateInfo, all four ordered worker outputs and published execution match. Slug Action digests match pinned values. Six retained XZ backings have matching pre/post seal records.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/summary.json",
+      7838,
+      "5de5895d4dfdc39d1bd41cfae4d32950cb79d652e240af514c27b2c127c1faf7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/0-bazel/measurement.json",
+      1490,
+      "c3e0389acec61b6d19f088d61bb26b97680cf906a470a4aec3aa88e0d08b8bde"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/0-bazel/timeline.json",
+      1203,
+      "55aabc01cb0d04dbbe0f87c409c75530a8716241c585a318e5a896e153f01a09"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/0-bazel/build.window.json",
+      155,
+      "8b8c4c6fd849f635cd3ef5eb10928f9ec85a8ee15bdbc03978ac995c787f4511"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/0-bazel/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/0-bazel/nativelink.ready",
+      2060,
+      "1ef2a7c1206ec01be9cebbb16b014b1849879c5d951124ab14a55839392c110e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/measurement.json",
+      1495,
+      "23f62444abaaa82fb6217437fc72bcdc18693109612307918eac211341d12d39"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/timeline.json",
+      1203,
+      "ae11c66b959561f4c5764cebd9271bfe8370709027c524ad6cd4a8171315559c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/build.window.json",
+      155,
+      "68c40a6ba1fe8022be95f5d6164fc0e30d997c109a86b6d241162329322962b5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/nativelink.ready",
+      2060,
+      "0d281208b268eab5d3021a16fce71a81f5831d150611151dec6c058c024ef9de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/1-slug/sealed.json",
+      666,
+      "d37fb7db8b17c7fe63f4f464fc74209bcb9778e1d1ecda477b2d0fc01815a340"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/measurement.json",
+      1495,
+      "d0dddd5582d866860914c660804390cbe16271198731b0d66d9b70be39092bba"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/timeline.json",
+      1203,
+      "fc6a3ad9711c1b35ee468841c84d49d2e2b6013c9af12b7f63a241822b5ce0a7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/build.window.json",
+      155,
+      "14cdf92f5dfd6c5180fe58f37c08856c44e8017d58d83a63492e8fb784ae4af2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/nativelink.ready",
+      2060,
+      "a05a4fffc7db62bea6bbd6b4c8f30b17f288d32cb52af28d1b043836438e8d68"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/2-slug/sealed.json",
+      666,
+      "69d288086e4cc8a3a67864110e9f372f442ee84f3dc012d673455c852190974b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/3-bazel/measurement.json",
+      1491,
+      "abbd54563495a557d1f0a7bb68d70528b12fdbbf700c9a971850d5c8d6a4fab6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/3-bazel/timeline.json",
+      1203,
+      "afc4214d4762d6997a79d7f1f484f26bf3f82962732db1233cebd5a1e5422ab6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/3-bazel/build.window.json",
+      155,
+      "7ad7ed13f576975fd44ea0b8bef9492e5627b56ce5a30c2efea79d5426be5d8d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/3-bazel/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ZQ320N/3-bazel/nativelink.ready",
+      2060,
+      "2503703737994c2d3ee8cc436c8070ce474e1e5422a96baf2dc06ad68927e3f6"
+    ],
+    [
+      "/tmp/slug-wp425-retained-gate-after-source.OFTgO3/comparison.tail",
+      616,
+      "0ad6a9e12e73497ecc77bedd33f3e6930c4864314f6b04a2cb7fcd143b85681c"
+    ]
+  ],
+  "decision": [
+    "Both RSS pairs pass. Both Build wall-time pairs exceed 1.25×. General production remains Disabled.",
+    "An additional 3.51–3.87 s precedes first queue and 615–636 ms falls between actions. The 1.25× target leaves 1.67–1.86 s before queue at the measured post-queue cost.",
+    "Repartition current native, DICE and required input transfer phases before choosing the next critical-path change. Preserve exact inputs, freshness, reader retirement and required CAS verification."
+  ]
+}

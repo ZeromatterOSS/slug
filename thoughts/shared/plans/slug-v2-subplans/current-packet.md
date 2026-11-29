@@ -44,9 +44,9 @@ Generic coexistence checks are at `41dfe1c8f`, lines 54–79.
 [Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
 narrow invalidation. [Path deltas][path-deltas] keep recovery and cut mean Build
 from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Native progress][first-execute]
-took 3.36 s. [Digest window][source-digest-window] saved 276 ms. [Matched timeline][current-retained-gate]
-shows 3.75–4.14 s excess before queue. [Path retries][native-retry-cohorts] spent
-688 ms in graph. Batching and Lstat trials at `f8e5368b4`, lines 75–78.
+took 3.36 s. [Digest window][source-digest-window] saved 276 ms.
+[Path retries][native-retry-cohorts] spent 688 ms in graph. Batching and Lstat
+trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
@@ -62,13 +62,14 @@ both manifests, file, ordered distdir and HTTPS.
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
+[Earlier pre-queue][current-prequeue] spent 2.40–2.44 s in native, 1.11–1.12 s in graph.
 [First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
-Refresh matched Bazel timing before choosing the next critical-path change.
+[Latest retained gate][current-retained-gate] has 3.51–3.87 s excess before first
+queue. Repartition current native, DICE and required input transfer work.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -155,8 +156,8 @@ Rust REAPI and full Slug closure remain open under [readiness][readiness].
 Count verified shared address spaces once. CrateInfo RSS was 0.753×–1.118×
 Bazel (`1e87600ed`). Cold Build RSS was 0.591× and wall was 26.755/13.799 s
 (`c9ecdce9e189`). The [matched retained gate][current-retained-gate] passed
-RSS at 0.647×–0.653×. Slug took 7.973–8.004 s and Bazel 3.102–3.555 s.
-Build wall ratio was 2.25×–2.57× against a 1.25× ceiling.
+RSS at 0.67×–0.82×. Slug took 7.363–7.443 s and Bazel 2.981–3.207 s.
+Build wall ratio was 2.30×–2.50× against a 1.25× ceiling.
 
 ## Evidence and history
 
@@ -233,7 +234,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
-[current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json
+[current-retained-gate]: wp1225-retained-gate-after-source-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
