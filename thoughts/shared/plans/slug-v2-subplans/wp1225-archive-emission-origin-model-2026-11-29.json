@@ -1,0 +1,180 @@
+{
+  "source": "ac7442acfd716a3438425061b82731d225207951",
+  "prior": "wp1225-writable-archive-body-comparisons-2026-11-29.json",
+  "scope": "Two protected retained Rust Builds following exact CrateInfo with fresh NativeLink 1.7.1. Model producer eligibility for actual accepted-body matches while both builds perform the full existing byte comparisons.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "2f17097fde051bd18eded3990f12f9f982bf071c2424035e11cabe02ec89e968",
+    "stock_rebuild": "cf693243f5fbbfe8f9b1c191c7e15dcb688de8dd4e7aa3232dfc0fc652d23a2d"
+  },
+  "validation": "Exact CrateInfo, four ordered Actions and worker outputs, probe publication, six decoded XZ digests and decoded packed Source agree. Stock loadable ELF matches after probe removal.",
+  "boundary_columns": [
+    "upload_loop_ns",
+    "first_reader_ns",
+    "upload_complete_ns",
+    "readback_complete_ns",
+    "action_cache_ns",
+    "execute_call_ns",
+    "first_queue_ns",
+    "build_ns",
+    "accounted_peak_kib"
+  ],
+  "boundaries": [
+    [3819599440, 3825332873, 5183786780, 5499968904, 5504941064, 5507617174, 5507828465, 7601907671, 657896],
+    [3839938181, 3845992666, 4980767399, 5297809556, 5302900346, 5305649057, 5305896418, 7468625659, 658744]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "phases": [
+    {
+      "OriginMatch": [158, 0, 819890310],
+      "OriginDifferent": [0, 0, 0],
+      "OriginMissing": [1, 0, 2743],
+      "RootedWriteMissing": [0, 0, 0],
+      "AcceptedNewRead": [158, 157811158, 819890310],
+      "AcceptedNewCompare": [12629, 119576355, 819890310],
+      "AcceptedExistingRead": [1, 15610, 2743]
+    },
+    {
+      "OriginMatch": [158, 0, 819890310],
+      "OriginDifferent": [0, 0, 0],
+      "OriginMissing": [1, 0, 2743],
+      "RootedWriteMissing": [0, 0, 0],
+      "AcceptedNewRead": [158, 160637884, 819890310],
+      "AcceptedNewCompare": [12629, 123631566, 819890310],
+      "AcceptedExistingRead": [1, 18000, 2743]
+    }
+  ],
+  "differences_columns": [
+    "reader_to_upload_complete_ns",
+    "required_readback_ns",
+    "readback_complete_to_queue_ns",
+    "execute_call_to_queue_ns"
+  ],
+  "differences": [
+    [1358453907, 316182124, 7859561, 211291],
+    [1134774733, 317042157, 8086862, 247361]
+  ],
+  "model": [
+    "The prior frozen realization identifies a pinned Archive record that added this path to its predecessor. The exact body allocation and mode must persist into the accepted final state.",
+    "The current trusted rooted decoder must have completed the regular-file write and chmod for the same path. The whole current Archive must succeed with the same actual pinned SHA, format, strip prefix and output as the prior record.",
+    "Every modeled match is independently proved by the existing full rooted byte comparison. The model establishes fixture coverage and gives no direct wall savings."
+  ],
+  "design_gate": [
+    "Derive optional native-only provenance after the full prior seal and charge it through retirement. Bind exact prior body ownership, operation format, output, prefix and actual pinned compressed digest.",
+    "Authenticate current exclusive Archive custody with the actual mount binding, backing, scope and predecessor. The existing untouched-write selector requires a packed predecessor, so the new writer proof must also authenticate an empty predecessor.",
+    "Record the current opened descriptor frame after the final mode and mtime updates. Require the exact rooted name and frame through a full read to EOF. Preserve the current comparison byte charge and body lease checks. Use the ordinary comparison for absent or inapplicable provenance.",
+    "Discriminate same-size changes, foreign roots and body ownership, missing producer evidence, mode and timestamp changes, operation mismatch, and ordinary comparison fallback. Benchmark equal work before accepting."
+  ],
+  "decision": "Both runs model the same origin for all 158 newly written matches, covering 819,890,310 bytes. The existing 2,743-byte match lacks a modeled prior producer. Prototype an exact current writer proof and preserve complete rooted verification.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/summary.json",
+      5978,
+      "4503f590fe712931d7efa140b07299f3023da5b34b7fa964bbddb6beb38ad9e8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/measurement.json",
+      2411,
+      "c16a53cd71330ae44f17082e58361c57f6f125dda5ced86a31e237e23a893164"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/timeline.json",
+      1203,
+      "f373bb91272d6b6c8199667ab45d1cf8c2c1f5e4fb38bf0c993e3e905275742a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/replay-sha.json",
+      775,
+      "7dabf344fe5149d7a3c76803eff23519805e025f5ec4a079121ccb57ed3f2102"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/packed-seals.json",
+      284,
+      "31bef808eb339def9c77420b230fd3b042aa1de442058fc0fdfc2aaa9651c97d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/preupload.json",
+      2267,
+      "cfa3932f533ce83962310a3602b91e429cc2d4f9e27109df18f9d09f6f4da961"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/build.window.json",
+      155,
+      "c3ca41c731c918b581a4c3014ad118dca7107c1978df9acd32356a747b1593c5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/0-slug/nativelink.ready",
+      2060,
+      "aa9dae08288164e0ec248423eec0cdd64fd422e7ac09d6251682938d16b3d7fd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/measurement.json",
+      2410,
+      "700f3d05dbc9adcc9246e4b76ad09d0cbf0a6498a7b14d9c365bd499985cc856"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/timeline.json",
+      1203,
+      "76c2e4539681acd236e50d8d8af432dcb855fd7692dee336fdad3364436d1f52"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/replay-sha.json",
+      775,
+      "47558c1a47675bac9d9c09c446b58b6ad7ecd4defc034119682b98dcd732dc7e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/packed-seals.json",
+      284,
+      "badfb5b56cca5ae2641962dde33ed9a693f9e67eb88bc3ba941db3e3b7c87c28"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/preupload.json",
+      2268,
+      "aadf545ddab5968ac1f99749da61e9485c7099389e13a2cdda230a3522c62c50"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/build.window.json",
+      155,
+      "98fc10a3c65b32b1b719e7958def13f73d394b1ba9223b7188dac42a68c2f29e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.ITvjYP/1-slug/nativelink.ready",
+      2060,
+      "d99e3f7d437567bfbf6398ddc3b76397e137f7a6b0d39a3eddf418b5d66a8eb2"
+    ],
+    [
+      "/tmp/slug-wp425-archive-emission-origin.OtzOwQ/probe-run.tail",
+      196,
+      "8f9e88a3a911947df63451fb52c71e34d867d25fd33622ca197c010fe859f5a3"
+    ],
+    [
+      "/tmp/slug-wp425-archive-emission-origin.OtzOwQ/probe-compile.tail",
+      16384,
+      "56e5d75fa815ceb74f18bbb5ac2fadc394e351a90a2adb7f1190f51c6e15e026"
+    ],
+    [
+      "/tmp/slug-wp425-archive-emission-origin.OtzOwQ/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ]
+  ]
+}
