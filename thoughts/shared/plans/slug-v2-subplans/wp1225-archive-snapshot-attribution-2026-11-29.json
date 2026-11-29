@@ -1,0 +1,152 @@
+{
+  "source": "994ca1f085264a98d7c69fe64f56638adf9ce3ec",
+  "scope": "Protected retained Rust Build after exact CrateInfo, with fresh NativeLink. Timers cover workspace Archive snapshot completion only.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9551463698,
+  "columns": [
+    "calls",
+    "wall_ns",
+    "logical_bytes_or_entries"
+  ],
+  "rows": {
+    "AcceptedCapture": [
+      164,
+      247448906,
+      819897448
+    ],
+    "ArchiveNoProof": [
+      2,
+      114960993,
+      0
+    ],
+    "ArchiveProof": [
+      5,
+      255298515,
+      0
+    ],
+    "Body": [
+      544,
+      361432281,
+      3182864388
+    ],
+    "Capture": [
+      7,
+      369518395,
+      0
+    ],
+    "Continuity": [
+      380,
+      113680304,
+      2362966940
+    ],
+    "Coverage": [
+      7,
+      198770,
+      0
+    ],
+    "Entries": [
+      7,
+      100501,
+      675
+    ],
+    "FinalStat": [
+      7,
+      2204578,
+      675
+    ],
+    "Forecast": [
+      7,
+      133630,
+      0
+    ],
+    "LeadingStat": [
+      675,
+      2207517,
+      0
+    ],
+    "LedgerCommit": [
+      7,
+      213882,
+      0
+    ],
+    "Link": [
+      0,
+      0,
+      0
+    ],
+    "ListDirectory": [
+      131,
+      1249143,
+      0
+    ],
+    "Pack": [
+      5,
+      80880,
+      4395
+    ],
+    "PriorCompare": [
+      0,
+      0,
+      0
+    ],
+    "Record": [
+      7,
+      735153,
+      0
+    ],
+    "SemanticComplete": [
+      7,
+      155401,
+      0
+    ],
+    "TrailingStat": [
+      675,
+      2162925,
+      0
+    ]
+  },
+  "interpretation": [
+    "Five Archive completions used a write receipt and two did not. Their 370 ms includes 370 ms of capture and under 1 ms of record and credit admission. Child timings nest.",
+    "Comparisons against previously accepted bodies took 247 ms. The 164 attempted candidates cover 819,897,448 logical bytes. The five pack fallbacks cover 4,395 bytes. Continuity reads of earlier untouched files took 114 ms and covered 2,362,966,940 bytes.",
+    "Keep actual framed reads and exact byte equality. Test any comparison optimization on the same retained body bytes before native integration. Preserve the checked codec, Source authority, resource and failure ordering, and all full seal checks."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.Aeebag/summary.json",
+      "sha256": "0611a4bb072241a0cbc1926b50fb450ab747db0f3ca495649f3e24a0c7dbdcbf"
+    },
+    "probe_sha256": "c0aac420f0b57965e8d8aa2a8b14c740587af6ede3ea14e742bbf57dee62fa95",
+    "probe_patch": {
+      "path": "/tmp/slug-wp425-archive-snapshot.vrflim/snapshot.patch",
+      "sha256": "95e81218a1dd82c0ca70b8f876e2bf15e4f9e7e697f6706f762054ca58aff418"
+    },
+    "probe_module": {
+      "path": "/tmp/slug-wp425-archive-snapshot.vrflim/snapshot_probe.rs",
+      "sha256": "7dd5b13bc91e290b3fa0680d2715d0ce9501e0a94f02df7a53edc92860ec661f"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-archive-snapshot.vrflim/restored-qualification.tail",
+      "sha256": "e80babc3558dda44d711271a2cc24096182c372ee0586fde7a24e8425d105d47"
+    },
+    "restored_elf_differing_sections": []
+  }
+}
