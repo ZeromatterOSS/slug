@@ -74,9 +74,11 @@ limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
 [Source uploads][action-staging] took 1.23 s. [ByteStream timing][source-bytestream]
 and [publication timing][source-publication] place 552 of the 623 ms response
 wait before both backend publications were observed. [Archive snapshot timing][archive-snapshot]
-places 247 of 370 ms in comparison against previously accepted bodies. Evaluate
-exact comparison of the retained packed corpus under the existing checked codec
-and credit. Keep complete framed reads and both Source manifests.
+places 247 of 370 ms in comparison against previously accepted bodies.
+[Checked decode lookahead][packed-comparison] saved about 66 ms on the
+606 MB trial, below its single-owner gate. Evaluate one bounded framed
+comparison for Archive snapshots and final seals. Keep exact bytes, current
+credit, ordered frame checks and both Source manifests.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -223,6 +225,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
+[packed-comparison]: wp1225-packed-comparison-trial-2026-11-29.json
 [archive-snapshot]: wp1225-archive-snapshot-attribution-2026-11-29.json
 [source-publication]: wp1225-bytestream-publication-attribution-2026-11-29.json
 [source-bytestream]: wp1225-source-bytestream-attribution-2026-11-29.json

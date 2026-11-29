@@ -1,0 +1,117 @@
+{
+  "source": "9c4faa5cb8229068a779581ba30172014f68d2c0",
+  "scope": "Offline comparison kernel. No installed runtime candidate or timing claim.",
+  "input": {
+    "source": "The 59 reader uploads from the protected ByteStream publication witness, authenticated by digest and length before timing.",
+    "files": 59,
+    "logical_bytes": 606137652,
+    "packed_bytes": 302794547,
+    "relationship": "This is an executed REAPI source corpus. It is smaller than the Archive snapshot comparison corpus."
+  },
+  "codec": "Pinned lz4_flex 0.14.0 with the repository's safe checked feature set. Each block fully round-tripped before timing. Files are read to EOF and every byte must match on every arm.",
+  "candidate": "One scoped helper per file of at least 4 MiB. Copy sends fresh file bytes to compare on the helper. Lookahead decodes immutable prior blocks on the helper while the main thread reads and compares the preceding blocks. Pending handoff holds one stripe and the helper has a 256 KiB stack.",
+  "narrow_gate_ns": 75000000,
+  "trials_by_stripe_blocks": {
+    "3": {
+      "order": [
+        "serial",
+        "copy",
+        "lookahead",
+        "lookahead",
+        "copy",
+        "serial",
+        "serial",
+        "lookahead",
+        "copy",
+        "copy",
+        "lookahead",
+        "serial"
+      ],
+      "wall_ns": {
+        "serial": [
+          181891479,
+          180462603,
+          178831848,
+          180514614
+        ],
+        "copy": [
+          121826019,
+          120158282,
+          119204308,
+          119158809
+        ],
+        "lookahead": [
+          115334403,
+          115412674,
+          123137053,
+          114581720
+        ]
+      },
+      "median_ns": {
+        "serial": 180488608,
+        "copy": 119681295,
+        "lookahead": 115373538
+      },
+      "serial_minus_lookahead_median_ns": 65115070,
+      "log": {
+        "path": "/tmp/slug-wp425-compare-stripes.cxtdT3/three-block.stdout",
+        "sha256": "65fb160f47e547cd750785bb5fb9a476c8745197e0cdb47f06e97c2d9158edf4"
+      },
+      "source": {
+        "path": "/tmp/slug-wp425-compare-stripes.cxtdT3/src/main.rs",
+        "sha256": "967dbc92861429c1211eaa3979d7a85b54a60594672c1df876b9879d24b8082c"
+      }
+    },
+    "4": {
+      "order": [
+        "serial",
+        "copy",
+        "lookahead",
+        "lookahead",
+        "copy",
+        "serial",
+        "serial",
+        "lookahead",
+        "copy",
+        "copy",
+        "lookahead",
+        "serial"
+      ],
+      "wall_ns": {
+        "serial": [
+          181729831,
+          179588772,
+          181035299,
+          181089359
+        ],
+        "copy": [
+          119714822,
+          120849557,
+          118651518,
+          119942873
+        ],
+        "lookahead": [
+          115134874,
+          117026271,
+          114781423,
+          115705566
+        ]
+      },
+      "median_ns": {
+        "serial": 181062329,
+        "copy": 119828847,
+        "lookahead": 115420220
+      },
+      "serial_minus_lookahead_median_ns": 65642109,
+      "log": {
+        "path": "/tmp/slug-wp425-compare-stripes.cxtdT3/four-block.stdout",
+        "sha256": "ccb06e6fe74d739b3eed9177f3e5c1164a1556045f2aacd3593953867705c782"
+      },
+      "source": {
+        "path": "/tmp/slug-wp425-compare-stripes.cxtdT3/four-block.rs",
+        "sha256": "f540e2450fe20d69182bda87efc167093abaca507bef2476ed5ad8bd7f031611"
+      }
+    }
+  },
+  "decision": "The single-owner gain missed the predeclared gate. The shared framed comparator also does full comparisons during final sealing. Evaluate a single bounded lookahead path for both measured callers before any integration. Require complete in-order rooted reads, original late-failure precedence, existing resource bounds, joined helper retirement and protected paired acceptance."
+}
