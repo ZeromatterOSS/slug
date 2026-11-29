@@ -1,0 +1,146 @@
+{
+  "source": "bc75a7005ed0853d3c77f87150801efcb651fbb6",
+  "prior": [
+    "wp1225-retained-gate-after-pid1-2026-11-29.json",
+    "wp1225-reapi-ack-connector-acceptance-2026-11-29.json"
+  ],
+  "scope": "Protected retained Rust Builds after exact CrateInfo on separate daemons. Alternating pinned Bazel 9.2.0 and Slug, with empty verifying NativeLink 1.7.1 CAS and AC per Build.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "397e6d6a88b5259f9edbbd0a1f7edb183bb0f1785f1f4c95ab66fa09afbe0f3f",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "worker_output_columns": [
+    "ordered artifact name",
+    "Slug Action digest",
+    "shared output digest"
+  ],
+  "worker_outputs": [
+    [
+      "libtinyjson-1317710085.rlib",
+      "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "process_wrapper",
+      "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ],
+    [
+      "libsupport-483290713.rlib",
+      "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "probe",
+      "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ]
+  ],
+  "retained_xz_backings_per_slug_lane": 6,
+  "ceiling": 1.25,
+  "lane_columns": [
+    "lane",
+    "pid",
+    "build_ns",
+    "first_queue_ns",
+    "between_actions_ns",
+    "accounted_peak_rss_kib",
+    "verified_peak_rss_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      740784,
+      3555121148,
+      2170995897,
+      406753759,
+      994640,
+      994640
+    ],
+    [
+      "1-slug",
+      741867,
+      8004251593,
+      5925817010,
+      1042392021,
+      649608,
+      649608
+    ],
+    [
+      "2-slug",
+      743223,
+      7972954557,
+      5907867063,
+      1033816442,
+      650164,
+      650164
+    ],
+    [
+      "3-bazel",
+      744518,
+      3102374153,
+      1765975282,
+      414369896,
+      1005276,
+      1005276
+    ]
+  ],
+  "pair_columns": [
+    "Build wall ratio",
+    "RSS ratio using verified Bazel lower bound",
+    "Slug excess before first queue ns",
+    "Slug excess between actions ns"
+  ],
+  "pairs": [
+    [
+      2.2514708387653517,
+      0.6531086624306282,
+      3754821113,
+      635638262
+    ],
+    [
+      2.569952611708727,
+      0.6467517378312025,
+      4141891781,
+      619446546
+    ]
+  ],
+  "decision": [
+    "Both retained RSS pairs pass. Both retained Build latency pairs remain open. Production activation remains disabled.",
+    "The verified worker work is unchanged. Slug's largest remaining gap precedes the first queue. Reattribute that startup on the accepted connector, retaining complete Source and Archive checks and the full verified CAS contract."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.LOi1Er/summary.json",
+      7835,
+      "66c3bfb6dbd578dc375b03f6307651f65d63d862fd19a657d4525a13660f5e9f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LOi1Er/0-bazel/timeline.json",
+      1203,
+      "70efbaa52b36f47797708362a07398a352b0f64fa67aa0c2abd5b19073c80a90"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LOi1Er/1-slug/timeline.json",
+      1203,
+      "f49dd9505e122e8a370a047b5e6b79dba753429b15cb54d9a27593d1054c864d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LOi1Er/2-slug/timeline.json",
+      1203,
+      "bd293ba5191fdcf679cc1d4f8cdebf0c8c959290b858329877b2567ee1cb01a4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.LOi1Er/3-bazel/timeline.json",
+      1203,
+      "3a14868818df142cdf47a4e66abebaeb19c821199a9e74c3d3e45b66c1fb72b5"
+    ]
+  ]
+}
