@@ -1,0 +1,101 @@
+{
+  "source": "7e20795f7b114f142f14dd1a90f4ea5632171bf7",
+  "prior_pressure": "wp1225-source-gzip-replay-pressure-2026-11-29.json",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "The four pinned gzip Source archives from the accepted Rust fixture, verified at the compressed SHA and after full decode. Each 64 KiB decoded frame uses the locked checked LZ4 block codec and is compared byte-for-byte after decoding.",
+  "toolchain": "nightly-2025-09-14, offline locked release",
+  "codecs": {
+    "flate2": "1.1.9",
+    "zlib-rs": "0.6.8",
+    "lz4_flex": "0.14.0"
+  },
+  "bytes_per_frame_header": 8,
+  "backing_step_bytes": 65536,
+  "columns": [
+    "archive",
+    "decoded_bytes",
+    "encoded_with_headers_bytes",
+    "frames",
+    "decoded_sha256"
+  ],
+  "archives": [
+    [
+      "apple_support.1.24.2.tar.gz",
+      675840,
+      179607,
+      11,
+      "6c50b45486983a7a7832e4f421b0a9db30a25ddf4b06aa15e4ea1e9445a4db00"
+    ],
+    [
+      "rules_cc-0.2.17.tar.gz",
+      2344960,
+      662914,
+      36,
+      "5cbbf430e60b454d3582e77c8cd3b99566891a4400736331107da79e7d4078d9"
+    ],
+    [
+      "rules_kotlin-v1.9.6.tar.gz",
+      25559040,
+      23508765,
+      390,
+      "7a79db241154302e750366af6ef160f882cb8069e0a26ce8a1dc6f1ea38d0467"
+    ],
+    [
+      "rules_rust-0.73.0.tar.gz",
+      224337920,
+      101052779,
+      3424,
+      "a4be017cc742b9f7205ec024b16bd5183e5ef2166dce692e67a86be70f7b1c32"
+    ]
+  ],
+  "raw_debit_bytes": 253034496,
+  "available_replacement_backing_at_prior_pressure_bytes": 50724864,
+  "packed_debit_bytes": 125501440,
+  "largest_packed_debit_bytes": 101056512,
+  "packed_shortfall_bytes": 74776576,
+  "largest_packed_shortfall_bytes": 50331648,
+  "median_totals_ns": {
+    "gzip": 268327316,
+    "encode": 217441921,
+    "decode": 49735768,
+    "compare": 2330897
+  },
+  "decision": "The current checked codec cannot admit this packed replay under the recorded pressure. Even the largest archive alone would exceed the replacement headroom. These are same-pressure capacity estimates from actual packed bytes, with no new native replay or revised bank.",
+  "raw": {
+    "samples.tsv": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/samples.tsv",
+      "bytes": 2272,
+      "sha256": "9ff3309cc2449817f9887548b655e88159a45ee906fd8aea5d5735ec24a12ab3"
+    },
+    "source-paths": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/source-paths",
+      "bytes": 351,
+      "sha256": "dfe46ec1dab8b887eddd512011c170549903801ac8f96cfe60461593fc5e8f94"
+    },
+    "src/main.rs": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/src/main.rs",
+      "bytes": 2288,
+      "sha256": "5893657371372a421c03593a6a0e0cbdf42e92feeec11bbff33cb2db8d0e8b40"
+    },
+    "Cargo.toml": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/Cargo.toml",
+      "bytes": 349,
+      "sha256": "753dd583fcd630ee9ed9b325a20ab56fbcb9e3c32f7c9834de7d41513dd3000f"
+    },
+    "Cargo.lock": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/Cargo.lock",
+      "bytes": 3679,
+      "sha256": "4d32add32d71b49207ac36334c8f697436ea0e7e9ba6132345805417d13ced33"
+    },
+    "check.py": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/check.py",
+      "bytes": 934,
+      "sha256": "28e23d4ea896df290b51e80269acebf993e4c11594caec0f7a046c3d5c8aed93"
+    },
+    "build.tail": {
+      "path": "/tmp/slug-wp425-packed-gzip.mAqzfT/build.tail",
+      "bytes": 507,
+      "sha256": "1163599f7492f8ce3437b7683403e72a7d047e00e09e9ec7bf8f5437f3fb6969"
+    }
+  }
+}

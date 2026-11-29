@@ -74,14 +74,15 @@ puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 continuation trials are indexed at `f8e5368b4`, lines 75–78.
 [CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
 refills][readback-refill] reached the first queue 205 ms sooner on average.
-[Upload commit][upload-commit] puts 465 of 474 ms before the later store closes.
+[Upload commit][upload-commit] spends 465 of 474 ms waiting on the store.
 [PID1 wakeups][native-child-exit] saved 207 ms before first queue.
 [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
 spends 364 of 368 ms in native finalizers. [SHA handoff][sha-handoff] saved
 63 ms locally. [Workspace retry][workspace-graph] graph time is 530–536 ms,
 including 297–299 ms for reservation. Both [SHA backends][sha-backends] took
-942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay and missed
-consistent Build improvement. Check packed Source replay against the fixed bank.
+942 ms. The [SHA worker][sha-worker] saved 71 ms in live CAS replay with mixed
+Build results. [Packed Source replay][packed-source] exceeded backing headroom.
+Trace Source bootstrap and writable Archive capture on the current Build.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -233,6 +234,7 @@ Full chronology is pinned to Git commit
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
 [sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
+[packed-source]: wp1225-source-packed-replay-budget-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-pid1-2026-11-29.json
