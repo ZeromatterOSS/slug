@@ -70,8 +70,10 @@ complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s
 [paired upload][paired-uploads] comparisons retain serial Source staging.
 [BCR Source attribution][bcr-source-population] measured 525 ms of extraction
 with 416 ms in gzip reads and 79 ms in the two compressed-input checks.
-Compare reuse of a bounded decoded tar buffer across headers, padding, payload
-and EOF on the protected retained Build.
+The [decoded buffer comparison][bcr-decoded-buffer] kept the streaming parser
+after mixed paired Build results and an 8 ms traced extraction difference.
+Measure native path capture, epoch construction and observation merging within
+the retained Build's NeedPath batches before changing that path.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -222,6 +224,7 @@ Full chronology is pinned to Git commit
 [paired-uploads]: wp1225-paired-source-uploads-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [bcr-source-population]: wp1225-bcr-source-population-2026-11-28.json
+[bcr-decoded-buffer]: wp1225-bcr-decoded-buffer-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
