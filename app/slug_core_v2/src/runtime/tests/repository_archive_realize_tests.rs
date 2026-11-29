@@ -848,6 +848,39 @@ fn selected_bcr_rejects_hidden_extension_allocation_and_name_state() {
 }
 
 #[test]
+fn selected_bcr_strips_gnu_long_name_and_resumes_using_header_names() {
+    let mut raw = Vec::new();
+    let name = "a".repeat(120);
+    let longname = format!("./selected/nested/{name}\0");
+    append(&mut raw, b"long", b'L', 0o644, 0, longname.as_bytes());
+    append(&mut raw, b"placeholder", b'0', 0o644, 0, b"long name");
+    append(&mut raw, b"selected/short", b'0', 0o644, 0, b"short name");
+    append(&mut raw, b"elsewhere/short", b'0', 0o644, 0, b"discard");
+    finish(&mut raw);
+
+    let archive = capture(&gzip(&raw));
+    let root = tempfile::tempdir().unwrap();
+    extract(
+        archive.as_file(),
+        root.path(),
+        Some("selected"),
+        &|| true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(root.path().join("nested").join(name)).unwrap(),
+        b"long name"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("short")).unwrap(),
+        b"short name"
+    );
+    assert!(!root.path().join("placeholder").exists());
+    assert!(!root.path().join("elsewhere").exists());
+}
+
+#[test]
 fn selected_bcr_rejects_paths_namespace_modes_and_malformed_streams() {
     let invalid_paths = [
         "../escape",
@@ -1387,7 +1420,7 @@ fn selected_bcr_namespace_prefix_boundaries_preserve_exact_refusals() {
             let mut namespace = BTreeMap::new();
             for sibling in ["a!", "a.", "ab", "a0", "á!"] {
                 admit_namespace(&namespace, sibling, EntryKind::Regular).unwrap();
-                namespace.insert(sibling.to_owned(), EntryKind::Regular);
+                namespace.insert(sibling.into(), EntryKind::Regular);
             }
             let (first, first_kind, second, second_kind, collision) = if parent_first {
                 ("a", kind, "a/b", EntryKind::Regular, "ancestor")
@@ -1395,7 +1428,7 @@ fn selected_bcr_namespace_prefix_boundaries_preserve_exact_refusals() {
                 ("a/b", EntryKind::Regular, "a", kind, "descendant")
             };
             admit_namespace(&namespace, first, first_kind).unwrap();
-            namespace.insert(first.to_owned(), first_kind);
+            namespace.insert(first.into(), first_kind);
             assert_eq!(
                 namespace_refusal(admit_namespace(&namespace, second, second_kind)),
                 format!("selected BCR tar has a {description} {collision} collision")
@@ -1403,22 +1436,22 @@ fn selected_bcr_namespace_prefix_boundaries_preserve_exact_refusals() {
         }
     }
     let mut namespace = BTreeMap::new();
-    namespace.insert("a/b".to_owned(), EntryKind::Regular);
+    namespace.insert("a/b".into(), EntryKind::Regular);
     admit_namespace(&namespace, "a", EntryKind::Directory).unwrap();
-    namespace.insert("a".to_owned(), EntryKind::Directory);
+    namespace.insert("a".into(), EntryKind::Directory);
     assert_eq!(
         namespace_refusal(admit_namespace(&namespace, "a", EntryKind::Regular)),
         "selected BCR tar has a duplicate path"
     );
     let longest = "x".repeat(PATH_LIMIT);
     admit_namespace(&namespace, &longest, EntryKind::Regular).unwrap();
-    namespace.insert(longest.clone(), EntryKind::Regular);
+    namespace.insert(longest.as_str().into(), EntryKind::Regular);
     assert_eq!(
         namespace_refusal(admit_namespace(&namespace, &longest, EntryKind::Symlink)),
         "selected BCR tar has a duplicate path"
     );
     // Valid Unicode occupies multiple bytes, but slash-prefix matching stays exact.
-    namespace.insert("á/b".to_owned(), EntryKind::Regular);
+    namespace.insert("á/b".into(), EntryKind::Regular);
     assert_eq!(
         namespace_refusal(admit_namespace(&namespace, "á", EntryKind::Regular)),
         "selected BCR tar has a regular-file descendant collision"
@@ -1431,7 +1464,7 @@ fn selected_bcr_namespace_admits_many_siblings_and_late_directory() {
     for i in (0..4096).rev() {
         let path = format!("dir/file{i:04}");
         admit_namespace(&namespace, &path, EntryKind::Regular).unwrap();
-        namespace.insert(path, EntryKind::Regular);
+        namespace.insert(path.into(), EntryKind::Regular);
     }
     admit_namespace(&namespace, "dir", EntryKind::Directory).unwrap();
     assert_eq!(namespace.len(), 4096);

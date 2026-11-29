@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
+use compact_str::CompactString;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -229,9 +230,9 @@ fn extract_bcr_stream(
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<(), ArchiveMaterializationError> {
     let mut tar = BoundedTarReader::new(decoder, active, scope);
-    let mut namespace = BTreeMap::<String, EntryKind>::new();
+    let mut namespace = BTreeMap::<CompactString, EntryKind>::new();
     let mut symlinks = Vec::new();
-    let mut pending_longname: Option<String> = None;
+    let mut pending_longname: Option<CompactString> = None;
     let mut headers = 0usize;
     let mut logical = 0usize;
     let mut payload = 0u64;
@@ -300,7 +301,7 @@ fn extract_bcr_stream(
             tar.padding(size)?;
             let bytes = &bytes[..size as usize];
             let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
-            pending_longname = Some(validate_path_text(bytes)?);
+            pending_longname = Some(CompactString::new(validate_path_text(bytes)?));
             continue;
         }
         let kind = if entry_type.is_file() {
@@ -331,11 +332,16 @@ fn extract_bcr_stream(
             .checked_add(1)
             .filter(|count| *count <= LOGICAL_LIMIT)
             .ok_or_else(|| materialization("selected BCR tar exceeds logical entry limit"))?;
-        let raw_path = match pending_longname.take() {
+        let longname = pending_longname.take();
+        let header_path;
+        let raw_path = match longname.as_deref() {
             Some(path) => path,
-            None => validate_path_text(&header.path_bytes())?,
+            None => {
+                header_path = header.path_bytes();
+                validate_path_text(&header_path)?
+            }
         };
-        let Some(path) = normalize_path(&raw_path, kind)? else {
+        let Some(path) = normalize_path(raw_path, kind)? else {
             if kind != EntryKind::Directory || size != 0 {
                 return Err(materialization(
                     "selected BCR tar has an invalid root entry",
@@ -357,10 +363,7 @@ fn extract_bcr_stream(
             Some(prefix) => path
                 .strip_prefix(prefix)
                 .and_then(|suffix| suffix.strip_prefix('/'))
-                .map(|suffix| {
-                    prefix_found = true;
-                    suffix.to_owned()
-                }),
+                .inspect(|_| prefix_found = true),
         };
         let Some(path) = path else {
             if kind == EntryKind::Directory {
@@ -377,26 +380,26 @@ fn extract_bcr_stream(
             tar.padding(size)?;
             continue;
         };
-        admit_namespace(&namespace, &path, kind)?;
-        namespace.insert(path.clone(), kind);
+        admit_namespace(&namespace, path, kind)?;
+        namespace.insert(CompactString::new(path), kind);
         match kind {
             EntryKind::Directory => {
                 if size != 0 {
                     return Err(materialization("selected BCR directory has a payload"));
                 }
-                root.directory(&path)?;
+                root.directory(path)?;
             }
             EntryKind::Regular => {
                 if size > ENTRY_LIMIT {
                     return Err(materialization("selected BCR entry exceeds size limit"));
                 }
                 payload = checked_payload(payload, size)?;
-                let mut output = root.create_regular(&path)?;
-                tar.copy_exact(size, &mut output, &path)?;
+                let mut output = root.create_regular(path)?;
+                tar.copy_exact(size, &mut output, path)?;
                 output.flush().map_err(|error| {
                     materialization(format!("flushing selected BCR file {path}: {error}"))
                 })?;
-                root.mode(&path, &output, mode | 0o400)?;
+                root.mode(path, &output, mode | 0o400)?;
                 let mtime = header
                     .mtime()
                     .map_err(|error| materialization(format!("reading tar mtime: {error}")))?;
@@ -410,10 +413,11 @@ fn extract_bcr_stream(
                     })?;
             }
             EntryKind::Symlink => {
-                let target = validate_path_text(&header.link_name_bytes().unwrap_or_default())?;
-                let resolved = relative_link_destination(&path, &target)?;
-                root.parent(&path)?;
-                symlinks.push((path, target, resolved));
+                let target_bytes = header.link_name_bytes().unwrap_or_default();
+                let target = validate_path_text(&target_bytes)?;
+                let resolved = relative_link_destination(path, target)?;
+                root.parent(path)?;
+                symlinks.push((path.to_owned(), target.to_owned(), resolved));
             }
         }
         tar.padding(size)?;
@@ -489,12 +493,12 @@ fn relative_link_destination(
 
 fn install_symlinks(
     root: &impl Destination,
-    namespace: &BTreeMap<String, EntryKind>,
+    namespace: &BTreeMap<CompactString, EntryKind>,
     symlinks: &[(String, String, String)],
     active: &dyn Fn() -> bool,
 ) -> Result<(), ArchiveMaterializationError> {
     for (_, _, resolved) in symlinks {
-        if namespace.get(resolved) != Some(&EntryKind::Regular) {
+        if namespace.get(resolved.as_str()) != Some(&EntryKind::Regular) {
             return Err(materialization(
                 "selected BCR symbolic link target is not an extracted regular file",
             ));
@@ -509,7 +513,7 @@ fn install_symlinks(
     Ok(())
 }
 
-fn validate_path_text(bytes: &[u8]) -> Result<String, ArchiveMaterializationError> {
+fn validate_path_text(bytes: &[u8]) -> Result<&str, ArchiveMaterializationError> {
     if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'\\') {
         return Err(materialization("selected BCR tar has an invalid path"));
     }
@@ -518,13 +522,13 @@ fn validate_path_text(bytes: &[u8]) -> Result<String, ArchiveMaterializationErro
     if path.len() > PATH_LIMIT {
         return Err(materialization("selected BCR tar path exceeds byte limit"));
     }
-    Ok(path.to_owned())
+    Ok(path)
 }
 
 fn normalize_path(
     path: &str,
     kind: EntryKind,
-) -> Result<Option<String>, ArchiveMaterializationError> {
+) -> Result<Option<&str>, ArchiveMaterializationError> {
     let mut path = path;
     while let Some(rest) = path.strip_prefix("./") {
         path = rest;
@@ -554,11 +558,11 @@ fn normalize_path(
             "selected BCR tar path exceeds component limit",
         ));
     }
-    Ok(Some(path.to_owned()))
+    Ok(Some(path))
 }
 
 fn admit_namespace(
-    namespace: &BTreeMap<String, EntryKind>,
+    namespace: &BTreeMap<CompactString, EntryKind>,
     path: &str,
     kind: EntryKind,
 ) -> Result<(), ArchiveMaterializationError> {

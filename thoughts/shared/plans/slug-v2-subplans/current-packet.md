@@ -6,25 +6,22 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-[Compact frames][compact-frames] cut allocations 52%.
-[Sealed SHA][sealed-sha] saved 157 ms in Build.
+[Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
+[Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Native recurrence][native-recurrence] matched 273 slots.
-[Archive digests][earned-digests] recur across Builds. CrateInfo earns zero.
-[Compact layout][compact-layout] saved 136 ms in paired Build.
-[Archive placement][archive-placement] bounds TAR parsing savings below 0.62 ms.
-Measure the 302 ms Source population and both 100 ms manifests.
+[Native recurrence][native-recurrence] matched 273 slots. [Archive digests][earned-digests]
+recur across Builds. [TAR parsing][archive-placement] accounts for under 0.62 ms.
+Budget verified Source restore against packed replay and native backing limits.
 
 Inactive [CrateInfo][rust-oracle] and actions matched four [Stage 8][stage8] cases.
-`21f271d4b` covers CLI and lifecycle. Keep Source rechecks before REAPI failure,
-Loading input/glob order, and rooted FD identity and search checks.
+CLI and lifecycle at `21f271d4b`. Keep pre-failure Source rechecks, Loading order
+and rooted FD identity and search checks.
 
-Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
-ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
-conditional spill passed (`ad344eef7`). Sealed certificates reuse actual digests
-after fresh descriptor, path and scope checks. Other reads hash bytes. Sealing
-and refusal tests, the 64-acquisition limit and prior quota/deadline traces are
-at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
+Four protected Rust actions and argv matched Bazel 9.2 (`eb76f6abf`).
+ActionKey stays deferred. Ordered distdirs, frozen FileWrite and conditional
+spill passed (`ad344eef7`). Reuse sealed digests after current FD, path and scope
+checks. Other reads hash bytes. Sealing, refusal, Source64 and quota traces at
+`abf266471`, lines 30–48. REAPI certifies before effects and publication.
 Changing the remote I/O clock requires reviewed finite CAS/worker supervision,
 drained readers and jobs, one sticky Source budget, freshness and cancellation.
 Held readers and post-miss Host drift blocked Execute. General closes Process
@@ -78,11 +75,9 @@ Prior receipts at `124b41411`. [XZ][xz-design], [six archives][xz-receipt],
 
 ## Outcome and compatibility
 
-Advance authentic configured Rust cquery through actual repository Starlark
-using the general sequential workspace and process API. Source preparation,
-API corrections and genuine integration proof belong to that capability.
-The [atomic retirement receipt][retirement] covers both removed profiles and
-uniform Disabled Execute refusal, including replay and mixed frontiers.
+Advance configured Rust cquery through repository Starlark using the general
+sequential workspace and process API. [Retirement][retirement] covers both
+removed profiles and Disabled Execute refusal, including replay and mixed frontiers.
 
 - **Exact, pinned Bazel 9.2.** Operation order, String/Path/Label arguments,
   environment removal and override, cwd and quiet, normal exit and Latin1
@@ -215,6 +210,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
 [earned-digests]: wp1225-archive-earned-digests-2026-11-29.json
 [archive-placement]: wp1225-archive-placement-2026-11-29.json
+[bcr-paths]: wp1225-bcr-borrowed-paths-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
