@@ -1,0 +1,73 @@
+{
+  "revision_at_recording": "9e733ae9c3890af2e908847287e47556663178e4",
+  "scope": "Single-thread same-process digest throughput on the protected fixture's authenticated 59 reader uploads. Input is already resident; each sample hashes all 606,137,652 bytes in 64 KiB chunks and compares all 59 exact digest values.",
+  "candidates": "Already-built sha2 and ring libraries from the locked release-symbols target. No manifest or feature changes enter the trial.",
+  "rows": [
+    [
+      "sha2",
+      236049747
+    ],
+    [
+      "ring",
+      235678836
+    ],
+    [
+      "ring",
+      235772656
+    ],
+    [
+      "sha2",
+      236146668
+    ],
+    [
+      "ring",
+      236340888
+    ],
+    [
+      "sha2",
+      236351789
+    ],
+    [
+      "sha2",
+      236427379
+    ],
+    [
+      "ring",
+      236315678
+    ]
+  ],
+  "median_ns": {
+    "sha2": 236249228,
+    "ring": 236044167
+  },
+  "estimated_difference_ns_per_606137652_bytes": 205061,
+  "decision": "The medians differ by less than 1 ms. Preserve the incumbent SHA implementation across rooted verification and REAPI uploads and reads.",
+  "raw": {
+    "trial.rs": {
+      "path": "/tmp/slug-wp425-sha-comparison.5jzS4P/trial.rs",
+      "sha256": "184cc83715756760b599b89c7c2f7412e62057aeded53750718cd1e6ece4c538"
+    },
+    "result.tail": {
+      "path": "/tmp/slug-wp425-sha-comparison.5jzS4P/result.tail",
+      "sha256": "d0f1a47496a9a74cc53660359534868bb2c382f4355a1cf8dbd4afa3561e0967"
+    },
+    "input": {
+      "path": "/tmp/slug-wp425-sha-comparison.5jzS4P/input",
+      "sha256": "7482c557349aa140c22c053ada83373bc7cd670537a7b272e85c96cc23c9c723"
+    },
+    "gate": {
+      "path": "/tmp/slug-wp425-sha-comparison.5jzS4P/gate",
+      "sha256": "d2d25f7a728d7e31f9041a87ff04ba5b7a2e17008e94f6479fa244d22556d48b"
+    },
+    "libraries": [
+      {
+        "path": "/run/media/system/Colossus/dev/slug/target/release-symbols/deps/libsha2-25221c86f7f12658.rlib",
+        "sha256": "b25ba38dd7a25f47e37311b0e3fef8a5767f1bde4e933195b13e0747a75f56f9"
+      },
+      {
+        "path": "/run/media/system/Colossus/dev/slug/target/release-symbols/deps/libring-046d0ca0e67d74b6.rlib",
+        "sha256": "24f37af0dc91685ccfe26c56fc75a4cfe561a1e67a5bf06b7b54020e58f4104d"
+      }
+    ]
+  }
+}
