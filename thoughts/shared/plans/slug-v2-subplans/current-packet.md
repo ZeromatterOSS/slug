@@ -79,8 +79,9 @@ required digests. [Inline CAS batches][inline-cas] sent 78 blobs in 32 RPCs.
 Mean time to first worker fell from 12.055 s to 11.871 s. Total wall stayed
 near 14.7 s. [Body traversal][body-work] decoded 3.21 GB across distinct
 stages, with zero consecutive block repeats in comparisons. [DICE history][dice-history]
-pruning took 28 ms and graph lookups took 69 ms inside the actor. Next measure
-dependency-validation waits and active polls on the current revision.
+pruning took 28 ms and graph lookups took 69 ms in the actor. [Dependency waits][dice-waits]
+totaled 33.446 s across overlapping checks with 0.894 s of active polling.
+Compare two Tokio workers against the current scheduler before changing policy.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -235,6 +236,7 @@ Full chronology is pinned to Git commit
 [inline-cas]: wp1225-inline-cas-upload-batches-2026-11-28.json
 [body-work]: wp1225-body-traversal-work-2026-11-28.json
 [dice-history]: wp1225-dice-history-work-2026-11-28.json
+[dice-waits]: wp1225-dice-dependency-waits-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
