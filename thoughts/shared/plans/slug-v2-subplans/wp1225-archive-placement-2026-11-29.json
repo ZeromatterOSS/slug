@@ -1,0 +1,357 @@
+{
+  "source": "755d5b701ddb26e02287b5ea45633005ad72b419",
+  "prior": [
+    "wp1225-current-o3-prequeue-2026-11-29.json",
+    "wp1225-archive-earned-digests-2026-11-29.json",
+    "wp1225-retained-native-operation-repeat-2026-11-29.json"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "935d402faca4443876e41d1b7dc78830b9a5833c0b1e96b5015f12b4a1fdc357",
+    "probe": "f9fff82fa09d9cfea36e06fa97829f9fad0b8b808378ce74fb09339473bdb37e",
+    "stock_rebuilt": "2498ba4ab60d5774bd0943fb1f00b387445a013843d01d3a6722b998cbce7d60"
+  },
+  "rebuilt_elf_sections_changed": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "profile": [
+    [
+      "installed_repository_qualification",
+      "3",
+      2
+    ],
+    [
+      "slug_bzlmod_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_cli_v2",
+      "3",
+      2
+    ],
+    [
+      "slug_core_v2",
+      "3",
+      2
+    ]
+  ],
+  "contract": "Run two protected O3 retained Builds after exact CrateInfo. Require all worker outputs, pinned action digests and complete sealed replay inventory. Measure replay and fresh TAR placement separately. Bound potential manifest parsing savings by the time left after subtracting disjoint rooted opens, payload copies and final metadata. Reject a new retained parser table if that upper bound is under 10 ms in each run. Check syscall repetition in the current rooted destination independently. Preserve fresh compressed acquisition, decoded/write budgets, complete body and sealed manifest checks, and the stock loadable ELF.",
+  "validation": "Separate new daemon generations reuse their exact CrateInfo session. Prime counters start at zero. Each Build starts against empty NativeLink caches, matches the same four ordered actions, worker outputs and probe, and preserves the six sealed decoded XZ streams and one sealed packed Source. All qualified backing sizes and content digests match.",
+  "probe": "Measure TAR placement after decoder buffer reservation. Disjoint subspans cover explicit directory creation, parent preparation, rooted leaf opening, bounded payload copies, final file metadata and discarded payload. The placement residual is an upper bound for parser savings and includes bookkeeping, padding and timer overhead.",
+  "span_columns": [
+    "count",
+    "summed_wall_ns",
+    "payload_bytes"
+  ],
+  "lanes": [
+    {
+      "elapsed_ns": 7096354803,
+      "first_queue_ns": 4941091125,
+      "peak_rss_kib": 661072,
+      "fresh": {
+        "Placement": [
+          1,
+          260231,
+          0
+        ],
+        "Directory": [
+          0,
+          0,
+          0
+        ],
+        "Parent": [
+          14,
+          38401,
+          0
+        ],
+        "LeafOpen": [
+          14,
+          82950,
+          0
+        ],
+        "Payload": [
+          14,
+          81560,
+          58405
+        ],
+        "FinishFile": [
+          14,
+          15440,
+          0
+        ],
+        "DiscardedPayload": [
+          0,
+          0,
+          0
+        ],
+        "unattributed_ns": 41880,
+        "directory_and_leaf_open_ns": 121351
+      },
+      "replayed": {
+        "Placement": [
+          6,
+          139667301,
+          0
+        ],
+        "Directory": [
+          43,
+          248001,
+          0
+        ],
+        "Parent": [
+          150,
+          685006,
+          0
+        ],
+        "LeafOpen": [
+          150,
+          1301313,
+          0
+        ],
+        "Payload": [
+          150,
+          136555207,
+          819839043
+        ],
+        "FinishFile": [
+          150,
+          213681,
+          0
+        ],
+        "DiscardedPayload": [
+          62,
+          92280,
+          411892
+        ],
+        "unattributed_ns": 571813,
+        "directory_and_leaf_open_ns": 2234320
+      }
+    },
+    {
+      "elapsed_ns": 7137086321,
+      "first_queue_ns": 5085793446,
+      "peak_rss_kib": 659040,
+      "fresh": {
+        "Placement": [
+          1,
+          271661,
+          0
+        ],
+        "Directory": [
+          0,
+          0,
+          0
+        ],
+        "Parent": [
+          14,
+          39860,
+          0
+        ],
+        "LeafOpen": [
+          14,
+          89091,
+          0
+        ],
+        "Payload": [
+          14,
+          85090,
+          58405
+        ],
+        "FinishFile": [
+          14,
+          15270,
+          0
+        ],
+        "DiscardedPayload": [
+          0,
+          0,
+          0
+        ],
+        "unattributed_ns": 42350,
+        "directory_and_leaf_open_ns": 128951
+      },
+      "replayed": {
+        "Placement": [
+          6,
+          150298393,
+          0
+        ],
+        "Directory": [
+          43,
+          249261,
+          0
+        ],
+        "Parent": [
+          150,
+          650321,
+          0
+        ],
+        "LeafOpen": [
+          150,
+          1243356,
+          0
+        ],
+        "Payload": [
+          150,
+          147358482,
+          819839043
+        ],
+        "FinishFile": [
+          150,
+          198491,
+          0
+        ],
+        "DiscardedPayload": [
+          62,
+          79801,
+          411892
+        ],
+        "unattributed_ns": 518681,
+        "directory_and_leaf_open_ns": 2142938
+      }
+    }
+  ],
+  "source_review": [
+    "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a, src/repo/persisted_archive_source_realization_cache.zig:3998. Verified persisted manifests restore through bounded parent-prefix handles and compact row indices or columns.",
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a, src/main/java/com/google/devtools/build/lib/bazel/repository/decompressor/CompressedTarFunction.java:65. Fresh extraction walks entries and streams payloads. The matching retained Build in the prior profile avoided repository fetches entirely."
+  ],
+  "decision": [
+    "A retained TAR parser table has a measured ceiling below 0.62 ms per Build. Fresh and replayed directory preparation plus leaf opens together take less than 2.5 ms. Leave the current checked traversal in place.",
+    "819839043 bytes of replayed payload take 136.6\u2013147.4 ms to copy into fresh roots. The prior sealed-memfd copy trial found no repeatable benefit from sendfile. Prioritize Source population and manifest work on the larger retained path."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/summary.json",
+      5980,
+      "95c7c23ad2f8ef35061f4c95fc24ce3e81bb6e50426330fca9157d46034f18e8"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/profile.json",
+      128,
+      "511f1d3777adac1646348c2db3a3502562325ccacc7b1886dd7f0f94429aa29f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/measurement.json",
+      2411,
+      "9aebecfa717bf0e5aebea1abf20e4bc9e870839ab1c03c921c65ad37ec37f20d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/build.window.json",
+      155,
+      "85c319ac404d996b224360791aeae770aab606340d88a96eb7965d59f5969e8b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/timeline.json",
+      1203,
+      "6b70381c3649a8ea573d50c0a4da4c8e6b55b95f89b72f7114bb43468a8c822d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/packed-seals.json",
+      284,
+      "c75c66300ece6b13c1a3eb8fb975fd552bbd64eb234330a4b9c52b89953dabdc"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/replay-sha.json",
+      775,
+      "c47f260eb70cc798e998dd8f20b39d541f376c4d3fa5e94d4f78aa761696c8d0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/placement.json",
+      865,
+      "3b90ac3fd0d77287ab8e15849c280560c9fe04911fc6d7895e92c0927ff3ba67"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/0-slug/nativelink.ready",
+      2060,
+      "ee080791a475d896deafa00962516c7463c951f13771a41327a2a4f45e071cbe"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/measurement.json",
+      2412,
+      "e2cf63a55ee6421d6a026bb4d7fa25876ca51d5296bdb39936aacbf977b6d634"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/build.window.json",
+      155,
+      "ad1b95ace9f3f8fa3c95e58fda95a46736c0bfd369c1181457176c4a2130fe04"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/timeline.json",
+      1203,
+      "32fd8e3aea1c9225b1e552f081a280f899e244296145c8e21ead6aca7ad5f329"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/packed-seals.json",
+      284,
+      "deda41e08d190f212538257d895bb3e8730c513db1542b636c19ad2646bbecba"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/replay-sha.json",
+      775,
+      "852790ef9f0a85d9469af410ea61084c2bc4c3619bc95a53ab7a0b6332cf02eb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/placement.json",
+      865,
+      "3239c152dd9b87762e99ad7ea26c7f60f0df1af238a13b0f1017c5d76f4cd2d0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.PFbCpw/1-slug/nativelink.ready",
+      2060,
+      "b9a10c4fec6ebec60962afdff3700823f706a9af22f553342294b082cdc5be1c"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/decision-rule.txt",
+      622,
+      "dd540594e6f991d76416e98cea66e1978ac9abe6b27ccd62391a662b4c5a9818"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/probe-run.tail",
+      198,
+      "330de12a0dba10a25255577e95b87c5c249675e9ed450425b76f7d28cafb5890"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/probe-compile.tail",
+      16384,
+      "0649156e22fb5d3d26bc416d55d0f44c3e00b3809800fcc7684bc7cb30c0ee2d"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/restored-build.tail",
+      16384,
+      "8ade370a698754e1dda77badc2dc2fa7f8d97dff93344f6b5598c13466f79039"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/probe.rs",
+      1774,
+      "3307fcc7cbfe165b1a012350183e9585324698dbed729c7e74b4e7b720af6de6"
+    ],
+    [
+      "/tmp/slug-wp425-archive-placement.bs0eTE/instrument.py",
+      3652,
+      "8d5ff70054b60a5f9c6edc9f22dbaa3df4ea37b021b18f6c39deb31b447540e4"
+    ]
+  ]
+}
