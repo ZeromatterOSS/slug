@@ -80,8 +80,10 @@ and original file, ordered distdir and HTTPS acquisition.
 1.33–1.35 s in graph work. [First Archive reads][first-read-cost] spend 309 ms
 on SHA and 31–40 ms on reads. [Eager seals][seal-digest-trial] regressed CrateInfo.
 [Immutable overlap][immutable-overlap] confirms six XZ replay hits and 296–297 ms
-of repeated Source gzip decoding with 21.4 MB backing headroom. Measure retained
-representation and sealed-capture credit before changing admission.
+of repeated Source gzip decoding. [Sealed credit][capture-refund] frees 67.0 MB at
+peak and leaves 88.4 MB. The six decoded XZ streams contain 24.1 MB of zero pages.
+Test sparse XZ replay with exact logical caps and measured backing before adding
+packed Source replay.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -230,6 +232,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
 [preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
 [immutable-overlap]: wp1225-retained-immutable-archive-overlap-2026-11-29.json
+[capture-refund]: wp1225-sealed-capture-backing-refund-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json

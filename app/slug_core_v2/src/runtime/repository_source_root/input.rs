@@ -219,13 +219,17 @@ impl SourceRootInput {
         let Input::Archive(archive) = &self.input else {
             return 0;
         };
-        [&archive.archive, &archive.module]
-            .into_iter()
+        let compressed = archive
+            .archive
+            .as_ref()
+            .map_or(0, CompressedCapture::backing_bytes_for_probe);
+        let other: u64 = std::iter::once(&archive.module)
             .chain(&archive.overlays)
             .chain(&archive.patches)
             .filter_map(|capture| capture.storage.as_ref())
             .map(ResourceCredit::backing_bytes_for_probe)
-            .sum()
+            .sum();
+        compressed + other
     }
 
     pub(in crate::runtime) fn capture(

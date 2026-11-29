@@ -2392,6 +2392,10 @@ The Core Workspace owner binds the request, root, bank and scope. Its shared
 verifies actual SHA and EOF on an anonymous FD after all four seals. A supplied
 expectation must match. Extraction rechecks frame and scope and publishes only
 after physical success and FD closure. Fresh commands recapture the same URL.
+The [backing refund](wp1225-sealed-capture-backing-refund-2026-11-29.json)
+keeps full acquisition admission through verification. The sealed owner refunds
+credit above the larger of page-rounded length and reported allocated blocks.
+The occupied credit retires after FD closure.
 Exact within-command replay uses the accepted digest and tree. Keep full state,
 predecessor, body, custody, source observation and Need checks.
 

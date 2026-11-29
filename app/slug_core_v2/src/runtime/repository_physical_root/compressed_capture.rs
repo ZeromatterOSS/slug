@@ -1,5 +1,6 @@
 //! One command's verified compressed archive, with backing paid until FD drop.
 use std::fs::Metadata;
+use std::num::NonZeroU64;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
@@ -17,7 +18,7 @@ struct Backing {
     // The anonymous file closes before its native descriptor and storage credit.
     file: File,
     _control: ResourceCredit,
-    _storage: ResourceCredit,
+    storage: ResourceCredit,
 }
 
 pub(super) struct CompressedCapture {
@@ -52,10 +53,10 @@ impl CompressedCapture {
         control: ResourceCredit,
         storage: ResourceCredit,
     ) -> Result<Self, PhysicalRootError> {
-        let backing = Backing {
+        let mut backing = Backing {
             file,
             _control: control,
-            _storage: storage,
+            storage,
         };
         check(scope, active)?;
         let fd = backing.file.as_raw_fd();
@@ -70,6 +71,20 @@ impl CompressedCapture {
         if expected.is_some_and(|expected| expected != digest) {
             return Err(PhysicalRootError::Snapshot);
         }
+        // The anonymous FD is sealed and only streamed after this point.
+        // Cover every file page and any larger reported allocation. Keep the
+        // original credit when an allocation bound is unavailable.
+        // SAFETY: _SC_PAGESIZE is a valid, read-only sysconf selector.
+        let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if let Some(page_bytes) = u64::try_from(page_bytes).ok().and_then(NonZeroU64::new)
+            && let Some(rounded) = frame.len().checked_next_multiple_of(page_bytes.get())
+        {
+            let allocated = frame.blocks().saturating_mul(512);
+            backing
+                .storage
+                .refund_backing_above(rounded.max(allocated))?;
+        }
+        check(scope, active)?;
         Ok(Self {
             backing,
             frame,
@@ -80,6 +95,11 @@ impl CompressedCapture {
 
     pub(super) fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(super) fn backing_bytes_for_probe(&self) -> u64 {
+        self.backing.storage.backing_bytes_for_probe()
     }
 
     pub(super) fn verified_file(

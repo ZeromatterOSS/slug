@@ -1,0 +1,68 @@
+{
+  "source": "a168566704b847fe83e67f99b62dcc8bc81499ee",
+  "prior": ["wp1225-retained-immutable-archive-overlap-2026-11-29.json", "wp1225-source-packed-replay-budget-2026-11-29.json"],
+  "change": "The shared compressed owner prepays the existing limit. After seals, exact EOF and SHA verification, it refunds only the credit beyond the larger of page-rounded length and reported allocated blocks. The sealed FD retires before remaining credit. The Source backing observer counts the actual compressed owner credit.",
+  "scope": "Protected pinned Rust CrateInfo plus retained Build in ABBA with fresh verifying NativeLink 1.7.1 stores. Separate stock and candidate probes observe backing. Each lane reproduces all four pinned Actions and outputs and preserves six sealed XZ backings.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {"baseline": "bd1911233ea906eb5e6a141fefbaa6585f3042be57556f8f0441a82a38054d4f", "candidate": "4d8e39fbafe572b9c608241649e4c4c400ba8771732cf481fbb41cefd68c2126", "backing_probe": "827b557b5efce37ae4901956a086b24c38c8290a015a4d70169677e20fef8412", "rebuilt": "5487e98cfa61f3bbbbb22bbd09bfe633f69da5252d59cbe4c4d4d0a51b69cc2c"},
+  "rebuilt_elf_sections": ".note.gnu.build-id, .strtab, .symtab",
+  "validation": ["14 protected Archive tests with native-probe-observer, including capture refusal and retirement", "Protected one-shot, retained and contended installed startup"],
+  "worker_outputs": [
+    ["libtinyjson-1317710085.rlib", "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144", "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"],
+    ["process_wrapper", "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144", "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"],
+    ["libsupport-483290713.rlib", "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144", "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"],
+    ["probe", "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144", "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"]
+  ],
+  "abba_columns": ["lane", "CrateInfo_ns", "Build_ns", "first_queue_ns", "accounted_peak_RSS_KiB"],
+  "abba": [
+    ["0-baseline", 11128876985, 7729650729, 5678836366, 654060],
+    ["1-candidate", 11085681609, 7635193461, 5616123575, 659476],
+    ["2-candidate", 11217910319, 7747454816, 5723466829, 662008],
+    ["3-baseline", 11304007330, 7731776748, 5686049087, 653748]
+  ],
+  "pair_columns": ["combined_change_ns", "Build_change_ns", "first_queue_change_ns", "accounted_peak_RSS_ratio"],
+  "pairs": [
+    [-137652644, -94457268, -62712791, 1.0082805858789714],
+    [-70418943, 15678068, 37417742, 1.0126348378886054]
+  ],
+  "mean_candidate_to_baseline": {"combined_wall": 0.994509160421171, "accounted_peak_rss": 1.0104571924930876},
+  "backing_columns": ["lane", "stock_CrateInfo_peak", "candidate_CrateInfo_peak", "stock_Build_peak", "candidate_Build_peak", "bytes_refunded_at_peak", "candidate_Build_headroom"],
+  "backing": [
+    ["0-slug", 6957961216, 6890942464, 8568573952, 8501555200, 67018752, 88379392],
+    ["1-slug", 6957961216, 6890942464, 8568573952, 8501555200, 67018752, 88379392]
+  ],
+  "initial_capacity_estimate_bytes": 67108864,
+  "representation_sandbox": {"scope": "Decode the six exact compressed XZ inputs with locked XZ and LZ4 versions. Check each encoded frame against original bytes. Count fully zero 4 KiB pages in the decoded stream. No native scheduling, extents or memory credits are changed by this model.", "raw_decoded_bytes": 820514816, "all_xz_pack_median_ns": 767537481, "all_xz_unpack_median_ns": 184078899, "compare_median_ns": 7460907, "zero_scan_median_ns": 6317626, "full_zero_page_bytes": 24129536, "additional_bytes_for_largest_packed_source": 12677120},
+  "decision": [
+    "The capture refunds its full unused reservation at both observed peaks. The initial 64 MiB estimate overstates it by 90,112 bytes because the occupied archive is slightly larger than 64 MiB. Combined time and RSS stay inside the 2 percent guard.",
+    "Packing all six XZ replays costs about 768 ms to encode and 184 ms to decode in isolation. Try retaining verified zero pages as holes in the existing decoded XZ owner. Keep logical lengths, parser checks, limits and the original replay authority. Require actual reclaimed backing alongside the paired performance gate."
+  ],
+  "raw_columns": ["absolute scratch path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/summary.json", 7818, "61e83eac27aa733189b2eccd104fbf43b677d26bfcb7e119b1f465cad77f4d7f"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/summary.json", 5492, "cf1db80ed036dd7c301b9416f5cec556079202757bcdff8b4deb86f22675e81b"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/0-baseline/timeline.json", 1203, "f6bfdc2edfcfdcd4c9287de4abac87a826236e534ca070de1f1de1834b429017"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/0-baseline/sealed.json", 666, "7de716f97f2f2817f943eb6697bfd3eb8fca9cafa3bf76f80d95a5596e8ef51b"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/1-candidate/timeline.json", 1203, "54ad8e3d61f84c2737a2d659efa141e7c7da3b054eb1e09feb4717d10aa496f9"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/1-candidate/sealed.json", 666, "ff9414525fa2fee459da1b94f4ec5e3140cb6723e8f369b00ce56f17dbde7b5c"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/2-candidate/timeline.json", 1203, "c5cba88a79ef039c7d26b102ea51d1632473964f44b1a8404118d8a589e20f2a"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/2-candidate/sealed.json", 666, "874054e84ab800392188a10d0b3df2bf2c436a9243b46016e95cf0520bc88e29"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/3-baseline/timeline.json", 1203, "8a5f1d246b7f61bb07ac71b4c7f6537efc92a799164af65a5a290636ae56f892"],
+    ["/run/media/system/Colossus/dev/.bp.9DR35z/3-baseline/sealed.json", 666, "647d7364d259a1022bb22115bbd6f10d61269b822ebde4612de901365dab4304"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/0-slug/immutable-overlap.json", 4301, "4880eb97da4dd954bb6b08609017c38d7962689f402c30878ee1cc80f6cb14a0"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/0-slug/timeline.json", 1203, "99a06f093db26e3d9be6f91a002412ca3e0666f5c52a3349c4bd06d060ad5687"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/0-slug/measurement.json", 2215, "62cb3e5fafdef101c73e778998123f820d367db9a6bd34a399378b708beae5ac"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/1-slug/immutable-overlap.json", 4303, "26803ca8c69884b09c0252800bb7d2d5614b6427b79d04373fd19aa3f7c53fe5"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/1-slug/timeline.json", 1203, "f6d990b077db1da97adffadd35756f3262c023344563442c7eeaf13d02105196"],
+    ["/run/media/system/Colossus/dev/.bp.T6VOHV/1-slug/measurement.json", 2216, "9134f25d7272df42e1e63f0a02f57cecc62097431e5eb48ec1638d0b9213ed7e"],
+    ["/tmp/slug-wp425-immutable-overlap.ENEU4g/replay-model/run-1.tsv", 1017, "270ebe923415fc54d1b817e1377c1c2526b0a360f50fe70fef57402a1ffb1982"],
+    ["/tmp/slug-wp425-immutable-overlap.ENEU4g/replay-model/run-2.tsv", 1017, "dcf0383bfc4ef954848369ea23a07dd2572e4e4e9cc0bd242747bb24ee15da80"],
+    ["/tmp/slug-wp425-immutable-overlap.ENEU4g/replay-model/run-3.tsv", 1017, "882ab8c8dd67f7b37ba7354c03fe273b212befc63ae6af3a10e222cc9282ae2c"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/candidate.patch", 6740, "1188f14a9eb4844acef208242fb9c93642802add790e1facdc16beb8e1ee7682"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/qualification.tail", 154, "fbe592ba373e3f49970d74c3544b09acbedf2508d58a2e1466ffb53fbb8eeebf"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/owned-focused.tail", 16384, "c49f9cf16889caa941c762c441b8125a0a31615f2c5127b558aa2d2a3cf3ee22"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/owned-archive.tail", 2119, "02d171132cff9c299d1ea4510695f7aa71c848ca4d884247e6ff86c5aa49b050"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/rebuilt-elf.tail", 68, "5a18631469b3d8ae31877cfb415c86aab523a1e2d59379bb3b3fe2f6d0924930"],
+    ["/tmp/slug-wp425-sealed-capture-refund.5etQ4j/acceptance-criteria.json", 476, "39da9e4d95e57132bdc85ff7f0f4e6b414514ff934433a99d06024c82c33c556"]
+  ]
+}

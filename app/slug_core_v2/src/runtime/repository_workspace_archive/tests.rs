@@ -173,10 +173,26 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
     let file = capture.capture.verified_file(&scope, &|| true).unwrap();
     let capture_fd = file.as_raw_fd();
     assert_eq!(capture.capture.digest(), sha);
-    assert_eq!(file.metadata().unwrap().len(), compressed.len() as u64);
-    assert_eq!(file.metadata().unwrap().nlink(), 0);
+    let frame = file.metadata().unwrap();
+    assert_eq!(frame.len(), compressed.len() as u64);
+    assert_eq!(frame.nlink(), 0);
     assert_eq!(bank.snapshot().native_fds, 8);
-    assert_eq!(bank.snapshot().backing_bytes, CAPTURE_BYTES);
+    assert_eq!(bank.snapshot().peak_backing_bytes, CAPTURE_BYTES);
+    let page_bytes = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+    let occupied = frame
+        .len()
+        .next_multiple_of(page_bytes)
+        .max(frame.blocks() * 512);
+    assert!(occupied < CAPTURE_BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, occupied);
+    {
+        let available = 2 * CAPTURE_BYTES - occupied;
+        let _credit = bank.reserve(0, 0, available).unwrap();
+        assert!(matches!(
+            bank.reserve(0, 0, 1),
+            Err(PhysicalRootError::Resource)
+        ));
+    }
     // The original source may change after capture. Extraction retains the
     // verified actual capture; it never returns to that source pathname.
     fs::write(&source, b"changed after actual capture").unwrap();

@@ -244,6 +244,25 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(super) fn refund_backing_above(&mut self, occupied: u64) -> Result<(), PhysicalRootError> {
+        if occupied >= self.slots.backing {
+            return Ok(());
+        }
+        let unused = self.slots.backing - occupied;
+        let mut usage = self
+            .slots
+            .resources
+            .usage
+            .lock()
+            .map_err(|_| PhysicalRootError::Resource)?;
+        usage.backing = usage
+            .backing
+            .checked_sub(unused)
+            .ok_or(PhysicalRootError::Resource)?;
+        self.slots.backing = occupied;
+        Ok(())
+    }
+
     pub(super) fn grow_optional_backing(&mut self, extra: u64) -> Result<(), PhysicalRootError> {
         let resources = &self.slots.resources;
         let mut usage = resources
