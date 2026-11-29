@@ -77,12 +77,15 @@ Starlark source and matched four pinned CrateInfo rows with empty stderr.
 TAR through the same rooted parser and limits. The bank can evict recordings.
 [Action planning][action-planning] shares the validated forest and source order.
 [Rooted reads][rooted-work] used 1.334 s of thread CPU with aligned chunks.
-[Preparation timing][prep-phases] measured 7.956 s across 670 root computes.
 [Builtin environment reuse][bzl-env] cut direct module edges visited by 39%.
 [Cached activation selection][cached-activation] keeps DICE root closures and
 typed demand callbacks. Ready-hit lookups fell from 711,108 to 40,829. Retained
-Builds matched outputs and mean wall fell from 16.501 s to 14.708 s. Next
-measure root compute and action input staging.
+Builds matched outputs and mean wall fell from 16.501 s to 14.708 s.
+[Current attribution][current-attribution] measured 5.682 s across 670 root
+computes, versus 7.956 s in the [previous trace][prep-phases]. In the staging
+trace, full readback took 1.940 s and source uploads took 1.347 s. Inline upload
+spent 0.292 s on 78 blobs totaling 27 KB. Next profile the remaining DICE CPU
+and check which inline uploads can share a bounded RPC in digest order.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -233,6 +236,7 @@ Full chronology is pinned to Git commit
 [prep-phases]: wp1225-preparation-phases-2026-11-28.json
 [bzl-env]: wp1225-shared-bzl-environment-2026-11-28.json
 [cached-activation]: wp1225-cached-activation-selection-2026-11-28.json
+[current-attribution]: wp1225-current-preparation-attribution-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json

@@ -1,0 +1,323 @@
+{
+  "source": "a5fcbcaa6e1fb753ec93e61e5bff8c76c1ec7357",
+  "scope": "Protected retained Rust Build after exact CrateInfo prewarm and fresh NativeLink in two independently instrumented runs",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "previous_phase_sample": {
+    "path": "wp1225-preparation-phases-2026-11-28.json",
+    "source": "cc0420d7c9bc7507421f0641f2cd976186efa6ab"
+  },
+  "phase_sample": {
+    "evidence": {
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.pC0PXB",
+      "summary_sha256": "2f75767dec0cc33944dbe91f8a5929b1d3bf5081cb015d2c2765aad15c535422",
+      "installed_probe_sha256": "04a9e8d5b0e6de6f918bf666f78cb5b369f18b5812ee19c112020e59fff4c98a",
+      "probe_patch_sha256": "77162d70569f3fc14f39d14748f938e35bb9352a097653089654e68a806165be",
+      "build_wall_ns": 16014012007,
+      "first_worker_ns_after_start": 13327395155,
+      "probe_compile_wall": "59.11s",
+      "restored_protected_cli_sha256": "e94dc369878cfa88e6f93a93f7357b88eec67312e322f9f3a2aeb0dde81fc78a",
+      "restored_startup_sha256": "85915fefb6df337d55e225df654d99d3a100a682b6788db3ce4c3dbe1650d1d4"
+    },
+    "columns": [
+      "interval",
+      "calls",
+      "wall_ns",
+      "process_cpu_ns"
+    ],
+    "rows": [
+      [
+        "AcceptancePreparation",
+        1,
+        2850991,
+        2848040
+      ],
+      [
+        "ActionCacheProbe",
+        4,
+        10445819,
+        9998179
+      ],
+      [
+        "ActionInputStage",
+        121,
+        4554530287,
+        1754881722
+      ],
+      [
+        "ActionSourceCheck",
+        4,
+        16031812,
+        15198566
+      ],
+      [
+        "ArchiveAcquire",
+        7,
+        93447848,
+        93237079
+      ],
+      [
+        "ArchiveCapture",
+        7,
+        167989705,
+        167670183
+      ],
+      [
+        "ArchiveExtract",
+        7,
+        166057401,
+        165664555
+      ],
+      [
+        "ArchiveOperation",
+        7,
+        720645271,
+        719196095
+      ],
+      [
+        "ArchiveSnapshot",
+        7,
+        386534375,
+        385800307
+      ],
+      [
+        "ArchiveVerifyCapture",
+        7,
+        74518726,
+        74411324
+      ],
+      [
+        "AttemptInjectionRevision",
+        670,
+        681235829,
+        677855796
+      ],
+      [
+        "CommandPreflight",
+        1,
+        6127273,
+        6109479
+      ],
+      [
+        "FinalAcceptance",
+        1,
+        36955052,
+        36416312
+      ],
+      [
+        "IdleDrain",
+        670,
+        85926927,
+        89584179
+      ],
+      [
+        "NativeProgress",
+        669,
+        3630079082,
+        2834485050
+      ],
+      [
+        "NeedEnvironment",
+        0,
+        0,
+        0
+      ],
+      [
+        "NeedPath",
+        406,
+        616675394,
+        615822380
+      ],
+      [
+        "NeedRepository",
+        56,
+        464282388,
+        282834913
+      ],
+      [
+        "PhysicalSeal",
+        57,
+        256813189,
+        256600556
+      ],
+      [
+        "RequestConfiguration",
+        0,
+        0,
+        0
+      ],
+      [
+        "RevisionFinalization",
+        1,
+        4693318,
+        4679140
+      ],
+      [
+        "RootCompute",
+        670,
+        5682001608,
+        5907854351
+      ],
+      [
+        "SnapshotCapture",
+        155,
+        521598956,
+        520607109
+      ],
+      [
+        "SnapshotRecord",
+        155,
+        5237031,
+        5222188
+      ],
+      [
+        "TerminalComplete",
+        1,
+        5839954509,
+        1862772910
+      ],
+      [
+        "TerminalSelection",
+        1,
+        5990643,
+        5977568
+      ],
+      [
+        "TransactionCleanup",
+        1,
+        10370,
+        10360
+      ],
+      [
+        "WorkspaceProgress",
+        207,
+        2548101038,
+        1934894497
+      ]
+    ]
+  },
+  "stage_sample": {
+    "evidence": {
+      "artifact_root": "/run/media/system/Colossus/dev/.bp.Fpyq3G",
+      "summary_sha256": "670ef5743ec8ec5237b7963bf5aa806c882a4e66abd3d558246bdf101a56884f",
+      "installed_probe_sha256": "870b92bb2776b5a9b98012c89c4c9c5ea0759158f4b54dcc277b401321f20db7",
+      "probe_patch_sha256": "8126a284ce4d8432431344e08d2f155eaf87abd10c12a016f883bb9403f1b074",
+      "build_wall_ns": 15306143894,
+      "first_worker_ns_after_start": 12514982890,
+      "probe_compile_wall": "15.57s",
+      "restored_protected_cli_sha256": "f5271008034f92bbdea14d79b1341c45df612d5c526616cb6cddb5b6e9b6bded",
+      "restored_startup_sha256": "302912d122d642c25945f7cdb0d6b7c24aa7bb6035af2f15b4ccaa6ee0348480"
+    },
+    "columns": [
+      "interval",
+      "calls",
+      "wall_ns",
+      "digests",
+      "bytes"
+    ],
+    "rows": [
+      [
+        "ActionInputStage",
+        121,
+        3748253655,
+        0,
+        0
+      ],
+      [
+        "ArtifactSymlink",
+        105,
+        12240,
+        0,
+        0
+      ],
+      [
+        "BindInputs",
+        4,
+        1128515,
+        0,
+        0
+      ],
+      [
+        "CheckMissingProvenance",
+        4,
+        12270,
+        146,
+        606218598
+      ],
+      [
+        "FindMissing",
+        4,
+        163177188,
+        392,
+        2426575346
+      ],
+      [
+        "OpenAndUploadSource",
+        66,
+        1346704138,
+        66,
+        606191670
+      ],
+      [
+        "OpenSource",
+        66,
+        2514620,
+        0,
+        0
+      ],
+      [
+        "Runfiles",
+        12,
+        3410,
+        0,
+        0
+      ],
+      [
+        "TransportStart",
+        1,
+        63176423,
+        0,
+        0
+      ],
+      [
+        "UploadInline",
+        78,
+        291825433,
+        78,
+        26702
+      ],
+      [
+        "UploadLocal",
+        2,
+        4661828,
+        2,
+        226
+      ],
+      [
+        "VerifyReadback",
+        4,
+        1939944741,
+        392,
+        2426575346
+      ]
+    ]
+  },
+  "qualification": "Nested intervals overlap their parents. Process CPU includes daemon threads. Digest and byte counts include repetitions across actions. Both probes retired before default binary rebuild and installed startup qualification."
+}
