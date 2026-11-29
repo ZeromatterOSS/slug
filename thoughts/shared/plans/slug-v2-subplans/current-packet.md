@@ -42,19 +42,18 @@ Quota transfer, last-reader release and nested Host proc passed (`63f755beb75d`,
 attest directory, mount and namespace. Refusal, contention, retirement and
 Generic coexistence checks are at `41dfe1c8f`, lines 54–79.
 [Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
-inputs narrow invalidation. [Confirmed path deltas][path-deltas] preserve recovery
-and cut mean Build from 11.465 s to 10.657 s. Prior trials are at `852818146`,
-lines 69–75. [Native progress][first-execute] took 3.36 s and the [digest window][source-digest-window]
-saved 276 ms. The [matched timeline][current-retained-gate] shows 3.75–4.14 s
-excess before queue. [Path retries][native-retry-cohorts] used 688 ms of graph work.
-Batching and Lstat trials are at `f8e5368b4`, lines 75–78.
+narrow invalidation. [Path deltas][path-deltas] keep recovery and cut mean Build
+from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Native progress][first-execute]
+took 3.36 s. [Digest window][source-digest-window] saved 276 ms. [Matched timeline][current-retained-gate]
+shows 3.75–4.14 s excess before queue. [Path retries][native-retry-cohorts] spent
+688 ms in graph. Batching and Lstat trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker] receipts.
 [Sealed capture][native-capture] cuts [verification][source-archive-phases] to
 113–114 ms. Keep sealed EOF, frame and scope checks, FD-before-credit retirement,
-both manifests and file, ordered distdir and HTTPS acquisition.
+both manifests, file, ordered distdir and HTTPS.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Early pre-upload][preupload-native], [ready width][native-frontier-width],
@@ -66,10 +65,10 @@ both manifests and file, ordered distdir and HTTPS acquisition.
 [Pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
 [First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
 [256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
-[Archive comparisons][archive-body-comparisons], [origins][archive-emission] and
-[writer proof][archive-writer-proof] led to [native binding][native-binding].
-The proof covers 158 matched files. Build saves 65 ms. Keep rooted EOF.
-Partition Source population and finalization next.
+[Archive comparisons][archive-body-comparisons], [origins][archive-emission],
+[writer proof][archive-writer-proof] and [native binding][native-binding].
+[Source phases][source-split] spend 154–158 ms in packed extraction and 225–229 ms
+in both manifests. Measure rooted traversal in extraction and small-file reads.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -167,14 +166,14 @@ Earlier receipts at `7f99dd867`, lines 9–76. [Archive writer][archive-writes],
 [Loading][loading], [Process views][process-views], [Admission][admission]
 and [BuildInfo][buildinfo].
 
-Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
+Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
-| Path under `thoughts/shared/plans/` | Lines | Evidence |
-|---|---|---|
-| `slug-v2-subplans/current-packet.md` | 6–184 | XZ, glob, body representation, archive acquisition and union receipts |
-| `slug-v2-subplans/current-packet.md` | 186–300 | Hashing, typed Registration, lookahead, cutoff, Source placement and retention receipts |
-| `slug-v2-subplans/current-packet.md` | 301–382 | Native ownership, runner, source/transport, retirement and predecessor receipts |
-| `2026-06-26-slug-v2-clean-restart.md` | 39–272 | Earlier overlay covering completed components, stopped prefixes and deferred gates |
+- `current-packet.md`, lines 6–184 for XZ, glob, body representation, archive
+  acquisition and union. Lines 186–300 cover hashing, typed Registration,
+  lookahead, cutoff, Source placement and retention. Lines 301–382 cover native
+  ownership, runner, Source transport, retirement and predecessors.
+- `2026-06-26-slug-v2-clean-restart.md`, lines 39–272 for completed components,
+  stopped prefixes and deferred gates.
 
 [xz-design]: wp1225-general-repository-workspace-design.md#pinned-single-threaded-xz-library-revision
 [xz-receipt]: wp1225-xz-library-revision-acceptance-2026-11-10.json
@@ -219,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
 [archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
+[source-split]: wp1225-source-populate-finalize-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

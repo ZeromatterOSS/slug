@@ -1,0 +1,236 @@
+{
+  "source": "176ea7d20f54fafe65dfc7750de9ab67f92da517",
+  "prior": [
+    "wp1225-native-predecessor-binding-2026-11-29.json",
+    "wp1225-current-prequeue-partition-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Builds after pinned CrateInfo with fresh NativeLink 1.7.1 per lane. Counters cover four native Archive Sources before first upload.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "binary_sha256": {
+    "stock": "ec8210054f654bfe37599c9e80e17a6cd803b3c7eb5b899a98a1848cc1a1e0d0",
+    "probe": "0cef2c60851d6ec206a918fe2c188e4f7dd3857f57f2ae284a27f7a6c8b3bfb3",
+    "stock_rebuild": "122168ac15083f708587f8e36e720881c9b35497ef654ec354a24d44d320a3cb"
+  },
+  "validation": "Exact CrateInfo, four ordered actions and worker outputs, publication, six sealed XZ digests and the packed Source digest agree with pinned qualification. Restored stock loadable ELF matches.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "lane_columns": [
+    "build_ns",
+    "first_queue_ns",
+    "accounted_peak_kib"
+  ],
+  "lanes": [
+    [7157926861, 5135256665, 660132],
+    [7110814745, 5080956331, 661340]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "phases": {
+    "SourceArchive": [
+      [4, 329829419, 0],
+      [4, 324708179, 0]
+    ],
+    "SourceBindView": [
+      [4, 12350, 0],
+      [4, 12461, 0]
+    ],
+    "SourceBuiltin": [
+      [0, 0, 0],
+      [0, 0, 0]
+    ],
+    "SourceCodecExtract": [
+      [3, 56518763, 23576528],
+      [3, 56434953, 23576528]
+    ],
+    "SourceCommitCompaction": [
+      [4, 23620, 0],
+      [4, 24890, 0]
+    ],
+    "SourceFinalCapture": [
+      [4, 114237889, 249101647],
+      [4, 111178059, 249101647]
+    ],
+    "SourceFinalize": [
+      [4, 130063732, 0],
+      [4, 126603009, 0]
+    ],
+    "SourceFinishReaped": [
+      [4, 114509570, 0],
+      [4, 111407920, 0]
+    ],
+    "SourceInitialCapture": [
+      [4, 114721142, 249101647],
+      [4, 113908539, 249101647]
+    ],
+    "SourceLocal": [
+      [0, 0, 0],
+      [0, 0, 0]
+    ],
+    "SourceNativeLargeFile": [
+      [26, 80695108, 417343290],
+      [26, 79187340, 417343290]
+    ],
+    "SourceNativeOrder": [
+      [8, 3378214, 0],
+      [8, 3372224, 0]
+    ],
+    "SourceNativeSmallFile": [
+      [8192, 121187845, 80860004],
+      [8192, 120038315, 80860004]
+    ],
+    "SourceOverlay": [
+      [4, 1070, 0],
+      [4, 310, 0]
+    ],
+    "SourcePackedExtract": [
+      [1, 158303644, 67196890],
+      [1, 154079507, 67196890]
+    ],
+    "SourcePatch": [
+      [4, 163060, 0],
+      [4, 162900, 0]
+    ],
+    "SourcePopulate": [
+      [4, 332168038, 0],
+      [4, 327299820, 0]
+    ],
+    "SourceState": [
+      [4, 1336056, 0],
+      [4, 1341065, 0]
+    ],
+    "SourceVerifySuccessor": [
+      [4, 45570, 0],
+      [4, 34601, 0]
+    ]
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "totals_columns": [
+    "populate_and_finalize_ns",
+    "both_manifests_ns",
+    "all_extraction_ns",
+    "finalize_outside_manifest_ns"
+  ],
+  "totals": [
+    [462231770, 228959031, 214822407, 15825843],
+    [453902829, 225086598, 210514460, 15424950]
+  ],
+  "interpretation": [
+    "Extraction includes codec or packed replay, TAR parsing and rooted writes. Its byte field is the size of the original compressed input.",
+    "Each manifest walks and reads 249101647 regular bytes. The small-file and large-file spans are nested in those walks. Their times include any lookahead wait and their byte counts cover both manifests.",
+    "Post-reap capture accounts for 111–114 ms of 127–130 ms of finalization. Mount transfer and other finalization work outside this capture totals 15–16 ms."
+  ],
+  "decision": "Measure rooted traversal during packed extraction and small-file capture before choosing a change. Keep both manifests, complete rooted bytes and EOF, frame checks and quotas. The 1.25× Bazel gate remains open.",
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/summary.json",
+      5982,
+      "3dd38ed8b460191770f9380c19155b128c910c14d2789f11e246f926e501f26b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/measurement.json",
+      2412,
+      "d3b5bc70bd37a0d5627d96fa584ea246e20f98aca869793d34d880fe1421d036"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/timeline.json",
+      1203,
+      "22275425dd53c9fcab4febba96092bc686c0343e472b02def2a67ae58f29ad80"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/replay-sha.json",
+      775,
+      "7ba39735f5c173390179a5a8984a1cbb72b8f7eb3c14eab5ba7a048fb2d404c0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/packed-seals.json",
+      284,
+      "7498b9ca7d931bb60318c6f10aaa017abc74bf8f4cf4cc7134b17bfb78ac1b54"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/preupload.json",
+      1902,
+      "ccb7d29dd3ebc5913c962e4fd96efcd578b6e0ac09467dee3684e649b937accc"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/build.window.json",
+      155,
+      "f2b663c3ff17c94895dc88b2e392a52c49fd68148ae87b0198b96a811f581df0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/0-slug/nativelink.ready",
+      2060,
+      "639165760f1637a4ff68743f0be031f7143c50cd347972037f3d16da1d59e63f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/measurement.json",
+      2413,
+      "2dbc9f500e04f0668953243ff96c0b2bf1d9118a9ef9e21f2178f10a2a45875e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/timeline.json",
+      1203,
+      "3047d5c7d547fb0c7057b1c401e9fa45897ff65a8efc37b7756799ed7c086dc5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/replay-sha.json",
+      775,
+      "66b4b922b38eb4a8ac153ed961891d3ca4f643b4a0d33b738303846a6667f79c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/packed-seals.json",
+      284,
+      "9cab0ec031f8e1469adb1f0bdc42982e5f8dc226116cdb6f65037a6a0b57ed62"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/preupload.json",
+      1901,
+      "6bab899e695f7b0a2867f30881ecf3becaf37b9ddf265979391125ff5e1229d7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/build.window.json",
+      155,
+      "10509ca01a52266e534ed074a830f6e4ffa48c3c7c74694ed4d82f6ed067b689"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.RaLcCa/1-slug/nativelink.ready",
+      2060,
+      "e86d43407e16f9891502dafb7a80b1207f03cc8b25b71daadfb519de80cf7fd2"
+    ],
+    [
+      "/tmp/slug-wp425-source-partition.TfM7GN/probe-run.tail",
+      198,
+      "a5b6bfc45e4962dfd88b1e8f5d8666a02f0a6c3ed4bb780a4bf4c6e06e3dee14"
+    ],
+    [
+      "/tmp/slug-wp425-source-partition.TfM7GN/probe-compile.tail",
+      16384,
+      "29be7d405f9bb58917d0007a6fdaffba4a0db2cc462863c46458be178e2f699b"
+    ],
+    [
+      "/tmp/slug-wp425-source-partition.TfM7GN/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-partition.TfM7GN/restored-build.tail",
+      16384,
+      "da7edd4b0ba0aec892aaa24285625eb2b012ec556ac3c74c281adc79ab827d57"
+    ]
+  ]
+}
