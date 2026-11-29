@@ -1,0 +1,164 @@
+{
+  "source": "b41d3a128",
+  "scope": "Protected checksum-pinned Rust Build after matching CrateInfo on the same daemon. Temporary Core instrumentation compared complete final states and independently derived source identities.",
+  "elapsed_ns": 10468229592,
+  "exit": 0,
+  "first_worker_ns_after_start": 7753343854,
+  "idle_server_rss_kib": 594768,
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "probe": {
+    "ArchiveFinal": {
+      "calls": 56,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 454230,
+      "rows": 820020502,
+      "wall_ns": 51280
+    },
+    "ArchivePinned": {
+      "calls": 2,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 310,
+      "rows": 819898353,
+      "wall_ns": 320
+    },
+    "CompleteContentProof": {
+      "calls": 2,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 500,
+      "rows": 819898353,
+      "wall_ns": 490
+    },
+    "ContentProofMismatch": {
+      "calls": 0,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 0,
+      "rows": 0,
+      "wall_ns": 0
+    },
+    "PackedBodyNotShared": {
+      "calls": 0,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 0,
+      "rows": 0,
+      "wall_ns": 0
+    },
+    "PreviouslyAccepted": {
+      "calls": 2,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 9100,
+      "rows": 819898353,
+      "wall_ns": 9100
+    },
+    "PriorBodyComparison": {
+      "calls": 278,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 249613886,
+      "rows": 820030457,
+      "wall_ns": 250165412
+    },
+    "PriorBodyShared": {
+      "calls": 278,
+      "invalid_clocks": 0,
+      "process_cpu_ns": 82660,
+      "rows": 820030457,
+      "wall_ns": 81710
+    }
+  },
+  "probe_stdout": "rules_rust 0.73",
+  "published_probe": "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208",
+  "sealed_after": [
+    [
+      1,
+      4624046,
+      7398400
+    ],
+    [
+      1,
+      4624047,
+      194702336
+    ],
+    [
+      1,
+      4641355,
+      389042688
+    ],
+    [
+      1,
+      4641356,
+      21228544
+    ],
+    [
+      1,
+      4664347,
+      41669120
+    ],
+    [
+      1,
+      4667398,
+      166473728
+    ]
+  ],
+  "sealed_before": [
+    [
+      1,
+      4624046,
+      7398400
+    ],
+    [
+      1,
+      4624047,
+      194702336
+    ],
+    [
+      1,
+      4641355,
+      389042688
+    ],
+    [
+      1,
+      4641356,
+      21228544
+    ],
+    [
+      1,
+      4664347,
+      41669120
+    ],
+    [
+      1,
+      4667398,
+      166473728
+    ]
+  ],
+  "slug_sha256": "75dda0b5361d576eee5fab61619b3b66c71220e5a288980854d429c9df9de94d",
+  "worker_outputs": [
+    {
+      "action": "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+      "name": "libsupport-483290713.rlib",
+      "output": "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242",
+      "worker_ms": 12.649466
+    },
+    {
+      "action": "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+      "name": "libtinyjson-1317710085.rlib",
+      "output": "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966",
+      "worker_ms": 195.232019
+    },
+    {
+      "action": "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+      "name": "probe",
+      "output": "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208",
+      "worker_ms": 55.098533
+    },
+    {
+      "action": "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+      "name": "process_wrapper",
+      "output": "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680",
+      "worker_ms": 418.612352
+    }
+  ],
+  "selection": "Archive final mode, at least one Archive operation with every Archive checksum pinned, and no external source bindings.",
+  "proof": "Ordered paths, modes, directory and literal symlink entries match. Files share a captured immutable body allocation or have exactly equal raw slices.",
+  "counts_note": "Rows are logical file bytes. PriorBodyComparison includes all admitted final-body comparisons, including roots outside the selection. Probe wall scopes for eligibility and proof are markers.",
+  "restoration": "Removed instrumentation and rebuilt the reference ELF. Clean protected one-shot, retained and contended startup passed."
+}

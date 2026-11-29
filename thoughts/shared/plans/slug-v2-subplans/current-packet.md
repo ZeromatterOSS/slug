@@ -73,9 +73,13 @@ digest reads. [Root retry attribution][root-retry-attribution] measured
 1.951 s of configured-node analysis within 2.178 s of root compute.
 [Workspace identity][source-identity-repetition] measured 517 ms over 820 MB.
 All 57 content digests recurred across CrateInfo and Build in distinct state
-owners. Check which complete checksum-pinned Archive results can be retained
-across commands with fresh native admission. Preserve full history,
-source integrity and current Host and Execute observations.
+owners. [Pinned Archive proof][pinned-archive-proof] found two exact complete
+matches over 819.9 MB using freshly captured bodies. Carry the v2 digest from a
+prior accepted frozen Archive root into the fresh transcript after exact
+framed-content comparison. Preserve full history, source integrity and current
+Host and Execute observations. Require at least 700 MB and 300 ms less digest
+traversal, earlier first worker in both retained pairs and no sustained combined
+CrateInfo and Build regression.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -226,6 +230,7 @@ Full chronology is pinned to Git commit
 [sealed-archive-frames]: wp1225-sealed-archive-frames-2026-11-28.json
 [root-retry-attribution]: wp1225-build-root-retry-attribution-2026-11-28.json
 [source-identity-repetition]: wp1225-source-identity-repetition-2026-11-28.json
+[pinned-archive-proof]: wp1225-pinned-archive-content-proof-2026-11-28.json
 [current-retained-gate]: wp1225-current-retained-bazel-gate-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
