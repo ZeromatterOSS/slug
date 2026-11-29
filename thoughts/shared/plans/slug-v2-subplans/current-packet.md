@@ -59,8 +59,8 @@ The [matched timeline][current-retained-gate] puts 3.75–4.14 s of excess befor
 first queue and 0.62–0.64 s between actions. [Retry timing][native-retry-cohorts]
 puts 688 ms of graph compute in 406 path retries. Input batching and Lstat
 trials are at `f8e5368b4`, lines 75–78.
-[CAS attribution][readback-phases] found 946 ms of hashing. [Bounded reader
-refills][readback-refill] reached the first queue 205 ms sooner on average.
+[CAS hashing][readback-phases] took 946 ms. [Reader refills][readback-refill]
+saved 205 ms on average before first queue.
 [Upload commit][upload-commit] spends 465 of 474 ms waiting on the store.
 [PID1 wakeups][native-child-exit] saved 207 ms before first queue.
 [Archive pairs][archive-pair-trial] regressed. [NeedRepository][need-repo]
@@ -76,10 +76,11 @@ after extraction. It retires the FD before backing credit. Both Source manifests
 and original file, ordered distdir and HTTPS acquisition remain required.
 Verification fell to 113–114 ms. [BCR gzip][bcr-gzip] takes 306 ms.
 [Staging][action-staging] put 1.26 s of inter-action gaps in CAS readback.
-[Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved
-0.85–1.44 s. [Ready frontiers][native-frontier-width] offer 24 ms of ideal
-overlap. [First Archive digests][archive-first-digest] reread 794 MB. Test
-SHA-256 in the complete frozen comparison with the same first-read history debit.
+[Prompt ACKs][ack-connector] removed [CAS stalls][cas-ack] and saved 0.85–1.44 s.
+[Ready frontiers][native-frontier-width] offer 24 ms of ideal overlap.
+[Archive first reads][archive-first-digest] hash 794 MB. The [seal digest
+trial][seal-digest-trial] regressed CrateInfo. Measure Source upload and durable
+commit after the ACK fix.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -176,13 +177,11 @@ against the 1.25× ceiling.
 Earlier receipts are at `7f99dd867`, lines 9–76.
 [Archive writer][archive-writes] and [attribution][attribution].
 
-- [Glob][glob] covers fact custody, Source context and A/B/A restoration.
+- [Glob][glob] records fact custody, Source context and A/B/A.
 - [Links][links], [Source quotas][source-quota] and [Loading][loading] cover
-  retained compilation, transport and retirement under the fixed bank.
-- [Process views][process-views] and [selected admission][admission] cover
-  child-visible manifests and complete selection through ordinary Execute.
-  Data-only history guards retain backing without setup authority.
-- [BuildInfo][buildinfo] is integrated and verified.
+  retained compilation, transport and retirement.
+- [Process views][process-views] and [Admission][admission] cover child manifests
+  and Execute selection. History guards retain backing. [BuildInfo][buildinfo] passed.
 
 Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
@@ -233,6 +232,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
 [native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
 [archive-first-digest]: wp1225-rooted-archive-digest-phases-2026-11-29.json
+[seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-gate-after-ack-2026-11-29.json

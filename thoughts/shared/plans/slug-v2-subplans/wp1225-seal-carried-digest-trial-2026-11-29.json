@@ -1,0 +1,133 @@
+{
+  "source": "343ccfd3c8c0a3e1213522203ea78b646bdaa9f0",
+  "prior": [
+    "wp1225-rooted-archive-digest-phases-2026-11-29.json",
+    "wp1225-retained-gate-after-ack-2026-11-29.json"
+  ],
+  "scope": "Protected pinned Rust after exact CrateInfo with a fresh verifying NativeLink per retained Build. Separate cold CrateInfo runs also reproduce the exact row and six sealed XZ sizes. Both comparisons alternate the same installed images.",
+  "candidate": "For packed members, hash actual bytes during the complete frozen comparison. First observation verifies the exact rooted frame and charges the original decoded history. Insufficient remaining history uses the original streaming path. Keep the observed receipt and cancellation checks.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "installed_sha256": {
+    "baseline": "b3ed6909929e673c8aa6cd13d01d7f4973ffc22c992379034f1e860169a13e1b",
+    "candidate": "9a9d4288f859754916c4a8cf462ef68383e9707dfe20331212c23782eba600a6",
+    "restored": "a070f65c36e0e4125f430406f0bbfb888f778db60d3030aa3c2c72a3c74c2785"
+  },
+  "restored_elf_differences": [
+    ".note.gnu.build-id",
+    ".strtab",
+    ".symtab"
+  ],
+  "common_columns": [
+    "lane",
+    "pid",
+    "wall_ns",
+    "accounted_peak_rss_kib"
+  ],
+  "build_only_columns": [
+    "first_queue_ns"
+  ],
+  "comparison": {
+    "build": [
+      [
+        "0-baseline",
+        770817,
+        7859810795,
+        654688,
+        5786138880
+      ],
+      [
+        "1-candidate",
+        772166,
+        7812622691,
+        659788,
+        5768304464
+      ],
+      [
+        "2-candidate",
+        773495,
+        7845086582,
+        658480,
+        5795439071
+      ],
+      [
+        "3-baseline",
+        774808,
+        7807754610,
+        658864,
+        5764296816
+      ]
+    ],
+    "cquery": [
+      [
+        "0-baseline",
+        776302,
+        11329867401,
+        627424
+      ],
+      [
+        "1-candidate",
+        776898,
+        11641244330,
+        627136
+      ],
+      [
+        "2-candidate",
+        777453,
+        11646183021,
+        626536
+      ],
+      [
+        "3-baseline",
+        778064,
+        11361394518,
+        631620
+      ]
+    ]
+  },
+  "paired_candidate_minus_baseline_ns": {
+    "build": [-47188104, 37331972],
+    "cquery": [311376929, 284788503]
+  },
+  "verified_build": "Every Build reproduced four ordered pinned Action and worker output digests, matched the published binary and retained six unchanged sealed XZ backings.",
+  "decision": [
+    "Retire the runtime overlay. One retained Build pair saves 47 ms and the other loses 37 ms. Cold CrateInfo is 285–311 ms slower in both pairs. The candidate moves work into a phase that pure queries also exercise.",
+    "Retain the current first-observation raw digest and its later certificate checks. Reattribute Source upload staging after the ACK fix, separating actual verified reader work from durable store acknowledgement before changing admission."
+  ],
+  "raw_columns": [
+    "absolute scratch path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.oYMpRw/summary.json",
+      7696,
+      "26c6e877a9d7269fd6f36d900b6a1a41d8fe1710bc03540ab58d423d21292c1a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.lFbk7a/summary.json",
+      3280,
+      "49000fcd0aac29348364cebb891705cb70de683c918852f12b8fe8a0acac5019"
+    ],
+    [
+      "/tmp/slug-wp425-seal-carried-digest-trial.4wn9Hg/seal.rs.patch",
+      4037,
+      "bb9a841dfeee01888a35ce6b98292e597bce2bb901c737029b3eb24ac4f419be"
+    ],
+    [
+      "/tmp/slug-wp425-seal-carried-digest-trial.4wn9Hg/owned.rs.patch",
+      1792,
+      "8f2576e845352053ba748bb0de8f3c5904a9e176810337657345fba222973ce5"
+    ],
+    [
+      "/tmp/slug-wp425-seal-carried-digest-trial.4wn9Hg/qualification.tail",
+      154,
+      "23400bd7f00e2b0b9ea0dcd844d6fefe18c39f3ffb29343e92e3a36861f9cce0"
+    ],
+    [
+      "/tmp/slug-wp425-seal-carried-digest-trial.4wn9Hg/restored-qualification.tail",
+      154,
+      "67314293ea647036715772c2d074340980a0d5d5a54a89ea92188922d872ba72"
+    ]
+  ]
+}
