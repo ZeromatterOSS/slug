@@ -69,11 +69,11 @@ both manifests and file, ordered distdir and HTTPS acquisition.
 [Retained Sources][retained-overlap] repeat four fresh manifests. [Retry outcomes][configured-outcomes]
 led to [package inventory][configured-edges]. Its [projection][package-projection]
 saves 283 ms in Build while retaining current observations.
-[Current pre-queue][current-prequeue] spends 2.40–2.44 s in native preparation and
-1.11–1.12 s in graph. [First-action uploads][reader-to-queue] take 1.19–1.23 s and
-required readback 316–319 ms. [256 KiB messages][bytestream-width] regressed Build.
-Measure rooted read scheduling and physical IO. Keep 64 KiB reads, serial
-uploads, full verification and freshness.
+[Current pre-queue][current-prequeue] spends 2.40–2.44 s in native, 1.11–1.12 s in graph.
+[First uploads][reader-to-queue] take 1.19–1.23 s, readback 316–319 ms.
+[256 KiB messages][bytestream-width] regressed. [Reader jobs][reader-jobs] spend
+40–41 ms in scheduling. Trace writable Archive snapshot comparisons against
+rooted writes. Keep 64 KiB reads, serial uploads, verification and freshness.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -218,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [current-prequeue]: wp1225-current-prequeue-partition-2026-11-29.json
 [reader-to-queue]: wp1225-reader-to-queue-partition-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
+[reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

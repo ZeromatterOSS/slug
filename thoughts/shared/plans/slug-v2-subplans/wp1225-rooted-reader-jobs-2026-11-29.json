@@ -1,0 +1,196 @@
+{
+  "source": "b8e31a83b70d4b9c8a990bcb6fc2969641f58e54",
+  "prior": "wp1225-reader-to-queue-partition-2026-11-29.json",
+  "scope": "Two exact CrateInfo-primed retained Rust Builds with fresh NativeLink 1.7.1. Count 64 KiB rooted reader jobs through completion of the first action upload.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "35fe1d6a686ec99635cd0c9aadc39d3a5040dd5f25cf544b77288fd5cc0a2346",
+    "stock_rebuild": "33b935b1976e7fe10f78a69e25474c66556612495e0ddfc68a52800dd7c68ea3"
+  },
+  "validation": "Exact CrateInfo, four ordered Actions and worker outputs, probe publication, six decoded XZ digests and decoded packed Source agree. Stock loadable ELF matches after probe removal.",
+  "boundary_columns": [
+    "upload_loop_ns",
+    "first_reader_ns",
+    "upload_complete_ns",
+    "readback_complete_ns",
+    "action_cache_ns",
+    "execute_call_ns",
+    "first_queue_ns",
+    "build_ns",
+    "accounted_peak_kib"
+  ],
+  "boundaries": [
+    [3822648869, 3826573917, 5063942941, 5377775006, 5382156775, 5384775150, 5384958351, 7392227267, 662684],
+    [3806774667, 3810151864, 4936059358, 5253588471, 5258631701, 5261388887, 5261614187, 7319004207, 660476]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns",
+    "bytes"
+  ],
+  "phases": [
+    {
+      "ActionCache": [1, 201540, 0],
+      "Inline": [23, 92115417, 12381],
+      "LocalReader": [1, 4801530, 35],
+      "ReadHost": [0, 0, 0],
+      "ReadPhysical": [9284, 30815221, 606132143],
+      "ReadSnapshot": [3, 3060, 5474],
+      "ReaderAllocate": [9403, 4258193, 616235008],
+      "ReaderCopy": [9403, 7382055, 606137617],
+      "ReaderJob": [9403, 129150214, 606137617],
+      "ReaderQueue": [9403, 18124967, 0],
+      "ReaderWake": [9403, 23229490, 0],
+      "RequiredReadback": [1, 313829515, 606150033],
+      "RootedReader": [58, 1144307255, 606137617]
+    },
+    {
+      "ActionCache": [1, 154591, 0],
+      "Inline": [23, 90797215, 12381],
+      "LocalReader": [1, 2342385, 35],
+      "ReadHost": [0, 0, 0],
+      "ReadPhysical": [9284, 29062681, 606132143],
+      "ReadSnapshot": [3, 3660, 5474],
+      "ReaderAllocate": [9403, 4200734, 616235008],
+      "ReaderCopy": [9403, 7831117, 606137617],
+      "ReaderJob": [9403, 124196583, 606137617],
+      "ReaderQueue": [9403, 17745470, 0],
+      "ReaderWake": [9403, 21838311, 0],
+      "RequiredReadback": [1, 317526643, 606150033],
+      "RootedReader": [58, 1036063890, 606137617]
+    }
+  ],
+  "differences_columns": [
+    "reader_to_upload_complete_ns",
+    "required_readback_ns",
+    "readback_complete_to_queue_ns",
+    "execute_call_to_queue_ns"
+  ],
+  "differences": [
+    [1237369024, 313832065, 7183345, 183201],
+    [1125907494, 317529113, 8025716, 225300]
+  ],
+  "reader_partition_columns": [
+    "blocking_jobs",
+    "allocation_admission_ns",
+    "blocking_queue_wait_ns",
+    "completion_delivery_ns",
+    "copy_ns",
+    "physical_payload_IO_ns",
+    "other_inside_blocking_read_ns",
+    "complete_rooted_upload_ns"
+  ],
+  "reader_partitions": [
+    [9403, 4258193, 18124967, 23229490, 7382055, 30818281, 98331933, 1144307255],
+    [9403, 4200734, 17745470, 21838311, 7831117, 29066341, 95130242, 1036063890]
+  ],
+  "timing": "Allocation covers reader scope, reserve and Vec preparation. Queue starts just before spawn_blocking. Delivery ends at the JoinHandle Ready poll. Physical payload read syscalls nest within the complete rooted read and exclude physical EOF probes. Duration sums bound the indicated work. The difference inside a read includes scope, framing, EOF and other inspections.",
+  "decision": "Keep the existing reader owner and 64 KiB credits. In 9,403 jobs per lane, blocking queue plus completion delivery takes 40\u201341 ms. Physical payload reads use 29\u201331 ms and remaining time inside rooted reads is 95\u201398 ms. Rooted upload calls take 1.04\u20131.14 s. Root-worker scheduling alone offers a small bound. Inspect the larger writable Archive snapshot path and keep the already-proved freshness and full readback checks.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/summary.json",
+      5979,
+      "2b284deb78a65b5ccd07e9c8bf2d65a31a92fa589ced11da0461d3dff886b936"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/measurement.json",
+      2412,
+      "5cfaad56303f264a54115523ed0a6c7881fab5fcb5c522d4eca342b72aa9f69c"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/timeline.json",
+      1203,
+      "850f7059798311fa9391d95b8d261468e1522c387f910d3d99ed92f8ffb78d85"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/replay-sha.json",
+      775,
+      "e146e231fc9d39d95a86bc7dc320b0c83577a840e5e1be8b111f1ac41b8eabee"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/packed-seals.json",
+      284,
+      "e181af0f87e540084eedf83b6b73d39a02d7e8c788e0d205b94dd5ee0e5d1252"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/preupload.json",
+      1144,
+      "b64b074bc7fcd785f46317b1810332eeb490f368d51c9a70b19eebc87543aef6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/build.window.json",
+      155,
+      "0c71351c1c09e25e4b33621267206bc8c8cf3c67e359c6be13a30acf76e303ab"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/0-slug/nativelink.ready",
+      2060,
+      "f164065a0632a85aab9de9eeee087ce5939317a40b61704af6a44134a6538ac6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/measurement.json",
+      2410,
+      "6a9f1407699ac3fd4fcf6197154d99b713bc9a41ef41173a9fd7a437a399034d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/timeline.json",
+      1203,
+      "c8f628e83602583fb07afa0055c3622828e9f92159386810e193edb6fe28a508"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/replay-sha.json",
+      775,
+      "01c17119c95ce67fb707e4dba99410abaea44bae96f290c19953192a5bd3b11b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/packed-seals.json",
+      284,
+      "2aae496a481894bf8ac90c31757bd316acfae488415cb16caaedf2dcca282284"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/preupload.json",
+      1144,
+      "8c7fd19cb98a84890ee440536f499220b3ded0aebfc796da0631f077ac1b8107"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/build.window.json",
+      155,
+      "de34c6a0897ee145ea1a2c10f06f82981ce49ac81dd99d444bf1c728263a9cc7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.kkzVAL/1-slug/nativelink.ready",
+      2060,
+      "00fde4f1a41e7ef42d3aa2531fad2affc168dec79ec6d85e01578f436c5bb2e1"
+    ],
+    [
+      "/tmp/slug-wp425-rooted-reader.h6ZZi9/probe-run.tail",
+      196,
+      "39f4451c2ec7abe50ff2ce9df4fdb28accec7dd32a408b6144a727c023399b21"
+    ],
+    [
+      "/tmp/slug-wp425-rooted-reader.h6ZZi9/probe-compile.tail",
+      16384,
+      "e9667c07f58f02595e4543835f23392b70baa8831b376de37a221fe0d41f484b"
+    ],
+    [
+      "/tmp/slug-wp425-rooted-reader.h6ZZi9/rebuilt-elf-differences.tail",
+      1,
+      "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    ]
+  ]
+}
