@@ -67,19 +67,15 @@ Per-cell [Workspace][scoped-workspace] and [materialization][scoped-materializat
 inputs narrow retained invalidation. [Confirmed path deltas][path-deltas] retain
 complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s.
 Earlier preparation receipts are indexed at `03ccf8134`, lines 69–84.
-[Pinned Archive reuse][pinned-archive-reuse] advanced the first worker
-501–530 ms. [Resolver checks][resolver-deps] traced 756 ms to MODULE registration.
-[Registration accumulation][registration-accumulator] reduced merge and seal
-from 323 to 45 ms and advanced the first worker by 320 ms on average. [Verified registration batches][registration-verified-dependencies] advanced the
-first worker by 223 ms and saved 61 ms combined on the protected paired run.
-DICE publishes exact activation on consumption. Loading uses ordinary ordered
-requests for misses and preserves transient Needs. [First Execute timing][first-execute]
-places 3.36 s in native progress. [Raw replay][source-gzip] lost the XZ cohort
-under the existing backing limit.
-[Rust gzip decoding][gzip-backend] advanced the first worker 199 ms
-and saved 337 ms combined. [Source uploads][action-staging] took 1.23 s.
-[ByteStream timing][source-bytestream] found 682 ms awaiting responses after
-local verification. Attribute the wait by size and backend phase.
+Archive identity and registration receipts are indexed at `25b3ae369`,
+lines 70–75. [First Execute timing][first-execute] places 3.36 s in native
+progress. [Raw replay][source-gzip] lost the XZ cohort under the backing
+limit. [Rust gzip decoding][gzip-backend] advanced the first worker by 199 ms.
+[Source uploads][action-staging] took 1.23 s. [ByteStream timing][source-bytestream]
+and [publication timing][source-publication] place 552 of the 623 ms response
+wait before both backend publications were observed. gRPC took 0.11 ms to
+pick up queued finishes. Next split the 360 ms of Archive snapshot completion
+into framed content IO, enumeration and transcript admission before changing it.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -226,10 +222,7 @@ Full chronology is pinned to Git commit
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
 [scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
-[registration-verified-dependencies]: wp1225-registration-verified-dependencies-2026-11-28.json
-[registration-accumulator]: wp1225-registration-observation-accumulator-2026-11-28.json
-[resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
-[pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
+[source-publication]: wp1225-bytestream-publication-attribution-2026-11-29.json
 [source-bytestream]: wp1225-source-bytestream-attribution-2026-11-29.json
 [action-staging]: wp1225-first-execute-action-staging-2026-11-29.json
 [gzip-backend]: wp1225-rust-gzip-backend-acceptance-2026-11-29.json

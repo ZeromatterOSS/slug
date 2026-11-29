@@ -1,0 +1,109 @@
+{
+  "source": "25b3ae36981084d4467b1bfc0556fa6fa28e8cc4",
+  "scope": "One protected retained Rust Build after exact CrateInfo, with fresh NativeLink 1.7.1 CAS and Action Cache. Only reader uploads before the first remote action path are included.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9439823867,
+  "columns": [
+    "uploads",
+    "bytes",
+    "start_to_local_verified_ns",
+    "finish_queued_to_grpc_pull_ns",
+    "grpc_pull_to_later_publication_observation_ns",
+    "later_publication_observation_to_verified_response_ns"
+  ],
+  "cohorts": {
+    "all": [
+      59,
+      606137652,
+      584853273,
+      111630,
+      552275394,
+      70317028
+    ],
+    "<=64 KiB": [
+      23,
+      235608,
+      2227683,
+      40860,
+      76214189,
+      1225891
+    ],
+    ">64 KiB to 1 MiB": [
+      10,
+      4508614,
+      5580774,
+      16150,
+      43098984,
+      470112
+    ],
+    ">1 MiB to 8 MiB": [
+      16,
+      71162260,
+      73443003,
+      31610,
+      94192183,
+      67959203
+    ],
+    ">8 MiB": [
+      10,
+      530231170,
+      503601813,
+      23010,
+      338770038,
+      661822
+    ]
+  },
+  "observation": "Client markers and userspace inotify observations share the host wall clock. The later fast/slow rename notification was observed before the verified response for all 59 uploads. Delivery latency is included in the first interval. The observation does not resolve network, hashing, flushing or scheduler costs within that interval.",
+  "decision": [
+    "The finish-message handoff totaled 0.112 ms. Both published store entries were observed after 552 ms of combined wait. About 66 of the remaining 70 ms came from two uploads. Keep verified EOF, committed size and required readback.",
+    "This provides no performance case for coalescing the finish message. A one-at-a-time unary route would still require server publication. Resume native split attribution at workspace Archive snapshot completion, which previously consumed 360 ms across seven operations."
+  ],
+  "raw": {
+    "summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.Z4fpun/summary.json",
+      "sha256": "621b22324dd3bd25e5f553cc707846b1c99c55ee907b5ca89b437d11728203f1"
+    },
+    "per_upload": {
+      "path": "/run/media/system/Colossus/dev/.bp.Z4fpun/retained/upload-phases.json",
+      "sha256": "7ca1c1ed803bb97a957ec05ddfa933d1c210ee38a51ef8206c0acb0dd209dd6a"
+    },
+    "probe_sha256": "6c4194854f1980d2a53cc0d905fabd84be97602820fd37896b07b1e88be64fc5",
+    "probe_patch": {
+      "path": "/tmp/slug-wp425-bytestream-publish.BXZJLT/phase.patch",
+      "sha256": "2294db36d57edb8397d4f4a3da3bb39d25129460268080a0c5635a2bdd7cc04d"
+    },
+    "store_watcher": {
+      "path": "/tmp/slug-wp425-bytestream-publish.BXZJLT/publications.py",
+      "sha256": "8b094e93652a0103d9868604c788a70ff6dd0d505792bbceef2994afeeb814d4"
+    },
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-bytestream-publish.BXZJLT/restored-qualification.tail",
+      "sha256": "41e32c72374d0c2b96c0a7697ee7ee0837cdc4d86f86293dbac469d5df061be1"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
