@@ -6,9 +6,9 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next step
 
-[Upload trace][upload-handoff] bounds copy and allocation at 15 ms. Examine
-duplicate backing metadata checks while retaining each fresh name check,
-mount proof, credits, reader retirement, EOF, SHA and full CAS readback.
+[Backing trial][backing-sample] puts Slug at 3.65 s before upload versus 0.33 s
+for Bazel. Match native operations across CrateInfo and Build to find
+deterministic preparation that can reuse data with fresh command authority.
 [Retained gate][current-retained-gate] has 3.51–3.87 s excess before first queue.
 
 The inactive runtime matched pinned [Bazel CrateInfo][rust-oracle] and actions
@@ -214,7 +214,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [prequeue-current]: wp1225-prequeue-after-source-2026-11-29.json
-[upload-handoff]: wp1225-rooted-upload-payload-handoff-2026-11-29.json
+[backing-sample]: wp1225-native-backing-metadata-sample-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
 [reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json

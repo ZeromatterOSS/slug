@@ -1,0 +1,327 @@
+{
+  "source": "c3cdf7a374c2452a77e5e5032e3d4b20a3c9de6d",
+  "prior": [
+    "wp1225-rooted-upload-payload-handoff-2026-11-29.json",
+    "wp1225-retained-gate-after-source-2026-11-29.json"
+  ],
+  "scope": "Protected retained Build after exact CrateInfo in ABBA and BAAB. Each lane uses a fresh retained daemon and empty NativeLink 1.7.1 stores.",
+  "toolchain": "nightly-2025-09-14, offline locked release-symbols",
+  "contract": [
+    "One statx sample binds the current directory type, inode 1, device, mount-root attribute and mount ID. Descriptor CLOEXEC, open mode, and current scope checks still apply.",
+    "Each x86-64 Linux backing check uses one fstatfs sample for tmpfs block geometry, quotas, and the four mount protection bits. The quota transition shares the geometry validator. The libc filesystem calls remain the portable Linux implementation.",
+    "Rooted named and opened frame comparisons still run at each original read boundary. Credits, reader retirement, exact EOF/SHA, and required CAS readback retain the existing controls."
+  ],
+  "reference": [
+    "https://bazel.build/versions/9.2.0/advanced/performance/json-trace-profile",
+    "https://man7.org/linux/man-pages/man2/statx.2.html",
+    "https://man7.org/linux/man-pages/man2/statfs.2.html",
+    "https://codebrowser.dev/glibc/glibc/sysdeps/unix/sysv/linux/internal_statvfs.c.html"
+  ],
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "912fcd223c45bb55168790814b34efb4c0a72da4840eab1d1e36ca4fda578403",
+    "baseline": "bed6be61d8d6590c5670eecf69771ccd988174ae0d7bd38e7febe8c6728fe564"
+  },
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "lane_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11137915255,
+      7078541155,
+      5066052596,
+      655952
+    ],
+    [
+      "candidate",
+      11175339447,
+      7233308802,
+      5197880235,
+      656872
+    ],
+    [
+      "candidate",
+      11390058770,
+      7095542201,
+      5091314682,
+      658944
+    ],
+    [
+      "baseline",
+      11436227955,
+      7138270512,
+      5101632491,
+      659632
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11375331325,
+      7206591850,
+      5195983038,
+      658108
+    ],
+    [
+      "baseline",
+      11337302511,
+      7193194960,
+      5167604191,
+      661096
+    ],
+    [
+      "baseline",
+      11372301424,
+      7233753574,
+      5182269426,
+      655640
+    ],
+    [
+      "candidate",
+      11411068520,
+      7275679803,
+      5261602147,
+      657376
+    ]
+  ],
+  "pair_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      -37424192,
+      -154767647,
+      -192191839,
+      -131827639,
+      1.001402541649389
+    ],
+    [
+      46169185,
+      42728311,
+      88897496,
+      10317809,
+      0.9989569942028282
+    ],
+    [
+      -38028814,
+      -13396890,
+      -51425704,
+      -28378847,
+      0.9954802328254898
+    ],
+    [
+      -38767096,
+      -41926229,
+      -80693325,
+      -79332721,
+      1.0026477945213836
+    ]
+  ],
+  "means": [
+    -17012729.25,
+    -41840613.75,
+    -58853343,
+    -57305349.5,
+    0.9996218907997727
+  ],
+  "per_order_mean_ns": {
+    "abba": [
+      4372496,
+      -56019668,
+      -51647172,
+      -60754915
+    ],
+    "baab": [
+      -38397955,
+      -27661560,
+      -66059514,
+      -53855784
+    ]
+  },
+  "tests": [
+    "Nine ordinary tests cover native kernel/libc geometry and protection flags, Host root refusal, scope cancellation, and credit retirement.",
+    "Three exact supervised native tests cover actual bwrap Archive and Process backing, bind-subdirectory and foreign-seal refusal, and cancelling a charged reader.",
+    "Installed one-shot, retained daemon, and contended daemon passed."
+  ],
+  "matched_bazel_phases": {
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "columns": [
+      "prime_repository_fetch_events",
+      "build_repository_fetch_events",
+      "ns_before_upload",
+      "first_upload_ns",
+      "first_queue_ns"
+    ],
+    "bazel": [
+      [184, 0, 322486143, 1195412000, 1519542143],
+      [184, 0, 345370996, 1364362000, 1711510996]
+    ],
+    "slug": [
+      [
+        null,
+        null,
+        3651729965,
+        1215459135,
+        5192499405
+      ],
+      [
+        null,
+        null,
+        3659575235,
+        1276228578,
+        5257450245
+      ]
+    ],
+    "original_profile_sha256": [
+      [
+        "0-bazel",
+        [
+          [
+            "build",
+            "29f21914f0a81873f06fa643b6dcd4f583e305757242e842bc0d7d716d3f943f"
+          ],
+          [
+            "prime",
+            "a4f791b12c85a369351a2fffc3a6f03f64750f81dbb48306ea38b382a14ba6ab"
+          ]
+        ]
+      ],
+      [
+        "3-bazel",
+        [
+          [
+            "build",
+            "2143a24d8990a0253ebd52ce4a673394f7bdb90389cc98c66e75c00ff8410690"
+          ],
+          [
+            "prime",
+            "a6dbae7707a624373ff276005c9655653320c0ca48dd2f4389c7799212c5d77b"
+          ]
+        ]
+      ]
+    ]
+  },
+  "profile_alignment": "This follow-up joins existing original Bazel 9.2 profiles from the protected retained gate to their Build windows and first worker queues. The send-to-upload offset locates the first upload on the worker timeline within 10 ms. Slug phases come from the separate protected rooted upload trace for the same pinned inventory and named outputs. Repository fetch counts are recorded events. The two tools have distinct Action identities.",
+  "source_review": {
+    "bazel_9_2_0": {
+      "commit": "8220c6198837d5c13d53fea211cf3282aa12408a",
+      "repository": "RepositoryFetchFunction.java:251 returns a compact RepositoryDirectoryValue.Success containing the Root after DigestWriter.java:104 verifies the marker, predeclared inputs and batched recorded inputs. Store hits take the same recorded-input check.",
+      "graph": "GroupedDeps.java:348 uses an empty sentinel, one bare key, or an array. IncrementalInMemoryNodeEntry.java:119 compresses completed dependencies.",
+      "action_inputs": "ActionInputMap.java:46 stores bucket links in a flat array. It interns shared path segments and keeps tree children under a parent trie with single-child storage."
+    },
+    "zabel": {
+      "commit": "0795445f3ab60f4e49070bdd0b94425c5610f73a",
+      "repository": "persisted_archive_source_realization_cache.zig:133 stores a process-local stamp for a fully verified leaf. Restore uses a fresh private destination, rechecks the listed-tree metadata stamp, and falls back to complete validation when it changes.",
+      "layout": "source_certificates.zig:62 interns observation chains with a one-pointer Handle. source_dependency_layout.zig:183 packs the owner and sorted structural rows in one allocation. The layout separates structural identity from stamp and epoch values."
+    },
+    "slug": "DICE already specializes zero and one dependency in SeriesParallelDeps and packs larger dependency streams. The measured opportunity is repeatedly preparing repository inputs before upload. Compare immutable operation inputs for preparation reuse while keeping current rooted and command-scoped proof."
+  },
+  "decision": "Retire the prototype. Build is slower in three of four protected pairs, averaging 42 ms slower. The mean first queue moves 57 ms later and the combined CrateInfo plus Build averages 59 ms slower. The first upload intervals are similar across the matched tools. Bazel reaches upload in 0.32–0.35 s with zero recorded repository-fetch events during retained Build. Slug reaches upload in 3.65–3.66 s. Compare the typed native operations in CrateInfo and Build to identify deterministic preparation that can be reused with fresh command authority. The 1.25× Bazel wall gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/abba/trial-receipt.json",
+      7734,
+      "3cd3b39b88f758aef8120f89c730921aa87697780be5ef98faf3aa1be941b11e"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/baab/trial-receipt.json",
+      7738,
+      "a7116ba70e86a42c1e33bf3f314daeaa7dca74bc97676a651068194b597ee585"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/contract.md",
+      896,
+      "f5e1fef550c204b957cc969aa5aa6ffdeef46b6909fc2f61e81edd7436ead501"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/build.tail",
+      16384,
+      "0ebd72f89338f923591eaed2fec92db38862350d5de216a0c4dd5966a05e71a4"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/test-preflight.tail",
+      56,
+      "6d4caaec76e08c6a8363ad038b5be543413b76013c4e040ae18cc4cf81ff84cb"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/tests.tail",
+      1259,
+      "acefa099d2f67a81dd8176831e162c6c3b337d51ecbdd244850331b316f9045d"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/ignored-preflight.tail",
+      35,
+      "9277327cb81ebf1e632b0a17ee946e522119ddc291d73ea588d11d43a123e1ff"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/native.tail",
+      534,
+      "1d72e1c5331af0e03e98d4258025053557c3aae8340d68f51f808f52c93d72fe"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/qualification.tail",
+      156,
+      "777faa0cef5e9673b49eb8dd693cf5437745e56b0c3b832d79978eaab0ec1791"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/matched-bazel-phases.py",
+      4371,
+      "135f4b168686d00ac99d9256a0b6b92a831e0daad94029dee9927f7597d9a1b6"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/restored-elf.tail",
+      36,
+      "73821caaf6af2574d76893631fa2bd9c7373e832a73b0c3c4edb93d70cbc9c86"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/restored-build.tail",
+      16384,
+      "4eaeb6963fa2afca56e364826fd7ff2d38f82959fb51742bc00a9ed28c5ec7b3"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/overlay/Cargo.lock.patch",
+      244,
+      "3339af5da85d469230987b8629cd74e4895cdb87fe790df769c274c1da6a3a44"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/overlay/Cargo.toml.patch",
+      607,
+      "335a6efed5507ded2428e48e6ecddf05d37014b336a9729244955d396b37ebd3"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/overlay/backing_fs.rs.patch",
+      4663,
+      "cb40453d366d0d8cc4b18e7490ead555ee89671c87d2c16577f9647fdc5da5d6"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/overlay/repository_physical_root.rs.patch",
+      3105,
+      "b986bc8cfd36fce2763d2b0d6755db4e6a947ac5e3afe1594369b89636054ea4"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/overlay/repository_quota_transition.rs.patch",
+      1863,
+      "db637e5b587ea507172dbe2773996c3ff67214d9f1aac77b390a2f232fd63245"
+    ],
+    [
+      "/tmp/slug-wp425-backing-sample.WiuGJo/matched-bazel-phases.json",
+      771,
+      "0214d05e2927e3637e4ee54e9f92c896f4dca03db6b14b84a703ed053fd9aac4"
+    ]
+  ]
+}
