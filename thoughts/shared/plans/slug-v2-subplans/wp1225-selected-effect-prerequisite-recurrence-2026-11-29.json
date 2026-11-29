@@ -1,0 +1,328 @@
+{
+  "source": "66475d5c1eeb566c4b02394ac5eb27e7e53f8ddb",
+  "prior": [
+    "wp1225-selected-effect-invocation-phases-2026-11-29.json",
+    "wp1225-workspace-retry-dice-edges-2026-11-29.json"
+  ],
+  "scope": "Two protected retained Slug Builds after pinned CrateInfo. Fresh NativeLink 1.7.1 per Build. Typed prerequisite recurrence, ordered sequences and bounded Host observations are grouped by actual native frontier.",
+  "toolchain": "nightly-2025-09-14, release-symbols",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "stock": "4619ac898db07752d7f4e625398873eaf5a196e532598adbd191c51afee42e15",
+    "probe": "7972ba1748fa3a5e6320647cda371cf1d8f5abdb0dc443ff872df9bc03c36aed",
+    "stock_rebuild": "e594c67810eb864cc1f044ab47ce5cd65cec76178ed331cb279f442e6a969784"
+  },
+  "validation": "Exact CrateInfo, four ordered actions and worker outputs, publication, six sealed XZ hashes and decoded packed Source hash agree. Restored stock loadable ELF matches.",
+  "lane_columns": [
+    "build_ns",
+    "first_queue_ns",
+    "operation_graph_ns",
+    "reservation_graph_ns",
+    "source_graph_ns"
+  ],
+  "lanes": [
+    [7064384849, 5066235570, 236747570, 193065986, 3724864],
+    [7065701684, 5064568144, 236350485, 191494768, 3591963]
+  ],
+  "phase_columns": [
+    "calls",
+    "elapsed_ns"
+  ],
+  "cohorts": {
+    "reservation": {
+      "Effect": [
+        [57, 2074389],
+        [57, 1971276]
+      ]
+    },
+    "source": {
+      "Attempt": [
+        [5, 167031],
+        [5, 164591]
+      ],
+      "AttemptHostPath": [
+        [1, 39020],
+        [1, 35920]
+      ],
+      "AttemptLabelPath": [
+        [4, 128011],
+        [4, 128671]
+      ],
+      "Effect": [
+        [4, 613733],
+        [4, 610272]
+      ],
+      "FirstLabelPath": [
+        [4, 0],
+        [4, 0]
+      ],
+      "InvocationLoop": [
+        [4, 370631],
+        [4, 369592]
+      ],
+      "PrefixHostPath": [
+        [1, 0],
+        [1, 0]
+      ],
+      "RecurringHostPath": [
+        [1, 0],
+        [1, 0]
+      ],
+      "ResolveHostPath": [
+        [1, 18430],
+        [1, 17700]
+      ],
+      "ResolveLabelPath": [
+        [4, 165040],
+        [4, 166871]
+      ],
+      "SequenceWithNeeds": [
+        [4, 0],
+        [4, 0]
+      ]
+    },
+    "operation": {
+      "Attempt": [
+        [1280, 74901016],
+        [1280, 75321228]
+      ],
+      "AttemptHostPath": [
+        [227, 28158919],
+        [227, 28419736]
+      ],
+      "AttemptLabelPath": [
+        [343, 4989548],
+        [343, 4979634]
+      ],
+      "AttemptSource": [
+        [96, 6540354],
+        [96, 6584508]
+      ],
+      "AttemptWhich": [
+        [459, 23291942],
+        [459, 23447515]
+      ],
+      "AttemptWorkspaceNeed": [
+        [155, 11920253],
+        [155, 11889835]
+      ],
+      "Effect": [
+        [159, 131772582],
+        [159, 131694515]
+      ],
+      "FirstHostPath": [
+        [12, 0],
+        [12, 0]
+      ],
+      "FirstLabelPath": [
+        [9, 0],
+        [9, 0]
+      ],
+      "FirstSource": [
+        [1, 0],
+        [1, 0]
+      ],
+      "FirstWhich": [
+        [21, 0],
+        [21, 0]
+      ],
+      "InvocationLoop": [
+        [159, 93328707],
+        [159, 93728033]
+      ],
+      "PrefixHostPath": [
+        [215, 0],
+        [215, 0]
+      ],
+      "PrefixLabelPath": [
+        [334, 0],
+        [334, 0]
+      ],
+      "PrefixSource": [
+        [95, 0],
+        [95, 0]
+      ],
+      "PrefixWhich": [
+        [438, 0],
+        [438, 0]
+      ],
+      "RecurringHostPath": [
+        [215, 0],
+        [215, 0]
+      ],
+      "RecurringLabelPath": [
+        [334, 0],
+        [334, 0]
+      ],
+      "RecurringSource": [
+        [95, 0],
+        [95, 0]
+      ],
+      "RecurringWhich": [
+        [438, 0],
+        [438, 0]
+      ],
+      "ResolveHostPath": [
+        [227, 2060247],
+        [227, 2165278]
+      ],
+      "ResolveLabelPath": [
+        [343, 5283286],
+        [343, 5123924]
+      ],
+      "ResolveSource": [
+        [96, 3795680],
+        [96, 3754085]
+      ],
+      "ResolveWhich": [
+        [459, 5052888],
+        [459, 5030879]
+      ],
+      "SequenceSame": [
+        [49, 0],
+        [49, 0]
+      ],
+      "SequenceWithNeeds": [
+        [59, 0],
+        [59, 0]
+      ],
+      "WhichExactObservations": [
+        [438, 0],
+        [438, 0]
+      ],
+      "WhichObserved": [
+        [459, 0],
+        [459, 0]
+      ]
+    }
+  },
+  "interpretation": [
+    "Recurrence uses full structural equality of effect key, evaluation mode and typed prerequisite request. Prefix counts compare ordered requests with the preceding invocation loop of the same effect.",
+    "Which observation comparison uses full typed equality of up to 64 Lstat, ReadLink and directory traversal facts from the observed Host resolution. The same logical candidate receives the same comparison key.",
+    "A resolve span can return an outer Need. Timing rows can nest or overlap and do not sum to stock wall time."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/summary.json",
+      5979,
+      "bd014a9a585a64c128b0c088c568899670a71d860acfda9dc0876ac825401546"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/measurement.json",
+      2411,
+      "116482bf8f0a587bdec39b1ec35df70c0ef43e59dbef04e61b98ff0979bff077"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/timeline.json",
+      1203,
+      "66df177e238c666297101bbbacdb5047f389495644aaaf0feca2499861c6941e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/replay-sha.json",
+      775,
+      "dc478ce1faa61c33682be170e152bbfd58a9c7c20d34c9b57cd93c8e47a98044"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/packed-seals.json",
+      284,
+      "40210af8f67586cc3a69d24657faf83bc98a45df1c09c88a7a2151452b7f7edb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/build.window.json",
+      155,
+      "2564130606f3fb6c06d3af862683b3708336274379d93f616cffa6bfa8193eee"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/effect-phases.json",
+      3192,
+      "0da85d6d7fab4612d59bc5c7117cf0d6eadea92b8998d507081fbb22059324c5"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/0-slug/nativelink.ready",
+      2060,
+      "dadee06d291c3cb0da66e0e698e8a8870370cfe5af2950b142125dc8df79f696"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/measurement.json",
+      2411,
+      "bf5320d8d7885a290b586777bcae461b32ce8cc7ac3b4d6f2019cab587c0d3eb"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/timeline.json",
+      1203,
+      "278c0ccbfd47560217bb0d4edea89059ec5b6f8f1507a16298da2219390a64e7"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/replay-sha.json",
+      775,
+      "606211764a4f4e063ddf734c027764ffccaa41c6d3fe1fc4bb1cb8b82035f575"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/packed-seals.json",
+      284,
+      "ca78f563a9bed22b99ab5266b3968f324b6a32e1268eb0d26373bf2496f1dd18"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/build.window.json",
+      155,
+      "e76d21c5d59a8bae9696235b598222a4962dccf93396aa8095919440b42e67d1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/effect-phases.json",
+      3191,
+      "89376a04a104ec71a16c3cf61f3338ebc2759ac579d7f5d9ba0658f59fc5df2e"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.1lljCV/1-slug/nativelink.ready",
+      2060,
+      "b271301a3c742eed4bea468476708606087cbb9f85c47f49a2fe88868ce65817"
+    ],
+    [
+      "/tmp/slug-wp425-prerequisite-recurrence.P0LrlL/probe-compile.tail",
+      16384,
+      "1f60e0629bcc98cf8d4b9fcd088b76e2bcf8c589b2f2e43178888704220b2672"
+    ],
+    [
+      "/tmp/slug-wp425-prerequisite-recurrence.P0LrlL/probe-run.tail",
+      198,
+      "0e7ebf9fe0ab609a6208dbe86bb1ed70764b7ba6a9234ed3c7ced86debc79ec3"
+    ],
+    [
+      "/tmp/slug-wp425-prerequisite-recurrence.P0LrlL/restored-build.tail",
+      16384,
+      "6d19b9bf172b752c5f4fa2f4feba6a9af3ab34e3e9a1826e72d8862f571aeb87"
+    ],
+    [
+      "/tmp/slug-wp425-prerequisite-recurrence.P0LrlL/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-prerequisite-recurrence.P0LrlL/clean.tail",
+      678,
+      "69cf7285784a2c3fb664a9119d2fe3d3bcaae2586189ca852687171807389ff0"
+    ]
+  ],
+  "build_recovery": "An incremental release link failed on generated slug_loading_v2 objects. A profile and package scoped Cargo clean removed 82.8 GiB of generated artifacts. Both the probe and stock rebuild then linked successfully.",
+  "decision": [
+    "Each operation cohort repeats 1082 of 1125 effect-qualified requests, all in the preceding ordered prefix. Forty-nine of 59 prerequisite-bearing invocation loops repeat the entire ordered sequence.",
+    "Host path and which exits account for 686 attempts and 51.5–51.9 ms per lane. All 438 repeated which resolutions have structurally equal observed Host facts. Other prerequisite kinds are compared by exact typed request.",
+    "Trial tentative command-scoped Host preparation. Authenticate the active effect and lease, verify current PATH and all actually consumed dependencies in their original order, then publish the ordinary outcome. A changed or unadmitted fact returns control to the existing invocation loop with its typed Need and effect ordering. Treat Source bindings and their custody as a separate proof boundary.",
+    "Discriminate changed PATH, executable eligibility, missing facts, an altered prefix and unpublished effects. Measure matched retained Build after the bounded trial. The stock wall-time gate remains open."
+  ]
+}
