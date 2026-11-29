@@ -1,0 +1,495 @@
+{
+  "source": "6616d67e71744e23adde65cf3dddacbaa544614c",
+  "prior": [
+    "wp1225-current-native-manifests-2026-11-29.json",
+    "wp1225-retained-input-closure-2026-11-29.json",
+    "wp1225-packed-read-layout-2026-11-29.json",
+    "wp1225-source-fused-parent-create-2026-11-29.json"
+  ],
+  "scope": "Two installed O3 diagnostic builds on the protected rules_rust fixture. Each carries its exact CrateInfo daemon into Build on a fresh NativeLink 1.7.1 CAS and Action Cache. Extraction route timers are enabled only during the admitted Source population call.",
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "cargo_unit_opt_levels": {
+      "installed_repository_qualification": 3,
+      "slug_cli_v2": 3,
+      "slug_core_v2": 3,
+      "slug_repository_helper_v2": 3,
+      "slug_server_v2": 3
+    }
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "validation": "Both Builds matched the pinned CrateInfo row, four ordered worker action and output digests, published probe, six sealed XZ backings, packed Source, and the exact sealed helper linked into the probe. The rebuilt stock image differs from the prior stock only in build-ID and symbol-table sections. Stock passed installed one-shot, retained, and contended qualification.",
+  "probe": {
+    "sha256": "4060ea37a6816050598de329b5e6bdacea3b7fe8e44299f87bfa2b603eb17812",
+    "embedded_helper_sha256": "42a05e17ba65b612d404d22cb525af1064191ad94c1078f7c48e0f2015195182",
+    "source_sha256": {
+      "extend.py": "97e7fc6ded34919f2d9029486a05df5b6cd70a093f4901c2038e3ea2342728ec",
+      "instrument.py": "bb62d78ad69d7a530ac6c779f8a2ae93468e401fcd2d8cb93a5b62647f1edc14",
+      "probe.rs": "a8bfbce5e9e389ec1c00f3574c7091b665534affe9b72f4afc610b758597a700"
+    }
+  },
+  "restored": {
+    "sha256": "04004c90bb367b13696f0664dac2382ae2c108cf04fe026967c4b49c197ec6bc",
+    "embedded_helper_sha256": "b73ec2e42b162e30fe92df062f0f4843b012a06ab8885178d248cd1739b8ac5b",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false,
+    "different_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  },
+  "lane_columns": [
+    "lane",
+    "Build ns",
+    "first upload ns",
+    "first queue ns",
+    "accounted peak KiB"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      6754752426,
+      3382756274,
+      4750132813,
+      651316
+    ],
+    [
+      "1-slug",
+      6937915947,
+      3457322993,
+      4918769237,
+      649796
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall ns",
+    "units"
+  ],
+  "extraction_phase_order": [
+    "Extract",
+    "DecoderRead",
+    "CountedRead",
+    "Create",
+    "Directory",
+    "Write",
+    "Metadata",
+    "SinkWrite",
+    "Link"
+  ],
+  "source_phase_order": [
+    "SourcePopulate",
+    "SourceManifestWritable",
+    "SourceManifestFrozen",
+    "SourceAcquire",
+    "SourceArchiveVerify",
+    "SourceInputClose",
+    "SourcePatch",
+    "SourceModule",
+    "SourceOverlay"
+  ],
+  "phases": {
+    "0-slug": {
+      "Packed": [
+        [
+          1,
+          145717556,
+          67196890
+        ],
+        [
+          18113,
+          61148418,
+          224337920
+        ],
+        [
+          18113,
+          65584630,
+          224337920
+        ],
+        [
+          3544,
+          29730743,
+          221054883
+        ],
+        [
+          948,
+          15433032,
+          0
+        ],
+        [
+          6632,
+          25730941,
+          221054883
+        ],
+        [
+          3544,
+          1809336,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "Gzip": [
+        [
+          3,
+          57688244,
+          23576528
+        ],
+        [
+          5090,
+          44466946,
+          28579840
+        ],
+        [
+          5090,
+          45715643,
+          28579840
+        ],
+        [
+          565,
+          4008417,
+          28046758
+        ],
+        [
+          147,
+          1781206,
+          0
+        ],
+        [
+          937,
+          4550612,
+          28046758
+        ],
+        [
+          565,
+          304231,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "Source": [
+        [
+          4,
+          307912485,
+          0
+        ],
+        [
+          4,
+          101932336,
+          0
+        ],
+        [
+          4,
+          100305370,
+          0
+        ],
+        [
+          4,
+          53668419,
+          0
+        ],
+        [
+          4,
+          39318872,
+          0
+        ],
+        [
+          4,
+          2275759,
+          0
+        ],
+        [
+          3,
+          162840,
+          0
+        ],
+        [
+          4,
+          93610,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    "1-slug": {
+      "Packed": [
+        [
+          1,
+          148927978,
+          67196890
+        ],
+        [
+          18113,
+          61966124,
+          224337920
+        ],
+        [
+          18113,
+          66366510,
+          224337920
+        ],
+        [
+          3544,
+          29650781,
+          221054883
+        ],
+        [
+          948,
+          15377260,
+          0
+        ],
+        [
+          6632,
+          28292085,
+          221054883
+        ],
+        [
+          3544,
+          1740709,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "Gzip": [
+        [
+          3,
+          56780220,
+          23576528
+        ],
+        [
+          5090,
+          44536651,
+          28579840
+        ],
+        [
+          5090,
+          45786085,
+          28579840
+        ],
+        [
+          565,
+          4094126,
+          28046758
+        ],
+        [
+          147,
+          1850389,
+          0
+        ],
+        [
+          937,
+          3377812,
+          28046758
+        ],
+        [
+          565,
+          308222,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "Source": [
+        [
+          4,
+          310088293,
+          0
+        ],
+        [
+          4,
+          101728796,
+          0
+        ],
+        [
+          4,
+          100231380,
+          0
+        ],
+        [
+          4,
+          53770610,
+          0
+        ],
+        [
+          4,
+          39673655,
+          0
+        ],
+        [
+          4,
+          2344178,
+          0
+        ],
+        [
+          3,
+          164231,
+          0
+        ],
+        [
+          4,
+          95130,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ]
+    }
+  },
+  "residual_columns": [
+    "lane",
+    "packed extraction residual ns",
+    "gzip extraction residual ns",
+    "population outside writable manifest ns",
+    "population outside writable manifest and both routes ns"
+  ],
+  "residuals": [
+    [
+      "0-slug",
+      7428874,
+      1328135,
+      205980149,
+      2574349
+    ],
+    [
+      "1-slug",
+      7500633,
+      1363586,
+      208359497,
+      2651299
+    ]
+  ],
+  "nesting": "All route leaves are inside Extract. DecoderRead is inside CountedRead and records actual returned bytes. Create includes the checked parent walk and carries the declared file length. Write is the rooted counted write path. The logical decoder byte total includes TAR data and framing. SourcePopulate contains the writable manifest and source input closure.",
+  "source_review": "Pinned Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a evaluates the cost of bounded prefix handles and uses up to four file workers for persisted archive restore. Slug has no equivalent admitted stable multi-file restore carrier on this route. Its current parser writes fresh rooted files directly from the validated stream.",
+  "findings": [
+    "One packed extraction takes 146–149 ms. DecoderRead is 61–62 ms for 224337920 decoded bytes. The 3544 regular-file opens and 948 directory preparations take about 45 ms. The 6632 rooted payload writes place 221054883 bytes in 26–28 ms.",
+    "Three gzip extractions take 57–58 ms. Their decoder reads take about 45 ms and returned 28579840 bytes. The recorder does no work on this retained Build.",
+    "Both parser routes together leave about 2–3 ms of population outside extraction and the writable manifest. Copy widening and additional reader lookahead are bounded by the measured leaf costs. The current matched 1.25× wall gate remains open."
+  ],
+  "decision": "Keep the current Source streaming path and the complete fresh checks. Continue the installed integration sweep and activation evidence from the canonical plan.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/profile.json",
+      132,
+      "55d0be45418055969b1b6e3571bd3981c52379ecf1cb20845416980f46779b07"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/restored-image.json",
+      250,
+      "34bde7ff10b3d5e8b0aac3aa0540b706c95184a6e960b28518968bfc7f074144"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/restored-qualification.tail",
+      156,
+      "f34b3826a3a2d59291d830d5ee5717651f3b8f609e94baecd7c3d090c7e9aceb"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ],
+    [
+      "/tmp/slug-wp425-source-placement.Av8rso/probe-run.tail",
+      198,
+      "971ae6d0d2e623244ddd1cf07faa724178bc1290cfe58c0964eb6950061646e2"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/0-slug/preupload.json",
+      7834,
+      "27265fe977b4fe412b6e450713f4d22345023b6ea6f10dd3b8e399db36c9782d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/0-slug/timeline.json",
+      1203,
+      "bc8b951b9eecf26919a40a606fd661ff90327a8f8428cff238d09725890bf6f9"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/0-slug/measurement.json",
+      2410,
+      "a4bb57d8f5565b4a812fa728fa06c481b30e5e7de60a67a2df1d54c177c223a8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/0-slug/packed-seals.json",
+      284,
+      "f05144eadf2ff163822dea7308370784ab1f3c45d40fddf128e7216070d53708"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/0-slug/replay-sha.json",
+      775,
+      "be98b3b6c6c7cc27ced4c1b2ad569d4a9daed22fc9fe1fcd0e56f389662af0e6"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/1-slug/preupload.json",
+      7835,
+      "2ab0af7bde0b32651fea35621e6d9598735334df6966d10d61d039f280cec1a8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/1-slug/timeline.json",
+      1203,
+      "29e8371ae12e4707d9fad945490671765af38a96ad3ef6e728d7c1a5acbc1de4"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/1-slug/measurement.json",
+      2413,
+      "c9f424ab161e5786bf0887a3cd6fb92052ac34c44e3d47d8acd7008b374146db"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/1-slug/packed-seals.json",
+      284,
+      "12c566ae1faf4c146372785e832128bc1b8ad5b9a35a0e21771fd49a233b4528"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.FFn2wb/1-slug/replay-sha.json",
+      775,
+      "4a88c0f8f6a90efd183d5209fca9e98b165a80b2eae0ff37e23107687b65266a"
+    ]
+  ]
+}
