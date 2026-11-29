@@ -1,0 +1,157 @@
+{
+  "source": "5f4f8dff04de4ed1324c020a7586be32b4bb11a8",
+  "scope": "Two fresh protected NativeLink 1.7.1 lanes. Per root evaluation, collect the direct dependency whose version ranges first caused the parent CheckDeps to report Changed. For parallel checks this is the first change returned by the existing check order.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "64980f2e992102947329e1d8d669a50404ecd29e48e0e6bbdec0ffb69abd9a26",
+    "rebuilt_stock": "19f0757d38f0a29bea26137711f96beee3e6e1ec6edc0579084079c49e4eab14"
+  },
+  "validation": "Typed configured outcomes replicate. CrateInfo, publication, four ordered worker action/output digests and four Source manifest receipts match. Six sealed XZ backings and one packed Source are stable and their verified digests agree with prior qualification. Stock loadable ELF matches after instrumentation removal.",
+  "command_order": [
+    "CrateInfo",
+    "Build"
+  ],
+  "columns": [
+    "parent_family",
+    "first_changed_direct_dependency_family",
+    "valid_calls",
+    "transient_calls",
+    "transient_with_activation_calls"
+  ],
+  "rows_per_lane": [
+    [
+      ["configured_analysis", "configured_analysis", 1, 20, 0],
+      ["configured_analysis", "captured_source_snapshot", 6, 0, 0]
+    ],
+    [
+      ["configured_analysis", "configured_analysis", 1, 20, 0],
+      ["configured_analysis", "captured_source_snapshot", 12, 0, 0],
+      ["configured_analysis", "inventory", 1867, 149, 0],
+      ["inventory", "canonical_route", 151, 68, 0],
+      ["inventory", "package_load", 1, 0, 0],
+      ["inventory", "package_inventory", 20, 27, 0],
+      ["package_inventory", "canonical_route", 12, 0, 0],
+      ["package_inventory", "bzl_module", 41, 39, 0],
+      ["package_load", "bzl_module", 1, 15, 0],
+      ["canonical_route", "selected_effect_observed", 8, 56, 0],
+      ["canonical_route", "other", 504, 99, 0],
+      ["selected_effect_observed", "other", 568, 0, 0],
+      ["bzl_module", "canonical_route", 108, 92, 0],
+      ["bzl_module", "bzl_module", 293, 575, 0]
+    ]
+  ],
+  "rows_scope": "Both lanes matched. Rows cover the selected loading and analysis families. Raw evidence includes the other families.",
+  "decision": "Package inventory is the first changed dependency in 2,016 of 2,049 Build configured evaluations. In 1,867 of those calls it yields a valid value. Trial the existing DICE semantic projection pattern while keeping current observed activation, errors, pending work and fresh Source checks.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/summary.json",
+      5980,
+      "698ee5867e722f3cb81a6b8bc830705c80ebab42daf524d8105c9df5acb5967a"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/measurement.json",
+      2411,
+      "82da9aa8ec5ebaf9a42cf471f66e2eff3917c430a1b4d16e3ffc3d4e8c0115de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/timeline.json",
+      1203,
+      "faa40984ddf6f9978510c2f30070ff2817494e42900e5e13f0081afcd48655ff"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/replay-sha.json",
+      775,
+      "d2e68e62a10d59832d022d6a28b913f786003e281aac8de4f8af362961899175"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/packed-seals.json",
+      284,
+      "1917064a0a3301f7aa10c01c64c815dd93e8191c280e492b6159562ee7f788c0"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/retained-source-graph.json",
+      6968,
+      "25dc5e5b56e2df148df07ffbf43b56e658c90b415340d5fc57f56ab1561b27a8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/configured-outcomes.json",
+      382,
+      "c9e6645ede22347f650e57be4591ec4cef04bbd39c3816624c31528da23e9342"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/configured-dependencies.json",
+      1419,
+      "fc498529ebe12c9ee39cd600b48139d49734fdc30825a463789639aeddc258da"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/0-slug/nativelink.ready",
+      2060,
+      "213b5a84cc8c2ed776eacaeb352235913b8f6b1aedff54e2da0eee20265a2400"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/measurement.json",
+      2412,
+      "b521ed8641b87cd842b075f20ef7f989114220069cfec623a13149cd9019895f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/timeline.json",
+      1203,
+      "6a28c3ea197b79b5f09f45e0071a8735a79866a1c2035d219950902f6c902998"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/replay-sha.json",
+      775,
+      "00bfc64c081e5b6b6faea47bf9465417c4943d14c9fcd76f5bf0a56b27dbe966"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/packed-seals.json",
+      284,
+      "060f6a612f90f9c795701fa23de60c190aea5c622967c6278676ab2ef02d8a0d"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/retained-source-graph.json",
+      6969,
+      "5356262013d7972feb439727e2285a77145e7e702ff34abc716903af050bfd95"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/configured-outcomes.json",
+      382,
+      "c9e6645ede22347f650e57be4591ec4cef04bbd39c3816624c31528da23e9342"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/configured-dependencies.json",
+      1419,
+      "fc498529ebe12c9ee39cd600b48139d49734fdc30825a463789639aeddc258da"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.MdCye7/1-slug/nativelink.ready",
+      2060,
+      "c77faa63ca266f16e06ffe0dbcb27643006b693915728015f7d66bc2cbd90f4b"
+    ],
+    [
+      "/tmp/slug-wp425-configured-dependencies.N8EwQQ/probe-run.tail",
+      196,
+      "2f040c98e5b8c8376d3c6892d054d6ab378174dc4477694ffe283ffc005254cd"
+    ],
+    [
+      "/tmp/slug-wp425-configured-dependencies.N8EwQQ/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ]
+  ]
+}

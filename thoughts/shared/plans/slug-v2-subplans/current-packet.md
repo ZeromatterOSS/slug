@@ -20,15 +20,11 @@ reuse with current observations. Query certifies Host cycles through live DICE.
 Rooted observations retain descriptor identity, search access and source checks.
 
 Protected `eb76f6abf` matched four Rust actions and argv against Bazel 9.2.
-ActionKey projection remains deferred. Build forwards ordered distdirs. Frozen
-FileWrite passed with builtin prerequisites, as did conditional spill at `ad344eef7`.
-Sealed Archive and Source certificates reuse actual digests after fresh
-descriptor, path and scope checks. Ordinary reads and mismatches hash bytes.
-Original FDs returned `EROFS`, live writers blocked sealing with `EBUSY`, and
-foreign receipts and pre-seal drift refused. Sealed repeats passed at 64 Source
-acquisitions. A missing certificate refused acquisition 65. With both seals,
-109 rechecks took 0.242 s. Prior quota and deadline traces are in `abf266471`,
-lines 30–48. REAPI certifies sources before remote effects and publication.
+ActionKey projection stays deferred. Ordered distdirs, frozen FileWrite and
+conditional spill passed (`ad344eef7`). Sealed certificates reuse actual digests
+after fresh descriptor, path and scope checks. Other reads hash bytes. Sealing
+and refusal tests, the 64-acquisition limit and prior quota/deadline traces are
+at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
 The deadline covers remote I/O. A clock change needs reviewed finite CAS/worker
 supervision, drained readers/jobs, one sticky Source budget, fresh Execute/publication
 checks and cancellation. Held readers and post-cache-miss Host drift blocked
@@ -79,7 +75,9 @@ Keep both manifests and original file, ordered distdir and HTTPS acquisition.
 [Retained overlap][retained-overlap] finds 568 ms on four fresh Sources with equal
 manifests. All 1,078 Build configured-analysis keys were [valid in CrateInfo][configured-outcomes].
 Changed dependencies triggered 2,049 evaluations, returning 969 pending results.
-Trace the first changed edges. Keep fresh inputs and Process checks.
+[Package inventory][configured-edges] caused 2,016 of those first changes, 1,867
+with valid results. Trial a payload projection with the observed producer in
+the command closure. Keep fresh inputs and Process checks.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -220,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
 [retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
+[configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
