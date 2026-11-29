@@ -65,19 +65,17 @@ to 113–114 ms. Hash to sealed EOF, check frame and scope, and drop FD before c
 Keep both manifests and original file, ordered distdir and HTTPS acquisition.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
-[Pre-upload][preupload-native] spends 2.76–2.79 s in native and 1.33–1.35 s in graph.
-[Ready width][native-frontier-width], [first reads][first-read-cost] and
-[eager seals][seal-digest-trial] receipts.
-[Immutable overlap][immutable-overlap] finds 296–297 ms of repeat inflate.
+[Earlier pre-upload][preupload-native], [ready width][native-frontier-width],
+[first reads][first-read-cost] and [eager seals][seal-digest-trial] receipts.
+[Immutable overlap][immutable-overlap] found 296–297 ms of repeat inflate.
 [Sealed credit][capture-refund] and [sparse XZ][sparse-xz] free 91.1 MB.
 [Packed Source][native-packed] saves 145 ms at 11.4 MB peak headroom.
-[Retained overlap][retained-overlap] finds 568 ms on four fresh Sources with equal
-manifests. All 1,078 Build configured-analysis keys were [valid in CrateInfo][configured-outcomes].
-Changed dependencies triggered 2,049 evaluations, returning 969 pending results.
-[Package inventory][configured-edges] triggered 2,016 first changes, 1,867 valid.
-[Payload projection][package-projection] saves 283 ms in Build, 280 ms before
-first queue. Current observations stay in the activation closure. Repartition
-the remaining pre-queue work. Keep fresh inputs and Process checks.
+[Retained overlap][retained-overlap] found four fresh Sources with equal manifests.
+[Configured retries][configured-outcomes] led to [package inventory][configured-edges].
+[Payload projection][package-projection] saves 283 ms in Build and retains current observations.
+[Current pre-queue][current-prequeue] spends 2.40–2.44 s in native and 1.11–1.12 s
+in graph. The first reader starts 1.53–1.73 s before queue. Split that interval
+at upload, required readback and Execute. Keep fresh inputs and Process checks.
 Preserve publication, readers, quotas, clocks, PID1, rooted reads, codecs and
 history. Time equal work.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
@@ -220,6 +218,7 @@ Chronology ranges refer to `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
+[current-prequeue]: wp1225-current-prequeue-partition-2026-11-29.json
 [source-archive-phases]: wp1225-current-source-archive-phases-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json

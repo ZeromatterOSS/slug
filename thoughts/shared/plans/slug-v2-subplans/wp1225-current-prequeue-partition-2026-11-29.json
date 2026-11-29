@@ -1,0 +1,625 @@
+{
+  "source": "be6126a5c82ba257693deae99984f645067ab339",
+  "scope": "Two protected retained builds on the package-inventory projection baseline. Fresh NativeLink 1.7.1 and exact CrateInfo precede each Build.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "probe": "305c80bbf1a0ae9f57d192baf789c67fb274a9036bde47d15b2fa39410a5c850",
+    "baseline": "6c08899994b057fd030414d65e16ad9af1579d727fa62cc05da52481f9a1b827",
+    "stock_rebuild": "33b935b1976e7fe10f78a69e25474c66556612495e0ddfc68a52800dd7c68ea3"
+  },
+  "validation": "CrateInfo, four ordered worker Action and output digests, published execution, six decoded sealed XZ digests and the decoded packed Source agree with prior qualification. Stock loadable ELF matches after probe removal.",
+  "boundary_columns": [
+    "server_receive_ns",
+    "first_upload_ns",
+    "first_reader_ns",
+    "first_queue_ns",
+    "reader_to_queue_ns",
+    "build_ns",
+    "accounted_peak_kib",
+    "untimed_receive_to_reader_ns",
+    "root_native_fraction_of_receive_to_reader"
+  ],
+  "boundaries": [
+    [
+      1450826,
+      3834277408,
+      3840361212,
+      5574725868,
+      1734364656,
+      7596237739,
+      663812,
+      16903855,
+      0.9282007277363937
+    ],
+    [
+      1571746,
+      3788400940,
+      3794252113,
+      5329112101,
+      1534859988,
+      7383376777,
+      660324,
+      16718311,
+      0.9266643426058054
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "wall_ns"
+  ],
+  "phases_by_lane": {
+    "AcceptancePreparation": [
+      [
+        1,
+        3266023
+      ],
+      [
+        1,
+        3259083
+      ]
+    ],
+    "ArchiveCapture": [
+      [
+        7,
+        169545825
+      ],
+      [
+        7,
+        164748125
+      ]
+    ],
+    "ArchiveExtract": [
+      [
+        7,
+        143000096
+      ],
+      [
+        7,
+        137823645
+      ]
+    ],
+    "ArchiveSnapshot": [
+      [
+        7,
+        263769361
+      ],
+      [
+        7,
+        254958223
+      ]
+    ],
+    "ArchiveVerify": [
+      [
+        7,
+        76065242
+      ],
+      [
+        7,
+        73627732
+      ]
+    ],
+    "AttemptEntry": [
+      [
+        670,
+        198880
+      ],
+      [
+        670,
+        188151
+      ]
+    ],
+    "AttemptInjectionRevision": [
+      [
+        670,
+        123252350
+      ],
+      [
+        670,
+        126219746
+      ]
+    ],
+    "Bind": [
+      [
+        1,
+        174680
+      ],
+      [
+        1,
+        169881
+      ]
+    ],
+    "Capabilities": [
+      [
+        1,
+        419921
+      ],
+      [
+        1,
+        439162
+      ]
+    ],
+    "CloseLocalJobs": [
+      [
+        1,
+        5250
+      ],
+      [
+        1,
+        5130
+      ]
+    ],
+    "Closure": [
+      [
+        1,
+        26041
+      ],
+      [
+        1,
+        23490
+      ]
+    ],
+    "CommandPreflight": [
+      [
+        1,
+        5909644
+      ],
+      [
+        1,
+        5906044
+      ]
+    ],
+    "Connect": [
+      [
+        1,
+        143151
+      ],
+      [
+        1,
+        104640
+      ]
+    ],
+    "FilesystemOperation": [
+      [
+        123,
+        3878312
+      ],
+      [
+        123,
+        3923137
+      ]
+    ],
+    "FilesystemSnapshot": [
+      [
+        123,
+        114952423
+      ],
+      [
+        123,
+        105907974
+      ]
+    ],
+    "FindMissing": [
+      [
+        1,
+        243491
+      ],
+      [
+        1,
+        325452
+      ]
+    ],
+    "IdleDrain": [
+      [
+        669,
+        32193060
+      ],
+      [
+        669,
+        31023748
+      ]
+    ],
+    "InlineBeforeReader": [
+      [
+        1,
+        6021694
+      ],
+      [
+        1,
+        5819433
+      ]
+    ],
+    "LocalStageExecute": [
+      [
+        109,
+        277151
+      ],
+      [
+        109,
+        267701
+      ]
+    ],
+    "NativeInputs": [
+      [
+        1,
+        372512
+      ],
+      [
+        1,
+        346042
+      ]
+    ],
+    "NativePaths": [
+      [
+        406,
+        395011766
+      ],
+      [
+        406,
+        387401501
+      ]
+    ],
+    "NativeProgress": [
+      [
+        669,
+        2444378514
+      ],
+      [
+        669,
+        2400128940
+      ]
+    ],
+    "NativeRepositories": [
+      [
+        56,
+        346184260
+      ],
+      [
+        56,
+        340149252
+      ]
+    ],
+    "NativeWorkspaces": [
+      [
+        207,
+        1703160538
+      ],
+      [
+        207,
+        1672555717
+      ]
+    ],
+    "OpenFirstSource": [
+      [
+        1,
+        60470
+      ],
+      [
+        1,
+        30690
+      ]
+    ],
+    "Origins": [
+      [
+        1,
+        3610
+      ],
+      [
+        1,
+        3650
+      ]
+    ],
+    "OutputClaims": [
+      [
+        1,
+        17696532
+      ],
+      [
+        1,
+        18940487
+      ]
+    ],
+    "RegistryRetirement": [
+      [
+        1,
+        9210
+      ],
+      [
+        1,
+        7150
+      ]
+    ],
+    "RequestConfig": [
+      [
+        1,
+        120391
+      ],
+      [
+        1,
+        121371
+      ]
+    ],
+    "RetrySealDrop": [
+      [
+        669,
+        2239325
+      ],
+      [
+        669,
+        2200275
+      ]
+    ],
+    "RootCompute": [
+      [
+        670,
+        1118900900
+      ],
+      [
+        670,
+        1114412719
+      ]
+    ],
+    "SourceAcquire": [
+      [
+        4,
+        88991284
+      ],
+      [
+        4,
+        88483362
+      ]
+    ],
+    "SourceAdopt": [
+      [
+        4,
+        21380
+      ],
+      [
+        4,
+        21680
+      ]
+    ],
+    "SourceBootstrap": [
+      [
+        4,
+        14207258
+      ],
+      [
+        4,
+        14156300
+      ]
+    ],
+    "SourceFinalize": [
+      [
+        4,
+        128057635
+      ],
+      [
+        4,
+        127055851
+      ]
+    ],
+    "SourcePopulate": [
+      [
+        4,
+        331817100
+      ],
+      [
+        4,
+        329432448
+      ]
+    ],
+    "TemplatePrepare": [
+      [
+        1,
+        60084646
+      ],
+      [
+        1,
+        60049616
+      ]
+    ],
+    "TerminalSelection": [
+      [
+        1,
+        5969685
+      ],
+      [
+        1,
+        5887304
+      ]
+    ],
+    "TransportConfig": [
+      [
+        1,
+        6450
+      ],
+      [
+        1,
+        11150
+      ]
+    ],
+    "WorkspaceArchive": [
+      [
+        7,
+        577647547
+      ],
+      [
+        7,
+        558861700
+      ]
+    ],
+    "WorkspaceExecute": [
+      [
+        25,
+        248499819
+      ],
+      [
+        25,
+        247979787
+      ]
+    ],
+    "WorkspaceFilesystem": [
+      [
+        123,
+        125567228
+      ],
+      [
+        123,
+        116704768
+      ]
+    ],
+    "WorkspaceInitialize": [
+      [
+        57,
+        182508119
+      ],
+      [
+        57,
+        183974332
+      ]
+    ],
+    "WorkspaceObserve": [
+      [
+        1,
+        32950
+      ],
+      [
+        1,
+        71001
+      ]
+    ],
+    "WorkspacePreflight": [
+      [
+        207,
+        4140801
+      ],
+      [
+        207,
+        4203672
+      ]
+    ],
+    "WorkspaceSnapshot": [
+      [
+        4,
+        564589483
+      ],
+      [
+        4,
+        560624136
+      ]
+    ]
+  },
+  "nesting": [
+    "NativeProgress contains the native demand families. NativeWorkspaces contains workspace preflight, initialization, Source snapshots and each operation.",
+    "WorkspaceSnapshot contains SourceAcquire, SourceBootstrap, SourcePopulate, SourceFinalize and SourceAdopt. Archive and filesystem operation subphases are nested under the respective workspace site.",
+    "First queue comes from the NativeLink action record on the local host clock. Reader-to-queue time includes all remaining staging and transport through worker queue admission."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/summary.json",
+      5978,
+      "5cdbf266933d85bd4af24d5262c6ec482f609e8701b72f2c3374c7952fc3e639"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/measurement.json",
+      2411,
+      "4e94aba9da2b2f1c076ac15bc4560203402350c918dca25cb21468ef1e22f8af"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/timeline.json",
+      1203,
+      "2e80a6d7f191d9819c68774b822521dca68ef90bf83cbddb137da4c741c3ba44"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/replay-sha.json",
+      775,
+      "29b258c11fabc0f4de4117b39fed1a887a3c58b5e38ae2df937db370701df037"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/packed-seals.json",
+      284,
+      "54c0f5b0d4728fc750fe6c86533fd43572f0a2f4baae5b12e1bff9e1450f383f"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/preupload.json",
+      2837,
+      "20591e2b5e81cf4aa64ea04cf411733a9c00d2ac1226baf4e4352aef03e78555"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/build.window.json",
+      155,
+      "3afe468e081a8caee93986dc17ee961ab4d6fa5d393d100d3ec49ae42d0f4be3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/0-slug/nativelink.ready",
+      2060,
+      "8ad7523b3f908f53be998113f003b45df783ffacbd9bab948b1b06ddd6faee15"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/measurement.json",
+      2410,
+      "0705219258d9d2fe50f95bff36fe8998aef02a31c999855d34063dddccdaf178"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/timeline.json",
+      1203,
+      "997197e62ca675f3772079ef0229f585f960d31ebc41173b606fcd5e8f3aa3a3"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/replay-sha.json",
+      775,
+      "3e83a3646a812c297af38e8c698466685c20e91ac018004e46bd041348d72cd8"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/packed-seals.json",
+      284,
+      "15f54fe576cd2410ee7723149316305fef03c856f6533ea90df3431db8c6726b"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/preupload.json",
+      2838,
+      "644236137152551bd97a7a56466fac9ace9560ccf54b7099ef9e71a83d0854bd"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/build.window.json",
+      155,
+      "018d53c0f0e67dc9a4dc6dbbeab43cdf8eff4dbf0e0db9a1fd02bcf806c17cb1"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/prime.stdout",
+      154,
+      "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+    ],
+    [
+      "/run/media/system/Colossus/dev/.bp.iPeLaH/1-slug/nativelink.ready",
+      2060,
+      "ef1e86e0d8637e60a13085944fb8084e64ed053fda714c093ee1c560a7542d51"
+    ],
+    [
+      "/tmp/slug-wp425-current-prequeue.lcSGNH/probe-run.tail",
+      196,
+      "615a30934d3a5aeea08a95c59b98160f1dfd8f8c10fabf706f5bf14c40d04a3d"
+    ],
+    [
+      "/tmp/slug-wp425-current-prequeue.lcSGNH/probe-compile.tail",
+      16384,
+      "4d46b78652b882b76c52080bf905deed0f8a9a30c6035b2ddd8b40ecfcd7ebed"
+    ],
+    [
+      "/tmp/slug-wp425-current-prequeue.lcSGNH/rebuilt-elf-differences.tail",
+      35,
+      "ae15a4f435b49161dd08a9e3cf4a3754de2378d8dcea674e585139ca6e517511"
+    ]
+  ],
+  "decision": "Native workspace work takes 1.67\u20131.70 s with 559\u2013578 ms in seven Archive operations and 561\u2013565 ms in four Source snapshots. Root and native work account for 92.7\u201392.8 percent from server receipt to first upload reader. Measure upload completion, required readback and first Execute within the remaining 1.53\u20131.73 s before queue."
+}
