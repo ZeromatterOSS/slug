@@ -1,0 +1,127 @@
+{
+  "source": "29fae03f91c0b99831292239caf90a10434fd4eb",
+  "variant": "Two overlapping verified uploads for adjacent rooted Source digests, with ordered outcomes.",
+  "validation": [
+    "Six focused REAPI tests passed, including second completion before first failure and dropping a running sibling after first failure.",
+    "Protected one-shot, retained and contended startup passed for candidate and restored serial binaries.",
+    "All five completed retained Builds reproduced the pinned CrateInfo prewarm, all four worker outputs and the same six sealed backings in each retained daemon."
+  ],
+  "columns": [
+    "lane",
+    "wall_ns",
+    "first_worker_ns",
+    "verified_rss_kib",
+    "accounted_rss_kib",
+    "unverified_samples"
+  ],
+  "rows": [
+    [
+      "base-a",
+      11080923969,
+      8363731921,
+      658120,
+      658120,
+      2
+    ],
+    [
+      "candidate-a",
+      11605923373,
+      8678446576,
+      657808,
+      657808,
+      0
+    ],
+    [
+      "candidate-b",
+      11792049007,
+      8756978732,
+      656736,
+      656736,
+      1
+    ],
+    [
+      "base-b",
+      11529032274,
+      8698958446,
+      656504,
+      656504,
+      1
+    ]
+  ],
+  "means_wall_then_first_worker_ns": {
+    "base": [
+      11304978121.5,
+      8531345183.5
+    ],
+    "candidate": [
+      11698986190,
+      8717712654
+    ]
+  },
+  "trace": {
+    "window": "Spans before entry to the first remote execution path and spans after that entry.",
+    "rows": {
+      "post_remote_pair": {
+        "bytes": 28299,
+        "calls": 2,
+        "peak_in_flight": 2,
+        "wall_ns": 89857549
+      },
+      "post_remote_single": {
+        "bytes": 25754,
+        "calls": 4,
+        "peak_in_flight": 0,
+        "wall_ns": 21563475
+      },
+      "pre_remote_pair": {
+        "bytes": 512302497,
+        "calls": 21,
+        "peak_in_flight": 2,
+        "wall_ns": 1110216053
+      },
+      "pre_remote_single": {
+        "bytes": 93835120,
+        "calls": 16,
+        "peak_in_flight": 0,
+        "wall_ns": 244589459
+      }
+    },
+    "first_worker_ns": 8699483848,
+    "installed_cli_sha256": "117173a99900e60e323d1d5b11f469a5698646345be37b9638285b23603c2047",
+    "raw": {
+      "path": "/run/media/system/Colossus/dev/.bp.YqqIo6/summary.json",
+      "sha256": "43a86df6e9a5217d190d8830f33f9c3513d992e9990a2116e826bd53e50ac586"
+    }
+  },
+  "decision": "Restore serial staging. Both candidate pairs took longer to reach the first worker and finish the Build.",
+  "next": "Publish only changed raw path cells between confirmed native attempt commits. Preserve full initial installation, source/version retry recovery, selected publication and restoration.",
+  "baseline_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+  "candidate_cli_sha256": "331b6d24a3b5f71416469ab88e68caa8c14eca113871800e601b6cc578ba6e1d",
+  "restored_cli_sha256": "7a33f7ac37f1c23fe88b04723dd3389c5843ae6337cf85fe6443ee844d84c2e2",
+  "candidate_source_sha256": "7632cb5951aa69219e95acd3ecf0a760ecaed417de320fbc763dfb927726b01c",
+  "candidate_startup_sha256": "8a5ce2c34636898b3ae7f6bb23ec56f06c27f29251705b389076617e1d3446ea",
+  "restored_startup_sha256": "c535327915558965589ee7c9c2f1900deaa2ed22f5f2f27c824408eb63f11c16",
+  "raw": {
+    "path": "/run/media/system/Colossus/dev/.bp.uBCY1R/summary.json",
+    "sha256": "57c4162ba419a8673bf3e96987a8e76bd2e518274929a417c0891dcd29d35a9e"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ]
+}
