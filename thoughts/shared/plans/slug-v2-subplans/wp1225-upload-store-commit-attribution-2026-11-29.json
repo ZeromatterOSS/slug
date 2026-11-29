@@ -1,0 +1,178 @@
+{
+  "source": "15a9a0e55c1834d7f6c21d15e0960b5509ba2971",
+  "scope": "Protected pinned SHA Rust Build after exact CrateInfo on one retained daemon, fresh verifying NativeLink 1.7.1 using fast and slow filesystem stores on ext4. Only reader uploads before first worker queue enter the digest join.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_ns": 9046110441,
+  "first_worker_ns": 6451443857,
+  "pairing": "Each digest and size matched both native temp-to-content renames by inotify cookie. The client stamped admission, verified finish enqueue, polling handoff and committed-size acceptance. Store events use userspace observation time on the same host, with an overflow check and a bounded event table. Later-tier attribution uses the tier whose content rename was observed last.",
+  "store_observer": {
+    "events": 20247,
+    "max_read_batch_bytes": 1248
+  },
+  "later_reader_uploads_excluded": 9,
+  "columns": [
+    "uploads",
+    "bytes",
+    "upload_begin_to_finish_queue_ns",
+    "finish_queue_to_verified_reply_ns",
+    "finish_queue_to_handoff_ns",
+    "handoff_to_last_write_if_later_ns",
+    "later_tier_handoff_or_last_write_to_close_ns",
+    "later_tier_close_to_rename_ns",
+    "last_rename_to_reply_ns",
+    "slow_tier_later_or_tied",
+    "rename_observed_after_reply"
+  ],
+  "totals": [
+    59,
+    606137652,
+    587848585,
+    473927532,
+    106341,
+    3543674,
+    464591908,
+    2527422,
+    3158187,
+    39,
+    0
+  ],
+  "by_size_columns": [
+    "start_inclusive_bytes",
+    "end_exclusive_bytes",
+    "phase_columns"
+  ],
+  "by_size": [
+    [
+      0,
+      4096,
+      [
+        9,
+        9023,
+        934164,
+        30637060,
+        18031,
+        696752,
+        28919963,
+        489053,
+        513261,
+        6,
+        0
+      ]
+    ],
+    [
+      4096,
+      65536,
+      [
+        14,
+        226585,
+        1294985,
+        48784895,
+        18670,
+        1314425,
+        46153016,
+        593262,
+        705522,
+        5,
+        0
+      ]
+    ],
+    [
+      65536,
+      1048576,
+      [
+        10,
+        4508614,
+        5294069,
+        50024877,
+        13270,
+        463961,
+        48811736,
+        297940,
+        437970,
+        9,
+        0
+      ]
+    ],
+    [
+      1048576,
+      16777216,
+      [
+        20,
+        118585324,
+        119289249,
+        129795159,
+        38460,
+        775736,
+        127085114,
+        877485,
+        1018364,
+        15,
+        0
+      ]
+    ],
+    [
+      16777216,
+      null,
+      [
+        6,
+        482808106,
+        461036118,
+        214685541,
+        17910,
+        292800,
+        213622079,
+        269682,
+        483070,
+        4,
+        0
+      ]
+    ]
+  ],
+  "native_source": [
+    "https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-store/src/filesystem_store.rs#L1705-L1755",
+    "https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-store/src/filesystem_store.rs#L1887-L1890",
+    "https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-store/src/fast_slow_store.rs#L525-L581"
+  ],
+  "interpretation": [
+    "The wait totals 474 ms. About 465 ms lies from finish handoff or the last observed write, whichever was later, to the later tier closing the temp file. NativeLink flushes and syncs before close and rename. This interval includes dispatch and observer scheduling and does not time the sync call itself.",
+    "All 118 matched renames were observed before their verified reply. Post-rename receipt totals 3.16 ms. The six blobs at least 16 MiB account for 215 ms of reply wait. The 23 blobs below 64 KiB account for 79 ms.",
+    "Keep the current verified upload path and both durable stores on the protected comparison. The previous broad upload pairing lost on equal work. Trace native repository Execute admission, launch, capture and reap to resolve the next unpartitioned startup phase."
+  ],
+  "restored_installed_sha256": "5027b6e7f1cbf00558479760501310ce5343a2038516e7326bd7918185723839",
+  "raw": {
+    "summary.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.Sdbd4Y/summary.json",
+      "bytes": 2448,
+      "sha256": "f3cd90c50bdc48e17832d7117a6e6c8cba6ff958f1969cda6694215ae153bfd4"
+    },
+    "upload-commit.json": {
+      "path": "/run/media/system/Colossus/dev/.bp.Sdbd4Y/retained/upload-commit.json",
+      "bytes": 13773,
+      "sha256": "2819e22fd3f2c07b882a013ae1c8842ec5961ad89f5a4a5b0a87b7adc0a91bad"
+    },
+    "restored-qualification.tail": {
+      "path": "/tmp/slug-wp425-upload-commit.0NCy28/restored-qualification.tail",
+      "bytes": 154,
+      "sha256": "2caf8876c344fab64aae8e375d57583fe620060197c173fa7f944562142dee7e"
+    }
+  }
+}
