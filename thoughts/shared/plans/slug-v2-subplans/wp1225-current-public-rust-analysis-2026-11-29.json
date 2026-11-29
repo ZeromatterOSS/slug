@@ -1,0 +1,256 @@
+{
+  "source": "ad0bf9d1548f6b70a4db98aab0445cc2af97e73c",
+  "prior": [
+    "08-ruleset-and-command-conformance.md#public-rust-cquery-prerequisite",
+    "wp1225-installed-lease-quota-sweep-2026-11-29.json",
+    "wp1225-retained-input-closure-2026-11-29.json"
+  ],
+  "scope": "Fresh output destinations on the same host. Use the current O3 installed qualification image, pinned Bazel 9.2.0, and the unmodified rules_rust 0.73 workspace. Exercise public Starlark cquery and text aquery for cold, repeat, edition 2021, and restored edition 2024.",
+  "controls": "Reuse the packaged Bazel install. Pin CC and PATH equally. Both tools receive one staged file registry and the same distdir. The Bazel downloader allows only the locally mirrored six verified Rust archives and pinned tinyjson crate. The initial attempt established that the supplemental tinyjson URL must be included in the offline mirror.",
+  "validation": "Exact fixture and Bazel CrateInfo bytes in all four states on both installed routes. Compare Rustc, SymlinkTree, and RunfilesTree order, paths by configuration domain, argv, environment and execution information. Validate each edit and byte-exact restoration within its tool. Bazel changes only its Rustc ActionKey on the edition edit. Cross-tool configuration and ActionKey byte identity remain separate obligations.",
+  "daemon_identity": "Hold one authenticated generation through all eight commands for Bazel and one for retained Slug. Each one-shot Slug command runs without a retained output base.",
+  "measurement": "Recorded command durations are fixture diagnostics. The matched remote Build gate uses its separate uninstrumented timing procedure.",
+  "output_root": "/run/media/system/Colossus/dev/.iq.GGQSPr",
+  "projection_source": "9ba550527c4ee457a478cb7b6b403d2c6bbdc895:tools/v2_oracle/rust_aquery_compare.py",
+  "fixture": "rules-rust-073-toolchain-owner",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "workspace_module_sha256": "a357133030b94360b37061f380984caa374f7383841fabdc8c5d26bc114e3b10",
+  "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+  "slug_sha256": "04004c90bb367b13696f0664dac2382ae2c108cf04fe026967c4b49c197ec6bc",
+  "case_order": [
+    "crate_info_edition_2024",
+    "warm_crate_info_edition_2024",
+    "crate_info_edition_2021",
+    "crate_info_restored_edition_2024"
+  ],
+  "row_columns": [
+    "case",
+    "exit",
+    "elapsed ns",
+    "stdout bytes",
+    "stdout sha256"
+  ],
+  "lanes": {
+    "bazel": {
+      "generation": [
+        1583202,
+        "190399992"
+      ],
+      "records": [
+        [
+          "crate_info_edition_2024",
+          0,
+          10694515746,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_edition_2024",
+          0,
+          70724454,
+          20176,
+          "f4a571697df768c4cdb373bf57e2acfcb01d6301adaa366f88a5ca738aa5ef73"
+        ],
+        [
+          "warm_crate_info_edition_2024",
+          0,
+          36367321,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "warm_rust_actions_edition_2024",
+          0,
+          34722174,
+          20176,
+          "f4a571697df768c4cdb373bf57e2acfcb01d6301adaa366f88a5ca738aa5ef73"
+        ],
+        [
+          "crate_info_edition_2021",
+          0,
+          8971251220,
+          154,
+          "1308efb97353a2bfaa1a324a2ed442538fb47601870f18db04c89bfe104ec07d"
+        ],
+        [
+          "rust_actions_edition_2021",
+          0,
+          35032516,
+          20176,
+          "04a7918003f63b0038452443de56e87aaa61ce83b9578ed3fd6ef719b54f4bd0"
+        ],
+        [
+          "crate_info_restored_edition_2024",
+          0,
+          9113565542,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_restored_edition_2024",
+          0,
+          34653304,
+          20176,
+          "f4a571697df768c4cdb373bf57e2acfcb01d6301adaa366f88a5ca738aa5ef73"
+        ]
+      ]
+    },
+    "installed-one-shot": {
+      "generation": null,
+      "records": [
+        [
+          "crate_info_edition_2024",
+          0,
+          14986625342,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_edition_2024",
+          0,
+          14967242527,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ],
+        [
+          "warm_crate_info_edition_2024",
+          0,
+          16213810266,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "warm_rust_actions_edition_2024",
+          0,
+          15375615469,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ],
+        [
+          "crate_info_edition_2021",
+          0,
+          14955604981,
+          154,
+          "1308efb97353a2bfaa1a324a2ed442538fb47601870f18db04c89bfe104ec07d"
+        ],
+        [
+          "rust_actions_edition_2021",
+          0,
+          15081807250,
+          24636,
+          "aecabdc37ac9ec98a8cee9d47b057277a20cce2f8379e216042e4642ff35fc99"
+        ],
+        [
+          "crate_info_restored_edition_2024",
+          0,
+          14567553079,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_restored_edition_2024",
+          0,
+          15136652623,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ]
+      ],
+      "aquery_matches": true
+    },
+    "installed-daemon": {
+      "generation": 1594615,
+      "records": [
+        [
+          "crate_info_edition_2024",
+          0,
+          15759383825,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_edition_2024",
+          0,
+          12679918957,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ],
+        [
+          "warm_crate_info_edition_2024",
+          0,
+          11188873540,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "warm_rust_actions_edition_2024",
+          0,
+          11257171786,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ],
+        [
+          "crate_info_edition_2021",
+          0,
+          11628799375,
+          154,
+          "1308efb97353a2bfaa1a324a2ed442538fb47601870f18db04c89bfe104ec07d"
+        ],
+        [
+          "rust_actions_edition_2021",
+          0,
+          11555077310,
+          24636,
+          "aecabdc37ac9ec98a8cee9d47b057277a20cce2f8379e216042e4642ff35fc99"
+        ],
+        [
+          "crate_info_restored_edition_2024",
+          0,
+          11574381444,
+          154,
+          "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de"
+        ],
+        [
+          "rust_actions_restored_edition_2024",
+          0,
+          12977677630,
+          24636,
+          "b0fa9d37c2becf8d556c99439ac2e1e761ca2434df0b4fb4267a5787e4b90bf0"
+        ]
+      ],
+      "aquery_matches": true
+    }
+  },
+  "decision": "Accept this refreshed public Rust analysis slice. Production activation and the retained Build wall gate remain open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/analysis.json",
+      5621,
+      "d6b40870f05f1f729c0de67d5c680971890729352efb5bfe944b23b4b6e1791f"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/analysis.tail",
+      1373,
+      "a96247e72ec8ca48ad6d884f585f6937f767d485851bf8e56075899c1493d0f0"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/analysis_routes.py",
+      4835,
+      "cc39d4452848ed8e403eb3ce0cc2c4a0ef799ad62282f56525e3d68a44b3505b"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/aquery-projection.py",
+      16162,
+      "95d21d3901b75c68ffe1e061205783ccaa56d690b47567b24b34625906fbdb10"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/analysis-incomplete-mirror.tail",
+      2932,
+      "58f05e31b2b7ee84ba75b6d7b5ac9486098437e7b3b0f423f7603b3d2d131ec4"
+    ]
+  ]
+}

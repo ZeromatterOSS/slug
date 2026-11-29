@@ -17,7 +17,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Installed sweep][installed-sweep] refreshed lease, quota and lifecycle proofs.
 [Packed decode][source-archive-phases] takes 61–62 ms. Continue installed integration.
 
-[CrateInfo][rust-oracle] and actions match four [Stage 8][stage8] cases.
+[CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -176,7 +176,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [design]: wp1225-general-repository-workspace-design.md
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
-[stage8]: 08-ruleset-and-command-conformance.md#public-rust-cquery-prerequisite
+[stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
