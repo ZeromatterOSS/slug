@@ -69,17 +69,17 @@ complete recovery and reduced mean retained Build wall from 11.465 s to 10.657 s
 Earlier preparation receipts are indexed at `03ccf8134`, lines 69–84.
 [Pinned Archive reuse][pinned-archive-reuse] advanced the first worker
 501–530 ms. [Resolver checks][resolver-deps] traced 756 ms to MODULE registration.
-[Producer attribution][module-registration] measured 737 ms rebuilding 15,096
-discarded rows. [Registration accumulation][registration-accumulator] reduced
-merge and seal from 323 to 45 ms and advanced the first worker by 320 ms on
-average. [Verified registration batches][registration-verified-dependencies] advanced the
+[Registration accumulation][registration-accumulator] reduced merge and seal
+from 323 to 45 ms and advanced the first worker by 320 ms on average. [Verified registration batches][registration-verified-dependencies] advanced the
 first worker by 223 ms and saved 61 ms combined on the protected paired run.
 DICE publishes exact activation on consumption. Loading uses ordinary ordered
 requests for misses and preserves transient Needs. [First Execute timing][first-execute]
 places 3.36 s in native progress, including 2.52 s in Workspace and 970 ms
-in Source bootstrap. [Source attribution][source-bootstrap] measured 527 ms
-extracting four gzip archives. Extend charged replay to exact verified gzip
-inputs, preserving fresh compressed checks and both complete manifests.
+in Source bootstrap. [Gzip trial][source-gzip] rejected raw replay after 193 MiB
+of backing pressure displaced the XZ cohort and the largest gzip entry.
+Trial the Rust zlib-rs decoder through existing gzip framing. Isolated
+decode saved 120 ms with exact bytes. Audit allocator bounds, update both
+dependency locks and apply the protected timing and lifecycle gates.
 Keep atomic publication, existing readers, native quotas, clocks, launcher/PID1,
 rooted reads, codec and history checks. Compare equal work for timing.
 Private message parsing, blind repeats, presumed API repair,
@@ -228,10 +228,9 @@ Full chronology is pinned to Git commit
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [registration-verified-dependencies]: wp1225-registration-verified-dependencies-2026-11-28.json
 [registration-accumulator]: wp1225-registration-observation-accumulator-2026-11-28.json
-[module-registration]: wp1225-module-registration-attribution-2026-11-28.json
 [resolver-deps]: wp1225-resolution-dependency-attribution-2026-11-28.json
 [pinned-archive-reuse]: wp1225-pinned-archive-identity-reuse-2026-11-28.json
-[source-bootstrap]: wp1225-source-bootstrap-attribution-2026-11-28.json
+[source-gzip]: wp1225-source-gzip-replay-pressure-2026-11-29.json
 [first-execute]: wp1225-first-execute-preparation-2026-11-28.json
 [current-retained-gate]: wp1225-retained-bazel-after-registration-2026-11-28.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml

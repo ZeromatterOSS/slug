@@ -1,0 +1,156 @@
+{
+  "source": "01c0b21797695990e32ddf1677c229bb348c0379",
+  "scope": "Protected retained Rust Build with exact CrateInfo and all four pinned worker outputs. The gzip replay candidate was refused because it removed accepted XZ backing custody.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "tests_passed": 44,
+  "pressure_columns": [
+    "retained_bytes",
+    "requested_bytes",
+    "retained_limit",
+    "native_fds",
+    "requested_fds",
+    "fd_limit",
+    "backing_bytes",
+    "requested_backing",
+    "backing_limit"
+  ],
+  "pressure": [351820544, 160, 536870912, 262, 0, 512, 6644760576, 2147483648, 8589934592],
+  "backing_shortfall_bytes": 202309632,
+  "columns": [
+    "module",
+    "CrateInfo",
+    "CrateInfo+Build"
+  ],
+  "rows_contain": [
+    "hits",
+    "misses",
+    "publications"
+  ],
+  "gzip": {
+    "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2": [
+      "rules_rust/0.73.0",
+      [0, 1, 1],
+      [0, 2, 2]
+    ],
+    "3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43": [
+      "rules_kotlin/1.9.6",
+      [0, 1, 1],
+      [1, 1, 1]
+    ],
+    "8625cc7b7b2952e38101e17b4a9e7c043b3a79f55d26e4772819891998725e16": [
+      "apple_support/1.24.2",
+      [0, 1, 1],
+      [1, 1, 1]
+    ],
+    "283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a": [
+      "rules_cc/0.2.17",
+      [0, 1, 1],
+      [1, 1, 1]
+    ]
+  },
+  "sealed_xz_before": [
+    [1, 4624140, 389042688],
+    [1, 4624141, 21228544],
+    [1, 4624142, 41669120],
+    [1, 4624143, 7398400],
+    [1, 4624144, 194702336],
+    [1, 4624145, 166473728]
+  ],
+  "sealed_xz_after": [],
+  "sealed_gzip_before": [
+    [1, 4624139, 25559040],
+    [1, 4641590, 675840],
+    [1, 4667556, 224337920],
+    [1, 4670549, 2344960]
+  ],
+  "sealed_gzip_after": [
+    [1, 4667558, 224337920]
+  ],
+  "decoder": {
+    "scope": "Isolated four actual Source gzip streams. Warm file pages, fixed mixed parser-sized reads, equal byte counts and SHA-256 across both decoders. No rooted IO, Source charging or protected command timings in this comparison.",
+    "decoded": [
+      [
+        "apple_support.1.24.2.tar.gz",
+        675840,
+        "6c50b45486983a7a7832e4f421b0a9db30a25ddf4b06aa15e4ea1e9445a4db00"
+      ],
+      [
+        "rules_cc-0.2.17.tar.gz",
+        2344960,
+        "5cbbf430e60b454d3582e77c8cd3b99566891a4400736331107da79e7d4078d9"
+      ],
+      [
+        "rules_kotlin-v1.9.6.tar.gz",
+        25559040,
+        "7a79db241154302e750366af6ef160f882cb8069e0a26ce8a1dc6f1ea38d0467"
+      ],
+      [
+        "rules_rust-0.73.0.tar.gz",
+        224337920,
+        "a4be017cc742b9f7205ec024b16bd5183e5ef2166dce692e67a86be70f7b1c32"
+      ]
+    ],
+    "samples_ns": {
+      "miniz-direct": [402148386, 402592758, 402775008, 403499412],
+      "zlib-rs-direct": [283348746, 282988305, 282506294, 282977995],
+      "miniz-buffered": [403755693, 402679239, 403786603, 403840564]
+    },
+    "mean_ns": {
+      "miniz-direct": 402753891,
+      "zlib-rs-direct": 282955335,
+      "miniz-buffered": 403515524.75
+    },
+    "source_sha256": "1298ec2f1227701bf0f6164a60d95e605637acd1662e0d39f0c9d048794baf7f",
+    "trial_lock_sha256": "51fe7af678f5e33d044b5840af5a3a33a7c5edf74567b77917f61aba292a5e23"
+  },
+  "decision": [
+    "Keep the fixed bank and existing six XZ backings. Selective eviction of the three small gzip maps would still leave the required reservation short, so raw sealed replay would lose rules_rust in the same command.",
+    "Advance flate2 1.1.9 with the Rust zlib-rs 0.6.8 backend for a bounded decoder trial. The isolated measurement controls bytes, read sizes and decoded output digests. It does not establish Slug command savings.",
+    "Audit explicit decoder and header memory for both BCR and generated gzip paths. Preserve TAR parsing, checksum and trailer validation, concatenation, exact byte/cancellation limits and both Source manifests. Update Cargo and Bazel dependency locks together. Require protected exact-output ABBA with six unchanged XZ backings, at least 100 ms first-worker saving, no combined wall regression and at most 2 percent peak RSS growth."
+  ],
+  "raw": {
+    "first_candidate": {
+      "path": "/run/media/system/Colossus/dev/.bp.lLkQvH/candidate-a/measurement.json",
+      "sha256": "136dfcd013ce32d09b6bd3f012c52d14401a5351129dc9c8fa3a15263d354aa5"
+    },
+    "resource_trace": {
+      "path": "/run/media/system/Colossus/dev/.bp.47yPXd/candidate-trace/measurement.json",
+      "sha256": "1acea2c768ca6fdc92040253881711368e1f8afe7a0510613e999c78f093f430"
+    },
+    "codec_benchmark": {
+      "path": "/tmp/slug-wp425-gzip-source-replay.6KSkRP/decoder/result.json",
+      "sha256": "1b27a76bce1c1621acefaf39141122666b2b46eaeaef1b853cf73246b920c6ad"
+    },
+    "candidate_patches": {
+      "path": "/tmp/slug-wp425-gzip-source-replay.6KSkRP/retired/patches.sha256",
+      "sha256": "46194654bc2b110220df9ddd380ba4830f24b0d478929a99cfb9778ed588e688"
+    },
+    "core_tests": {
+      "path": "/tmp/slug-wp425-gzip-source-replay.6KSkRP/core-tests.tail",
+      "sha256": "b30480937ecbd627b1b3408a6a02f13e3b21254fd0a44d2b802f1714145b7603"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
