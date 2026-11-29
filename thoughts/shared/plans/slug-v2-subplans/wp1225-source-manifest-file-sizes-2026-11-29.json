@@ -1,0 +1,277 @@
+{
+  "source": "8f798d15dcf026e588a55721e00b3a189014edc5",
+  "scope": "Protected retained SHA-pinned Rust Build after exact CrateInfo and fresh NativeLink. Fixed size bins cover actual opened tree regulars during the four writable and four frozen Source captures.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "worker_outputs": [
+    [
+      "libsupport-483290713.rlib",
+      "a8d04ec782c269d77c5059a8ab458f30a2462e41ccfd5338fe7082bf086cb53e/4242"
+    ],
+    [
+      "libtinyjson-1317710085.rlib",
+      "7b277a1adee0a3257aecf8a41c7ae4a56dc054ccb2ed3ab5e3d0bd4009e5b877/410966"
+    ],
+    [
+      "probe",
+      "8f99895144c6f79d9b21e03a4efa67ed0f41ce0019cb35309ffe9dde8ddc9d78/3887208"
+    ],
+    [
+      "process_wrapper",
+      "2a23196a2c52a87a91a372554a64ee5733a8696ab33bae549ae2947d77471ddb/828680"
+    ]
+  ],
+  "unchanged_sealed_xz_backings": 6,
+  "build_wall_ns": 9375214307,
+  "first_worker_ns": 6465863373,
+  "band_columns": [
+    "file_count",
+    "bytes",
+    "payload_and_tail_wall_ns_writable",
+    "payload_and_tail_wall_ns_frozen"
+  ],
+  "captures": [
+    {
+      "capture": 0,
+      "matched_pinned_archive": null,
+      "archive_sha256": null,
+      "regular_files": 349,
+      "bytes": 2010995,
+      "largest_file_bytes": 96625,
+      "files_over_4_mib_parent_count": null,
+      "manifest_wall_ns_writable_frozen": [
+        4734508,
+        4817749
+      ],
+      "bands": {
+        "Empty": [
+          9,
+          0,
+          37570,
+          37570
+        ],
+        "1-4096": [
+          237,
+          324425,
+          1068325,
+          1062692
+        ],
+        "4097-16384": [
+          74,
+          628245,
+          553533,
+          553982
+        ],
+        "16385-65536": [
+          26,
+          819552,
+          435271,
+          437353
+        ],
+        "65537-262144": [
+          3,
+          238773,
+          109970,
+          110320
+        ]
+      }
+    },
+    {
+      "capture": 1,
+      "matched_pinned_archive": null,
+      "archive_sha256": null,
+      "regular_files": 130,
+      "bytes": 556969,
+      "largest_file_bytes": 90339,
+      "files_over_4_mib_parent_count": null,
+      "manifest_wall_ns_writable_frozen": [
+        1338176,
+        1360505
+      ],
+      "bands": {
+        "Empty": [
+          4,
+          0,
+          13380,
+          13370
+        ],
+        "1-4096": [
+          94,
+          102993,
+          329102,
+          326841
+        ],
+        "4097-16384": [
+          25,
+          179693,
+          149961,
+          150950
+        ],
+        "16385-65536": [
+          5,
+          103262,
+          56150,
+          56810
+        ],
+        "65537-262144": [
+          2,
+          171021,
+          75130,
+          75620
+        ]
+      }
+    },
+    {
+      "capture": 2,
+      "matched_pinned_archive": "rules_kotlin-v1.9.6.tar.gz",
+      "archive_sha256": "3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43",
+      "regular_files": 86,
+      "bytes": 25478800,
+      "largest_file_bytes": 7935636,
+      "files_over_4_mib_parent_count": 1,
+      "manifest_wall_ns_writable_frozen": [
+        12040997,
+        11915286
+      ],
+      "bands": {
+        "Empty": [
+          3,
+          0,
+          13760,
+          14680
+        ],
+        "1-4096": [
+          59,
+          84884,
+          288902,
+          300041
+        ],
+        "4097-16384": [
+          16,
+          98069,
+          127621,
+          132420
+        ],
+        "16385-65536": [
+          3,
+          76293,
+          46480,
+          46110
+        ],
+        "1048577-4194304": [
+          3,
+          9348362,
+          3958595,
+          3959125
+        ],
+        "4194305-16777216": [
+          2,
+          15871192,
+          6900237,
+          6746886
+        ]
+      }
+    },
+    {
+      "capture": 3,
+      "matched_pinned_archive": "rules_rust-0.73.0.tar.gz",
+      "archive_sha256": "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2",
+      "regular_files": 3544,
+      "bytes": 221054883,
+      "largest_file_bytes": 30793187,
+      "files_over_4_mib_parent_count": 11,
+      "manifest_wall_ns_writable_frozen": [
+        148927664,
+        146492115
+      ],
+      "bands": {
+        "Empty": [
+          51,
+          0,
+          234661,
+          231871
+        ],
+        "1-4096": [
+          1682,
+          1178555,
+          8924826,
+          8673076
+        ],
+        "4097-16384": [
+          1675,
+          10188907,
+          13634478,
+          13567411
+        ],
+        "16385-65536": [
+          81,
+          2357770,
+          1394826,
+          1402912
+        ],
+        "65537-262144": [
+          31,
+          3638626,
+          1712447,
+          1736594
+        ],
+        "262145-1048576": [
+          10,
+          4675153,
+          2087008,
+          2116551
+        ],
+        "1048577-4194304": [
+          3,
+          6215419,
+          2731930,
+          2795591
+        ],
+        "4194305-16777216": [
+          4,
+          50223622,
+          22369196,
+          22221116
+        ],
+        "16777217-67108864": [
+          7,
+          142576831,
+          62842341,
+          62604842
+        ]
+      }
+    }
+  ],
+  "interpretation": [
+    "Read intervals start after admitted opened-file metadata. They include actual payload reads, chunk SHA updates, excess-byte and opened/named frame checks, and finalization. Manifest time also includes enumeration, file opens and ordering.",
+    "Writable and frozen sizes match for every band of every capture. Counts, bytes, maximum and all bins for the two large roots match the independently inspected pinned archive inventory.",
+    "The eleven files above 4 MiB in rules_rust carry 192800453 bytes and live in eleven distinct parents. A same-directory-only batch cannot overlap pairs in this cohort. Test a small cross-directory window of already-framed regulars inside the same closed native Source root, with rooted checks, full SHA and canonical ordered results. Keep the unmodified serial Host and copy paths."
+  ],
+  "probe_recovery": [
+    "The first probe sized its capture slots for measured Build alone and disconnected at its assertion because the retained prime had used those slots. The corrected bounded probe covered the prime and measured Build.",
+    "The first corrected invocation exceeded the measurement log cap by including empty rows. The same executable then completed with only occupied counter rows recorded."
+  ],
+  "raw": {
+    "protected_summary": {
+      "path": "/run/media/system/Colossus/dev/.bp.4PevNp/summary.json",
+      "sha256": "b13baff5a94e42c29b6404690cd3405ca96d6a15da5e0707565598cd5fe33c13"
+    },
+    "instrument": {
+      "path": "/tmp/slug-wp425-source-file-sizes.6wo6Sn/instrument.py",
+      "sha256": "582172e76f048027aebf9f7df011bb6840e8c1146c1ef0d54d0fd99aef3ccfa1"
+    },
+    "counter_decoder": {
+      "path": "/tmp/slug-wp425-source-file-sizes.6wo6Sn/read-probe.py",
+      "sha256": "75c5159cd2a80b869d649772725dfac384fb191459eeabe02176d95fa961a121"
+    },
+    "probe_sha256": "a7b42022f64daf6e68fb7bf63eb3350bde63205a347d13f54fc606eb121ad94d",
+    "restored_startup": {
+      "path": "/tmp/slug-wp425-source-file-sizes.6wo6Sn/restored-qualification.tail",
+      "sha256": "96792b0d8f04a47539ab7706c03af63feffedffe444022049bd3d520431fab87"
+    },
+    "restored_elf_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ]
+  }
+}
