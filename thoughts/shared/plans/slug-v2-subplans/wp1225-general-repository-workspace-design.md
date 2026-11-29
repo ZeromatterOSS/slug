@@ -31,6 +31,12 @@ drop transaction/drain cancellation workers, perform native work, inject complet
 immutable observation and reevaluate. No shared mutex, transaction or Starlark
 evaluation spans child work; see [DICE](../../../../docs/developers/dice.md).
 
+Loading may stage up to eight disjoint File writes and 64 KiB of bodies before
+an observation or effect result. The evaluator checkpoint limits lookahead.
+Only the first File carries a predecessor. Core binds each later operand to the
+actual accepted transcript and checks scope, rooted state and admission. Each
+write has its own record. [File evidence](wp1225-ordered-file-frontier-trial-2026-11-29.json)
+
 ## Physical root, spelling and repeated attachment
 
 Closed Core `Arc<RepositoryPhysicalRoot>` contains display_root, nonzero instance,

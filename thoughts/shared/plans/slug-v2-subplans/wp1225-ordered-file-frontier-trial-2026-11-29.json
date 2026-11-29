@@ -1,0 +1,231 @@
+{
+  "source": "60912b353e6edf26703cb454addb5a1637b491f4",
+  "prior": "wp1225-retained-native-operation-repeat-2026-11-29.json",
+  "scope": "Two alternating orders on protected installed CLIs. Each new daemon runs exact CrateInfo followed by retained Build against empty NativeLink 1.7.1 caches.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binary_sha256": {
+    "candidate": "b0e3645e4d0d93ac7d7ac6091e1c639cd7e769077ccd086f7dfab326e0f18225",
+    "baseline": "fd6471ec5da633ce8ca0ff49687209e9a3839f62c5c39179595b2eec2ccbf014"
+  },
+  "timed_diff_sha256": "3f7da533c515a276679f102c1700d1966c6bfc27a918a5c297c608cce131215b",
+  "final_diff_sha256": "eccbbd0799ab91ac32b597f854c8b5592b19f47bfa5127f2b43f0ed2522ef31f",
+  "final_installed_sha256": "026f8063b804474460e8c91b5f7bf9bc214def447d93509c3d496476aacbeb99",
+  "final_binary_comparison": "The final assertion changed caller line numbers and debug metadata. Machine code and rodata match the timed candidate.",
+  "restored_stock_sha256": null,
+  "validation": "Exact CrateInfo, four ordered action and worker output digests, published probe and empty cache at lane start agree. Six full sealed XZ and decoded packed Source hashes agree with prior qualification.",
+  "lanes_columns": [
+    "variant",
+    "prime_ns",
+    "build_ns",
+    "first_queue_ns",
+    "peak_kib"
+  ],
+  "abba": [
+    [
+      "baseline",
+      11364108698,
+      7270865864,
+      5275503958,
+      668108
+    ],
+    [
+      "candidate",
+      11362278341,
+      7343370948,
+      5289250302,
+      656536
+    ],
+    [
+      "candidate",
+      11374604269,
+      7235651677,
+      5180469857,
+      658360
+    ],
+    [
+      "baseline",
+      11436545251,
+      7308608373,
+      5292805427,
+      662368
+    ]
+  ],
+  "baab": [
+    [
+      "candidate",
+      11374034817,
+      7241894222,
+      5198093826,
+      661792
+    ],
+    [
+      "baseline",
+      11416084311,
+      7359162101,
+      5321461519,
+      661656
+    ],
+    [
+      "baseline",
+      11455454486,
+      7390224562,
+      5347809862,
+      661200
+    ],
+    [
+      "candidate",
+      11469579201,
+      7361459989,
+      5277402946,
+      657864
+    ]
+  ],
+  "pairs_columns": [
+    "prime_saved_ns",
+    "build_saved_ns",
+    "combined_saved_ns",
+    "queue_saved_ns",
+    "rss_ratio"
+  ],
+  "pairs": [
+    [
+      1830357,
+      -72505084,
+      -70674727,
+      -13746344,
+      0.9826794470355092
+    ],
+    [
+      61940982,
+      72956696,
+      134897678,
+      112335570,
+      0.9939489830426591
+    ],
+    [
+      42049494,
+      117267879,
+      159317373,
+      123367693,
+      1.0002055448752827
+    ],
+    [
+      -14124715,
+      28764573,
+      14639858,
+      70406916,
+      0.9949546279491833
+    ]
+  ],
+  "mean": [
+    22924029.5,
+    36621016,
+    59545045.5,
+    73090958.75,
+    0.9929471507256586
+  ],
+  "per_order_mean_saved_ms": {
+    "abba": [
+      31.886,
+      0.226,
+      32.111,
+      49.295
+    ],
+    "baab": [
+      13.962,
+      73.016,
+      86.979,
+      96.887
+    ]
+  },
+  "tests": {
+    "focused": {
+      "bzlmod": 64,
+      "core": 11,
+      "loading": 27
+    },
+    "focused_elapsed_seconds": {
+      "bzlmod": 0.09,
+      "core": 1.5,
+      "loading": 0.03
+    },
+    "exact_supervised_native": 2,
+    "causal_native_check": "The protected original advances the second File within the first File frontier during both fresh commands.",
+    "bazel_reference": "9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a StarlarkBaseExternalContext.java:1475. File returns void after the synchronous write.",
+    "native_elapsed_seconds": 0.15,
+    "installed_one_shot_retained_contended": "passed"
+  },
+  "contract": [
+    "The evaluator stages at most eight disjoint File paths and 64 KiB of bodies from the same invocation. Native limits still apply to each accepted write. A larger or conflicting request keeps the ordinary head write.",
+    "An existing bytecode checkpoint bounds continuation after the first provisional write. The actual File Need takes priority over its scheduling interruption. Filesystem results, foreign bindings and environment observations end lookahead. Completed replay, typed failures, print order and fresh process results follow existing owners.",
+    "The first request has the current checked predecessor. Every suffix operand receives a fresh request from the accepted transcript immediately before its native write. Per-frontier operation slots stay within the existing cap. Each record completes the ordinary root, source, history and scope checks."
+  ],
+  "decision": "Adopt ordered File frontiers. Retained Build, first queue and combined Prime plus Build improve in both orders. The 1.25x matched Bazel wall-time gate remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/abba/trial-receipt.json",
+      7726,
+      "a804c8ea9645230361a858ddc76f0dbd48a47c8735eb691d0ceccfc55b739a66"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/baab/trial-receipt.json",
+      7730,
+      "f8514da41a31a3df9319bb383df974fe65ab1206cb3241c3c30bc50eb1577dc0"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/slug_bzlmod_v2-tests.tail",
+      7963,
+      "4af98d917fc53b5e74086b6d7712bcdb2f0f0a0db0e6c251cb9f4a6baf1a5c99"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/slug_core_v2-tests.tail",
+      1724,
+      "df55c0a363f237ca9e5a5e79cd22237dad280b3964f8d316a84a9bc3d9fd6c2d"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/slug_loading_v2-tests.tail",
+      4164,
+      "aecfb8d628d5376a54dd7d2137d70086ae7d9a0278d79ae04af0982720341e8b"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/native.tail",
+      407,
+      "ec9a408a31926bbefbdac86b53facc9072100f513a130c3c106064b0adfe9b7b"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/qualification.tail",
+      156,
+      "688aef7728ceaf586002336242b76dece1d96473c96978fd77e0831bc29a6728"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/decision-rule.txt",
+      336,
+      "0de2c6d6eff626f2cc4d024f054909ddd4ccec4d4ead0187f672e687297d2add"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/timed-diff.sha256",
+      68,
+      "4bb1c64b235d8bacaabcfd0b472987b338fa992881699027610d6dbb050906d5"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/final-diff.sha256",
+      68,
+      "04cb79e80e571dfff984a53e08ee9ed6b83287522bfdbdb228349f5bb234b14c"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/final-qualification.tail",
+      156,
+      "7d643c71caaa4a23bcb36a9fcd1366166eab53e25e36e1c83edb50e6a8fd3b16"
+    ],
+    [
+      "/tmp/slug-wp425-ordered-file.nJ1EjX/final-elf-verified.tail",
+      270,
+      "e7969e06ef9bcfe76f42fb9cc06f5ef336ef91ee6cc3e02e6d5ac1f61e964f1a"
+    ]
+  ]
+}

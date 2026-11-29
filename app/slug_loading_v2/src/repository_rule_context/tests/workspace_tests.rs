@@ -137,6 +137,130 @@ fn entry(path: &str, mode: u16, node: RepositoryWorkspaceNode) -> RepositoryWork
     RepositoryWorkspaceEntry::new(path.into(), mode, node).unwrap()
 }
 #[tokio::test]
+async fn ordered_files_preserve_the_first_observation_and_replay() {
+    let (mut epoch, reservation) = binding(7).await;
+    let source = r#"
+def implementation(ctx):
+    ctx.file("a", "A", False)
+    ctx.file("b", "B", True)
+    if hasattr(ctx.path("b"), "exists"):
+        if ctx.path("b").exists:
+            ctx.file("c", "C", False)
+"#;
+    let Err(RepositoryRuleInvocationError::WorkspaceNeed(need)) =
+        attempt(source, &epoch, &reservation).result
+    else {
+        panic!("the first files must suspend before Exists");
+    };
+    assert_eq!(need.file_tail().len(), 1);
+    let request = need.request();
+    for (offset, operation) in std::iter::once(request.operation())
+        .chain(need.file_tail())
+        .enumerate()
+    {
+        let actual = epoch
+            .request_at(
+                request.reservation(),
+                request.index() + offset,
+                operation.clone(),
+            )
+            .unwrap();
+        let RepositoryWorkspaceOperation::File { path, body, mode } = actual.operation() else {
+            panic!("only File can enter the ordered writes");
+        };
+        assert_eq!(path.as_str(), ["a", "b"][offset]);
+        assert_eq!(*mode, [0o644, 0o755][offset]);
+        let mut rows = actual.predecessor().entries().to_vec();
+        rows.push(entry(
+            path,
+            *mode,
+            RepositoryWorkspaceNode::File(body.clone()),
+        ));
+        epoch = epoch
+            .complete(
+                actual,
+                RepositoryWorkspaceResult::Unit,
+                RepositoryWorkspaceMode::Archive,
+                rows,
+            )
+            .unwrap();
+    }
+    let Err(RepositoryRuleInvocationError::WorkspaceNeed(need)) =
+        attempt(source, &epoch, &reservation).result
+    else {
+        panic!("Exists needs an actual observation");
+    };
+    assert!(need.file_tail().is_empty());
+    assert_eq!(need.request().index(), 2);
+    assert!(
+        matches!(need.request().operation(), RepositoryWorkspaceOperation::Exists(path) if path == "b")
+    );
+    assert!(need.request().predecessor().entry("b").is_some());
+}
+
+#[tokio::test]
+async fn ordered_files_bound_conflicts_and_stop_at_environment_enumeration() {
+    let (epoch, reservation) = binding(7).await;
+    for (source, tail_len) in [
+        (
+            r#"
+def implementation(ctx):
+    ctx.file("a", "A")
+    ctx.file("a/nested", "B")
+    ctx.file("c", "C")
+"#,
+            0,
+        ),
+        (
+            r#"
+def implementation(ctx):
+    ctx.file("a", "A")
+    ctx.file("too-large", "b" * 65536)
+    ctx.file("c", "C")
+"#,
+            0,
+        ),
+        (
+            r#"
+def implementation(ctx):
+    ctx.file("a", "A")
+    ctx.file("b", "B")
+    if hasattr(ctx.os, "environ"):
+        ctx.file("late", str(ctx.os.environ))
+    ctx.file("c", "C")
+"#,
+            1,
+        ),
+        (
+            r#"
+def implementation(ctx):
+    for i in range(9):
+        ctx.file(str(i), "a")
+"#,
+            7,
+        ),
+        (
+            r#"
+def implementation(ctx):
+    ctx.file("a", "A")
+    for i in range(10000):
+        text = str(i)
+    ctx.file("b", text)
+"#,
+            0,
+        ),
+    ] {
+        let attempt = attempt(source, &epoch, &reservation);
+        assert!(!attempt.environment_enumerated);
+        let Err(RepositoryRuleInvocationError::WorkspaceNeed(need)) = attempt.result else {
+            panic!("the admitted prefix must suspend");
+        };
+        assert_eq!(need.request().index(), 0);
+        assert_eq!(need.file_tail().len(), tail_len, "{source}");
+    }
+}
+
+#[tokio::test]
 async fn general_original_replays_nonzero_state_reads_template_delete_and_ordered_output() {
     let source = r#"
 def implementation(ctx):

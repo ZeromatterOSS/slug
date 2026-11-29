@@ -1107,97 +1107,126 @@ mod native {
                     snapshot.finish();
                 }
             }
+            let mut spare_slots = self.max_roots - needs.workspace_operations().len();
             for demand in needs.workspace_operations().values() {
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let operation = span(Stage::operation(demand.request().operation()));
-                let before = self
-                    .command
-                    .as_ref()
-                    .ok_or_else(|| refusal("workspace command was consumed"))?
-                    .epoch()
-                    .transcripts()
-                    .unwrap()
-                    .iter()
-                    .find(|transcript| transcript.reservation() == demand.request().reservation())
-                    .ok_or_else(|| refusal("workspace operation has no transcript"))?
-                    .records()
-                    .len();
-                let command = self
-                    .command
-                    .take()
-                    .ok_or_else(|| refusal("workspace command was consumed"))?;
-                self.command = Some(
-                    if matches!(
-                        demand.request().operation(),
-                        RepositoryWorkspaceOperation::Execute(_)
-                    ) {
-                        #[cfg(test)]
-                        runtime
-                            .native_demand_sessions
-                            .mark_workspace_stage("execute");
-                        let selected = self.selected(demand)?;
-                        runtime
-                            .runtime
-                            .block_on(
-                                runtime
-                                    .repository_materializer
-                                    .execute_workspace_with_current_sources(
-                                        token,
-                                        command,
-                                        demand.request().as_ref().clone(),
-                                        &selected.requests,
-                                        &selected.epoch,
-                                        demand.declared_sources(),
-                                        &self.source_epoch,
-                                        &runtime.source_readers,
-                                        &self.scope,
-                                        &|| {
-                                            runtime.repository_materializer.session_is_active(token)
-                                        },
-                                    ),
-                            )
-                            .map_err(physical)?
+                let tail_count = demand.file_tail().len().min(spare_slots);
+                spare_slots -= tail_count;
+                let operations = std::iter::once(demand.request().operation())
+                    .chain(&demand.file_tail()[..tail_count]);
+                for (offset, operation) in operations.enumerate() {
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    let operation_span = span(Stage::operation(operation));
+                    let before = self
+                        .command
+                        .as_ref()
+                        .ok_or_else(|| refusal("workspace command was consumed"))?
+                        .epoch()
+                        .transcripts()
+                        .unwrap()
+                        .iter()
+                        .find(|transcript| {
+                            transcript.reservation() == demand.request().reservation()
+                        })
+                        .ok_or_else(|| refusal("workspace operation has no transcript"))?
+                        .records()
+                        .len();
+                    let command = self
+                        .command
+                        .take()
+                        .ok_or_else(|| refusal("workspace command was consumed"))?;
+                    let request = if offset == 0 {
+                        demand.request().as_ref().clone()
                     } else {
-                        #[cfg(test)]
+                        let index = demand
+                            .request()
+                            .index()
+                            .checked_add(offset)
+                            .ok_or_else(|| refusal("workspace operation index overflow"))?;
+                        command
+                            .epoch()
+                            .request_at(demand.request().reservation(), index, operation.clone())
+                            .map_err(|error| physical(PhysicalRootError::Protocol(error)))?
+                    };
+                    let selected = self.selected(demand)?;
+                    self.command = Some(
+                        if matches!(operation, RepositoryWorkspaceOperation::Execute(_)) {
+                            #[cfg(test)]
+                            runtime
+                                .native_demand_sessions
+                                .mark_workspace_stage("execute");
+                            runtime
+                                .runtime
+                                .block_on(
+                                    runtime
+                                        .repository_materializer
+                                        .execute_workspace_with_current_sources(
+                                            token,
+                                            command,
+                                            request,
+                                            &selected.requests,
+                                            &selected.epoch,
+                                            demand.declared_sources(),
+                                            &self.source_epoch,
+                                            &runtime.source_readers,
+                                            &self.scope,
+                                            &|| {
+                                                runtime
+                                                    .repository_materializer
+                                                    .session_is_active(token)
+                                            },
+                                        ),
+                                )
+                                .map_err(physical)?
+                        } else {
+                            #[cfg(test)]
+                            runtime
+                                .native_demand_sessions
+                                .mark_workspace_stage("trusted_operation");
+                            runtime
+                                .repository_materializer
+                                .apply_workspace_with_sources(
+                                    token,
+                                    command,
+                                    request,
+                                    &selected.requests,
+                                    &selected.epoch,
+                                    demand.declared_sources(),
+                                    &self.source_epoch,
+                                    &runtime.source_readers,
+                                    &runtime.runtime,
+                                    distdirs,
+                                    &self.scope,
+                                    &|| runtime.repository_materializer.session_is_active(token),
+                                )
+                                .map_err(physical)?
+                        },
+                    );
+                    let operation_advanced = self
+                        .command
+                        .as_ref()
+                        .unwrap()
+                        .epoch()
+                        .transcripts()
+                        .unwrap()
+                        .iter()
+                        .find(|transcript| {
+                            transcript.reservation() == demand.request().reservation()
+                        })
+                        .unwrap()
+                        .records()
+                        .len()
+                        > before;
+                    advanced |= operation_advanced;
+                    #[cfg(test)]
+                    if operation_advanced && offset != 0 {
                         runtime
                             .native_demand_sessions
-                            .mark_workspace_stage("trusted_operation");
-                        let selected = self.selected(demand)?;
-                        runtime
-                            .repository_materializer
-                            .apply_workspace_with_sources(
-                                token,
-                                command,
-                                demand.request().as_ref().clone(),
-                                &selected.requests,
-                                &selected.epoch,
-                                demand.declared_sources(),
-                                &self.source_epoch,
-                                &runtime.source_readers,
-                                &runtime.runtime,
-                                distdirs,
-                                &self.scope,
-                                &|| runtime.repository_materializer.session_is_active(token),
-                            )
-                            .map_err(physical)?
-                    },
-                );
-                advanced |= self
-                    .command
-                    .as_ref()
-                    .unwrap()
-                    .epoch()
-                    .transcripts()
-                    .unwrap()
-                    .iter()
-                    .find(|transcript| transcript.reservation() == demand.request().reservation())
-                    .unwrap()
-                    .records()
-                    .len()
-                    > before;
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                if let Some(operation) = operation {
-                    operation.finish();
+                            .record_trace(NativeDemandTestTrace::OrderedFileWriteAdvanced);
+                    }
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    if let Some(operation) = operation_span {
+                        operation.finish();
+                    }
                 }
             }
             if !advanced {

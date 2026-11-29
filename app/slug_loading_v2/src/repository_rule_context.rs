@@ -523,7 +523,7 @@ impl RepositoryRuleInvocation {
 
 #[rustfmt::skip]
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
-struct RepositoryRuleContext { platform: RepositoryPlatform, snapshot: RepositoryEnvironmentSnapshot, input: RepositoryRuleInvocationInput, environment_enumerated: Arc<AtomicBool> }
+struct RepositoryRuleContext { platform: RepositoryPlatform, snapshot: RepositoryEnvironmentSnapshot, input: RepositoryRuleInvocationInput, environment_enumerated: Arc<AtomicBool>, workspace: Option<Arc<Mutex<workspace::WorkspaceReplay>>> }
 
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 struct RepositoryRuleAttributes {
@@ -532,7 +532,7 @@ struct RepositoryRuleAttributes {
 
 #[rustfmt::skip]
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
-struct RepositoryOs { platform: RepositoryPlatform, snapshot: RepositoryEnvironmentSnapshot, environment_enumerated: Arc<AtomicBool> }
+struct RepositoryOs { platform: RepositoryPlatform, snapshot: RepositoryEnvironmentSnapshot, environment_enumerated: Arc<AtomicBool>, workspace: Option<Arc<Mutex<workspace::WorkspaceReplay>>> }
 
 pub(crate) use workspace::bindings::PreparedRepositoryWorkspaceBindings;
 pub(crate) use workspace::bindings::RepositoryWorkspaceSourceBinding;
@@ -549,7 +549,7 @@ pub(crate) enum RepositoryWhichCandidate { Executable, Miss }
 enum RepositoryStarlarkPath { Workspace { absolute: NormalizedAbsolutePath, relative: CompactString, replay: Arc<Mutex<workspace::WorkspaceReplay>> }, Label { address: RepositoryLabelPathAddress, path: HostRepositoryLabelPathValue }, Which(HostRepositoryLabelPathValue), Host { path: NormalizedAbsolutePath, exists: bool }, Generated { repository: CompactString, relative: CompactString, present: Arc<Mutex<GeneratedPathFacts>> } }
 
 #[rustfmt::skip] #[derive(Debug, ProvidesStaticType)]
-pub(crate) struct RepositoryRuleInvocationState { general_events: RefCell<Vec<slug_events_v2::EvaluationEvent>>, workspace: Option<Arc<Mutex<workspace::WorkspaceReplay>>>, prepared_host_reads: SmallMap<NormalizedAbsolutePath, Arc<[u8]>>, bzl: BzlEvaluationContext, prepared_paths: PreparedRepositoryLabelPaths, prepared_sources: PreparedRepositoryLabelSources, prepared_which: PreparedRepositoryWhichCandidates, prepared_host_paths: PreparedRepositoryHostPaths, generated_repository: CompactString, generated_present: Arc<Mutex<GeneratedPathFacts>>, filesystem_owner: Option<(Arc<HostSelectedExtensionOwner>, usize)>, filesystem_transcript: RepositoryFilesystemTranscript, filesystem_lease_nonce: Option<u64>, filesystem_call_index: RefCell<usize>, effects: RefCell<Option<GeneratedRepositoryFileEffectPlanBuilder>>, dynamic_environment: RefCell<Vec<CompactString>>, environment_enumerated: Arc<AtomicBool>, error: RefCell<Option<RepositoryRuleInvocationError>> }
+pub(crate) struct RepositoryRuleInvocationState { pending_file_write: std::cell::Cell<bool>, general_events: RefCell<Vec<slug_events_v2::EvaluationEvent>>, workspace: Option<Arc<Mutex<workspace::WorkspaceReplay>>>, prepared_host_reads: SmallMap<NormalizedAbsolutePath, Arc<[u8]>>, bzl: BzlEvaluationContext, prepared_paths: PreparedRepositoryLabelPaths, prepared_sources: PreparedRepositoryLabelSources, prepared_which: PreparedRepositoryWhichCandidates, prepared_host_paths: PreparedRepositoryHostPaths, generated_repository: CompactString, generated_present: Arc<Mutex<GeneratedPathFacts>>, filesystem_owner: Option<(Arc<HostSelectedExtensionOwner>, usize)>, filesystem_transcript: RepositoryFilesystemTranscript, filesystem_lease_nonce: Option<u64>, filesystem_call_index: RefCell<usize>, effects: RefCell<Option<GeneratedRepositoryFileEffectPlanBuilder>>, dynamic_environment: RefCell<Vec<CompactString>>, environment_enumerated: Arc<AtomicBool>, error: RefCell<Option<RepositoryRuleInvocationError>> }
 
 #[derive(Debug, Allocative)]
 struct GeneratedPathFacts {
@@ -569,7 +569,7 @@ fn normalized_generated_path(base: &str, input: &str) -> Option<CompactString> {
 
 #[rustfmt::skip]
 impl RepositoryRuleInvocationState {
-    fn new(manifest: &BzlLoadManifest, prepared_paths: &PreparedRepositoryLabelPaths, prepared_sources: &PreparedRepositoryLabelSources, prepared_which: &PreparedRepositoryWhichCandidates, prepared_host_paths: &PreparedRepositoryHostPaths, input: &RepositoryRuleInvocationInput) -> Self { Self { prepared_host_reads: input.prepared_host_reads.clone(), general_events: RefCell::new(Vec::new()), workspace: input.workspace.as_ref().map(|input| Arc::new(Mutex::new(workspace::WorkspaceReplay::new(input)))), bzl: BzlEvaluationContext::from_manifest(manifest), prepared_paths: prepared_paths.clone(), prepared_sources: prepared_sources.clone(), prepared_which: prepared_which.clone(), prepared_host_paths: prepared_host_paths.clone(), generated_repository: input.name.clone(), generated_present: Arc::new(Mutex::new(GeneratedPathFacts { present: SmallSet::from_iter([CompactString::new("")]), archive_seen: false, refused: false })), filesystem_owner: input.filesystem_owner.clone(), filesystem_transcript: input.filesystem_transcript.clone(), filesystem_lease_nonce: input.filesystem_lease_nonce, filesystem_call_index: RefCell::new(0), effects: RefCell::new(Some(GeneratedRepositoryFileEffectPlan::builder())), dynamic_environment: RefCell::new(Vec::new()), environment_enumerated: Arc::new(AtomicBool::new(false)), error: RefCell::new(None) } }
+    fn new(manifest: &BzlLoadManifest, prepared_paths: &PreparedRepositoryLabelPaths, prepared_sources: &PreparedRepositoryLabelSources, prepared_which: &PreparedRepositoryWhichCandidates, prepared_host_paths: &PreparedRepositoryHostPaths, input: &RepositoryRuleInvocationInput) -> Self { Self { pending_file_write: std::cell::Cell::new(false), prepared_host_reads: input.prepared_host_reads.clone(), general_events: RefCell::new(Vec::new()), workspace: input.workspace.as_ref().map(|input| Arc::new(Mutex::new(workspace::WorkspaceReplay::new(input)))), bzl: BzlEvaluationContext::from_manifest(manifest), prepared_paths: prepared_paths.clone(), prepared_sources: prepared_sources.clone(), prepared_which: prepared_which.clone(), prepared_host_paths: prepared_host_paths.clone(), generated_repository: input.name.clone(), generated_present: Arc::new(Mutex::new(GeneratedPathFacts { present: SmallSet::from_iter([CompactString::new("")]), archive_seen: false, refused: false })), filesystem_owner: input.filesystem_owner.clone(), filesystem_transcript: input.filesystem_transcript.clone(), filesystem_lease_nonce: input.filesystem_lease_nonce, filesystem_call_index: RefCell::new(0), effects: RefCell::new(Some(GeneratedRepositoryFileEffectPlan::builder())), dynamic_environment: RefCell::new(Vec::new()), environment_enumerated: Arc::new(AtomicBool::new(false)), error: RefCell::new(None) } }
     fn from_evaluator<'a>(eval: &'a Evaluator<'_, '_, '_>) -> anyhow::Result<&'a Self> { eval.extra.and_then(|extra| extra.downcast_ref::<Self>()).ok_or_else(|| anyhow::anyhow!("repository_ctx is outside repository-rule execution")) }
     pub(crate) fn bzl(&self) -> &BzlEvaluationContext { &self.bzl }
     fn generated_path(&self, input: &str) -> Result<RepositoryStarlarkPath, RepositoryRuleInvocationError> { if self.workspace.is_some() { return workspace::path(self, input); } let relative = normalized_generated_path("", input).ok_or(RepositoryRuleInvocationError::LabelPathArgument)?; Ok(RepositoryStarlarkPath::Generated { repository: self.generated_repository.clone(), relative, present: self.generated_present.clone() }) }
@@ -587,6 +587,7 @@ impl RepositoryRuleInvocationState {
             if normalized.as_path().starts_with("/__slug_repositories__") {
                 return Err(RepositoryRuleInvocationError::WorkspaceUnsupported);
             }
+            workspace::file_barrier(self)?;
         } else if normalized.as_path() != raw {
             return Err(RepositoryRuleInvocationError::PathArgument);
         }
@@ -649,7 +650,7 @@ impl<'v> StarlarkValue<'v> for RepositoryStarlarkPath {
             ("dirname", Self::Workspace { absolute, replay, .. }) => {
                 let facts = replay.lock().unwrap(); let root = facts.reservation().display_root().clone(); drop(facts);
                 let parent = absolute.as_path().parent()?;
-                if !parent.starts_with(root.as_path()) { replay.lock().expect("workspace replay poisoned").error = Some(RepositoryRuleInvocationError::WorkspaceUnsupported); return None; }
+                if !parent.starts_with(root.as_path()) { replay.lock().expect("workspace replay poisoned").error.get_or_insert(RepositoryRuleInvocationError::WorkspaceUnsupported); return None; }
                 Some(heap.alloc_simple(Self::Workspace { absolute: NormalizedAbsolutePath::new(parent).ok()?, relative: parent.strip_prefix(root.as_path()).ok()?.to_str()?.into(), replay: replay.clone() }))
             },
             ("exists", Self::Workspace { relative, replay, .. }) => {
@@ -735,7 +736,7 @@ impl<'v> StarlarkValue<'v> for RepositoryRuleContext {
             "name" => Some(heap.alloc_str(&self.input.name).to_value()),
             "original_name" => Some(heap.alloc_str(self.input.original_name()).to_value()),
             "attr" => Some(heap.alloc_simple(RepositoryRuleAttributes { input: self.input.clone() })),
-            "os" => Some(heap.alloc_simple(RepositoryOs { platform: self.platform.clone(), snapshot: self.snapshot.dupe(), environment_enumerated: self.environment_enumerated.clone() })),
+            "os" => Some(heap.alloc_simple(RepositoryOs { platform: self.platform.clone(), snapshot: self.snapshot.dupe(), environment_enumerated: self.environment_enumerated.clone(), workspace: self.workspace.clone() })),
             _ => None,
         }
     }
@@ -896,6 +897,13 @@ impl<'v> StarlarkValue<'v> for RepositoryOs {
             "name" => Some(heap.alloc(self.platform.os_name())),
             "arch" => Some(heap.alloc(self.platform.arch())),
             "environ" => {
+                if let Some(replay) = &self.workspace {
+                    let mut replay = replay.lock().expect("workspace replay poisoned");
+                    if let Err(error) = replay.flush_files() {
+                        replay.error = Some(error);
+                        return None;
+                    }
+                }
                 self.environment_enumerated.store(true, Ordering::Relaxed);
                 Some(heap.alloc(AllocDict(self.snapshot.iter().map(|entry| (entry.name(), entry.value().as_ref())))))
             },
@@ -944,6 +952,7 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
         let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
         if state.workspace.is_some() {
+            workspace::file_barrier(state).map_err(|error| state.fail(error))?;
             if !matches!(watch, "auto" | "no" | "yes") {
                 return Err(state.fail(RepositoryRuleInvocationError::ReadArgument));
             }
@@ -988,6 +997,7 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
         let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
         if state.workspace.is_some() {
+            workspace::file_barrier(state).map_err(|error| state.fail(error))?;
             if !matches!(watch_template, "auto" | "no" | "yes")
                 || (watch_template == "yes" && workspace::own_relative(state, template).is_ok())
             {
@@ -1117,16 +1127,15 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
         let _ = legacy_utf8;
         let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
-        if state.workspace.is_some() {
+        if let Some(replay) = &state.workspace {
             let path = workspace::own_relative(state, path).map_err(|error| state.fail(error))?;
-            workspace::replay(
-                state,
-                slug_bzlmod_v2::RepositoryWorkspaceOperation::File {
-                    path,
-                    body: Arc::<[u8]>::from(content.as_bytes()).into(),
-                    mode: if executable { 0o755 } else { 0o644 },
-                },
-            )?;
+            let mode = if executable { 0o755 } else { 0o644 };
+            let pending = replay
+                .lock()
+                .expect("workspace replay poisoned")
+                .file(path, content.as_bytes(), mode)
+                .map_err(|error| state.fail(error))?;
+            state.pending_file_write.set(pending);
             return Ok(NoneType);
         }
         let Some(path) = path.unpack_str() else {
@@ -1213,7 +1222,9 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let this = RepositoryRuleContext::from_value(this)
             .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
-        RepositoryRuleInvocationState::from_evaluator(eval)?.record_environment(name);
+        let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
+        workspace::file_barrier(state).map_err(|error| state.fail(error))?;
+        state.record_environment(name);
         Ok(this
             .snapshot
             .get(name)
@@ -1230,6 +1241,7 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
         let this = RepositoryRuleContext::from_value(this)
             .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
         let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
+        workspace::file_barrier(state).map_err(|error| state.fail(error))?;
         if program.contains('/') || program.contains('\\') {
             return Err(state.fail(RepositoryRuleInvocationError::WhichArgument(
                 format!(
@@ -1348,6 +1360,7 @@ pub(crate) fn invoke_repository_rule_with_host_paths(
             snapshot,
             input,
             environment_enumerated: state.environment_enumerated.clone(),
+            workspace: state.workspace.clone(),
         });
     struct GeneralPrintCapture<'a>(&'a RepositoryRuleInvocationState);
     impl PrintHandler for GeneralPrintCapture<'_> {
@@ -1366,6 +1379,10 @@ pub(crate) fn invoke_repository_rule_with_host_paths(
     let returned = {
         let mut evaluator = Evaluator::new(&invocation_module);
         if state.workspace.is_some() {
+            // The existing bytecode checkpoint bounds Starlark work past the
+            // first provisional write. A pending frontier takes priority over
+            // the evaluator's interruption result below.
+            evaluator.set_check_cancelled(Box::new(|| state.pending_file_write.get()));
             evaluator.set_print_handler(&general_print);
         } else if let Some(print_handler) = print_handler {
             evaluator.set_print_handler(print_handler);
@@ -1373,10 +1390,10 @@ pub(crate) fn invoke_repository_rule_with_host_paths(
         evaluator.extra = Some(&state);
         evaluator.eval_function(implementation.to_value(), &[context], &[])
     };
-    let workspace_error = state
-        .workspace
-        .as_ref()
-        .and_then(|replay| replay.lock().unwrap().error.take());
+    let workspace_error = state.workspace.as_ref().and_then(|replay| {
+        let mut replay = replay.lock().expect("workspace replay poisoned");
+        replay.error.take().or_else(|| replay.flush_files().err())
+    });
     let context_error = if workspace_error.is_some() {
         workspace_error
     } else if state

@@ -1,4 +1,6 @@
 //! Pure prefix replay for the general original repository-rule route.
+use slug_bzlmod_v2::REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES;
+use slug_bzlmod_v2::REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT;
 use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument;
@@ -63,10 +65,18 @@ impl WorkspaceInput {
     }
 }
 #[derive(Debug, Allocative)]
+struct PendingFileWrites {
+    first: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
+    tail: Vec<RepositoryWorkspaceOperation>,
+    bytes: usize,
+}
+
+#[derive(Debug, Allocative)]
 pub(super) struct WorkspaceReplay {
     input: WorkspaceInput,
     transcript: RepositoryWorkspaceTranscript,
     index: usize,
+    pending_files: Option<PendingFileWrites>,
     state: Arc<RepositoryWorkspaceState>,
     declarations:
         SmallMap<slug_identity_v2::CanonicalRepoName, RepositoryMaterializationEpochEntry>,
@@ -89,6 +99,7 @@ impl WorkspaceReplay {
             transcript,
             input: input.clone(),
             index: 0,
+            pending_files: None,
             declarations: SmallMap::new(),
             sources: SmallMap::new(),
             error: None,
@@ -97,34 +108,105 @@ impl WorkspaceReplay {
     pub(super) fn reservation(&self) -> &Arc<RepositoryWorkspaceReservation> {
         self.transcript.reservation()
     }
+    pub(super) fn file(
+        &mut self,
+        path: CompactString,
+        content: &[u8],
+        mode: u16,
+    ) -> Result<bool, RepositoryRuleInvocationError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if let Some(pending) = &mut self.pending_files {
+            let bytes = pending.bytes.saturating_add(content.len());
+            if bytes > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES
+                || pending.tail.len() == REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT - 1
+            {
+                return self.flush_files().map(|()| false);
+            }
+            pending.bytes = bytes;
+            pending.tail.push(RepositoryWorkspaceOperation::File {
+                path,
+                body: Arc::<[u8]>::from(content).into(),
+                mode,
+            });
+            return Ok(true);
+        }
+        let operation = RepositoryWorkspaceOperation::File {
+            path,
+            body: Arc::<[u8]>::from(content).into(),
+            mode,
+        };
+        if self.index < self.transcript.records().len()
+            || content.len() > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES
+        {
+            return self.replay(operation).map(|_| false);
+        }
+        let first = self.request(operation)?;
+        self.pending_files = Some(PendingFileWrites {
+            first,
+            tail: Vec::new(),
+            bytes: content.len(),
+        });
+        Ok(true)
+    }
+
+    pub(super) fn flush_files(&mut self) -> Result<(), RepositoryRuleInvocationError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if let Some(files) = self.pending_files.take() {
+            return Err(RepositoryRuleInvocationError::WorkspaceNeed(
+                self.demand(files.first, files.tail)?,
+            ));
+        }
+        Ok(())
+    }
+
+    fn request(
+        &self,
+        operation: RepositoryWorkspaceOperation,
+    ) -> Result<Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>, RepositoryRuleInvocationError>
+    {
+        let request = self
+            .transcript
+            .request_at(self.index, operation)
+            .map_err(RepositoryRuleInvocationError::Workspace)?;
+        if request.predecessor() != &self.state {
+            return Err(RepositoryRuleInvocationError::WorkspaceReplay);
+        }
+        Ok(Arc::new(request))
+    }
+
+    fn demand(
+        &self,
+        request: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
+        tail: Vec<RepositoryWorkspaceOperation>,
+    ) -> Result<Arc<RepositoryWorkspaceOperationDemand>, RepositoryRuleInvocationError> {
+        let demand = RepositoryWorkspaceOperationDemand::new_with_sources(
+            request,
+            self.declarations
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            self.sources.values().cloned().collect::<Vec<_>>().into(),
+        )
+        .map_err(RepositoryRuleInvocationError::Workspace)?
+        .with_file_tail(tail);
+        Ok(Arc::new(demand))
+    }
+
     pub(super) fn replay(
         &mut self,
         operation: RepositoryWorkspaceOperation,
     ) -> Result<RepositoryWorkspaceResult, RepositoryRuleInvocationError> {
-        let request = Arc::new(
-            // This is replay-local construction, not command-wide admission.
-            // Core checks every new Need against its full current epoch before IO.
-            self.transcript
-                .request_at(self.index, operation)
-                .map_err(RepositoryRuleInvocationError::Workspace)?,
-        );
-        if request.predecessor() != &self.state {
-            return Err(RepositoryRuleInvocationError::WorkspaceReplay);
-        }
+        self.flush_files()?;
+        let request = self.request(operation)?;
         let Some(record) = self.transcript.records().get(self.index) else {
-            let demand = RepositoryWorkspaceOperationDemand::new_with_sources(
-                request,
-                self.declarations
-                    .values()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into(),
-                self.sources.values().cloned().collect::<Vec<_>>().into(),
-            )
-            .map_err(RepositoryRuleInvocationError::Workspace)?;
-            return Err(RepositoryRuleInvocationError::WorkspaceNeed(Arc::new(
-                demand,
-            )));
+            return Err(RepositoryRuleInvocationError::WorkspaceNeed(
+                self.demand(request, Vec::new())?,
+            ));
         };
         if record.request() != request.as_ref() {
             return Err(RepositoryRuleInvocationError::WorkspaceReplay);
@@ -172,6 +254,7 @@ impl WorkspaceReplay {
                 Err(RepositoryRuleInvocationError::WorkspaceUnsupported)
             };
         };
+        self.flush_files()?;
         let binding = self
             .input
             .bindings
@@ -263,6 +346,17 @@ pub(super) fn register(
             .declare(path, repository)?;
     }
     Ok(())
+}
+pub(super) fn file_barrier(
+    state: &RepositoryRuleInvocationState,
+) -> Result<(), RepositoryRuleInvocationError> {
+    match &state.workspace {
+        Some(replay) => replay
+            .lock()
+            .expect("workspace replay poisoned")
+            .flush_files(),
+        None => Ok(()),
+    }
 }
 pub(super) fn replay(
     state: &RepositoryRuleInvocationState,

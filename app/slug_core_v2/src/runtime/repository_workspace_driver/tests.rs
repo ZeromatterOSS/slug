@@ -638,6 +638,13 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
             "{:#?}",
             accepted.terminal_for_test()
         );
+        assert!(
+            runtime
+                .native_demand_sessions
+                .take_trace()
+                .contains(&NativeDemandTestTrace::OrderedFileWriteAdvanced,),
+            "the second original File must advance in the first write's frontier"
+        );
         let state = runtime.native_demand_sessions.state.lock().unwrap();
         assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));
         let requests = state.accepted.selected.repository_requests();

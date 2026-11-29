@@ -144,6 +144,13 @@ impl Hash for RepositoryWorkspaceOperationId {
     }
 }
 
+/// Evaluator scheduling bounds. A larger frontier can still advance one write
+/// at a time under the same native limits.
+#[doc(hidden)]
+pub const REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT: usize = 8;
+#[doc(hidden)]
+pub const REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES: usize = 64 * 1024;
+
 /// Complete prefix declarations are independent of the operation's manifest.
 /// They are transient Need data, never a field of a retained transcript.
 #[derive(Clone, PartialEq, Eq, Allocative)]
@@ -151,6 +158,7 @@ pub struct RepositoryWorkspaceOperationDemand {
     request: Arc<RepositoryWorkspaceRequest>,
     selected: Arc<[RepositoryMaterializationEpochEntry]>,
     prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
+    file_tail: Option<Arc<[RepositoryWorkspaceOperation]>>,
 }
 impl fmt::Debug for RepositoryWorkspaceOperationDemand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -158,6 +166,7 @@ impl fmt::Debug for RepositoryWorkspaceOperationDemand {
             .field("request", &self.request)
             .field("selected_count", &self.selected.len())
             .field("source_count", &self.prefix_source_states.len())
+            .field("file_tail_count", &self.file_tail().len())
             .finish()
     }
 }
@@ -333,8 +342,49 @@ impl RepositoryWorkspaceOperationDemand {
             request,
             selected,
             prefix_source_states,
+            file_tail: None,
         })
     }
+
+    /// The suffix contains only ordered File operands. Core binds each operand
+    /// to the actual accepted predecessor before attempting its native write.
+    #[doc(hidden)]
+    pub fn with_file_tail(mut self, tail: Vec<RepositoryWorkspaceOperation>) -> Self {
+        if tail.is_empty() || tail.len() >= REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT {
+            return self;
+        }
+        let mut paths: [Option<&std::path::Path>; REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT] =
+            [None; REPOSITORY_WORKSPACE_FILE_FRONTIER_LIMIT];
+        let mut bytes = 0usize;
+        for (index, operation) in std::iter::once(self.request.operation())
+            .chain(&tail)
+            .enumerate()
+        {
+            let RepositoryWorkspaceOperation::File { path, body, .. } = operation else {
+                return self;
+            };
+            let path = std::path::Path::new(path.as_str());
+            bytes = bytes.saturating_add(body.len());
+            if bytes > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES
+                || operation.validate().is_err()
+                || paths[..index]
+                    .iter()
+                    .flatten()
+                    .any(|previous| path.starts_with(previous) || previous.starts_with(path))
+            {
+                return self;
+            }
+            paths[index] = Some(path);
+        }
+        self.file_tail = Some(tail.into());
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn file_tail(&self) -> &[RepositoryWorkspaceOperation] {
+        self.file_tail.as_deref().unwrap_or_default()
+    }
+
     pub fn request(&self) -> &Arc<RepositoryWorkspaceRequest> {
         &self.request
     }
