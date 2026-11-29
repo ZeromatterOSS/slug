@@ -1,0 +1,163 @@
+{
+  "source": "7325038575ed4fe9072f73b1037cfd6390e0e108",
+  "prior": ["wp1225-packaged-retries-2026-11-29.json", "wp1225-lstat-retry-producers-2026-11-29.json", "wp1225-registration-active-polls-2026-11-29.json", "wp1225-registration-retry-hints-trial-2026-11-29.json"],
+  "scope": "Four Linux x86-64 protected retained Rust Builds after the exact CrateInfo prime, with empty NativeLink 1.7.1 CAS and Action Cache per lane. Two DICE family profiles and two profiles with exact static names on the leading route edge.",
+  "profile": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "release-symbols",
+    "opt_level": 3,
+    "observed_opt_levels": {
+      "slug_core_v2": 3,
+      "slug_loading_v2": 3
+    },
+    "measurement": "Completed DICE graph worker evaluations and successful dependency-check reuses. Reuse at the initial graph lookup and synchronous projections are outside these counters. The first changed child follows the existing check order, including parallel checks. Worker polling covers polls within check and compute futures. Poll intervals can nest or overlap."
+  },
+  "validation": {
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "prime_sha256": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de",
+    "actions": "All four worker action and output digest/length tuples match the packaged retry receipt. The published executable matches the verified worker output.",
+    "protected_backing": "Each lane retained its authenticated daemon and matching sealed helper across Build. Six sealed XZ descriptors and one packed Source descriptor stayed the same within each lane. Full XZ and decoded Source digests matched the earlier receipt."
+  },
+  "lane_columns": ["build_ns", "first_queue_ns", "peak_kib", "lstat_retries", "lstat_graph_ns", "lstat_native_ns", "lstat_demands", "lstat_evaluations", "lstat_reuses", "all_graph_records"],
+  "reason_order": ["fresh evaluation", "first-changed-child evaluation", "successful recheck reuse"],
+  "reason_columns": ["records", "check_poll_ns", "evaluation_poll_ns"],
+  "lstat_family_columns": ["parent_family", "child_family", "child_validity", "evaluations", "check_poll_ns", "evaluation_poll_ns"],
+  "canonical_columns": ["parent_type", "child_type", "child_validity", "parent_validity", "evaluations", "check_poll_ns", "evaluation_poll_ns"],
+  "validity": ["valid", "transient", "transient_with_activation"],
+  "profiles": {
+    "families": {
+      "cli_sha256": "fa30d8817357dfa88d63ea6fc8a17db0e32fb06df26a3c286d13a847e3f24a4c",
+      "embedded_helper_sha256": "7b6b83c3772cc8724a1383429c94600aa304af0b2d80028449334f5b97c42ec3",
+      "lanes": [
+        [7022242069, 4985849950, 650116, 257, 340304438, 29406413, 346, 5731, 327, 13407],
+        [7051556222, 5006580480, 654784, 257, 344692349, 29362049, 346, 5731, 327, 13407]
+      ],
+      "reason_totals": [
+        [
+          [3422, 0, 44843501],
+          [2309, 8251326, 169833411],
+          [327, 4400804, 0]
+        ],
+        [
+          [3422, 0, 44483900],
+          [2309, 8260207, 169311008],
+          [327, 4469093, 0]
+        ]
+      ],
+      "lstat_edges": [
+        [
+          ["other", "canonical_route", 0, 211, 1284867, 78633370],
+          ["bzl_module", "bzl_module", 0, 64, 343033, 13198210],
+          ["configured_analysis", "configured_analysis", 1, 107, 1830386, 13196284],
+          ["selected_effect_observed", "workspace_context_input", 0, 228, 547912, 11530004],
+          ["configured_analysis", "configured_analysis", 0, 10, 118222, 11140683],
+          ["configured_analysis", "toolchain", 1, 214, 653291, 9094623]
+        ],
+        [
+          ["other", "canonical_route", 0, 211, 1318359, 78012191],
+          ["configured_analysis", "configured_analysis", 1, 107, 1858915, 13321609],
+          ["bzl_module", "bzl_module", 0, 64, 330971, 13123152],
+          ["selected_effect_observed", "workspace_context_input", 0, 228, 560171, 11782107],
+          ["configured_analysis", "configured_analysis", 0, 10, 114010, 11194183],
+          ["configured_analysis", "toolchain", 1, 214, 655301, 8952679]
+        ]
+      ]
+    },
+    "canonical_exact": {
+      "cli_sha256": "98d00c31d17572ea3cc0b552e793c116663cc7d8155f7401d695e01b3881c080",
+      "embedded_helper_sha256": "7b6b83c3772cc8724a1383429c94600aa304af0b2d80028449334f5b97c42ec3",
+      "lanes": [
+        [6862068427, 4852850094, 653928, 257, 342732836, 29201183, 346, 5731, 327, 13407],
+        [6852154068, 4792620010, 651036, 257, 347181092, 29440063, 346, 5731, 327, 13407]
+      ],
+      "reason_totals": [
+        [
+          [3422, 0, 43758408],
+          [2309, 8067959, 170045401],
+          [327, 4515628, 0]
+        ],
+        [
+          [3422, 0, 46423170],
+          [2309, 8364750, 170930317],
+          [327, 4422494, 0]
+        ]
+      ],
+      "canonical_edges": [
+        [
+          ["ModuleRegistrationExpansionObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 1, 211, 1279453, 78560467],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 0, 19, 53240, 6369841],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 1, 28, 84923, 517063],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 1, 1, 29, 90910, 383260]
+        ],
+        [
+          ["ModuleRegistrationExpansionObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 1, 211, 1326335, 78973576],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 0, 19, 58490, 6486267],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 0, 1, 28, 88280, 552272],
+          ["ExternalBzlModuleObservationKey", "HostCanonicalRepositoryLoadRouteObservationKey", 1, 1, 29, 87670, 374471]
+        ]
+      ]
+    }
+  },
+  "leading_edge": {
+    "parent": "ModuleRegistrationExpansionObservationKey",
+    "child": "HostCanonicalRepositoryLoadRouteObservationKey",
+    "child_validity": "valid",
+    "parent_validity": "transient",
+    "columns": ["retry", "evaluations", "check_poll_ns", "evaluation_poll_ns"],
+    "lanes": [
+      [
+        ["lstat", 211, 1279453, 78560467],
+        ["workspace", 102, 627733, 37902129],
+        ["bytes", 53, 315110, 19966838],
+        ["repository", 48, 289030, 17728511]
+      ],
+      [
+        ["lstat", 211, 1326335, 78973576],
+        ["workspace", 102, 674341, 38230127],
+        ["bytes", 53, 330890, 20154820],
+        ["repository", 48, 300681, 17828320]
+      ]
+    ]
+  },
+  "findings": ["All four lanes produced 257 Lstat retries and 346 demands. The root graph took 340–347 ms and native progress took 29–30 ms. Check polling in the family profiles totals 12.7 ms, including successful rechecks.", "A canonical route was the first changed child of the observed module registration expansion 211 times per Lstat lane. Those 211 transient evaluations spent 78.6–79.0 ms in worker polling. Workspace, FileBytes and repository retries contribute about another 76 ms per exact-name lane on the same edge.", "The valid child status describes the current value. The earlier revision is outside the returned child version range. The trace measures worker polling and version checks. The changed route fields and the effect on whole-Build latency require separate evidence."],
+  "source_review": ["Slug Loading registration_expansion.rs keeps resolved routes, packages, subtrees, labels and accumulated observations in one ExpansionScratch, which ends when the expansion returns Need. Earlier active-poll profiling recorded 15,096 repeated completed prefix rows, while reducing package worker starts alone failed the combined timing gate.", "Bazel 9.2 RegisteredToolchainsFunction separates ordered target-pattern expansion from configured toolchain loading. SkyFunction.getState documents reclaimable intermediate work across missing dependencies. Bazel FileStateFunction bypasses its syscall cache for generated external repository paths.", "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a toolchain/registered_labels_projection.zig retains canonical rows over package-owned immutable surfaces. Its DICE continuation permits retained exact publications across polls and gives borrowed scratch a poll lifetime."],
+  "next": ["Trial reusable completed registration prefix work at the Loading boundary with ordinary DICE dependencies. Keep the existing ordered pattern expansion and path lookahead, merge exact observations in encounter order, and keep unresolved and refused rows transient. Prove earlier errors, changed package or repository observations, ambiguity events, and retry teardown. Test the combined CrateInfo plus Build clock under the existing protected O3 acceptance thresholds."],
+  "restored_stock": {
+    "sha256": "aa193614c45b286bd3075665786c4d16837ca943289e6f7c7aa056285274bd66",
+    "embedded_helper_sha256": "ef4a5b7f1343172d35ad3924777a1fad4b4ec32bc4803dab6325826723863be9",
+    "helper_bytes": 815680,
+    "direct_refusals": 3,
+    "probe_marker_present": false,
+    "validation": "Installed one-shot, retained and contended Cquery passed with the expected confinement, workspace isolation and sealed helper identity checks."
+  },
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/0-slug/retry-summary.json", 1594, "60f1d66d89af150c69f9e2668d2ccb4bb1e67bfc78af6e0de2af19162b1ff644"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/0-slug/retry-edges-lstat-0.json", 1966, "a807d39f0f87b03d6f97f4af1f82ae621e22f3367f8248dc01aabd2ac2a9db26"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/0-slug/measurement.json", 2444, "ed5ba7cd5111b45a2e9688716d9b264d4e8ee123b22699f5bf6722fa8811cc44"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/1-slug/retry-summary.json", 1594, "bd721edeaa5687155ecf52e90a021ac9151a54a499167d652c8f948d6c42fe64"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/1-slug/retry-edges-lstat-0.json", 1967, "6283f820ea6d50e573836e31a1b6f31a958fe5e442180f9ca63f5a71867054e4"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/1-slug/measurement.json", 2444, "eb0da4d14522605b8c38b30feae25d47a2e6c9a55e700f4976101f59582c642b"],
+    ["/tmp/slug-lstat-retry-edges.TlW8u3/probe-run.tail", 198, "088a293c38909493de9cba4c934824ea302a210fe0bf429ea99e2753c09599e7"],
+    ["/tmp/slug-lstat-retry-edges.TlW8u3/probe-compile.tail", 16384, "e7b1068f39da9d6490c11f904d347e85f843bcbb89cdc20e14b10a4ecb5b7b56"],
+    ["/run/media/system/Colossus/dev/.bp.NUzqMN/summary.json", 6053, "e17b2405cca1208f28d1fc386a41ef8aefe3977f762982bd5db3201f6bf39564"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/0-slug/canonical-edges.json", 3860, "4089191327a900d5e092a506e1e00646d5639724a987e023b9cbeaa862121acd"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/0-slug/retry-summary.json", 1594, "73579f0337090b95f61d85ac9eeeebc2d57790feddf301fa79f61678723dc202"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/0-slug/retry-edges-lstat-0.json", 1968, "624240464f0e76d90ce516a5b7e51e246c8471a1129ac1f64f19f5bb6a8b0e2f"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/0-slug/measurement.json", 2444, "44983dc6dfa5500a6c0a7216cd175b6b94a02ac782dfbb20f5eb9fc56dcbf0d4"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/1-slug/canonical-edges.json", 3862, "2aadbdd96458de3c38f29e90bb3f726a948cc526daabf78b4e4b1d8fbf3f96f7"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/1-slug/retry-summary.json", 1594, "045bd85baf904c30e83bed08f33975b5982e53208ef37751012d1ca5a4a0c105"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/1-slug/retry-edges-lstat-0.json", 1967, "41472f473b65db6c397bc2b16f2a8807f96440e83573e46513720ac6fcc4a59a"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/1-slug/measurement.json", 2444, "3b27f5672b124ea09e1c525d0221eba2f1eaa39ca1c10c562c08d770ae4a60e6"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/probe-run.tail", 198, "e8d75affdbad5759ef4f78fce390707638669612494bfb307e53b63eae2627b7"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/probe-compile.tail", 16384, "70c6297b83cfcd23834bc189f886a5e7b3cc25a45b04296d99dcb5308bda81fa"],
+    ["/run/media/system/Colossus/dev/.bp.z6lQZ4/summary.json", 6053, "fb00f24f14f950e5199b76f2f3383008808541da73e041a8170de028e44694b4"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/restored-build.tail", 16384, "e7b1068f39da9d6490c11f904d347e85f843bcbb89cdc20e14b10a4ecb5b7b56"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/restored-qualification.tail", 156, "dadd3f8d81ef0a3cd0ffc0e23c21484f251289791960c5ece3b072fdc7ce1e90"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/restored-image.json", 250, "cae7bb2f9a3d3eed9637d6e1f8846a56a09757511abf6dec3c211773f7c01d7b"],
+    ["/tmp/slug-lstat-retry-edges.TlW8u3/observed-opt-levels.json", 42, "bd3bc8e0b25c301b4b005c23ee1a8bfa732d4b302ebcaa29d4c213d7272209b2"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/instrument.py", 13886, "844384bbd6c7ef186204e01d3c5c004ab76b1d9dd593f88c64170cc5b29ecb72"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/probe.rs", 3329, "8fa6cf8c3b25ed2a71a4eb488e379d9fcff9a71aef78fb67d50341b4cfe17548"],
+    ["/tmp/slug-lstat-exact-edge.S7MfVs/read-probe.py", 5987, "41d14b62a0092ea843f59693bb2ca7f0ed11a9c48c8e37d9ef907affd0918318"]
+  ]
+}
