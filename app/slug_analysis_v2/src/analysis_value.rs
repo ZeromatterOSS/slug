@@ -31,6 +31,7 @@ use slug_build_api_v2::AnalysisTargetIdentity;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::ConfiguredTargetValue;
+use slug_build_api_v2::ConstraintValueInfo;
 use slug_build_api_v2::Depset;
 use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::OutputGroupInfo;
@@ -90,6 +91,37 @@ use starlark_map::small_map::SmallMap;
 
 use crate::key::ConfiguredNodeKey;
 use crate::key::ConfiguredTargetKey;
+
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub(crate) struct StarlarkConstraintValueInfo(pub(crate) ConstraintValueInfo);
+
+starlark::starlark_simple_value!(StarlarkConstraintValueInfo);
+
+impl fmt::Display for StarlarkConstraintValueInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ConstraintValueInfo(setting={}, {})",
+            self.0.setting(),
+            self.0.value()
+        )
+    }
+}
+
+#[starlark_value(type = "ConstraintValueInfo")]
+impl<'v> StarlarkValue<'v> for StarlarkConstraintValueInfo {
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(Self::from_value(other).is_some_and(|other| {
+            self.0.setting() == other.0.setting() && self.0.value() == other.0.value()
+        }))
+    }
+
+    fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
+        self.0.setting().hash(hasher);
+        self.0.value().hash(hasher);
+        Ok(())
+    }
+}
 
 pub(crate) fn analysis_configured_key(key: &ConfiguredTargetKey) -> AnalysisConfiguredTargetKey {
     let value = AnalysisConfiguredTargetKey::new(
@@ -1026,6 +1058,9 @@ impl<'a> AnalysisValueMaterializer<'a> {
         value: &ProviderValue,
     ) -> starlark::Result<FrozenValue> {
         let fields = match value {
+            ProviderValue::ConstraintValueInfo(info) => {
+                return self.project_simple(|| StarlarkConstraintValueInfo(info.dupe()));
+            }
             ProviderValue::FeatureFlagInfo(info) => {
                 return Ok(match self.budget {
                     Some(budget) => {

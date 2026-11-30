@@ -362,6 +362,21 @@ impl ConfiguredPlatform {
     pub fn constraints(&self) -> &[ConfiguredActionPlatformConstraint] {
         &self.constraints
     }
+
+    pub(crate) fn has_constraint_value(
+        &self,
+        setting: &CanonicalLabel,
+        value: &CanonicalLabel,
+        default: Option<&CanonicalLabel>,
+    ) -> bool {
+        let actual = self
+            .constraints
+            .iter()
+            .find(|constraint| constraint.constraint_setting().label() == setting);
+        actual.map_or(default, |constraint| {
+            Some(constraint.constraint_value().label())
+        }) == Some(value)
+    }
 }
 
 #[derive(Debug, Clone, Allocative)]

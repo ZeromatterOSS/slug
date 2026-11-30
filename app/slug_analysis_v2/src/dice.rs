@@ -2533,7 +2533,8 @@ where
         })
         .expect("normalized execution groups retain Default");
     let toolchain_context = default_prepared.action_context.toolchain().cloned();
-    let platform_cpu = default_prepared.platform_cpu.clone();
+    let target_platform = default_prepared.target_platform.dupe();
+    let platform_cpu = target_platform_cpu(&target_platform);
     for prepared in &prepared_groups {
         if let Some(context) = prepared.action_context.toolchain() {
             for row in context.rows() {
@@ -2635,6 +2636,7 @@ where
         resolved_attributes,
         configured_attributes,
         exec_groups.clone(),
+        target_platform,
         platform_cpu,
         runfiles_packages,
         print_capture
@@ -3937,7 +3939,7 @@ async fn prepare_selected_toolchain_context(
     .map_err(AnalysisError::message);
     toolchain_outcome(action_context.map(|action_context| PreparedToolchain {
         action_context,
-        platform_cpu: target_platform_cpu(resolution.target_platform()),
+        target_platform: resolution.target_platform().dupe(),
         runfiles_packages: runfiles_packages.into(),
     }))
 }
@@ -4295,14 +4297,11 @@ fn platform_has_actual_constraint(
     platform: &ConfiguredPlatform,
     constraint: &ConfiguredActionPlatformConstraint,
 ) -> bool {
-    match platform.constraints().iter().find(|candidate| {
-        candidate.constraint_setting().label() == constraint.constraint_setting().label()
-    }) {
-        Some(actual) => actual.constraint_value().label() == constraint.constraint_value().label(),
-        None => {
-            constraint.default_constraint_value() == Some(constraint.constraint_value().label())
-        }
-    }
+    platform.has_constraint_value(
+        constraint.constraint_setting().label(),
+        constraint.constraint_value().label(),
+        constraint.default_constraint_value(),
+    )
 }
 
 fn platform_satisfies_platform_constraints(
@@ -5855,11 +5854,19 @@ impl ConfiguredNodeAnalysisKey {
                     child.key().clone(),
                     crate::configured_target::ConfiguredEdgeKind::ConstraintSetting,
                 )];
+                let providers = slug_build_api_v2::ProviderCollection::from_values(
+                    vec![ProviderValue::ConstraintValueInfo(slug_build_api_v2::ConstraintValueInfo::new(
+                        label.clone(),
+                        actual.key().label().clone(),
+                        actual.constraint_setting_default().cloned(),
+                    ))],
+                    false,
+                ).expect("a native constraint value supplies one typed provider");
                 return root_analysis_driver_complete(native_configured_result(
                     package,
                     self.node.clone(),
                     ConfiguredNodeKind::ConstraintValue,
-                    native_empty_providers(),
+                    providers,
                     target.and_then(|target| target.rule_capability()).cloned(),
                     edges,
                     &[child],

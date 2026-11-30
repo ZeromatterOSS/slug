@@ -2182,7 +2182,7 @@ pub fn alloc_starlark_provider_callable(
     Some(match name {
         "FeatureFlagInfo" => heap.alloc(FeatureFlagInfoConstructor),
         "TemplateVariableInfo" => heap.alloc(TemplateVariableInfoConstructor),
-        "PackageSpecificationInfo" => heap.alloc(BuiltinProviderKey::new(name)),
+        "PackageSpecificationInfo" | "ConstraintValueInfo" => heap.alloc(BuiltinProviderKey::new(name)),
         "DefaultInfo" | "ToolchainInfo" => heap.alloc(AnalysisBuiltinCallable::new(name)),
         "OutputGroupInfo" => heap.alloc(OutputGroupInfo),
         "RunEnvironmentInfo" => heap.alloc(RunEnvironmentInfo),

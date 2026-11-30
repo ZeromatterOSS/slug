@@ -7279,6 +7279,99 @@ config_setting(name = "requires_preview_2", constraint_values = [":preview_2"])
 }
 
 #[tokio::test]
+async fn starlark_target_platform_constraint_reads_the_typed_value_and_restores_defaults() {
+    let workspace = scratch();
+    fs::write(workspace.join("MODULE.bazel"), "module(name = 'root')\n").unwrap();
+    fs::write(
+        workspace.join("defs.bzl"),
+        r#"Proof = provider(fields = ['value'])
+Constraint = platform_common.ConstraintValueInfo
+
+def _relay(ctx):
+    return [ctx.attr.value[Constraint]]
+relay = rule(implementation = _relay, attrs = {'value': attr.label(providers = [Constraint])})
+
+def _probe(ctx):
+    return [Proof(value = str([ctx.target_platform_has_constraint(dep[Constraint]) for dep in ctx.attr.values]))]
+probe = rule(implementation = _probe, attrs = {'values': attr.label_list(providers = [Constraint])})
+
+def _fake(ctx):
+    return [Proof(value = str(ctx.target_platform_has_constraint(struct(label = Label(':mint')))))]
+fake = rule(implementation = _fake)
+"#,
+    )
+    .unwrap();
+    let build = workspace.join("BUILD.bazel");
+    let source = |default| {
+        format!(
+            r#"load(':defs.bzl', 'fake', 'probe', 'relay')
+constraint_setting(name = 'flavor', default_constraint_value = ':{default}')
+constraint_value(name = 'vanilla', constraint_setting = ':flavor')
+constraint_value(name = 'mint', constraint_setting = ':flavor')
+constraint_setting(name = 'other')
+constraint_value(name = 'unmatched', constraint_setting = ':other')
+platform(name = 'missing', constraint_values = [])
+platform(name = 'with_mint', constraint_values = [':mint'])
+alias(name = 'mint_alias', actual = ':mint')
+relay(name = 'mint_relay', value = ':mint_alias')
+probe(name = 'probe', values = [':vanilla', ':mint_relay', ':unmatched'])
+fake(name = 'fake')
+"#
+        )
+    };
+    fs::write(&build, source("vanilla")).unwrap();
+    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let provider = ProviderId::new("//:defs.bzl", "Proof").unwrap();
+    let key = |target, platform, exec| {
+        let label = CanonicalLabel::parse(&format!("@@//:{platform}")).unwrap();
+        let target_config = default_test_configuration().with_host_platform_label(&label);
+        ConfiguredTargetKey::new(
+            CanonicalLabel::parse(&format!("@@//:{target}")).unwrap(),
+            ConfigurationKey::from_slug(if exec {
+                target_config.to_exec_for_platform(&label).unwrap()
+            } else {
+                target_config
+            }),
+        )
+    };
+    let missing = key("probe", "missing", false);
+    let first = analyze_request(&dice, &workspace, &missing, None, false)
+        .await
+        .unwrap();
+    assert_eq!(provider_value(&first, &provider), "[True, False, False]");
+    for exec in [false, true] {
+        let explicit = key("probe", "with_mint", exec);
+        let result = analyze_request(&dice, &workspace, &explicit, None, false)
+            .await
+            .unwrap();
+        assert_eq!(provider_value(&result, &provider), "[False, True, False]");
+    }
+    fs::write(&build, source("mint")).unwrap();
+    let edited = analyze_request(&dice, &workspace, &missing, None, false)
+        .await
+        .unwrap();
+    assert_eq!(provider_value(&edited, &provider), "[False, True, False]");
+    fs::write(&build, source("vanilla")).unwrap();
+    let restored = analyze_request(&dice, &workspace, &missing, None, false)
+        .await
+        .unwrap();
+    assert_eq!(restored, first);
+    let error = analyze_request(
+        &dice,
+        &workspace,
+        &key("fake", "missing", false),
+        None,
+        false,
+    )
+    .await
+    .expect_err("only a native constraint provider is accepted");
+    assert!(
+        error.contains("expects ConstraintValueInfo, got struct"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn configured_constraint_defaults_filter_requested_toolchain_constraints_only() {
     let workspace = scratch();
     fs::write(workspace.join("defs.bzl"), TOOLCHAIN_DEFS).unwrap();

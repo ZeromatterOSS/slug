@@ -101,6 +101,7 @@ pub enum ProviderError {
     FilesToRunAlreadyComplete,
     RunfilesMissingExecutable,
     InvalidFeatureFlagInfoOccurrence,
+    InvalidConstraintValueInfoOccurrence,
 }
 
 impl fmt::Display for ProviderError {
@@ -110,6 +111,9 @@ impl fmt::Display for ProviderError {
             Self::DuplicateProvider { name } => write!(f, "provider {name} specified twice"),
             Self::InvalidFeatureFlagInfoOccurrence => f.write_str(
                 "FeatureFlagInfo requires a native typed instance, not a generic provider occurrence",
+            ),
+            Self::InvalidConstraintValueInfoOccurrence => f.write_str(
+                "ConstraintValueInfo requires a native typed instance",
             ),
             Self::MissingDefaultInfo => {
                 f.write_str("collection did not receive a `DefaultInfo` provider")
@@ -654,6 +658,7 @@ impl PlatformInfo {
 
 #[derive(Debug, Clone, Eq, PartialEq, Allocative)]
 pub enum ProviderValue {
+    ConstraintValueInfo(crate::ConstraintValueInfo),
     TemplateVariableInfo(crate::TemplateVariableInfo),
     PackageSpecificationInfo(crate::PackageSpecificationInfo),
     DefaultInfo(DefaultInfo),
@@ -668,6 +673,7 @@ pub enum ProviderValue {
 impl ProviderValue {
     pub fn name(&self) -> ProviderName {
         match self {
+            Self::ConstraintValueInfo(_) => ProviderName("ConstraintValueInfo".into()),
             Self::FeatureFlagInfo(_) => ProviderName("FeatureFlagInfo".into()),
             Self::TemplateVariableInfo(_) => ProviderName("TemplateVariableInfo".into()),
             Self::PackageSpecificationInfo(_) => ProviderName("PackageSpecificationInfo".into()),
@@ -682,6 +688,7 @@ impl ProviderValue {
 
     pub(crate) fn identity(&self) -> ProviderIdentity {
         match self {
+            Self::ConstraintValueInfo(_) => ProviderIdentity::builtin("ConstraintValueInfo"),
             Self::FeatureFlagInfo(_) => ProviderIdentity::builtin("FeatureFlagInfo"),
             Self::TemplateVariableInfo(_) => ProviderIdentity::builtin("TemplateVariableInfo"),
             Self::PackageSpecificationInfo(_) => {
@@ -698,6 +705,7 @@ impl ProviderValue {
 
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         match (self, other) {
+            (Self::ConstraintValueInfo(left), Self::ConstraintValueInfo(right)) => left == right,
             (Self::FeatureFlagInfo(left), Self::FeatureFlagInfo(right)) => {
                 left.publication_eq(right)
             }
@@ -749,9 +757,13 @@ impl ProviderCollection {
     ) -> Result<Self, ProviderError> {
         let mut providers = SmallMap::with_capacity(values.len());
         for value in values {
-            if matches!(&value, ProviderValue::Occurrence(occurrence) if occurrence.identity().is_builtin("FeatureFlagInfo"))
-            {
-                return Err(ProviderError::InvalidFeatureFlagInfoOccurrence);
+            if let ProviderValue::Occurrence(occurrence) = &value {
+                if occurrence.identity().is_builtin("FeatureFlagInfo") {
+                    return Err(ProviderError::InvalidFeatureFlagInfoOccurrence);
+                }
+                if occurrence.identity().is_builtin("ConstraintValueInfo") {
+                    return Err(ProviderError::InvalidConstraintValueInfoOccurrence);
+                }
             }
 
             let name = value.name();

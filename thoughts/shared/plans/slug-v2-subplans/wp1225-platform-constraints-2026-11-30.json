@@ -1,0 +1,135 @@
+{
+  "source": "ce69510feb4969e154ef5cd5f9f19f469bcecf52",
+  "prior": [
+    "wp1225-public-rule-none-2026-11-30.json",
+    "wp1225-repository-allowed-values-2026-11-30.json"
+  ],
+  "source_anchors": [
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a analysis/RuleContext.java:1144",
+    "analysis/platform/ConstraintCollection.java:201–224",
+    "starlarkbuildapi/StarlarkRuleContextApi.java:307–317",
+    "starlark/StarlarkRuleContextTest.java:3940"
+  ],
+  "ownership": "Native constraint_value publishes a typed opaque provider with the actual setting and its observed default. Alias and direct forwarding share the payload. The active rule context borrows the already-resolved target platform through its default-group preparation. Toolchain and Starlark access use the same membership predicate. No additional DICE computation is used.",
+  "retention": "An Arc keeps the provider occurrence pointer-sized. The existing publication audit charges its allocation and labels, and evaluator projection charges the wrapper. Retained equality includes the observed default.",
+  "compatibility": "Exact membership, setting-default fallback and typed positional argument for admitted platforms. Experimental provider fields and platform inheritance remain deferred.",
+  "oracle": {
+    "workspace": {
+      "MODULE.bazel": "module(name = \"platform_constraint_probe\")\nregister_execution_platforms(\"//:mint_platform\")\n",
+      "BUILD.bazel": "load(\":defs.bzl\", \"counterfeit\", \"exec_view\", \"probe\")\n\nconstraint_setting(name = \"flavor\", default_constraint_value = \":vanilla\")\nconstraint_value(name = \"vanilla\", constraint_setting = \":flavor\")\nconstraint_value(name = \"mint\", constraint_setting = \":flavor\")\nalias(name = \"mint_alias\", actual = \":mint\")\nconstraint_setting(name = \"other\")\nconstraint_value(name = \"unused\", constraint_setting = \":other\")\n\nplatform(name = \"implicit\")\nplatform(name = \"mint_platform\", constraint_values = [\":mint\"])\n\nprobe(name = \"probe\", values = [\":vanilla\", \":mint_alias\", \":unused\"])\nexec_view(name = \"exec_view\", child = \":probe\")\ncounterfeit(name = \"counterfeit\")\n",
+      "defs.bzl": "Proof = provider(fields = [\"results\"])\n\ndef _impl(ctx):\n    return [Proof(results = [\n        ctx.target_platform_has_constraint(target[platform_common.ConstraintValueInfo])\n        for target in ctx.attr.values\n    ])]\n\nprobe = rule(implementation = _impl, attrs = {\"values\": attr.label_list()})\n\ndef _exec(ctx):\n    return [ctx.attr.child[Proof]]\n\nexec_view = rule(implementation = _exec, attrs = {\"child\": attr.label(cfg = \"exec\")})\n\ndef _counterfeit(ctx):\n    return [Proof(results = [ctx.target_platform_has_constraint(struct(label = Label(\":mint\")))])]\n\ncounterfeit = rule(implementation = _counterfeit)\n",
+      "show.bzl": "def format(target):\n    values = [value for key, value in providers(target).items() if key.endswith(\"%Proof\")]\n    return \"%s\" % values[0].results\n"
+    },
+    "columns": [
+      "case",
+      "Bazel exit",
+      "provider row"
+    ],
+    "rows": [
+      [
+        "default",
+        0,
+        "[True, False, False]"
+      ],
+      [
+        "selected",
+        0,
+        "[False, True, False]"
+      ],
+      [
+        "exec",
+        0,
+        "[False, True, False]"
+      ],
+      [
+        "counterfeit",
+        1,
+        ""
+      ]
+    ],
+    "slug": "Installed cquery matches the default and real exec transition rows and rejects a struct. The explicit platform case uses the same-DICE Analysis harness because public cquery does not accept --platforms."
+  },
+  "validation": {
+    "test_count": 10,
+    "toolchain": "Locked offline nightly-2025-09-14 release O3, native unprivileged host.",
+    "review": "Independent design and final code review accepted.",
+    "test_sha256": "d4c629732f8952de0d23e3f9845ca272d800be5f94e715a8fdb474ec525c7450",
+    "installed_sha256": "dfaa3a6d9cc0d544624167e4ba2f00088dd23f2fe03b7d4698d20817f55add09"
+  },
+  "cargo_script": {
+    "cquery": "@@//generated:generate generated/generate.out_dir generated/generate.env",
+    "consumer": "Configured publication reaches its retained visit limit on script_probe.",
+    "counts": {
+      "complete_visits": 154601,
+      "limit_visits": 131072,
+      "owner_visits": 38912,
+      "imported_visits": 78755,
+      "shared_visits": 9416,
+      "certified_shared_visits": 0
+    },
+    "generator": "Direct generated:generate Build reaches the Args native arena graph limit in cargo_build_script.bzl:357:17.",
+    "action_cache_rows_in_each_slug_attempt": 0
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/oracle.json",
+      1817,
+      "1378a91a7a2f25e63da3526b674a9ad866319790601a93ee574f2deb70ff71f8"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/tests.tail",
+      1008,
+      "7de2fcea6bb4b9f6b231ef9c200bf3a7d96a879d61c59b73a08aa420fff41a44"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/selectors",
+      771,
+      "d926b1b0b5ce3301f050173de482b1cfcfbaf282339884ceb5ed1b2cc539558c"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/test-profile.json",
+      243,
+      "294f56798962e6f374c1f06d99962f4e2cbab9ee445dd9c4c435e9b18074495f"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/image-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/public/default.stdout",
+      21,
+      "fe2320f0f13c64527b4f110bb0d0c86e5f88de236466b0f610a5fffc443c868c"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/public/exec.stdout",
+      21,
+      "d979b9ba00ff1ea0697cab962498a9d5c3c045a8974375e6f66a85461fd68a42"
+    ],
+    [
+      "/var/tmp/slug-wp425-platform-constraint.7b55ZI/public/counterfeit.stderr",
+      714,
+      "cc5fbd1e3feea34a0b54018258e68927cc1b40ae1da97e1537be2c9858836472"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.1kbEYr/slug/cquery.stdout",
+      73,
+      "53b8554e6cbb5403ad263b81649a14bc09275b3210f78b94b2b03da67bac8eca"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.1kbEYr/slug/build.stderr",
+      1891,
+      "a56d5b012b1f2220138e9254165948fcc29e87fc8c7c7bf28af5b3cc6a2ca0c8"
+    ],
+    [
+      "/var/tmp/slug-wp425-generator-execution.jAJRqK/slug/build.stderr",
+      284,
+      "5e72b6614e419d69dd0a0b7f12e58691a6091b0f0fe304e107c41d5a0d97a46c"
+    ]
+  ]
+}

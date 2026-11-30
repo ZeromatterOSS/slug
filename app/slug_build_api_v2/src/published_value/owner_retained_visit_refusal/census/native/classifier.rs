@@ -45,7 +45,7 @@ pub(super) fn provider(value: &P) -> Option<PublicationNativeRootFamily> {
         P::TemplateVariableInfo(_) | P::RunEnvironmentInfo(_) => F::VariableEnvironment,
         P::PackageSpecificationInfo(_) => F::PackageSpecification,
         P::DefaultInfo(_) | P::OutputGroupInfo(_) | P::FilesToRunProvider(_) => F::FilesProvider,
-        P::PlatformInfo(_) | P::FeatureFlagInfo(_) => F::OtherProvider,
+        P::PlatformInfo(_) | P::FeatureFlagInfo(_) | P::ConstraintValueInfo(_) => F::OtherProvider,
         P::Occurrence(_) => return None,
     })
 }

@@ -8057,6 +8057,9 @@ starlark::starlark_simple_value!(PlatformCommonModule);
 impl<'v> StarlarkValue<'v> for PlatformCommonModule {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
+            "ConstraintValueInfo" => {
+                Some(heap.alloc_simple(BuiltinProviderKey::new("ConstraintValueInfo")))
+            }
             "ToolchainInfo" => {
                 Some(heap.alloc_simple(AnalysisBuiltinCallable::new("ToolchainInfo")))
             }

@@ -126,6 +126,7 @@ use crate::key::ConfiguredNodeKey;
 use crate::key::ConfiguredTargetKey;
 use crate::result::ConfiguredActionOwnerContext;
 use crate::result::ConfiguredNodeResult;
+use crate::result::ConfiguredPlatform;
 use crate::runfiles_support::complete_runfiles_support;
 
 mod attribute_files;
@@ -202,6 +203,8 @@ struct AnalysisContextGen<V> {
     resolved_attributes: Arc<[ResolvedRuleAttribute]>,
     #[trace(unsafe_ignore)]
     predeclared_outputs: Arc<[PredeclaredOutput]>,
+    #[trace(unsafe_ignore)]
+    target_platform: Arc<ConfiguredPlatform>,
     build_setting_value: Option<V>,
     fragments: V,
     #[trace(unsafe_ignore)]
@@ -233,6 +236,7 @@ impl<'v> Freeze for AnalysisContext<'v> {
             make_variables: self.make_variables,
             resolved_attributes: self.resolved_attributes,
             predeclared_outputs: self.predeclared_outputs,
+            target_platform: self.target_platform,
             build_setting_value: self
                 .build_setting_value
                 .map(|value| value.freeze(freezer))
@@ -382,6 +386,26 @@ fn runfiles_symlinks(
 
 #[starlark_module]
 fn analysis_context_methods(builder: &mut MethodsBuilder) {
+    fn target_platform_has_constraint<'v>(
+        this: &AnalysisContext<'v>,
+        #[starlark(require = pos)] constraint: Value<'v>,
+    ) -> anyhow::Result<bool> {
+        this.token
+            .require_active("target_platform_has_constraint", "rule context")?;
+        let info = crate::analysis_value::StarlarkConstraintValueInfo::from_value(constraint)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "ctx.target_platform_has_constraint expects ConstraintValueInfo, got {}",
+                    constraint.get_type(),
+                )
+            })?;
+        Ok(this.target_platform.has_constraint_value(
+            info.0.setting(),
+            info.0.value(),
+            info.0.default_value(),
+        ))
+    }
+
     #[starlark(attribute)]
     fn var<'v>(this: &AnalysisContext<'v>) -> anyhow::Result<Value<'v>> {
         this.token.require_active("var", "rule context")?;
@@ -502,7 +526,7 @@ pub(crate) struct PreparedConfiguredAttribute {
 
 #[derive(Debug, Clone, Allocative)]
 pub(crate) struct PreparedToolchain {
-    pub(crate) platform_cpu: CompactString,
+    pub(crate) target_platform: Arc<ConfiguredPlatform>,
     pub(crate) action_context: Arc<ConfiguredActionOwnerContext>,
     pub(crate) runfiles_packages: Arc<[crate::result::RunfilesPackageClosureRow]>,
 }
@@ -2126,6 +2150,7 @@ pub(crate) fn evaluate_loaded_rule(
     resolved_attributes: Vec<ResolvedRuleAttribute>,
     configured_attributes: Vec<PreparedConfiguredAttribute>,
     exec_groups: ConfiguredExecGroupCollection,
+    target_platform: Arc<ConfiguredPlatform>,
     platform_cpu: CompactString,
     runfiles_packages: RunfilesPackageDepset,
     print_handler: Option<&dyn PrintHandler>,
@@ -2492,6 +2517,7 @@ pub(crate) fn evaluate_loaded_rule(
             make_variables,
             resolved_attributes: resolved_attributes.clone(),
             predeclared_outputs: predeclared_outputs.clone(),
+            target_platform,
             build_setting_value,
             fragments,
             toolchain,
@@ -2519,6 +2545,8 @@ pub(crate) fn evaluate_loaded_rule(
             provider_values.push(Some(ProviderValue::RunEnvironmentInfo(info)));
         } else if let Some(info) = slug_loading_v2::provider::feature_flag_info(value) {
             provider_values.push(Some(ProviderValue::FeatureFlagInfo(info)));
+        } else if let Some(info) = crate::analysis_value::StarlarkConstraintValueInfo::from_value(value) {
+            provider_values.push(Some(ProviderValue::ConstraintValueInfo(info.0.dupe())));
         } else if let Some(fields) = StarlarkDefaultInfo::fields_from_value(value) {
             let test_rule = rule_capability.as_ref().is_some_and(|capability| {
                 capability.test_kind == Some(slug_loading_v2::package::TestRuleKind::Test)

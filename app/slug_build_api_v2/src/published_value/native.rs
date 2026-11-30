@@ -495,6 +495,16 @@ pub(super) fn provider_value(
             Ok(())
         }
         P::FeatureFlagInfo(v) => text(b, v.value()),
+        P::ConstraintValueInfo(v) => {
+            b.charge_bytes(std::mem::size_of::<crate::constraint_value_info::ConstraintValueData>() + 2 * std::mem::size_of::<usize>())?;
+            label(b, v.value())?;
+            label(b, v.setting())?;
+            if let Some(default) = v.default_value() {
+                b.charge_bytes(std::mem::size_of::<slug_identity_v2::CanonicalLabel>() + 2 * std::mem::size_of::<usize>())?;
+                label(b, default)?;
+            }
+            Ok(())
+        }
         P::PackageSpecificationInfo(v) => owner::package_groups(b, v, depth + 1),
     }
 }
