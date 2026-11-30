@@ -1034,9 +1034,9 @@ impl RepositoryMaterializationResultEpoch {
     fn get(
         &self,
         request: &RepositoryMaterializationRequest,
-    ) -> Option<&RepositoryMaterializationEpochEntry> {
+    ) -> Option<&Arc<RepositoryMaterializationEpochEntry>> {
         (self.workspace == request.id.workspace)
-            .then(|| self.entry_for_repository(&request.id.canonical_repo))
+            .then(|| self.entries.get(&request.id.canonical_repo))
             .flatten()
     }
 }

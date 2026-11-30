@@ -35,6 +35,52 @@ impl Key for RepositoryMaterializationResultInputModeKey {
     }
 }
 
+type MaterializationSlot = Option<Arc<RepositoryMaterializationEpochEntry>>;
+type MaterializationSlotResult = Result<MaterializationSlot, Arc<anyhow::Error>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct MaterializationSlotPublishedKey(RepositoryMaterializationRequestId);
+
+impl fmt::Display for MaterializationSlotPublishedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "materialization-slot-published:{}",
+            self.0.canonical_repo
+        )
+    }
+}
+
+#[async_trait]
+impl Key for MaterializationSlotPublishedKey {
+    type Value = bool;
+
+    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> bool {
+        false
+    }
+
+    fn equality(a: &bool, b: &bool) -> bool {
+        a == b
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct MaterializationSlotHistoryKey(RepositoryMaterializationRequestId);
+
+impl fmt::Display for MaterializationSlotHistoryKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "materialization-slot-history:{}", self.0.canonical_repo)
+    }
+}
+
+impl InjectedKey for MaterializationSlotHistoryKey {
+    type Value = MaterializationSlot;
+
+    fn equality(a: &Self::Value, b: &Self::Value) -> bool {
+        a == b
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(super) struct RepositoryMaterializationResultInputKey(
     pub(super) RepositoryMaterializationRequestId,
@@ -46,16 +92,48 @@ impl fmt::Display for RepositoryMaterializationResultInputKey {
     }
 }
 
+impl RepositoryMaterializationResultInputKey {
+    pub(super) async fn observe(
+        ctx: &mut DiceComputations<'_>,
+        id: &RepositoryMaterializationRequestId,
+    ) -> anyhow::Result<MaterializationSlot> {
+        ctx.compute(&Self(id.clone()))
+            .await?
+            .map_err(|error| anyhow::anyhow!(error))
+    }
+}
+
 #[async_trait]
 impl Key for RepositoryMaterializationResultInputKey {
-    type Value = Option<Arc<RepositoryMaterializationEpochEntry>>;
+    type Value = MaterializationSlotResult;
 
-    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        None
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        _: &CancellationContext,
+    ) -> MaterializationSlotResult {
+        // Direct slot updates serve current reads. The per-slot marker stays
+        // true after the first publication, including explicit tombstones.
+        // This lets cold reads distinguish a historical value from an unset
+        // slot while keeping dependencies local to this repository.
+        let published = ctx
+            .compute(&MaterializationSlotPublishedKey(self.0.clone()))
+            .await
+            .map_err(|error| Arc::new(error.into()))?;
+        if !published {
+            return Ok(None);
+        }
+        ctx.compute(&MaterializationSlotHistoryKey(self.0.clone()))
+            .await
+            .map_err(|error| Arc::new(error.into()))
     }
 
-    fn equality(a: &Self::Value, b: &Self::Value) -> bool {
-        a == b
+    fn equality(a: &MaterializationSlotResult, b: &MaterializationSlotResult) -> bool {
+        matches!((a, b), (Ok(a), Ok(b)) if a == b)
+    }
+
+    fn validity(value: &MaterializationSlotResult) -> bool {
+        value.is_ok()
     }
 }
 
@@ -107,22 +185,28 @@ impl RepositoryMaterializationResultEpoch {
         committed: Option<&Self>,
     ) -> anyhow::Result<()> {
         staged.extend(self.active_repositories().cloned());
-        let values = staged
-            .iter()
-            .filter_map(|repository| {
-                let desired = self.entries.get(repository);
-                if committed.is_some_and(|epoch| epoch.entries.get(repository) == desired) {
-                    return None;
-                }
-                let key =
-                    RepositoryMaterializationResultInputKey(RepositoryMaterializationRequestId {
-                        workspace: self.workspace.dupe(),
-                        canonical_repo: repository.clone(),
-                    });
-                Some((key, desired.cloned()))
-            })
-            .collect::<Vec<_>>();
-        updater.changed_to(values)?;
+        let mut direct = Vec::new();
+        let mut historical = Vec::new();
+        let mut published = Vec::new();
+        for repository in staged.iter() {
+            let desired = self.entries.get(repository);
+            if committed.is_some_and(|epoch| epoch.entries.get(repository) == desired) {
+                continue;
+            }
+            let id = RepositoryMaterializationRequestId {
+                workspace: self.workspace.dupe(),
+                canonical_repo: repository.clone(),
+            };
+            direct.push((
+                RepositoryMaterializationResultInputKey(id.clone()),
+                Ok(desired.cloned()),
+            ));
+            historical.push((MaterializationSlotHistoryKey(id.clone()), desired.cloned()));
+            published.push((MaterializationSlotPublishedKey(id), true));
+        }
+        updater.changed_to(direct)?;
+        updater.changed_to(historical)?;
+        updater.changed_to(published)?;
         Ok(())
     }
 }

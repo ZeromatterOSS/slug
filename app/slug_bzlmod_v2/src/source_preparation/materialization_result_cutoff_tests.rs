@@ -303,6 +303,7 @@ async fn scoped_absence_and_conflict_shadow_the_legacy_result_and_keep_old_revis
         )
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
     assert!(std::ptr::eq(
         injected.as_ref(),
@@ -353,11 +354,6 @@ async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
     ]);
     let mut staged = SmallSet::new();
     let mut historical = publish_with_mode(tx, initial.clone(), Some(&mut staged)).await;
-    let original = query(&mut historical, &removed).await;
-    assert!(matches!(
-        &original,
-        SourcePreparationOutcome::Complete(result) if result.is_ok()
-    ));
 
     let mut abandoned = historical.clone().into_updater();
     epoch([local(discarded.clone())])
@@ -374,7 +370,7 @@ async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
     // its slot succeeds only if the delta skipped it.
     let key = RepositoryMaterializationResultInputKey(unchanged.id.clone());
     update
-        .changed_to([(key, Some(Arc::new(local(unchanged.clone()))))])
+        .changed_to([(key, Ok(Some(Arc::new(local(unchanged.clone())))))])
         .unwrap();
     let mut current = update.commit().await;
     assert!(matches!(
@@ -387,10 +383,27 @@ async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
     ));
     need(&query(&mut current, &removed).await, &removed);
     need(&query(&mut current, &discarded).await, &discarded);
-    assert!(RepositoryMaterializationResultKey::equality(
-        &original,
-        &query(&mut historical, &removed).await,
-    ));
+    // These are first reads in the historical transaction. Live worker
+    // results from before the removal or replacement cannot satisfy them.
+    for request in [&removed, &replaced] {
+        let slot = historical
+            .compute(&RepositoryMaterializationResultInputKey(request.id.clone()))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(std::ptr::eq(
+            slot.as_ref(),
+            initial
+                .entry_for_repository(&request.id.canonical_repo)
+                .unwrap(),
+        ));
+        assert!(matches!(
+            query(&mut historical, request).await,
+            SourcePreparationOutcome::Complete(result) if result.is_ok()
+        ));
+    }
+    need(&query(&mut historical, &added).await, &added);
 
     let mut restore = current.into_updater();
     initial

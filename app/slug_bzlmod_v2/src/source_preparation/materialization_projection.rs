@@ -41,9 +41,7 @@ impl RepositoryMaterializationObservation {
     ) -> anyhow::Result<Arc<Self>> {
         if RepositoryMaterializationResultInputModeKey::scoped(ctx, context.workspace()).await? {
             validate_request(&context, &request)?;
-            let entry = ctx
-                .compute(&RepositoryMaterializationResultInputKey(request.id.clone()))
-                .await?;
+            let entry = RepositoryMaterializationResultInputKey::observe(ctx, &request.id).await?;
             return Ok(Self::from_entry(context, request, entry)?);
         }
         let epoch = ctx

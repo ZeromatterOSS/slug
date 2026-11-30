@@ -24,11 +24,8 @@ impl RepositoryMaterializationResultEntryProjection {
         if RepositoryMaterializationResultInputModeKey::scoped(ctx, &self.request.id.workspace)
             .await?
         {
-            let entry = ctx
-                .compute(&RepositoryMaterializationResultInputKey(
-                    self.request.id.clone(),
-                ))
-                .await?;
+            let entry =
+                RepositoryMaterializationResultInputKey::observe(ctx, &self.request.id).await?;
             return Ok(entry.filter(|entry| entry.request == self.request));
         }
         let epoch = ctx
@@ -48,7 +45,7 @@ impl RepositoryMaterializationResultEntryProjection {
         epoch
             .get(&self.request)
             .filter(|entry| entry.request == self.request)
-            .map(|entry| Arc::new(entry.clone()))
+            .cloned()
     }
 }
 
@@ -140,6 +137,12 @@ mod tests {
         )
         .unwrap();
         let selected = projection.select(&epoch).unwrap();
+        assert!(std::ptr::eq(
+            selected.as_ref(),
+            epoch
+                .entry_for_repository(&actual.id.canonical_repo)
+                .unwrap(),
+        ));
         assert!(Arc::ptr_eq(&selected.request, &actual));
         assert!(!Arc::ptr_eq(&selected.request, &expected));
         let mut changed = expected.as_ref().clone();

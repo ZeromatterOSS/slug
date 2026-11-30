@@ -1,0 +1,209 @@
+{
+  "source": "acb18ab3e16b4226374bae113a42b7f34378f93d",
+  "change": "Publish each changed slot to its existing direct key and to per-slot injected history in one updater. A stable publication marker selects absence before first publication and history on cold reads. Distinct slots have independent dependencies. Ordinary and contextual readers share immutable entry allocations.",
+  "recovery": "Full publication and slot deltas update the direct slot, its historical value and the publication marker together. Tombstones remain explicit. Live hot reads hit the direct slot. A conditioned history read derives from the same transaction and propagates an unavailable dependency.",
+  "rejected_workset_projection": {
+    "candidate_sha256": "fea37db71544dfadc90fc237090f26f27fd4d0617b37fd22d62867e869542775",
+    "columns": [
+      "wall_regression_ns",
+      "first_queue_regression_ns"
+    ],
+    "pairs": [
+      [
+        832335304,
+        814593333
+      ],
+      [
+        754830736,
+        750267838
+      ],
+      [
+        484494929,
+        447983004
+      ],
+      [
+        388693438,
+        366743950
+      ]
+    ],
+    "reason": "The scoped workset projection recovered old slots but its broad dependencies regressed time before the first queue in all four pairs."
+  },
+  "prior": [
+    "wp1225-committed-materialization-deltas-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-committed-path-input-deltas-2026-11-28.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "Pass both round orders explicitly and verify actual variant sequences.",
+  "images": {
+    "baseline": "0dd8dbd1b0c08cb5afe6ef144000eb7bd5bef8749bf3a96e47e52559a1e272cb",
+    "candidate": "601ff467376926f662db79bb7aea56ad81761019a233c2e965b37620056ebdfb"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6859775599,
+        4931142398,
+        653248
+      ],
+      [
+        "candidate",
+        6806852299,
+        4877425505,
+        655612
+      ],
+      [
+        "candidate",
+        6844089956,
+        4919446651,
+        654800
+      ],
+      [
+        "baseline",
+        6804625569,
+        4873060677,
+        655768
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6784825571,
+        4865128795,
+        659036
+      ],
+      [
+        "baseline",
+        6752608892,
+        4814718235,
+        650668
+      ],
+      [
+        "baseline",
+        6746597408,
+        4818611750,
+        649140
+      ],
+      [
+        "candidate",
+        6703018535,
+        4790937809,
+        653560
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      52923300,
+      53716893,
+      1.003619
+    ],
+    [
+      -39464387,
+      -46385974,
+      0.998524
+    ],
+    [
+      -32216679,
+      -50410560,
+      1.012861
+    ],
+    [
+      43578873,
+      27673941,
+      1.006809
+    ]
+  ],
+  "median_wall_savings_ns": 5681097,
+  "validation": "Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "o3_focused_tests": {
+    "slug_bzlmod_v2": 16,
+    "slug_core_v2": 20
+  },
+  "historical_control": "Previous full and delta controls both missed revoked rows on a late first read. The new regression reads previously untouched removed and replaced rows from a held revision, checks original allocation identity, and checks absence before a later addition. Existing stale legacy, replay conflict and related DICE recovery tests pass.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.mp.RAX3kX/summary.json",
+      7692,
+      "e4ba9ea09c3294c34d14a51fe4eaac6340a956447463a8243b48676ae012648d"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.mq.TdJVPR/summary.json",
+      7690,
+      "00537276f1bcbffb598b78c1d914a970af15078b6cc3348c0f5dec3e5049bd32"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/slug_bzlmod_v2-preflight.tail",
+      57,
+      "6cdcdeb5b225066219e52ee7724ac246296e53935d42ceb4a772fb8122d77ffc"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/slug_bzlmod_v2-tests.tail",
+      2266,
+      "9f30d09641453cb7b635e84ab3449edab5afe82d5a1e178e43770c5c9168e80b"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/slug_core_v2-preflight.tail",
+      57,
+      "f6d957b5b7b8677b3cca737493844fc447422a6a68cd76bc6b4190450bc81368"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/slug_core_v2-tests.tail",
+      2406,
+      "f3e6c401f6d3b7645a32b93ca18e0373fc854d8ea52c0855be282ecc875191fc"
+    ],
+    [
+      "/var/tmp/.mh.hnFmWE/summary.json",
+      7695,
+      "2a2fbd841cdee824f867aadda39379fad180d980f5488c6318a3d983f6868e86"
+    ],
+    [
+      "/var/tmp/.mi.XQxAuc/summary.json",
+      7693,
+      "95c64d90bd0d04980ee7d4f6e39430291895ede44e4a7297c9d8c3aaa510cb6e"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-history.26yIHT/workset-history-rejected.patch",
+      12135,
+      "f0a94835896019d26d22f27ba2bd51faeb41a1a6b771e4cdde6cbaae628e4c63"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/materialization-history.patch",
+      12122,
+      "c7fb0a906063a7f61f7e2beb0d1c5660c6d53577e78c7633d9bc9711a981ec83"
+    ],
+    [
+      "/var/tmp/slug-wp425-per-slot-history.RUucil/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ]
+  ],
+  "decision": "Use per-slot histories. Paired wall time ranges from 39 ms slower to 53 ms faster, with a 6 ms median improvement. Verified peak RSS ranges from 0.15% lower to 1.29% higher."
+}
