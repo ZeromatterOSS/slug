@@ -143,6 +143,60 @@ impl WorkspaceRuntime {
             &dyn Fn(selected_tool_source::ToolPhase<'_>) -> Result<(), NativeDemandSessionError>,
         >,
     ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        self.prepare_selected_guest_namespace(
+            key,
+            runtime_policy,
+            guest_policy,
+            None,
+            #[cfg(test)]
+            hook,
+        )
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn prepare_selected_guest_namespace_replay(
+        &self,
+        key: SelectedGuestNamespaceFactsKey,
+        runtime_policy: slug_bzlmod_v2::RuntimeSourceDeclarationPolicy,
+        guest_policy: GuestNamespacePolicy,
+        replay: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        let records = replay
+            .records()
+            .map_err(|_| failure("inactive selected process replay"))?;
+        if key
+            .profile_key()
+            .tool_sources_key()
+            .checkpoint()
+            .process_index()
+            != records.completed()
+        {
+            return Err(failure("selected process replay call index"));
+        }
+        let view = self.prepare_selected_guest_namespace(
+            key,
+            Some(runtime_policy),
+            Some(guest_policy),
+            Some(records.dupe()),
+            #[cfg(test)]
+            None,
+        )?;
+        replay
+            .records()
+            .map_err(|_| failure("inactive selected process replay"))?;
+        Ok(view)
+    }
+
+    fn prepare_selected_guest_namespace(
+        &self,
+        key: SelectedGuestNamespaceFactsKey,
+        runtime_policy: Option<slug_bzlmod_v2::RuntimeSourceDeclarationPolicy>,
+        guest_policy: Option<GuestNamespacePolicy>,
+        replay: Option<slug_loading_v2::SelectedExtensionReplay>,
+        #[cfg(test)] hook: Option<
+            &dyn Fn(selected_tool_source::ToolPhase<'_>) -> Result<(), NativeDemandSessionError>,
+        >,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
         let guest_policy = guest_policy.ok_or_else(|| failure("missing guest policy"))?;
         let runtime_policy = runtime_policy.ok_or_else(|| failure("missing runtime policy"))?;
         if key.workspace().as_path() != self.workspace
@@ -160,6 +214,7 @@ impl WorkspaceRuntime {
                 runtime_policy,
                 guest_policy,
             },
+            replay,
             #[cfg(test)]
             hook,
         )? {

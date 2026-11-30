@@ -73,7 +73,7 @@ use crate::starlark_label::StarlarkLabel;
 
 mod archive;
 mod deletion;
-mod exec_result;
+pub(crate) mod exec_result;
 mod filesystem;
 mod repository_metadata;
 mod workspace;
@@ -912,7 +912,7 @@ fn ascii_read(bytes: &[u8]) -> Result<&str, RepositoryRuleInvocationError> {
     Ok(std::str::from_utf8(bytes).expect("ASCII bytes are valid UTF-8"))
 }
 
-fn latin1_text(bytes: &[u8]) -> String {
+pub(crate) fn latin1_text(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| char::from(*byte)).collect()
 }
 

@@ -37,6 +37,8 @@ check_fds:
     je move_overlay_parent
     cmpb $116, (%rax)
     je replace_overlay_parent
+    cmpb $114, (%rax)
+    je replay_output
     mov $257, %eax
     mov $-100, %edi
     mov 16(%rsp), %rsi
@@ -173,6 +175,29 @@ check_fds:
     test %eax, %eax
     jne failed
     mov $37, %edi
+    jmp finish
+replay_output:
+    mov $257, %eax
+    mov $-100, %edi
+    mov 16(%r14), %rsi
+    xor %edx, %edx
+    xor %r10d, %r10d
+    syscall
+    test %eax, %eax
+    js failed
+    mov %eax, %edi
+    sub $16, %rsp
+    mov %rsp, %rsi
+    mov $16, %edx
+    xor %eax, %eax
+    syscall
+    cmp $11, %eax
+    jne failed
+    mov %eax, %edx
+    mov $1, %eax
+    mov $1, %edi
+    syscall
+    mov $23, %edi
     jmp finish
 denied:
     mov $88, %eax
@@ -581,21 +606,30 @@ fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_o
     }
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
     let run = |path: &Path, kind: &str| {
-        let fixture = Fixture::new(&format!(
+        let source = format!(
             r#"
 def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
-    ctx.file('result','overwritten-prior-bytes')
+    result = ctx.path('result')
+    ctx.file(result,'overwritten-prior-bytes')
     ctx.file('discard','removed-before-capture')
-    ctx.execute([tool,'{}','{kind}', 'result', '/__slug_module/fresh'])
+    execution = ctx.execute([tool,'{}','{kind}', 'result', '/__slug_module/fresh'])
+    if execution.return_code != 37 or execution.stdout != 'certified' or execution.stderr != 'certified':
+        fail('incorrect prior process result')
+    if ctx.read(result) != 'certified' or ctx.read('output/final', watch='no') != 'certified':
+        fail('incorrect prior scratch tree')
+    ctx.file(result, 'replacement', executable=True)
+    ctx.execute([tool, result, 'replay'])
 ext=module_extension(implementation=impl)
 "#,
             elf.display(),
             path.display()
-        ));
+        );
+        let fixture = Fixture::new(&source);
         let policy = host_leaf_policy(&fixture, &[&asset], &[], &[]);
-        run_selected(&fixture, &policy, |result| match (kind, result) {
+        let view = prepare(&fixture, &policy, guest(11));
+        run_selected_command(&fixture, view, |command, result| match (kind, result) {
             ("good", Ok(workspace)) => {
                 assert_eq!(
                     process_output(workspace.result()),
@@ -633,54 +667,122 @@ ext=module_extension(implementation=impl)
                 for removed in ["fresh", "discard", "transient"] {
                     assert_eq!(entry(removed), None);
                 }
-                let mut next = slug_bzlmod_v2::SelectedScratchPrefixBuilder::resume(
-                    result.prefix(),
-                    result.dupe(),
-                )
-                .unwrap();
-                let changed = next.path("result").unwrap();
-                next.file(&changed, b"replacement", true).unwrap();
-                let next = next
-                    .finish(
-                        slug_bzlmod_v2::SelectedScratchProcessSpec {
-                            arguments: &[slug_bzlmod_v2::SelectedScratchOperandSpec::Literal(
-                                "next",
-                            )],
-                            cwd: result.prefix().policy().guest_root(),
-                            environment: &[],
-                            timeout_seconds: 600,
-                            quiet: true,
-                        },
-                        result.prefix().process().inherited_environment(),
+                let replay = command
+                    .authorize_selected_process_replay(
+                        &workspace,
+                        None,
+                        &fixture.runtime.scratch_resources,
+                        &|| true,
                     )
                     .unwrap();
-                let restored = tempfile::tempdir().unwrap();
-                let root = fs::File::open(restored.path()).unwrap();
-                workspace.seed_next_for_test(&root, &next).unwrap();
-                let path = restored.path();
-                assert_eq!(fs::read(path.join("result")).unwrap(), b"replacement");
-                assert_eq!(
-                    fs::read(path.join("output/final")).unwrap(),
-                    contents.as_slice()
+                let tools = SelectedExtensionToolSourceRequestsKey::new(
+                    fixture.key.after_process().unwrap(),
+                    selected_tool_source::tests::key(&fixture).policy(),
                 );
-                use std::os::unix::fs::PermissionsExt;
+                let next_key =
+                    SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(tools));
+                let prepare = || {
+                    fixture.runtime.prepare_selected_guest_namespace_replay(
+                        next_key.clone(),
+                        policy.dupe(),
+                        guest(11),
+                        &replay,
+                    )
+                };
+                assert!(
+                    fixture
+                        .runtime
+                        .prepare_selected_guest_namespace_view(
+                            next_key.clone(),
+                            Some(policy.dupe()),
+                            Some(guest(11)),
+                        )
+                        .is_err()
+                );
+                let next_view = prepare().unwrap_or_else(|failure| {
+                    if let NativeDemandSessionError::Computation(error) = &failure {
+                        match error.downcast_ref::<slug_loading_v2::RuntimeSourcesError>() {
+                            Some(slug_loading_v2::RuntimeSourcesError::Tool(
+                                slug_loading_v2::SelectedToolSourcesError::Prefix(prefix),
+                            )) => panic!("next scratch preparation: {prefix:?}"),
+                            Some(slug_loading_v2::RuntimeSourcesError::Tool(tool)) => {
+                                panic!("next tool preparation: {tool:?}")
+                            }
+                            Some(slug_loading_v2::RuntimeSourcesError::Prefix(prefix)) => {
+                                panic!("next runtime scratch preparation: {prefix:?}")
+                            }
+                            Some(typed) => panic!("next runtime preparation: {typed:?}"),
+                            None => {}
+                        }
+                    }
+                    panic!("next namespace preparation: {failure:?}")
+                });
+                let next = next_view.facts().profile().tool_sources().prefix();
+                assert_eq!(next.prefix().predecessor(), Some(result));
+                assert!(matches!(
+                    fixture
+                        .runtime
+                        .runtime
+                        .block_on(command.initialize_selected_scratch(next.dupe(), &|| true)),
+                    Err(PhysicalRootError::Reservation)
+                ));
+                let second =
+                    execute_selected_view(&fixture, command, next_view, Some(&replay)).unwrap();
+                fixture.runtime.runtime.block_on(async {
+                    let mut transaction = fixture.runtime.dice.updater().commit().await;
+                    assert!(
+                        transaction
+                            .compute(&slug_loading_v2::SelectedExtensionReplayKey::new(
+                                fixture.key.workspace().dupe(),
+                            ))
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                });
+                let output = second.result();
                 assert_eq!(
-                    fs::metadata(path.join("output/final"))
-                        .unwrap()
-                        .permissions()
-                        .mode()
-                        & 0o777,
-                    0o600
+                    process_output(output),
+                    (23, b"replacement".as_slice(), b"".as_slice())
+                );
+                let entry = |name| {
+                    output
+                        .entry(name)
+                        .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
+                };
+                assert_eq!(
+                    entry("result"),
+                    Some((0o755, Some(b"replacement".as_slice())))
                 );
                 assert_eq!(
-                    fs::metadata(path.join("empty"))
-                        .unwrap()
-                        .permissions()
-                        .mode()
-                        & 0o777,
-                    0o700
+                    entry("output/final"),
+                    Some((0o600, Some(contents.as_slice())))
                 );
-                assert!(!path.join("discard").exists());
+                assert_eq!(entry("empty"), Some((0o700, None)));
+                assert_eq!(entry("discard"), None);
+                let completed = command
+                    .authorize_selected_process_replay(
+                        &second,
+                        Some(&replay),
+                        &fixture.runtime.scratch_resources,
+                        &|| true,
+                    )
+                    .unwrap();
+                assert_eq!(completed.records().unwrap().completed(), 2);
+                fixture.replace(&source.replace("replacement", "changed-next-bytes"));
+                assert!(prepare().is_err());
+                fixture.replace(&source);
+                assert!(
+                    command
+                        .authorize_selected_process_replay(
+                            &second,
+                            None,
+                            &fixture.runtime.scratch_resources,
+                            &|| true,
+                        )
+                        .is_err()
+                );
+                fixture.restored();
             }
             ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
@@ -1283,6 +1385,20 @@ fn run_selected_view(
         >,
     ),
 ) {
+    run_selected_command(fixture, view, |_, result| verify(result))
+}
+
+fn run_selected_command(
+    fixture: &Fixture,
+    view: PreparedGuestNamespaceViewLease,
+    verify: impl FnOnce(
+        &RepositoryWorkspaceCommand,
+        Result<
+            crate::runtime::repository_physical_root::SelectedProcessObservation,
+            PhysicalRootError,
+        >,
+    ),
+) {
     let workspace = fixture.key.workspace().clone();
     let resources = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),
@@ -1307,20 +1423,7 @@ fn run_selected_view(
     )
     .unwrap();
     let base = resources.snapshot();
-    let result = fixture.runtime.runtime.block_on(async {
-        let scratch = command
-            .initialize_selected_scratch(
-                view.facts().profile().tool_sources().prefix().dupe(),
-                &|| true,
-            )
-            .await?;
-        let runtime = command
-            .install_selected_runtime(&scratch, view, &|| true)
-            .await?;
-        command
-            .execute_selected_workspace(scratch, runtime, &|| true)
-            .await
-    });
+    let result = execute_selected_view(fixture, &command, view, None);
     let released = resources.snapshot();
     assert_eq!(
         (
@@ -1331,5 +1434,29 @@ fn run_selected_view(
         (base.retained_bytes, base.native_fds, base.backing_bytes),
     );
     fixture.restored();
-    verify(result);
+    verify(&command, result);
+}
+
+fn execute_selected_view(
+    fixture: &Fixture,
+    command: &RepositoryWorkspaceCommand,
+    view: PreparedGuestNamespaceViewLease,
+    replay: Option<&crate::runtime::repository_physical_root::SelectedProcessReplay>,
+) -> Result<crate::runtime::repository_physical_root::SelectedProcessObservation, PhysicalRootError>
+{
+    fixture.runtime.runtime.block_on(async {
+        let scratch = command
+            .initialize_selected_scratch_for_replay(
+                view.facts().profile().tool_sources().prefix().dupe(),
+                replay,
+                &|| true,
+            )
+            .await?;
+        let runtime = command
+            .install_selected_runtime(&scratch, view, &|| true)
+            .await?;
+        command
+            .execute_selected_workspace(scratch, runtime, &|| true)
+            .await
+    })
 }

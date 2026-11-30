@@ -66,6 +66,18 @@ struct StageOwner {
 }
 impl Drop for StageOwner {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(observed) = &self.observed {
+            // Restore parent access first. A mode may have removed read,
+            // search or write permission from the owner of this private tree.
+            for entry in observed.prefix().entries() {
+                if let SelectedScratchEntry::Directory { path, mode } = entry {
+                    if mode & 0o700 != 0o700 {
+                        let _ = fs::restore_directory(&self.root, path.relative());
+                    }
+                }
+            }
+        }
         if self
             .stage
             .take()
@@ -200,7 +212,37 @@ impl PreparedStage {
             None,
         )?;
         verify_current(command, key, &observed, reachable, deadline)?;
-        self.owner.as_mut().unwrap().observed = Some(observed);
+        self.seal(observed, &|| active(command, deadline))
+    }
+
+    fn seal(
+        &mut self,
+        observed: ObservedSelectedExtensionScratchPrefix,
+        active: &dyn Fn() -> Result<(), NativeDemandSessionError>,
+    ) -> Result<SelectedScratchSourceLease, NativeDemandSessionError> {
+        let owner = self.owner.as_mut().expect("partial scratch owner");
+        // Keep the certified modes available to Drop even on a partial seal.
+        owner.observed = Some(observed);
+        #[cfg(target_os = "linux")]
+        for entry in owner
+            .observed
+            .as_ref()
+            .unwrap()
+            .prefix()
+            .entries()
+            .iter()
+            .rev()
+        {
+            if let SelectedScratchEntry::Directory { path, mode } = entry {
+                if *mode == 0o755 {
+                    continue;
+                }
+                active()?;
+                let directory = fs::directory(&owner.root, path.relative(), false, active)?;
+                fs::mode(&directory, *mode)?;
+            }
+        }
+        active()?;
         self.promote()
     }
 
@@ -354,9 +396,8 @@ impl WorkspaceRuntime {
                             hook(StagePhase::AfterCopy)?;
                         }
                         verify_current(command, &key, &observed, reachable, deadline)?;
-                        stage.owner.as_mut().unwrap().observed = Some(observed);
                         drop(selected);
-                        return stage.promote();
+                        return stage.seal(observed, &|| active(command, deadline));
                     }
                 }
             }
@@ -995,10 +1036,71 @@ mod fs {
         }
         Ok(file)
     }
+    pub(super) fn restore_directory(
+        root: &File,
+        relative: &str,
+    ) -> Result<(), NativeDemandSessionError> {
+        if relative.is_empty() {
+            return mode(root, 0o700);
+        }
+        let (parent, basename) = relative.rsplit_once('/').unwrap_or(("", relative));
+        let parent = directory(root, parent, false, &|| Ok(()))?;
+        let basename = name(basename)?;
+        let path = opened(unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                basename.as_ptr(),
+                libc::O_PATH | libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+            )
+        })?;
+        // An O_PATH directory handle also works when the captured mode
+        // prevents obtaining an ordinary read descriptor.
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_fchmodat2,
+                path.as_raw_fd(),
+                c"".as_ptr(),
+                0o700 as libc::mode_t,
+                libc::AT_EMPTY_PATH,
+            )
+        };
+        if status != 0 {
+            return Err(io_failure(io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
     pub(super) fn mode(file: &File, mode: u32) -> Result<(), NativeDemandSessionError> {
         if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
             return Err(io_failure(io::Error::last_os_error()));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn restores_private_stage_directory_access_parent_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path();
+        std::fs::create_dir_all(path.join("parent/child")).unwrap();
+        let root = File::open(path).unwrap();
+        for relative in ["parent/child", "parent", ""] {
+            std::fs::set_permissions(path.join(relative), std::fs::Permissions::from_mode(0))
+                .unwrap();
+        }
+        for relative in ["", "parent", "parent/child"] {
+            restore_directory(&root, relative).unwrap();
+            assert_eq!(
+                std::fs::metadata(path.join(relative))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        temporary.close().unwrap();
     }
 }

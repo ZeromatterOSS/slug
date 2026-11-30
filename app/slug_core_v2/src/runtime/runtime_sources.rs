@@ -103,6 +103,7 @@ impl WorkspaceRuntime {
         match self.prepare_selected_sources_inner(
             key.tool_sources_key(),
             PreparationMode::Runtime { key, policy },
+            None,
             #[cfg(test)]
             hook,
         )? {

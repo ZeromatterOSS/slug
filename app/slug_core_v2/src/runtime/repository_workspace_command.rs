@@ -411,6 +411,25 @@ impl RepositoryWorkspaceCommand {
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<super::mount_lease::selected_scratch_volume::SelectedScratchVolume, PhysicalRootError>
     {
+        self.initialize_selected_scratch_for_replay(prefix, None, active)
+            .await
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) async fn initialize_selected_scratch_for_replay(
+        &self,
+        prefix: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+        replay: Option<&super::SelectedProcessReplay>,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<super::mount_lease::selected_scratch_volume::SelectedScratchVolume, PhysicalRootError>
+    {
+        match replay {
+            Some(replay) => replay.verify_next(&self.scope, &prefix, active)?,
+            None if prefix.prefix().process_index() != 0 => {
+                return Err(PhysicalRootError::Reservation);
+            }
+            None => {}
+        }
         super::mount_lease::selected_scratch_volume::initialize(
             prefix,
             &self.scope,
@@ -487,6 +506,18 @@ impl RepositoryWorkspaceCommand {
         )
         .await?
         .into_process_observation(&self.scope, active)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)] // Selected module-extension activation remains private.
+    pub(in crate::runtime) fn authorize_selected_process_replay(
+        &self,
+        observation: &super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
+        previous: Option<&super::SelectedProcessReplay>,
+        resources: &slug_bzlmod_v2::SelectedScratchResources,
+        active: &dyn Fn() -> bool,
+    ) -> Result<super::SelectedProcessReplay, PhysicalRootError> {
+        observation.authorize_replay(&self.scope, previous, resources, active)
     }
 
     /// Pure complete-frontier preadmission. Future snapshots remain actual

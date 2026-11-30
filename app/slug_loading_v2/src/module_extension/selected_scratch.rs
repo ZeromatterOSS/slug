@@ -17,9 +17,12 @@ use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
 mod context;
+mod replay;
 pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
+pub use replay::SelectedExtensionReplay;
+pub use replay::SelectedExtensionReplayKey;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -27,6 +30,7 @@ pub struct HostSelectedExtensionScratchPrefixKey {
     workspace: NormalizedAbsolutePath,
     owner: Arc<HostSelectedExtensionOwner>,
     policy: SelectedScratchPolicy,
+    process_index: u8,
 }
 impl HostSelectedExtensionScratchPrefixKey {
     pub fn new(
@@ -38,7 +42,20 @@ impl HostSelectedExtensionScratchPrefixKey {
             workspace,
             owner,
             policy,
+            process_index: 0,
         }
+    }
+    pub fn after_process(&self) -> Option<Self> {
+        let process_index = self.process_index + 1;
+        (usize::from(process_index) < slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES).then(|| {
+            Self {
+                process_index,
+                ..self.clone()
+            }
+        })
+    }
+    pub fn process_index(&self) -> usize {
+        self.process_index.into()
     }
     pub fn workspace(&self) -> &NormalizedAbsolutePath {
         &self.workspace
@@ -54,9 +71,10 @@ impl fmt::Display for HostSelectedExtensionScratchPrefixKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "selected-scratch-prefix:{}:{}",
+            "selected-scratch-prefix:{}:{}:{}",
             self.workspace,
-            self.owner.unique_name()
+            self.owner.unique_name(),
+            self.process_index
         )
     }
 }
@@ -80,7 +98,16 @@ enum PrefixErrorKind {
     Owner(OwnerPureResult),
     Observation(HostSelectedExtensionOwnerPureObservationError),
     Operational,
+    Replay(ReplayError),
     Unsupported,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Allocative, Dupe)]
+enum ReplayError {
+    Inactive,
+    Foreign,
+    ChangedInvocation,
+    ChangedCall,
+    UnreachedCheckpoint,
 }
 #[doc(hidden)]
 #[derive(Clone, PartialEq, Eq, Allocative, Dupe)]
@@ -101,7 +128,9 @@ impl SelectedScratchPrefixError {
                 .as_ref()
                 .err()
                 .is_some_and(|error| error.is_transient()),
-            PrefixErrorKind::Observation(_) | PrefixErrorKind::Operational => true,
+            PrefixErrorKind::Observation(_)
+            | PrefixErrorKind::Operational
+            | PrefixErrorKind::Replay(_) => true,
             PrefixErrorKind::Unsupported => false,
         }
     }
@@ -109,9 +138,12 @@ impl SelectedScratchPrefixError {
 impl fmt::Debug for SelectedScratchPrefixError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Retained source witnesses include raw environment; diagnostics expose none.
-        f.debug_struct("SelectedScratchPrefixError")
-            .field("transient", &self.is_transient())
-            .finish()
+        let mut debug = f.debug_struct("SelectedScratchPrefixError");
+        debug.field("transient", &self.is_transient());
+        if let PrefixErrorKind::Replay(reason) = self.0 {
+            debug.field("replay", &reason);
+        }
+        debug.finish()
     }
 }
 impl fmt::Display for SelectedScratchPrefixError {
@@ -120,6 +152,11 @@ impl fmt::Display for SelectedScratchPrefixError {
     }
 }
 impl std::error::Error for SelectedScratchPrefixError {}
+impl From<ReplayError> for SelectedScratchPrefixError {
+    fn from(value: ReplayError) -> Self {
+        Self(PrefixErrorKind::Replay(value))
+    }
+}
 impl From<SelectedScratchError> for SelectedScratchPrefixError {
     fn from(e: SelectedScratchError) -> Self {
         Self(PrefixErrorKind::Shared(e))
@@ -186,6 +223,7 @@ impl ObservedSelectedExtensionScratchPrefix {
             && self.prefix().owner() == &key.owner
             && self.prefix().policy() == &key.policy
             && self.inputs().owner() == &key.owner
+            && self.prefix().process_index() == key.process_index()
     }
     pub fn same_resources(&self, resources: &SelectedScratchResources) -> bool {
         self.0.same_budget(resources.descriptor_budget())
@@ -195,6 +233,19 @@ impl ObservedSelectedExtensionScratchPrefix {
                 .iter()
                 .all(|label| label.selection().same_budget(resources.descriptor_budget()))
     }
+}
+
+pub(crate) async fn require_replay(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionScratchPrefixKey,
+) -> Result<(), SelectedScratchPrefixError> {
+    let resources = ctx
+        .per_transaction_data()
+        .data
+        .get::<SelectedScratchResources>()
+        .map_err(|_| SelectedScratchPrefixError::operational())?
+        .dupe();
+    replay::live(ctx, key, &resources).await.map(|_| ())
 }
 
 type Outcome = SourcePreparationOutcome<
@@ -265,6 +316,10 @@ async fn compute(
     if !active() {
         return Err(SelectedScratchPrefixError::operational());
     }
+    let replay = match replay::authorize(ctx, key, &resources).await? {
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
+        SourcePreparationOutcome::Complete(replay) => replay,
+    };
     let pure_key = HostSelectedExtensionOwnerPureKey::new(key.workspace.dupe(), key.owner.clone());
     let owner_invocation::PreparedOwnerInvocation {
         inputs,
@@ -320,7 +375,7 @@ async fn compute(
         let watch = Arc::new(SelectedWatchInvocation::new());
         let path = SelectedPathInvocation::new(ready_paths.clone())?;
         let getenv = Arc::new(SelectedGetenvInvocation::new(ready_environment.clone()));
-        let recorder = CheckpointRecorder::new(key, &resources, &inherited)?;
+        let recorder = CheckpointRecorder::new(key, &resources, &inherited, replay.as_ref())?;
         let (returned, calls) = {
             let invocation = Module::new();
             let modules = modules

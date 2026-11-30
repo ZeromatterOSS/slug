@@ -13,6 +13,7 @@ use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
 use slug_loading_v2::GuestNamespaceOperation;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
+use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_loading_v2::ObservedSelectedToolSource;
 use slug_workspace_v2::ElfMetadataOutcome;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -187,6 +188,38 @@ pub(in crate::runtime) struct SelectedProcessObservation {
     result: SelectedScratchProcessResult,
 }
 
+/// Carries replay authority only while the originating native scope is live.
+#[allow(dead_code)]
+pub(in crate::runtime) struct SelectedProcessReplay {
+    scope: Arc<SourceServiceScope>,
+    records: slug_loading_v2::SelectedExtensionReplay,
+}
+
+#[allow(dead_code)]
+impl SelectedProcessReplay {
+    pub(in crate::runtime) fn records(
+        &self,
+    ) -> Result<&slug_loading_v2::SelectedExtensionReplay, PhysicalRootError> {
+        self.scope.check()?;
+        Ok(&self.records)
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn verify_next(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        prefix: &ObservedSelectedExtensionScratchPrefix,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        require_selected_scope(&self.scope, scope, active)?;
+        if prefix.prefix().process_index() != self.records.completed()
+            || prefix.prefix().predecessor() != Some(self.records.result())
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(())
+    }
+}
+
 #[allow(dead_code)]
 impl SelectedProcessObservation {
     pub(in crate::runtime) fn facts(&self) -> &ObservedGuestNamespaceFacts {
@@ -204,16 +237,29 @@ impl SelectedProcessObservation {
     ) -> Result<(), PhysicalRootError> {
         require_selected_scope(&self.scope, scope, active)
     }
-    #[cfg(test)]
-    pub(in crate::runtime) fn seed_next_for_test(
+    pub(in crate::runtime::repository_physical_root) fn authorize_replay(
         &self,
-        root: &File,
-        prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
-    ) -> Result<(), PhysicalRootError> {
-        if prefix.predecessor() != Some(self.result()) {
-            return Err(PhysicalRootError::Reservation);
+        scope: &Arc<SourceServiceScope>,
+        previous: Option<&SelectedProcessReplay>,
+        resources: &slug_bzlmod_v2::SelectedScratchResources,
+        active: &dyn Fn() -> bool,
+    ) -> Result<SelectedProcessReplay, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        if let Some(prior) = previous {
+            require_selected_scope(&prior.scope, scope, active)?;
         }
-        super::selected_scratch_volume::seed_root(root, prefix, &self.scope, &|| true)
+        let records = slug_loading_v2::SelectedExtensionReplay::append(
+            previous.map(|prior| &prior.records),
+            self.facts.dupe(),
+            self.result.dupe(),
+            resources,
+        )
+        .map_err(|_| PhysicalRootError::Reservation)?;
+        check(scope, active)?;
+        Ok(SelectedProcessReplay {
+            scope: scope.clone(),
+            records,
+        })
     }
 }
 

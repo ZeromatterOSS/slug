@@ -576,6 +576,10 @@ pub async fn compute_selected_scratch_prefix(
     key: &crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey,
 ) -> Result<<crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey as Key>::Value, crate::module_extension::selected_scratch::SelectedScratchPrefixError>{
     use crate::module_extension::selected_scratch::SelectedScratchPrefixError;
+    // Per-attempt authority must be present even when DICE can reuse a value.
+    if key.process_index() != 0 {
+        crate::module_extension::selected_scratch::require_replay(ctx, key).await?;
+    }
     let outcome = compute_guarded(ctx, key)
         .await
         .map_err(|_| SelectedScratchPrefixError::operational())?;

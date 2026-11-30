@@ -379,6 +379,7 @@ pub enum SelectedScratchOperation {
 pub enum SelectedScratchRead {
     File(SelectedScratchBlob),
     Directory,
+    NotDirectory,
     Missing,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Allocative)]

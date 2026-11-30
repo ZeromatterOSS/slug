@@ -491,6 +491,11 @@ impl SelectedScratchPrefixBuilder {
     ) -> Result<SelectedScratchRead, SelectedScratchError> {
         let result = (|| {
             self.own_path(path)?;
+            if self.predecessor.is_none() {
+                return Err(SelectedScratchError::Unsupported(
+                    SelectedScratchUnsupported::ReadBeforeFirstProcess,
+                ));
+            }
             self.event(path.guest_spelling().len())?;
             self.operations
                 .push(SelectedScratchOperation::Read { path: path.dupe() });
@@ -503,6 +508,13 @@ impl SelectedScratchPrefixBuilder {
                         SelectedScratchRead::File(blob.dupe())
                     }
                     Some(SelectedScratchEntry::Directory { .. }) => SelectedScratchRead::Directory,
+                    None if path.relative().match_indices('/').any(|(offset, _)| {
+                        self.entry(&path.relative()[..offset])
+                            .is_some_and(|index| self.entries[index].blob().is_some())
+                    }) =>
+                    {
+                        SelectedScratchRead::NotDirectory
+                    }
                     None => SelectedScratchRead::Missing,
                 },
             )

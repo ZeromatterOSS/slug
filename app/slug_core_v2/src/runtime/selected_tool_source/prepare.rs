@@ -31,6 +31,7 @@ impl WorkspaceRuntime {
         &self,
         key: SelectedExtensionToolSourcesKey,
         mode: PreparationMode,
+        replay: Option<slug_loading_v2::SelectedExtensionReplay>,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
         if key.checkpoint().workspace().as_path() != self.workspace {
@@ -70,10 +71,11 @@ impl WorkspaceRuntime {
         {
             inputs.runtime_sources = Some(policy.dupe());
         }
-        let guard = NativeDemandAbortGuard::new(
-            self.begin_native_demand_command_with_inputs(inputs)?
-                .into_command(),
-        );
+        let mut command = self
+            .begin_native_demand_command_with_inputs(inputs)?
+            .into_command();
+        command.selected_extension_replay = replay;
+        let guard = NativeDemandAbortGuard::new(command);
         self.run_selected_sources(
             key,
             mode,

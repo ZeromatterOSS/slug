@@ -452,8 +452,15 @@ The next scratch segment matches its predecessor structurally and keeps current
 invocation Path tokens valid. It links earlier operations, counts cumulative
 occurrences and restores only the realized files and modes to the new root.
 The installed probe restores a real nonzero capture, including empty directories
-and deletions. Loading's command-authorized replay remains open.
+and deletions.
 [Scratch reconstruction receipt](wp1225-selected-sequential-scratch-2026-11-30.json).
+
+Loading re-observes the preceding checkpoint under a live command record and
+compares its full invocation and operation prefix before replay. The installed
+probe returns nonzero streams to Starlark, reads captured files and launches a
+second child with new writes. Private staging matches captured directory modes
+and restores cleanup access on retirement. Terminal publication remains open.
+[Loading replay receipt](wp1225-selected-loading-replay-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

@@ -108,6 +108,7 @@ impl WorkspaceRuntime {
         match self.prepare_selected_sources_inner(
             key,
             prepare::PreparationMode::Tools,
+            None,
             #[cfg(test)]
             hook,
         )? {

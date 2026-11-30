@@ -1,0 +1,86 @@
+{
+  "base": "2a2747f4f96042affb89cb7d0d4902b47addbde3",
+  "prior": "wp1225-selected-sequential-scratch-2026-11-30.json",
+  "compatibility": "Inactive Slug-native command replay and rooted staging. Shared exec_result decodes captured streams as Latin-1.",
+  "proof": "Real Starlark checks code 37 and both streams, reads the captured output, then writes bytes read by a fresh child that exits 23. The second capture preserves file modes, an empty directory and absence. A changed post-execute definition and a missing or noncontiguous replay record refuse. DICE replay is revoked on restore.",
+  "correction": "An earlier probe reached second runtime installation and refused its mismatched staged directory modes. The staging root now realizes captured directory modes and restores owner access for retirement, including mode-zero nested directories.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "build_seconds": {
+      "bzlmod": 12,
+      "loading": 52,
+      "core": 28,
+      "installed": 79
+    },
+    "owners": {
+      "bzlmod": {
+        "passed": 13,
+        "elapsed_ms": 1,
+        "executable_sha256": "92c64b999b7897e30b0deffe64a2d626b17b998ce820e29a04219e6a18982f4e"
+      },
+      "loading": {
+        "passed": 30,
+        "elapsed_ms": 250,
+        "executable_sha256": "6649d2642098faa5a012e68381815fd3eef416c9e2a1bade638ce39b55f7e75d"
+      },
+      "core": {
+        "passed": 95,
+        "elapsed_ms": 5845,
+        "executable_sha256": "ca1c358ed65eac9f8552052ecc33d79f18de19735bd7094a8865de09a5372bc8"
+      }
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "installed_ms": {
+      "archive": 1024,
+      "cargo": 2753,
+      "descendant": 3633,
+      "dynamic": 2380,
+      "execute": 1620,
+      "generator": 10221,
+      "runtime": 445,
+      "rust": 2266,
+      "scratch": 91
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "2a2747f4f96042affb89cb7d0d4902b47addbde3",
+    "image_sha256": "c96bd7f826f816d4d2217f017bdf3cc0a43d7bf008e35d5f7375721fb106162f",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7629,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "7b034ebd58d426159c2ba4d87660e6ba3f8871162d540835c00075e035df9df7",
+    "terminal": "Pinned rules_rust 0.73.0 scratch path lacks get_child"
+  },
+  "open": "Terminal extension evaluation, generated repository publication and production self-query.",
+  "raw_root": "/var/tmp/slug-wp425-loading-replay.DJamE7",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "self/source-agreement.sha256": [
+      2450,
+      "a0a00ef12e648731100b5ebdf182be59b9420088c466c23ccfdd2c26e16caddb"
+    ],
+    "native/execute-native.stdout": [
+      268,
+      "04a7497a6f7cc256908c1d6dc5590555ebfac83f465f42c1821f4dbfee7144d0"
+    ],
+    "replay-proof/execute-native.stdout": [
+      1037,
+      "8549598f10cc0234de96b4483497a98fc990e24f80f0a0545eda81226206cd4b"
+    ],
+    "verify.tail": [
+      3800,
+      "2a5e1151a2a2c7e2355ff4f111e88995c856be1096954d980e28868bfe28d235"
+    ]
+  }
+}

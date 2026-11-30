@@ -292,6 +292,10 @@ pub use module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKe
 #[doc(hidden)]
 pub use module_extension::selected_scratch::ObservedSelectedExtensionScratchPrefix;
 #[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplay;
+#[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplayKey;
+#[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchLabelSource;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchPrefixError;

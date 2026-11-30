@@ -1174,6 +1174,7 @@ struct NativeDemandCommand<'a> {
         SmallMap<RepositoryMaterializationRequestId, Arc<RepositoryMaterializationRequest>>,
     image_request: Option<input_image_bridge::DeclaredImageRequest>,
     scratch_metadata: Option<selected_tool_source::ScratchMetadataState>,
+    selected_extension_replay: Option<slug_loading_v2::SelectedExtensionReplay>,
     repository_results: RepositoryMaterializationResultEpoch,
     // Immutable facts only. A globally fresh lease precedes graph/prepared reuse.
     workspace_epoch: slug_bzlmod_v2::RepositoryWorkspaceEpoch,
@@ -6981,6 +6982,7 @@ impl WorkspaceRuntime {
                 issued_requests: SmallMap::new(),
                 image_request: None,
                 scratch_metadata: None,
+                selected_extension_replay: None,
                 repository_results: preflight.repository_results().clone(),
                 workspace_epoch,
                 #[cfg(all(
@@ -8431,6 +8433,9 @@ impl NativeDemandCommand<'_> {
         if let Some(state) = &self.scratch_metadata {
             state.install(&mut data)?;
         }
+        if let Some(replay) = &self.selected_extension_replay {
+            data.data.set(replay.dupe());
+        }
         runtime_sources::install_declaration_transaction(
             &mut data,
             self.runtime,
@@ -8515,6 +8520,8 @@ impl NativeDemandCommand<'_> {
         if let Some(state) = &self.scratch_metadata {
             state.inject(updater, false)?;
         }
+        self.inject_selected_extension_replay(updater, true)
+            .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_filesystem_epoch(
             updater,
             &self.runtime.workspace,
@@ -8540,6 +8547,22 @@ impl NativeDemandCommand<'_> {
             self.current_source_snapshot_epoch(),
         )
         .map_err(NativeDemandSessionError::Injection)?;
+        Ok(())
+    }
+
+    fn inject_selected_extension_replay(
+        &self,
+        updater: &mut DiceTransactionUpdater,
+        active: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(replay) = &self.selected_extension_replay {
+            updater.changed_to([(
+                slug_loading_v2::SelectedExtensionReplayKey::new(
+                    self.runtime.repository_materializer.workspace().dupe(),
+                ),
+                active.then(|| replay.dupe()),
+            )])?;
+        }
         Ok(())
     }
 
@@ -8943,6 +8966,8 @@ impl NativeDemandCommand<'_> {
                     if let Some(state) = &self.scratch_metadata {
                         state.inject(&mut updater, true)?;
                     }
+                    self.inject_selected_extension_replay(&mut updater, false)
+                        .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_filesystem_epoch(
                         &mut updater,
                         &self.runtime.workspace,
@@ -9833,6 +9858,9 @@ fn prepare_selected_native_demand_snapshot(
         &command.download_results,
     )
     .map_err(NativeDemandSessionError::Injection)?;
+    command
+        .inject_selected_extension_replay(&mut updater, false)
+        .map_err(NativeDemandSessionError::Injection)?;
     inject_repository_filesystem_epoch(
         &mut updater,
         &command.runtime.workspace,

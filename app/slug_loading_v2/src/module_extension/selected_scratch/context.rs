@@ -4,10 +4,28 @@ use slug_bzlmod_v2::SelectedScratchOperandSpec;
 use slug_bzlmod_v2::SelectedScratchPath;
 use slug_bzlmod_v2::SelectedScratchPrefixBuilder;
 use slug_bzlmod_v2::SelectedScratchProcessSpec;
-use slug_bzlmod_v2::SelectedScratchUnsupported;
+use slug_bzlmod_v2::SelectedScratchRead;
 
 use super::*;
 use crate::module_extension::selected_path::PreparedSelectedLabelPath;
+use crate::repository_rule_context::exec_result::ExecResult;
+use crate::repository_rule_context::latin1_text;
+
+// Covers the conversion and the copy into the evaluator's heap. Reservations
+// last through the pass because the script may retain every returned value.
+fn charge_text(
+    credit: &mut ImageDescriptorReservation,
+    bytes: &[u8],
+) -> Result<(), SelectedScratchPrefixError> {
+    let utf8 = bytes.len() + bytes.iter().filter(|byte| !byte.is_ascii()).count();
+    let charge = utf8
+        .checked_mul(3)
+        .and_then(|size| size.checked_add(256))
+        .ok_or_else(SelectedScratchPrefixError::operational)?;
+    credit
+        .try_grow(charge)
+        .map_err(|_| SelectedScratchPrefixError::operational())
+}
 
 pub(super) struct DiscardPrint;
 impl PrintHandler for DiscardPrint {
@@ -31,14 +49,17 @@ struct RecorderState {
     prefix: Option<SelectedScratchPrefix>,
     labels: Vec<IssuedLabel>,
     credit: Option<ImageDescriptorReservation>,
+    text_credit: ImageDescriptorReservation,
     poison: Option<SelectedScratchPrefixError>,
     boundary: bool,
+    completed: usize,
 }
 #[derive(Debug, Allocative)]
 pub(super) struct CheckpointRecorder {
     state: Mutex<RecorderState>,
     inherited: RepositoryEnvironmentSnapshot,
     policy: SelectedScratchPolicy,
+    replay: Option<SelectedExtensionReplay>,
     // Recorder/environment allocations outlive a transferred label block.
     _fixed_credit: ImageDescriptorReservation,
 }
@@ -47,6 +68,7 @@ impl CheckpointRecorder {
         key: &HostSelectedExtensionScratchPrefixKey,
         resources: &SelectedScratchResources,
         inherited: &RepositoryEnvironmentSnapshot,
+        replay: Option<&SelectedExtensionReplay>,
     ) -> Result<Arc<Self>, SelectedScratchPrefixError> {
         let env_bytes = inherited
             .iter()
@@ -82,11 +104,17 @@ impl CheckpointRecorder {
                 prefix: None,
                 labels: Vec::new(),
                 credit: Some(credit),
+                text_credit: resources
+                    .descriptor_budget()
+                    .try_reserve(0)
+                    .map_err(|_| SelectedScratchPrefixError::operational())?,
                 poison: None,
                 boundary: false,
+                completed: 0,
             }),
             inherited: inherited.clone(),
             policy: key.policy.clone(),
+            replay: replay.map(Dupe::dupe),
             _fixed_credit: fixed_credit,
         }))
     }
@@ -101,6 +129,18 @@ impl CheckpointRecorder {
         self.poison(SelectedScratchPrefixError::unsupported());
         anyhow::anyhow!("unsupported private source preparation operation")
     }
+    fn charge_read_text(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("private preparation recorder unavailable"))?;
+        if charge_text(&mut state.text_credit, bytes).is_err() {
+            state.poison = Some(SelectedScratchPrefixError::operational());
+            anyhow::bail!("scratch read text exceeds the descriptor budget");
+        }
+        Ok(())
+    }
+
     fn with_builder<T>(
         &self,
         f: impl FnOnce(&mut SelectedScratchPrefixBuilder) -> Result<T, SelectedScratchError>,
@@ -196,8 +236,19 @@ impl CheckpointRecorder {
         if let Some(error) = &state.poison {
             return Err(error.clone());
         }
-        if !failed || !state.boundary {
-            return Err(SelectedScratchPrefixError::unsupported());
+        if !failed
+            || !state.boundary
+            || state.completed
+                != self
+                    .replay
+                    .as_ref()
+                    .map_or(0, SelectedExtensionReplay::completed)
+        {
+            return Err(if self.replay.is_some() {
+                ReplayError::UnreachedCheckpoint.into()
+            } else {
+                SelectedScratchPrefixError::unsupported()
+            });
         }
         let prefix = state
             .prefix
@@ -469,15 +520,25 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
     }
     fn read<'v>(
         this: Value<'v>,
-        #[starlark(require = pos)] _path: Value<'v>,
+        #[starlark(require = pos)] path: Value<'v>,
+        #[starlark(require = named, default = "auto")] watch: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let this = CheckpointContext::from_value(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
-        this.recorder.poison(
-            SelectedScratchError::Unsupported(SelectedScratchUnsupported::ReadBeforeFirstProcess)
-                .into(),
-        );
-        Err(this.recorder.unsupported())
+        if !matches!(watch, "auto" | "no") {
+            return Err(this.recorder.unsupported());
+        }
+        let path = this.output(path)?;
+        match this.recorder.with_builder(|builder| builder.read(&path))? {
+            SelectedScratchRead::File(blob) => {
+                this.recorder.charge_read_text(blob.bytes())?;
+                Ok(eval.heap().alloc(latin1_text(blob.bytes())))
+            }
+            SelectedScratchRead::Directory => anyhow::bail!("scratch read requires a regular file"),
+            SelectedScratchRead::NotDirectory => anyhow::bail!("scratch read parent is a file"),
+            SelectedScratchRead::Missing => anyhow::bail!("scratch file does not exist"),
+        }
     }
     fn execute<'v>(
         this: Value<'v>,
@@ -486,6 +547,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named)] environment: Option<Value<'v>>,
         #[starlark(require = named, default = true)] quiet: bool,
         #[starlark(require = named, default = "")] working_directory: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let this = CheckpointContext::from_value(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
@@ -508,7 +570,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         if state.boundary || state.poison.is_some() {
             anyhow::bail!("private preparation recorder refused");
         }
-        let result = (|| -> Result<(), SelectedScratchPrefixError> {
+        let result = (|| -> Result<Option<slug_bzlmod_v2::SelectedScratchProcessResult>, SelectedScratchPrefixError> {
             let limits = this.recorder.policy.limits();
             if argument_values.len() > limits.max_argv_entries
                 || environment.as_ref().map_or(0, |e| e.len()) > limits.max_environment_entries
@@ -597,14 +659,32 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
                 },
                 &this.recorder.inherited,
             )?;
+            if let Some(record) = this.recorder.replay.as_ref().and_then(|replay| replay.at(state.completed)) {
+                let result = record.result();
+                charge_text(&mut state.text_credit, result.stdout())?;
+                charge_text(&mut state.text_credit, result.stderr())?;
+                state.builder = Some(SelectedScratchPrefixBuilder::resume(&prefix, result.dupe())
+                    .map_err(|error| match error {
+                            SelectedScratchError::ForeignOrigin | SelectedScratchError::ForeignResources => ReplayError::ChangedCall.into(),
+                            error => SelectedScratchPrefixError::from(error),
+                        })?);
+                state.completed += 1;
+                return Ok(Some(result.dupe()));
+            }
             state.prefix = Some(prefix);
             state.boundary = true;
-            Ok(())
+            Ok(None)
         })();
-        if let Err(error) = result {
-            state.poison = Some(error);
-            anyhow::bail!("private process checkpoint refused");
+        match result {
+            Ok(Some(result)) => {
+                drop(state);
+                Ok(eval.heap().alloc_simple(ExecResult::selected(result)))
+            }
+            Ok(None) => anyhow::bail!("private process checkpoint boundary"),
+            Err(error) => {
+                state.poison = Some(error);
+                anyhow::bail!("private process checkpoint refused")
+            }
         }
-        anyhow::bail!("private first process checkpoint boundary")
     }
 }

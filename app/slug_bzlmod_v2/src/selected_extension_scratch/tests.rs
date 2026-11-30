@@ -917,6 +917,11 @@ fn sequential_scratch_replays_a_complete_tree_and_preserves_path_lineage() {
             .bytes()
             .as_ptr()
     );
+    let child_of_file = replay.path("out/result/child").unwrap();
+    assert_eq!(
+        replay.read(&child_of_file).unwrap(),
+        SelectedScratchRead::NotDirectory
+    );
     let empty = replay.path("empty").unwrap();
     assert_eq!(replay.read(&empty).unwrap(), SelectedScratchRead::Directory);
     let next_label = replay.record_external_path("/workspace/next").unwrap();
