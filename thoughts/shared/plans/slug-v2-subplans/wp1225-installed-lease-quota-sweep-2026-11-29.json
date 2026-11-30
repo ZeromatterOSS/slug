@@ -156,6 +156,19 @@
     ]
   },
   "decision": "The broader ordinary integration and distinct nested proc checks passed. The retained wall gate and independent activation review remain open.",
+  "current_o3_recheck": {
+    "source": "ebc3731973d90f87afdeae725b9acc23ebe45794",
+    "installed_sha256": "5ad3e01f29f574768cb2249024208771bc61fa9d3e2ccc57a0b130c93fc7e550",
+    "core_test_sha256": "14956ee10ed065729ee34e9131fbc5653648991102d0bb9575c71798967dfaed",
+    "scope": "Reuse the pinned O3 release artifacts. Run the protected installed one-shot, retained and contended commands. Preflight and run 47 owner, 12 supervised native and quota, and 4 Host environment tests. Verify retry and rejection restoration and current-only cell revocation. The distinct nested proc receipt remains tied to its older binaries.",
+    "passed": [47, 12, 4],
+    "raw": [
+      ["/var/tmp/slug-wp425-activation-recheck.7ctvjY/installed.tail", 156, "1c592c5dc41147b9cf93ff6c75fd4de1ede14b8b5a55c2bb8bcb479022fbaef6"],
+      ["/var/tmp/slug-wp425-activation-recheck.7ctvjY/results.json", 829, "8270dbf59d7cf812719116ef81c5c668596f8fb1849306edd5fc91b08cb0f9f3"],
+      ["/var/tmp/slug-wp425-activation-recheck.7ctvjY/quotas.json", 1444, "32dd811e3ee63628faea9a9f9bd1689069333392215416233cc910723b9747a1"],
+      ["/var/tmp/slug-wp425-activation-recheck.7ctvjY/host-input-tests.tail", 646, "f075bb84f41dacd6984cf9c85630573c7746537b299edb124e8fe874465cec7d"]
+    ]
+  },
   "raw_columns": [
     "path",
     "bytes",
