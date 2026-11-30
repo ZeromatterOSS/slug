@@ -40,6 +40,9 @@ fn main() {
     tonic_build::configure()
         .build_client(true)
         .build_server(false)
+        // A verified reader consumes this field before polling the next frame.
+        // Keep the payload in the decode buffer through verification.
+        .bytes([".google.bytestream.ReadResponse.data"])
         .compile_protos(&sources, &[proto_dir])
         .expect("pinned REAPI and Google protocol definitions compile");
 }

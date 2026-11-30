@@ -221,7 +221,7 @@ impl ServerStreamingService<ReadRequest> for ReadService {
                 .map_err(|_| Status::deadline_exceeded("supervised NativeLink read deadline"))??;
             Ok(Response::new(RelayStream {
                 resource_name,
-                payload: Some(ReadResponse { data }),
+                payload: Some(ReadResponse { data: data.into() }),
                 bytes: 0,
                 eof: false,
                 hold_eof: service.hold_eof,

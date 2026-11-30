@@ -232,5 +232,109 @@
         "59c051705001fcb4193b4af4e25395c78f620c56f54307b25bdbb4709de8a39b"
       ]
     ]
+  },
+  "shared_frame_storage": {
+    "status": "Integrated",
+    "wire": "Prost emits Bytes for google.bytestream.ReadResponse.data. Tonic lends a slice of its decode storage through an owned refcount. One frame stays owned through SHA and length checks. Wire fields, EOF and limits stay the same.",
+    "scope": "O3 stock connector and four verified required closures, with the worker disabled. Timed in eight pairs across two warmed NativeLink stores in opposite order. Four separate allocator measurements per mode count glibc malloc, calloc and realloc. Requested bytes are cumulative per process.",
+    "images": {
+      "baseline": "96bc0b60545c6c2e3f4d1c96419c1b2ba69f98f1f533d9ffa60558ceac744a6a",
+      "candidate": "e48c7864e7c4f333852278e77e6f67a5414165058de448eae4285d146489f2c4"
+    },
+    "columns": [
+      "mode",
+      "median_read_ms",
+      "peak_kib_range",
+      "median_allocation_calls",
+      "median_requested_bytes"
+    ],
+    "metrics": [
+      [
+        "baseline",
+        1244.104,
+        [
+          6536,
+          6912
+        ],
+        523853,
+        6092415246
+      ],
+      [
+        "candidate",
+        1211.817,
+        [
+          6388,
+          6808
+        ],
+        486812,
+        3665573378
+      ]
+    ],
+    "paired_savings_ms": [
+      26.304,
+      41.669,
+      24.333,
+      21.759,
+      32.965,
+      34.562,
+      47.542,
+      42.514
+    ],
+    "checks": {
+      "cache_tests": 31,
+      "installed_readback": {
+        "exact": "action_chain::readback_retirement_tests::nativelink_source_readback_retires_at_original_deadline_and_build_recovers",
+        "artifact_sha256": "14c637416650b7e616dd3a7336d3cad6cf69abb11c99ae01618af1ba4e720a92",
+        "modes": [
+          [
+            "shared_frame",
+            27.154,
+            true
+          ]
+        ]
+      }
+    },
+    "raw": [
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/first.json",
+        2376,
+        "432267a89e65b3c5841938965a87c2bf1922029cd79fd156d3192809f3f7d6d1"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/reverse.json",
+        2376,
+        "57e45e62853923ef83db2b74c302302a60e6c3eb51141828ba2ec99f85279f97"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/compare.py",
+        4347,
+        "73d69ebd24d0a6c22a3e9f253398fa031c929ebe091cc0e16807198bd266c281"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/build-frames",
+        2459,
+        "917272da188073768d65c8db50d1260b7021b6bb1a93de5387cafef14e826bf5"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/baseline-frame.rs",
+        386,
+        "9d3d56fbfd95cfe6c1ed9c090d716866f62e22651200c45852dfe2f22eb0fbbb"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/candidate-frame.rs",
+        381,
+        "961331ae4e112d3cb250600ab3e6d6900bca04bc074f3ada1dcc2e3493b9fad0"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/production/cache-tests.tail",
+        3367,
+        "c1ff434be6bb7096d8be8ecf0c62ed282454a0140b26ac8aa22b51f18d58610e"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/frame-storage/production/lifecycle-summary.json",
+        299,
+        "df0bb90e39cffe0a539742f818e9fd229ecfe6fd8d738d3acfc14f0de88018c2"
+      ]
+    ]
   }
 }
