@@ -42,6 +42,10 @@ is inferred.
 
 ## Selected extension scratch/process decision
 
+The [current production cquery](wp1225-production-crate-scratch-2026-11-30.json)
+reaches crate universe and stops at its first scratch path operation. The
+selected scratch and process lifecycle remain the bootstrap prerequisite.
+
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
 `2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2`
