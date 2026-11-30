@@ -11,12 +11,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [archive SHA][archive-handoff], [CrateInfo][earned-digests] and [reuse][native-recurrence].
 [TAR][archive-placement], [packed copies][packed-read], [restore][source-restore],
 [startup][bootstrap-launch] and [helper bundle][confined-helper] measured.
-[O3 Core][installed-sweep] covered 1,222 cases.
-[Source scratch][source-archive-phases] queues 8–228 ms earlier.
+[O3 Core][installed-sweep] and [source scratch][source-archive-phases] receipts.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-[Cargo compiler passed][repo-values]. [Root BUILD mapping restored][root-mapping].
-Slug self-query blocks in crate-universe. Finish correctness before profiling.
+[Cargo compiler][repo-values], [root BUILD mapping][root-mapping] and
+[selected downloads][selected-distdir] passed. Crate-universe still blocks
+self-query. Finish correctness before profiling.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -35,7 +35,8 @@ capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71)
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
-[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed cells. [Preparation][first-execute] takes ~3.46 s before upload. The resolver trial missed timing. [Digest window][source-digest-window] saved 276 ms.
+[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs]
+reuse committed cells. [Preparation][first-execute] and [digest window][source-digest-window] measured.
 [Grouped Archive digests][native-retry-cohorts] model up to 54 ms overlap.
 [Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
@@ -175,6 +176,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
 [repo-values]: wp1225-generated-route-diagnostic-2026-11-30.json
 [root-mapping]: wp1225-root-load-correctness-2026-11-30.json
+[selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

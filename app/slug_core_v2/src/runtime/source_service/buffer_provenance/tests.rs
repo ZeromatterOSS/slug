@@ -159,7 +159,8 @@ fn natural_archive_length_and_dns_cardinality_producers_keep_exact_boundaries() 
                 [0; 32],
                 &runtime,
                 &|| true,
-                Some(&owner)
+                Some(&owner),
+                None,
             )
             .is_err()
         );
@@ -236,6 +237,7 @@ fn normal_file_download_records_payload_reservation_with_original_bank_facts() {
         &runtime,
         &|| true,
         Some(&owner),
+        None,
     )
     .unwrap_err();
     assert_eq!(error, SourceServiceError::BufferLimit.to_string());

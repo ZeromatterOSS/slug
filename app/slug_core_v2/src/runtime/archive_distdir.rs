@@ -1,9 +1,10 @@
-//! Immutable physical acquisition hints. Original URL/SRI owns repository identity.
+//! Immutable physical acquisition hints. The original URL and checksum own identity.
 use std::path::Path;
 use std::sync::Arc;
 
 use allocative::Allocative;
 use dupe::Dupe;
+use slug_bzlmod_v2::HostRepositoryRelativePath;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::dice::source_service::SourceBufferSite;
@@ -11,7 +12,7 @@ use super::dice::source_service::SourceServiceScope;
 use super::repository_archive_http::ArchiveDestination;
 use super::repository_io::ArchiveMaterializationError;
 
-/// Ordered readonly archive directories for one command, never a semantic cache.
+/// Ordered read-only download directories for one command.
 #[derive(Debug, Clone, Default, Eq, PartialEq, Dupe, Allocative)]
 pub struct ArchiveDistdirPolicy {
     paths: Option<Arc<[NormalizedAbsolutePath]>>,
@@ -65,6 +66,7 @@ impl ArchiveDistdirPolicy {
     ) -> Result<Option<tempfile::NamedTempFile>, String> {
         self.try_capture_into(
             original,
+            None,
             limit,
             subject,
             active,
@@ -77,6 +79,7 @@ impl ArchiveDistdirPolicy {
     pub(super) fn try_capture_into<W: std::io::Write, T, E: From<ArchiveMaterializationError>>(
         &self,
         original: &str,
+        output: Option<&HostRepositoryRelativePath>,
         limit: u64,
         subject: &str,
         active: &dyn Fn() -> bool,
@@ -91,7 +94,7 @@ impl ArchiveDistdirPolicy {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (original, limit, subject, active, scope);
+            let _ = (original, output, limit, subject, active, scope);
             Err(ArchiveMaterializationError::transport(
                 "--distdir archive capture is supported only on Linux",
             )
@@ -140,11 +143,25 @@ impl ArchiveDistdirPolicy {
                 .map(|scope| scope.reserve_buffer_at(64 * 1024, SourceBufferSite::ArchiveAddress))
                 .transpose()
                 .map_err(|error| ArchiveMaterializationError::transport(error.to_string()))?;
-            let Some(name) = basename(original).map_err(ArchiveMaterializationError::transport)?
-            else {
-                return Ok(None);
+            let name = match basename(original) {
+                Ok(Some(name)) => std::ffi::OsStr::new(name),
+                Ok(None) => return Ok(None),
+                // The extension transport already admits other URL spellings.
+                // Let it handle those without using them to form local paths.
+                Err(_) if output.is_some() => return Ok(None),
+                Err(error) => return Err(ArchiveMaterializationError::transport(error).into()),
             };
-            for dir in self.paths() {
+            let output = output
+                .and_then(|path| path.as_path().file_name())
+                .filter(|output| *output != name);
+            // Bazel searches each directory in request order, trying the URL
+            // basename before the basename of an explicit download output.
+            let candidates = self.paths().iter().flat_map(|dir| {
+                std::iter::once(name)
+                    .chain(output)
+                    .map(move |candidate| (dir, candidate))
+            });
+            for (dir, candidate) in candidates {
                 live()?;
                 if let Some(scope) = scope {
                     super::repository_archive_http::charge_distdir_capture(scope)
@@ -156,7 +173,7 @@ impl ArchiveDistdirPolicy {
                     ))
                 })?;
                 let capture = match capture_path_with_checksum(
-                    &dir.as_path().join(&name),
+                    &dir.as_path().join(candidate),
                     capture,
                     destination.checksum,
                     limit,

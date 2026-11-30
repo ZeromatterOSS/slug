@@ -478,9 +478,15 @@ fn scoped_selected_capture_uses_one_payload_under_actual_root_bank() {
     let one_payload = baseline + size + 64 + chunk.len();
     assert!(one_payload <= limits.live_buffer_bytes);
     assert!(one_payload + size > limits.live_buffer_bytes);
-    let bytes =
-        capture_selected_extension_artifact(&file, digest, &runtime(), &|| true, Some(&owner))
-            .unwrap();
+    let bytes = capture_selected_extension_artifact(
+        &file,
+        digest,
+        &runtime(),
+        &|| true,
+        Some(&owner),
+        None,
+    )
+    .unwrap();
     assert_eq!(bytes.len(), size);
     assert!(bytes.iter().all(|b| *b == 0x5a));
     assert_eq!(Sha256::digest(&*bytes).as_slice(), digest);
@@ -728,8 +734,9 @@ fn selected_extension_file_capture_retains_only_verified_bytes() {
     assert_eq!(&*bytes, b"generator bytes");
     assert_captures_deleted(&environment);
 
-    let error = capture_selected_extension_artifact(&file, [0; 32], &runtime(), &|| true, None)
-        .unwrap_err();
+    let error =
+        capture_selected_extension_artifact(&file, [0; 32], &runtime(), &|| true, None, None)
+            .unwrap_err();
     assert_eq!(error, "selected extension artifact SHA-256 mismatch");
 
     source
@@ -737,11 +744,62 @@ fn selected_extension_file_capture_retains_only_verified_bytes() {
         .set_len(SELECTED_EXTENSION_CAPTURE_LIMIT + 1)
         .unwrap();
     let error =
-        capture_selected_extension_artifact(&file, digest, &runtime(), &|| true, None).unwrap_err();
+        capture_selected_extension_artifact(&file, digest, &runtime(), &|| true, None, None)
+            .unwrap_err();
     assert_eq!(
         error,
         "selected extension artifact exceeds 33554432 byte capture limit"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn selected_extension_distdir_checks_url_then_output_before_next_directory() {
+    use slug_bzlmod_v2::host_repository_relative_path;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    use crate::runtime::ArchiveDistdirPolicy;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    let root = tempfile::tempdir().unwrap();
+    for name in ["first", "second"] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+    }
+    std::fs::write(root.path().join("first/remote.bin"), b"wrong").unwrap();
+    let body = b"verified generator";
+    std::fs::write(root.path().join("first/local.bin"), body).unwrap();
+    std::fs::File::create(root.path().join("second/remote.bin"))
+        .unwrap()
+        .set_len(SELECTED_EXTENSION_CAPTURE_LIMIT + 1)
+        .unwrap();
+    let dirs = ArchiveDistdirPolicy::from_request(root.path(), &["first".into(), "second".into()])
+        .unwrap();
+    let output = host_repository_relative_path("tools/local.bin".into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scope = SourceServiceScope::new_for_test(
+        NormalizedAbsolutePath::new(root.path()).unwrap(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        SourceServiceLimits {
+            allow_network: false,
+            ..SourceServiceLimits::default()
+        },
+    )
+    .unwrap();
+    let bytes = capture_selected_extension_artifact(
+        "https://fixture.invalid/remote.bin",
+        Sha256::digest(body).into(),
+        &runtime(),
+        &|| true,
+        Some(&scope),
+        Some((&dirs, &output)),
+    )
+    .unwrap();
+    assert_eq!(&*bytes, body);
+    let counters = scope.snapshot();
+    assert_eq!(counters.source_attempts, 2);
+    assert_eq!(counters.live_buffer_bytes, 0);
+    assert!(scope.check().is_ok());
 }
 
 #[test]

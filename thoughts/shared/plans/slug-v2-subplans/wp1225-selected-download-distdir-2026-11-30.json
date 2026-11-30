@@ -1,0 +1,148 @@
+{
+  "base": "723a5452cde7a6d6f4b4b499f639b1040c36182a",
+  "candidate_rust_patch_sha256": "30eb52132eb17f14404a263140a26d35d27ffe6bea6506b68d68b43856b707a6",
+  "prior": "wp1225-root-load-correctness-2026-11-30.json",
+  "compatibility": "Exact for admitted pinned HTTPS module_ctx.download candidates. Bazel 9.2 DownloadManager.getCandidateFileNames supplies URL and explicit output basenames in that order per directory. Slug applies its existing Linux source bounds and verified acquisition.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test": {
+      "passed": 29,
+      "seconds": 0.36,
+      "sha256": "282a0ad4f29eb1b06ae1fb814e78067ce0f4dff05040480fc0d5359f56b82445"
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "test_compile_seconds": 43,
+    "installed_compile_seconds": 6
+  },
+  "selected_download": {
+    "bytes": 19234336,
+    "sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656",
+    "fixture": "Pinned rules_rust 0.73.0 Linux musl generator. Incorrect URL basename in the first directory, correct bytes at the explicit output basename. The Bazel 9.2 loading oracle disabled downloads and both caches. The Slug configured query reached the same two target identities.",
+    "results": {
+      "bazel": {
+        "exit": 0,
+        "stdout": "//:root_probe\n@download_probe//:verified",
+        "stderr_bytes": 60
+      },
+      "old": {
+        "exit": 2,
+        "stdout": "",
+        "stderr_bytes": 228
+      },
+      "slug": {
+        "exit": 0,
+        "stdout": "//:root_probe (slugcfg-v2:ba80f3e1b41a8e5154b203266824fd6127ecaae8b2d248d0fe3bc9ce8ab99f34)\n+probe+download_probe//:verified (slugcfg-v2:ba80f3e1b41a8e5154b203266824fd6127ecaae8b2d248d0fe3bc9ce8ab99f34)",
+        "stderr_bytes": 0
+      }
+    }
+  },
+  "self_cquery": {
+    "target": "//app/slug_cli_v2:slug",
+    "installed_sha256": "4fcd1913ee8d3c6c095b38cfbd18283da117a1d124549a869f5c766aeecd1926",
+    "exit": 2,
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path.get_child"
+  },
+  "command_scope_trial": "Routing the 19,234,336-byte generator to the command's 16 MiB temporary Source bank refused before the scratch path operation. Activation requires precharging the existing retained payload owner through final release.",
+  "host_tools": {
+    "cargo": {
+      "bytes": 40981808,
+      "sha256": "6d3e324c36d9e908a21584f2bbf76a560fa87778fa7bbabc8042b8fa16da031c",
+      "interpreter": [
+        "/lib64/ld-linux-x86-64.so.2"
+      ],
+      "needed": [
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "librt.so.1",
+        "libpthread.so.0",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-x86-64.so.2"
+      ],
+      "runpath": [
+        "$ORIGIN/../lib"
+      ]
+    },
+    "rustc": {
+      "bytes": 656040,
+      "sha256": "8d07143dd9a7558910b16eb445b4d4ed62cd4c4b365a451810e2ba0e1514995c",
+      "interpreter": [
+        "/lib64/ld-linux-x86-64.so.2"
+      ],
+      "needed": [
+        "librustc_driver-d4d82e1262b18198.so",
+        "libdl.so.2",
+        "librt.so.1",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN/../lib"
+      ]
+    }
+  },
+  "host_tool_evidence": "Both actual Bazel host-tool binaries match the pinned nightly-2025-09-14 archive members. The running Host resolves /lib64 through the usr/lib64 symlink. ELF dependencies alone leave runtime completeness open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/tests.tail",
+      3432,
+      "b97d87692865b17489e58fbc175620604c01e531624b6e9054c9db6f9fbe9fbf"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/extension.bzl",
+      656,
+      "d5250d86fd65ecd8651a79e0c7bf1c0fa8fe5fc1f442328aa67196c4ae247f46"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/check.py",
+      2228,
+      "eec07fe30db967afdc0182601d12fac6ef891618ed4b550a0532e7762f5ffb0c"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/old.stderr",
+      228,
+      "c4fd27af84d7ed101632f1eac005868800675c2894cdf74254a8e48da9341c3b"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/bazel.json",
+      87,
+      "f1df2feb2bba9e8a0dfd83dfe6cc0a6341c0f983f66e7fc64e6a8008dcf05177"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/final/slug.json",
+      248,
+      "6dea4d25502971220c3fe54fae91760d0c035b2dea7628d2627abb27b84e53ec"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/replay/source-agreement.sha256",
+      610,
+      "83093f255e9e82284a871c8f16f321780373cf6c839f7133b064e8c496cce062"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/replay/cquery.stderr",
+      706,
+      "c75014f8b01ed9a776ee9832687203882a173c10f851b14d3da0b45e55370d82"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/scope-trial/cquery.stderr",
+      219,
+      "82006f79c921c3ad3a149a12af917c2c2652503c13ae09493e3a9ba26a1e07cb"
+    ],
+    [
+      "/var/tmp/slug-wp425-selected-distdir.zVJx42/loader-chain.txt",
+      192,
+      "dab6e5a00ddb27b64f2b745d3c1a3c3f235be9c35023d379f5299412a1d9348b"
+    ]
+  ]
+}

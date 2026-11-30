@@ -452,6 +452,7 @@ pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializ
         for original in urls {
             if let Some(capture) = distdirs.try_capture_into(
                 original,
+                None,
                 CAPTURE_LIMIT,
                 subject,
                 active,
@@ -586,7 +587,26 @@ pub(super) fn capture_selected_extension_artifact(
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
+    local: Option<(
+        &super::ArchiveDistdirPolicy,
+        &slug_bzlmod_v2::HostRepositoryRelativePath,
+    )>,
 ) -> Result<Arc<[u8]>, String> {
+    if let Some((distdirs, output)) = local
+        && let Some(capture) = distdirs
+            .try_capture_into(
+                url,
+                Some(output),
+                SELECTED_EXTENSION_CAPTURE_LIMIT,
+                "selected extension artifact",
+                active,
+                scope,
+                &ArchiveDestination::named(sha256),
+            )
+            .map_err(|error| selected_extension_capture_error(error.message))?
+    {
+        return transfer_selected_capture(capture, sha256, active, scope);
+    }
     if let Some(scope) = scope {
         let capture = scoped::capture_one(
             url,

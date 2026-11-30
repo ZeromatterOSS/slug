@@ -8742,6 +8742,7 @@ impl NativeDemandCommand<'_> {
                             .session_is_active(self.repository_session)
                     },
                     self.runtime.source_scope(),
+                    Some((&self.inputs.request.archive_distdirs, request.output())),
                 )
                 .map_err(NativeDemandSessionError::DownloadCapture)?;
                 self.check_source_scope()?;
@@ -13398,6 +13399,23 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         let content = b"portable-generator-proof";
         let artifact = root.join("generator.bin");
         fs::write(&artifact, content).unwrap();
+        let mut capture_inputs = NativeDemandRequestInputBundle::normalized_initial();
+        let artifact_url = if cfg!(target_os = "linux") {
+            capture_inputs.archive_distdirs =
+                crate::runtime::ArchiveDistdirPolicy::from_request(&root, &[".".to_owned()])
+                    .unwrap();
+            "https://fixture.invalid/generator.bin".to_owned()
+        } else {
+            url::Url::from_file_path(&artifact).unwrap().into()
+        };
+        let begin_capture = || {
+            NativeDemandAbortGuard::new(
+                runtime
+                    .begin_native_demand_command_with_inputs(capture_inputs.clone())
+                    .unwrap()
+                    .into_command(),
+            )
+        };
         let mut sha256 = [0u8; 32];
         sha256.copy_from_slice(sha2::Sha256::digest(content).as_slice());
         let request = Arc::new(
@@ -13405,7 +13423,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                 NormalizedAbsolutePath::new(root.clone()).unwrap(),
                 owner.clone(),
                 host_repository_relative_path(PathBuf::from("cargo-bazel")).unwrap(),
-                url::Url::from_file_path(&artifact).unwrap().to_string(),
+                artifact_url,
                 sha256,
                 true,
             )
@@ -13415,12 +13433,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             request: request.clone(),
         };
 
-        let mut command = NativeDemandAbortGuard::new(
-            runtime
-                .begin_native_demand_command()
-                .unwrap()
-                .into_command(),
-        );
+        let mut command = begin_capture();
         command.begin_attempt().unwrap();
         let first_need = runtime.runtime.block_on(async {
             let mut updater = runtime
@@ -13485,12 +13498,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             let key = NativeDownloadHandshakeKey {
                 request: replacement.clone(),
             };
-            let mut command = NativeDemandAbortGuard::new(
-                runtime
-                    .begin_native_demand_command()
-                    .unwrap()
-                    .into_command(),
-            );
+            let mut command = begin_capture();
             command.begin_attempt().unwrap();
             let need = runtime.runtime.block_on(async {
                 let mut updater = runtime
@@ -13638,12 +13646,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                 .is_empty()
         );
 
-        let mut reselected = NativeDemandAbortGuard::new(
-            runtime
-                .begin_native_demand_command()
-                .unwrap()
-                .into_command(),
-        );
+        let mut reselected = begin_capture();
         reselected.begin_attempt().unwrap();
         let need = runtime.runtime.block_on(async {
             let mut updater = runtime

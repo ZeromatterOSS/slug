@@ -42,11 +42,19 @@ is inferred.
 
 ## Selected extension scratch/process decision
 
-The [current production cquery](wp1225-generated-route-diagnostic-2026-11-30.json)
-reaches crate universe and stops at its first scratch path operation. The
-command-owned runner currently reserves roots against a repository `RepoSpec`.
-An extension needs a scratch root authenticated by its selected invocation
-before it emits any specs.
+The [production cquery](wp1225-root-load-correctness-2026-11-30.json) stops at
+the first crate-universe scratch path operation. The command-owned runner
+reserves roots against a repository `RepoSpec`. An extension needs a scratch
+root authenticated by its selected invocation before it emits any specs.
+
+[Pinned extension downloads](wp1225-selected-download-distdir-2026-11-30.json)
+use the command's ordered distdirs before transport. The authentic Linux root
+uses the musl generator and GNU nightly-2025-09-14 Cargo and rustc. Both GNU
+binaries name `/lib64/ld-linux-x86-64.so.2` and `$ORIGIN/../lib`. The locked
+query needs their certified loader and runtime files, including the Host
+`/lib64` alias. The 19,234,336-byte generator exceeds the command's 16 MiB
+temporary Source bank. Before command-scope activation, charge the verified
+payload to the retained scratch service from allocation through last release.
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
