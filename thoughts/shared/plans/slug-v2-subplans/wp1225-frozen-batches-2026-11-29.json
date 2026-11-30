@@ -1,0 +1,173 @@
+{
+  "source": "8c0961d5da2843f8f36a74650a8db91a5c6e9aa6",
+  "compatibility": "Exact current verification semantics. Diagnostic instrumentation only.",
+  "prior": [
+    "wp1225-retained-cpu-samples-2026-11-29.json",
+    "wp1225-frozen-archive-first-read-cost-2026-11-29.json",
+    "wp1225-source-digest-window-acceptance-2026-11-29.json"
+  ],
+  "scope": "Pinned Rust fixture after exact CrateInfo on separate authenticated retained daemons and fresh verifying NativeLink 1.7.1 stores. Installed Rust release profile at O3. Scratch workspaces for both tools use the same Host volume. Two instrumented Slug lanes and a separate stock Bazel/Slug/Slug/Bazel comparison.",
+  "images": {
+    "census": "5f75102b1176b9dbddf0d10d4811e2077ec7b6a3997e48703a69d09accfc00ca",
+    "slug": "a7fb9a95e65f621d8cedfa607b698584655fd9e470e818f9f4184ad14af3b4a3",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "census": {
+    "columns": [
+      "tracked_rooted_batches",
+      "first_frozen_reads",
+      "first_frozen_bytes",
+      "max_first_reads_per_batch",
+      "first_reads_at_least_4_mib",
+      "summed_read_ns"
+    ],
+    "lanes": [
+      [
+        370,
+        56,
+        794211606,
+        1,
+        21,
+        341414546
+      ],
+      [
+        370,
+        56,
+        794211606,
+        1,
+        21,
+        339262871
+      ]
+    ]
+  },
+  "gate": {
+    "columns": [
+      "tool",
+      "build_ns",
+      "first_queue_ns",
+      "accounted_peak_kib",
+      "verified_peak_kib"
+    ],
+    "lanes": [
+      [
+        "bazel",
+        3259544757,
+        1928441802,
+        1021120,
+        1021120
+      ],
+      [
+        "slug",
+        6857891514,
+        4951757373,
+        649404,
+        649404
+      ],
+      [
+        "slug",
+        6846841669,
+        4905156154,
+        650592,
+        650592
+      ],
+      [
+        "bazel",
+        3061911347,
+        1727313758,
+        1003304,
+        1003304
+      ]
+    ],
+    "pair_columns": [
+      "wall_ratio",
+      "rss_ratio",
+      "first_queue_gap_ns",
+      "wall_above_1_25_target_ns"
+    ],
+    "pairs": [
+      [
+        2.103942,
+        0.635972,
+        3023315571,
+        2783460568
+      ],
+      [
+        2.236133,
+        0.64845,
+        3177842396,
+        3019452485
+      ]
+    ]
+  },
+  "checks": "All six lanes match the pinned CrateInfo, four ordered worker outputs and published Rust probe. The four Slug lanes retain six sealed Archive backings and match all 16 exact required closures.",
+  "decision": "Retain the current ordered first reads. The existing digest window admits multiple large reads from one Source walk. Each live Archive batch contains at most one first read, including all 21 files at or above the current 4 MiB helper threshold. Removing the full 339\u2013341 ms read cost would still leave more than 2 s to the wall target. Profile the current graph and Source preparation intervals ahead of the first action before choosing a larger change.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.fb.G1kWTt/0-slug/frozen-batches.json",
+      3536,
+      "77b113c2e4a73cb88f0f6df1699133c096bc303937a925d9506da46bcd75561c"
+    ],
+    [
+      "/var/tmp/.fb.G1kWTt/1-slug/frozen-batches.json",
+      3536,
+      "16ae2acb3a279b272489e8344d63d7e71c31293d784a69c6481ed1ef9f5f5b69"
+    ],
+    [
+      "/var/tmp/.fb.G1kWTt/summary.json",
+      5494,
+      "246bf3a3ab814d32c66a09705a1d6dd28ea71db005f776e63d7da19b22bff67b"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/probe-closures.json",
+      1785,
+      "f620d2763ecc73324c7bcd5214b6bfb5db1c3a6669e74f123b4c0e5784449548"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/census.patch",
+      2103,
+      "76d8a8f6cbe43f00b16fc92dc4c8e1cd66fb4d299172ffd6c4273fe1260501f5"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/probe.rs",
+      874,
+      "5a0747bd77854d305d6dc3b1dc633a3e023b6d845bf91b1727b549492b9d83a5"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/probe-retained.py",
+      11724,
+      "bab98f5efa83cff03dce832589323c12ed1130d8e6a691c74ebc65b17420b09e"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/verify-closures.py",
+      2110,
+      "7abdefacd65061ead0be0cb2b807e67e95f8017f84f4111d8924dd97b299db02"
+    ],
+    [
+      "/var/tmp/.rg.QOXXFO/summary.json",
+      7844,
+      "1efa92d7ddbf662849cd17ad3c0b8215fce971d8520729a7d711b18b50e38ea1"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/gate/verified-closures.json",
+      1785,
+      "582e245f19fe37f1c9b77c696edbb059af9dd38589a0465600d8db89a5c1ee82"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/gate/retained.py",
+      12327,
+      "6cb7cb375d2134fbacb81c5b9057d60b8a60016339459df750f77f06e1323a93"
+    ],
+    [
+      "/var/tmp/slug-wp425-frozen-batches.54YnFh/gate/comparison.tail",
+      619,
+      "b12b3621055b06c431aa59acb0f05664523cd86406d70dfc2c0eda0356916da3"
+    ]
+  ]
+}
