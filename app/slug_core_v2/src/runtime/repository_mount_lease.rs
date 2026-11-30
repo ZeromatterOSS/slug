@@ -103,8 +103,29 @@ fn cloexec(file: &File) -> Result<(), MountLeaseError> {
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+enum MountRootKind {
+    Tmpfs,
+    SelectedOverlay,
+}
+
 fn identity(file: &File) -> Result<RootIdentity, MountLeaseError> {
+    mount_identity(file, MountRootKind::Tmpfs)
+}
+
+fn mount_identity(file: &File, kind: MountRootKind) -> Result<RootIdentity, MountLeaseError> {
     let stat = nix::sys::stat::fstat(file).map_err(io::Error::from)?;
+    match kind {
+        MountRootKind::Tmpfs if stat.st_ino != 1 => return Err(MountLeaseError::AttachedRoot),
+        MountRootKind::Tmpfs => {}
+        MountRootKind::SelectedOverlay => {
+            let fs = nix::sys::statfs::fstatfs(file).map_err(io::Error::from)?;
+            if fs.filesystem_type() != nix::sys::statfs::OVERLAYFS_SUPER_MAGIC {
+                return Err(MountLeaseError::AttachedRoot);
+            }
+            readonly::check_readonly(file)?;
+        }
+    }
     let mut extended = std::mem::MaybeUninit::<libc::statx>::zeroed();
     if unsafe {
         libc::statx(
@@ -121,7 +142,6 @@ fn identity(file: &File) -> Result<RootIdentity, MountLeaseError> {
     let extended = unsafe { extended.assume_init() };
     let attribute = libc::STATX_ATTR_MOUNT_ROOT as u64;
     if stat.st_mode & libc::S_IFMT != libc::S_IFDIR
-        || stat.st_ino != 1
         || extended.stx_mask & libc::STATX_MNT_ID == 0
         || extended.stx_mnt_id == 0
         || extended.stx_attributes_mask & attribute == 0
@@ -225,18 +245,38 @@ fn clone_attached_tree(
     active: &dyn Fn() -> bool,
     recursive: bool,
 ) -> Result<AttachedMountClone, MountLeaseError> {
+    clone_attached_mount(
+        root,
+        display,
+        resources,
+        scope,
+        active,
+        recursive,
+        MountRootKind::Tmpfs,
+    )
+}
+
+fn clone_attached_mount(
+    root: &File,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    recursive: bool,
+    kind: MountRootKind,
+) -> Result<AttachedMountClone, MountLeaseError> {
     check(scope, active)?;
     if display.as_os_str().len() > 4096 {
         return Err(MountLeaseError::AttachedRoot);
     }
     let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)?;
     let _scratch = resources.reserve(IO_SCRATCH, 0, 0)?;
-    let attached = identity(root)?;
+    let attached = mount_identity(root, kind)?;
     path_identity(display, attached)?;
     let owner = current_owner(resources)?;
     let namespace = namespace_identity(&owner)?;
     let token = detach_tree(root, recursive)?;
-    let detached = identity(&token)?;
+    let detached = mount_identity(&token, kind)?;
     if !same_backing(attached, detached) || attached.mount == detached.mount {
         return Err(MountLeaseError::AttachedRoot);
     }

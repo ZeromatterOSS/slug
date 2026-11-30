@@ -204,9 +204,20 @@ pub(super) fn attest_successor(
     words: [u64; 8],
     resources: &Arc<RepositoryRootResources>,
 ) -> Result<AttachedMountClone, PhysicalRootError> {
+    attest_successor_mount(root, token, owner, words, resources, MountRootKind::Tmpfs)
+}
+
+pub(super) fn attest_successor_mount(
+    root: &File,
+    token: File,
+    owner: File,
+    words: [u64; 8],
+    resources: &Arc<RepositoryRootResources>,
+    kind: MountRootKind,
+) -> Result<AttachedMountClone, PhysicalRootError> {
     let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)?;
-    let attached = identity(root).map_err(PhysicalRootError::mount)?;
-    let detached = identity(&token).map_err(PhysicalRootError::mount)?;
+    let attached = mount_identity(root, kind).map_err(PhysicalRootError::mount)?;
+    let detached = mount_identity(&token, kind).map_err(PhysicalRootError::mount)?;
     let namespace = namespace_identity(&owner).map_err(PhysicalRootError::mount)?;
     if words
         != [

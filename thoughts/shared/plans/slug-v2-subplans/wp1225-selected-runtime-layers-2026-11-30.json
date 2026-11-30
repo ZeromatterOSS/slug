@@ -1,0 +1,21 @@
+{
+  "base": "a37f596d1b1ce0f7a47cc53bad132d70a18f491d",
+  "class": "Slug-native sealed runtime composition inside the existing setup helper.",
+  "profile": "Locked offline nightly-2025-09-14 O3 Core, CLI and installed helper",
+  "compile_seconds": [30, 8],
+  "test_image_sha256": "b7c4f02ce38f846409a8faa883be52d4f04f014fdc6dae4e567866644c6b0e51",
+  "installed_image_sha256": "76387e55adbfa45456b6938fa7c6ed611031148206ffaa9cad6a0757f38a3d3b",
+  "results": {
+    "native_layers_ms": 51,
+    "ordinary_selected_payload_seconds": 1.70,
+    "wire_passed_serial": 9,
+    "proof": "Installed helper attaches two sealed lowers in their original user namespace. The reaped detached result exposes both exact bodies on the attested device, rejects writes with EROFS and retires all backing and FD credits."
+  },
+  "open": "Bind the pure lower to authenticated replay, qualify sparse delta seeding and payload attachment, then rerun pinned Generate under the original write cap.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "selected-layers.stdout": [261, "011955b07f90217b0bbbe33beafcd37a91b3860de32e07cc858842d87e393af2"],
+    "selected-layer-protected.stdout": [268, "e47384ae2c2f583e499f40d25214dc86eb3677ef84b13d7d7ab5f04588357d65"],
+    "selected-wire.stdout": [1192, "8996b72efa5d63b8241c53487fcf2eec4ae109f8a3a3c009997bc56707b1e4d6"]
+  }
+}

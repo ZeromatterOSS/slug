@@ -17,6 +17,8 @@ use crate::runtime::repository_process_wire as wire;
 
 #[path = "repository_process_helper/selected_execute.rs"]
 mod selected_execute;
+#[path = "repository_process_helper/selected_layers.rs"]
+mod selected_layers;
 #[path = "repository_process_helper/selected_scratch.rs"]
 mod selected_scratch;
 #[path = "repository_process_helper/selected_workspace.rs"]
@@ -184,7 +186,15 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     setup::host_view(plan)?;
     setup::mountpoint(plan)?;
     send(plan, Kind::Ready, [0; 8], &[])?;
-    let (initial, attached) = if plan.mode.is_initialize() {
+    let composed = plan.mode == RunMode::ComposeSelectedRuntime;
+    let (initial, attached) = if composed {
+        (
+            Some(selected_layers::compose(
+                plan, &resources, &scope, deadline,
+            )?),
+            None,
+        )
+    } else if plan.mode.is_initialize() {
         (Some(setup::initialize_root(plan)?), None)
     } else {
         let mut files = receive(plan, Kind::Incoming, 3, deadline)?;
@@ -280,8 +290,10 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         }
         _ => quota(RepositoryWorkspaceMode::Process),
     };
-    backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
-        .map_err(|_| invalid(6))?;
+    if !composed {
+        backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
+            .map_err(|_| invalid(6))?;
+    }
     if plan.mode == RunMode::FinalizeSelectedRuntime {
         setup::seal_runtime(plan)?;
     }
@@ -300,6 +312,17 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
             true,
         )
         .map_err(|e| native(7, e))?
+    } else if composed {
+        clone_attached_mount(
+            root,
+            Path::new(wire::SELECTED_RUNTIME_ROOT),
+            &resources,
+            &scope,
+            &|| true,
+            false,
+            MountRootKind::SelectedOverlay,
+        )
+        .map_err(|error| native(7, error))?
     } else if plan.mode.is_finalize() {
         readonly::clone_readonly_from_attached_root(
             root,

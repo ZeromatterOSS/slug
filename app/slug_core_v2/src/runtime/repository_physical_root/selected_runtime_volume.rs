@@ -22,6 +22,7 @@ use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
 use super::launch::attest_successor;
+use super::launch::attest_successor_mount;
 use super::selected_scratch_volume::ScratchTree;
 use super::selected_scratch_volume::SelectedScratchVolume;
 use super::*;
@@ -48,7 +49,6 @@ pub(in crate::runtime) const THP_SETTING_PATH: &CStr =
 #[allow(dead_code)]
 pub(in crate::runtime) struct SelectedRuntimeVolume {
     facts: ObservedGuestNamespaceFacts,
-    scope: Arc<SourceServiceScope>,
     volume: Volume,
 }
 
@@ -60,10 +60,18 @@ struct Root {
 struct Volume {
     root: Root,
     scratch: Option<SelectedScratchVolume>,
+    lower: Option<SealedLower>,
+    scope: Arc<SourceServiceScope>,
     credit: resources::ResourceCredit,
     retirement: RepositoryWorkspaceRetirementGuard,
     capture: Option<ReapedCapture>,
     post_scratch: Option<ScratchTree>,
+}
+
+struct SealedLower {
+    root: Root,
+    _credit: resources::ResourceCredit,
+    _retirement: RepositoryWorkspaceRetirementGuard,
 }
 
 pub(in crate::runtime::repository_physical_root) async fn install(
@@ -101,6 +109,31 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     }
     let namespace =
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
+    let volume = seal_layer(
+        namespace,
+        scope,
+        resources,
+        retirement,
+        launcher,
+        active,
+        |file| view.seed_runtime(file, scope, &|| check(scope, active).is_ok()),
+    )
+    .await?;
+    Ok(SelectedRuntimeVolume {
+        volume,
+        facts: view.facts().clone(),
+    })
+}
+
+async fn seal_layer(
+    namespace: &File,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+    seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
+) -> Result<Volume, PhysicalRootError> {
     let namespace_credit = resources.reserve(std::mem::size_of::<PinnedNamespace>(), 1, 0)?;
     let namespace = PinnedNamespace {
         file: namespace.try_clone()?,
@@ -121,6 +154,7 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         initial_namespace: Some(namespace),
         candidate: None,
         scratch: None,
+        lower: None,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -134,7 +168,7 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     let volume = process_owner::run(setup, launcher.platform()?, active).await?;
     {
         let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
-        view.seed_runtime(&volume.root.file, scope, &|| check(scope, active).is_ok())?;
+        seed(&volume.root.file)?;
     }
     let setup = Setup {
         mode: RunMode::FinalizeSelectedRuntime,
@@ -142,6 +176,7 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         initial_namespace: None,
         candidate: None,
         scratch: None,
+        lower: None,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -152,12 +187,56 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         guard: volume.retirement,
         credit: volume.credit,
     };
-    let volume = process_owner::run(setup, launcher.platform()?, active).await?;
-    Ok(SelectedRuntimeVolume {
-        volume,
-        facts: view.facts().clone(),
+    process_owner::run(setup, launcher.platform()?, active).await
+}
+
+#[allow(dead_code)] // Qualified separately from replay and payload attachment.
+async fn compose_layers(
+    base: Volume,
+    delta: Volume,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<Volume, PhysicalRootError> {
+    check(scope, active)?;
+    check_bank(scope, resources)?;
+    require_selected_scope(&base.scope, scope, active)?;
+    require_selected_scope(&delta.scope, scope, active)?;
+    if base.scratch.is_some()
+        || delta.scratch.is_some()
+        || base.lower.is_some()
+        || delta.lower.is_some()
+        || base.root.mount.namespace != delta.root.mount.namespace
+        || !Arc::ptr_eq(resources, &base.root.mount.resources)
+        || !Arc::ptr_eq(resources, &delta.root.mount.resources)
+    {
+        return Err(PhysicalRootError::Reservation);
+    }
+    let setup = Setup {
+        mode: RunMode::ComposeSelectedRuntime,
+        prior: Some(delta.root),
+        initial_namespace: None,
+        candidate: None,
+        scratch: None,
+        lower: Some(SealedLower {
+            root: base.root,
+            _credit: base.credit,
+            _retirement: base.retirement,
+        }),
+        overlays: Vec::new(),
+        interpreters: None,
+        _plan_paths_credit: None,
+        display: NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT)
+            .expect("fixed selected runtime root"),
         scope: scope.clone(),
-    })
+        resources: resources.clone(),
+        retirement,
+        guard: delta.retirement,
+        credit: delta.credit,
+    };
+    process_owner::run(setup, launcher.platform()?, active).await
 }
 
 impl SelectedRuntimeVolume {
@@ -337,7 +416,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     }
     check(scope, active)?;
     check_bank(scope, resources)?;
-    if !Arc::ptr_eq(scope, &runtime.scope) || runtime.volume.scratch.is_some() {
+    if !Arc::ptr_eq(scope, &runtime.volume.scope) || runtime.volume.scratch.is_some() {
         return Err(PhysicalRootError::Reservation);
     }
     let tools = runtime.facts.profile().tool_sources();
@@ -416,6 +495,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         initial_namespace: None,
         candidate: None,
         scratch: Some(scratch),
+        lower: None,
         overlays,
         interpreters: Some(InterpreterChecks {
             paths,
@@ -434,7 +514,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     Ok(SelectedWorkspace {
         volume,
         _facts: runtime.facts,
-        _scope: runtime.scope,
+        _scope: scope.clone(),
     })
 }
 
@@ -465,6 +545,7 @@ struct Setup {
     initial_namespace: Option<PinnedNamespace>,
     candidate: Option<Root>,
     scratch: Option<SelectedScratchVolume>,
+    lower: Option<SealedLower>,
     overlays: Vec<CString>,
     interpreters: Option<InterpreterChecks>,
     _plan_paths_credit: Option<resources::ResourceCredit>,
@@ -510,10 +591,12 @@ impl ProcessLaunch for Setup {
     }
 
     fn root_identity(&self) -> Option<RootIdentity> {
-        self.prior
-            .as_ref()
-            .or(self.candidate.as_ref())
-            .map(|root| root.mount.attached)
+        let root = if self.mode == RunMode::ComposeSelectedRuntime {
+            self.candidate.as_ref()
+        } else {
+            self.prior.as_ref().or(self.candidate.as_ref())
+        };
+        root.map(|root| root.mount.attached)
     }
 
     fn scope(&self) -> &Arc<SourceServiceScope> {
@@ -599,6 +682,20 @@ impl ProcessLaunch for Setup {
         nonce: &[u8; 16],
     ) -> Result<(), PhysicalRootError> {
         let prior = self.prior.as_ref().ok_or(PhysicalRootError::Mode)?;
+        if let Some(lower) = &self.lower {
+            send_mount_attachment(
+                socket,
+                [
+                    &lower.root.file,
+                    &lower.root.mount.token,
+                    &lower.root.mount.owner,
+                ],
+                wire::Kind::SelectedLowerIncoming,
+                nonce,
+                0,
+            )
+            .map_err(PhysicalRootError::mount)?;
+        }
         send_incoming(
             socket,
             &prior.file,
@@ -624,6 +721,27 @@ impl ProcessLaunch for Setup {
     ) -> Result<(), PhysicalRootError> {
         if self.candidate.is_some() || quota.is_some() {
             return Err(PhysicalRootError::Mode);
+        }
+        if self.mode == RunMode::ComposeSelectedRuntime {
+            let lower = self.lower.as_ref().ok_or(PhysicalRootError::Mode)?;
+            let delta = self.prior.as_ref().ok_or(PhysicalRootError::Mode)?;
+            let mount = attest_successor_mount(
+                &file,
+                token,
+                owner,
+                words,
+                &self.resources,
+                MountRootKind::SelectedOverlay,
+            )?;
+            if mount.namespace != lower.root.mount.namespace
+                || mount.namespace != delta.mount.namespace
+                || mount.attached.device == lower.root.mount.attached.device
+                || mount.attached.device == delta.mount.attached.device
+            {
+                return Err(PhysicalRootError::Backing);
+            }
+            self.candidate = Some(Root { file, mount });
+            return Ok(());
         }
         let mount = attest_successor(&file, token, owner, words, &self.resources)?;
         let (identity, flags) =
@@ -702,10 +820,146 @@ impl ProcessLaunch for Setup {
         Ok(Volume {
             root: self.candidate.ok_or(PhysicalRootError::RootIdentity)?,
             scratch: self.scratch,
+            lower: self.lower,
+            scope: self.scope,
             credit: self.credit,
             retirement: self.guard,
             capture: self.mode.has_payload().then_some(capture),
             post_scratch,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::runtime::repository_physical_root::native_tests::reservation;
+    use crate::runtime::repository_root_io::WriteMode;
+
+    #[test]
+    #[ignore = "requires the installed native helper and unprivileged overlay mounts"]
+    fn installed_selected_runtime_composes_two_sealed_layers() {
+        let reservation = reservation(
+            Path::new("/__slug_repositories__/selected_layer_fixture"),
+            1,
+        );
+        let limits = io_limits(RepositoryWorkspaceMode::Archive, &reservation);
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(64 << 20, 512, 8 << 30).unwrap(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let scope = SourceServiceScope::new_command(
+            reservation.workspace().clone(),
+            deadline,
+            deadline + Duration::from_secs(3),
+            Default::default(),
+            resources.clone(),
+        )
+        .unwrap();
+        let command = RepositoryWorkspaceCommand::new(
+            reservation.workspace().clone(),
+            reservation.lease(),
+            reservation.limits(),
+            resources.clone(),
+            scope.clone(),
+            &|| true,
+        )
+        .unwrap();
+        let baseline = resources.snapshot();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let launcher = command.launcher();
+            let bootstrap = launch::BootstrapLaunch::new(
+                reservation,
+                resources.clone(),
+                scope.clone(),
+                &|| true,
+            )
+            .unwrap();
+            let (_builder, namespace) =
+                process_owner::run(bootstrap, launcher.platform().unwrap(), &|| true)
+                    .await
+                    .unwrap();
+            let seed = |path: &'static str, body: &'static [u8]| {
+                move |root: &File| {
+                    let root = RootIo::new(root, limits)?;
+                    root.ensure_directory(Path::new("input"), 0o755)?;
+                    root.write_file(Path::new(path), body, 0o644, WriteMode::CreateNew, &|| true)?;
+                    Ok(())
+                }
+            };
+            let base = seal_layer(
+                &namespace.clone.owner,
+                &scope,
+                &resources,
+                command.retirement_observer(),
+                launcher,
+                &|| true,
+                seed("input/base", b"original"),
+            )
+            .await
+            .unwrap();
+            let delta = seal_layer(
+                &namespace.clone.owner,
+                &scope,
+                &resources,
+                command.retirement_observer(),
+                launcher,
+                &|| true,
+                seed("input/delta", b"addition"),
+            )
+            .await
+            .unwrap();
+            let combined = compose_layers(
+                base,
+                delta,
+                &scope,
+                &resources,
+                command.retirement_observer(),
+                launcher,
+                &|| true,
+            )
+            .await
+            .unwrap();
+            for (path, expected) in [
+                ("input/base", b"original".as_slice()),
+                ("input/delta", b"addition".as_slice()),
+            ] {
+                use std::io::Read;
+                use std::os::unix::fs::MetadataExt;
+                let root = RootIo::new(&combined.root.file, limits).unwrap();
+                let mut body = Vec::new();
+                let mut file = root.open_read_regular(Path::new(path)).unwrap();
+                assert_eq!(
+                    file.metadata().unwrap().dev(),
+                    combined.root.mount.attached.device
+                );
+                file.read_to_end(&mut body).unwrap();
+                assert_eq!(body, expected);
+                assert_eq!(
+                    root.write_file(
+                        Path::new(path),
+                        b"forbidden",
+                        0o644,
+                        WriteMode::ReplaceRegular,
+                        &|| true
+                    )
+                    .unwrap_err()
+                    .raw_os_error(),
+                    Some(libc::EROFS),
+                );
+            }
+        });
+        let actual = resources.snapshot();
+        assert_eq!(actual.retained_bytes, baseline.retained_bytes);
+        assert_eq!(actual.native_fds, baseline.native_fds);
+        assert_eq!(actual.backing_bytes, baseline.backing_bytes);
     }
 }

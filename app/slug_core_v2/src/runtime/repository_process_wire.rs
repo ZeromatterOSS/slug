@@ -48,6 +48,7 @@ pub(super) enum RunMode {
     FinalizeSelectedRuntime = 9,
     AttachSelectedWorkspace = 10,
     ExecuteSelectedWorkspace = 11,
+    ComposeSelectedRuntime = 12,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -77,6 +78,7 @@ impl RunMode {
                 | Self::FinalizeProcess
                 | Self::FinalizeSourceArchive
                 | Self::FinalizeSelectedRuntime
+                | Self::ComposeSelectedRuntime
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -90,6 +92,7 @@ impl RunMode {
             Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
             Self::InitializeSelectedRuntime
             | Self::FinalizeSelectedRuntime
+            | Self::ComposeSelectedRuntime
             | Self::AttachSelectedWorkspace
             | Self::ExecuteSelectedWorkspace => Some(SELECTED_RUNTIME_ROOT),
             _ => None,
@@ -111,6 +114,7 @@ impl TryFrom<u8> for RunMode {
             9 => Ok(Self::FinalizeSelectedRuntime),
             10 => Ok(Self::AttachSelectedWorkspace),
             11 => Ok(Self::ExecuteSelectedWorkspace),
+            12 => Ok(Self::ComposeSelectedRuntime),
             _ => Err(invalid()),
         }
     }
@@ -597,6 +601,7 @@ pub(super) enum Kind {
     SelectedRead = 14,
     SelectedReadReply = 15,
     SelectedBroker = 16,
+    SelectedLowerIncoming = 17,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -618,6 +623,7 @@ impl TryFrom<u8> for Kind {
             14 => Ok(Self::SelectedRead),
             15 => Ok(Self::SelectedReadReply),
             16 => Ok(Self::SelectedBroker),
+            17 => Ok(Self::SelectedLowerIncoming),
             _ => Err(invalid()),
         }
     }
