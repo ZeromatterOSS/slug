@@ -1,0 +1,40 @@
+{
+  "slug_source": "ebc3731973d90f87afdeae725b9acc23ebe45794",
+  "prior": [
+    "wp1225-frozen-batches-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-path-append-publication-2026-11-29.json"
+  ],
+  "scope": "Installed uninstrumented Slug at Rust O3 and pinned Bazel 9.2 on one Host volume. Each lane runs exact CrateInfo before timing Build on the same authenticated daemon, with fresh NativeLink 1.7.1 CAS and Action Cache. Bazel uses its preinstalled distribution.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "images": {
+    "slug": "5ad3e01f29f574768cb2249024208771bc61fa9d3e2ccc57a0b130c93fc7e550",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "validation": "All four lanes matched exact CrateInfo, four verified named worker outputs and the published probe. Slug retained six sealed archive backings per daemon and reproduced all eight exact required input closures.",
+  "columns": ["lane", "build_ns", "before_first_queue_ns", "between_actions_ns", "queue_to_worker_complete_ns", "after_final_worker_ns", "verified_peak_kib"],
+  "lanes": [
+    ["0-bazel", 3226045298, 1898556967, 416022732, 866706536, 44765743, 1086304],
+    ["1-slug", 6591285685, 4687627507, 950468149, 877251098, 75941541, 652952],
+    ["2-slug", 6567570409, 4655567906, 954735125, 880583614, 76685334, 650892],
+    ["3-bazel", 2992324832, 1686637581, 396387971, 876143635, 33157575, 1033784]
+  ],
+  "pair_columns": ["wall_ratio", "rss_ratio", "first_queue_excess_ns", "wall_excess_above_1_25_ns"],
+  "pairs": [
+    [2.043147, 0.601077, 2789070540, 2558729062.5],
+    [2.194805, 0.629621, 2968930325, 2827164369]
+  ],
+  "clock": "Client wall uses a monotonic clock. Component boundaries use verified NativeLink action metadata projected onto the wall window. The totals can differ by several microseconds.",
+  "decision": "Keep the retained wall gate open. About 83 percent of the matched wall excess comes before the first queue. The prior pre-upload profile bounds all attempt injection at 112 ms. Keep targeting native preparation, where RootCompute and native progress consumed 1.06 and 2.05 seconds before the first upload.",
+  "raw_columns": ["path", "bytes", "sha256"],
+  "raw": [
+    ["/var/tmp/.rg.qZfCTq/summary.json", 7841, "2e063d38295a42ef670e86112ed6b78d3396cdd844370b63a16a2db22926f4b2"],
+    ["/var/tmp/.rg.qZfCTq/0-bazel/timeline.json", 1203, "86b4200a2d9eb87ed9584e52bb948b402a76e1d7f0d57223cc96c7297d4e8c44"],
+    ["/var/tmp/.rg.qZfCTq/1-slug/timeline.json", 1203, "f0116d9478052e232bdcbb75736534d595b2a96531d80eda3c7062e28c08d4ec"],
+    ["/var/tmp/.rg.qZfCTq/2-slug/timeline.json", 1203, "a5ac77977ae7f4890c14bdb79ace5d81f9fccaebccfa88ac2533c9010cd8d08d"],
+    ["/var/tmp/.rg.qZfCTq/3-bazel/timeline.json", 1203, "2c1cc82f5d1d226db875e75a8cff03078de3a3dd9e270d45f79b1ca968aa5fbe"],
+    ["/var/tmp/slug-wp425-current-retained-recheck.l2segZ/verified-closures.json", 1785, "582e245f19fe37f1c9b77c696edbb059af9dd38589a0465600d8db89a5c1ee82"],
+    ["/var/tmp/slug-wp425-current-retained-recheck.l2segZ/retained.py", 12327, "6cb7cb375d2134fbacb81c5b9057d60b8a60016339459df750f77f06e1323a93"]
+  ]
+}
