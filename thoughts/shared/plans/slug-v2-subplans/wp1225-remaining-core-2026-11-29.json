@@ -130,10 +130,12 @@
     "core": ["7a09e2e6c964d499967e09914cd173458e3f274f9df570e3b875b43301b8dd3d", 9, 1.168],
     "analysis": ["f73cc33ac19b1cd92b4c21af020b270c90350e9df3a6bad5e8ec42f8c4f6f783", 3, 0.013],
     "columns": ["artifact_sha256", "passed", "wall_seconds"],
+    "remaining_replay": "All 12 outstanding exact cases still fail on the same Core executable.",
     "raw": [
       ["/tmp/slug-wp425-registered-fixture.0u5ziU/replays.json", 2045, "c26a122ccb2dc07cde1cd92873c62354771ef8b88ed9d9d04fca5257ffd85575"],
       ["/tmp/slug-wp425-registered-final.yaHR3z/replays.json", 2013, "04d0203b47bc9dae315f46d753c0968a851dec3873c5ad17d6df9c730cdd3a84"],
-      ["/tmp/slug-wp425-registered-analysis.ulu7Du/replays.json", 679, "576333eef19e515909ff2b1f00a9e0d05243203c4fcff76dbcfc029dd5a9f8e3"]
+      ["/tmp/slug-wp425-registered-analysis.ulu7Du/replays.json", 679, "576333eef19e515909ff2b1f00a9e0d05243203c4fcff76dbcfc029dd5a9f8e3"],
+      ["/tmp/slug-wp425-current-remainder.t0GziP/replays.json", 2953, "ef29efd7186183c383ec925643a1a4d5f5d76d45bdee70b8137fdf37204e1ec6"]
     ]
   },
   "repository_composition": {
