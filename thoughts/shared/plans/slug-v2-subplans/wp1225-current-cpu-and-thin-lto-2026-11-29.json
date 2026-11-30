@@ -240,6 +240,21 @@
       "/var/tmp/slug-wp425-thin-lto.DzUx8C/retained.py",
       15123,
       "4610c752670366b8946a6c1b424819c5facfdab0bd2b8b313a81f9140d89f4da"
+    ],
+    [
+      "/var/tmp/slug-wp425-cpu-sampling.2i82NZ/repository-work-cohorts.json",
+      1009,
+      "8fd5fc992328357140ae6fdab5e6b8f6d974eac27ae927732bc6a1ee6ce17eb4"
     ]
-  ]
+  ],
+  "repository_work_cohorts": {
+    "prior": "wp1225-retained-native-operation-repeat-2026-11-29.json",
+    "roots_with_execute": 1,
+    "matching_file_or_pinned_archive_roots": 52,
+    "matching_work_ms": [
+      1203.087,
+      1299.312
+    ],
+    "boundary": "Historical slot and payload comparison includes reservation and finalization. Recheck on the current image before any reuse decision."
+  }
 }
