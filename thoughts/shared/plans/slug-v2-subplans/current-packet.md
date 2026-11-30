@@ -14,7 +14,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
-[Installed sweep][installed-sweep] recovered 88 Core cases and verified one in its required environment. 12 remain.
+[Installed sweep][installed-sweep] recovered 94 Core cases and verified one in its required environment. 6 remain.
 [Packed decode][source-archive-phases] takes 61–62 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].

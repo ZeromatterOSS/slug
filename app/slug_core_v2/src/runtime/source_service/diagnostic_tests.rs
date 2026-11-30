@@ -27,7 +27,7 @@ fn diagnostic_fixture(
     SourcePreparationDiagnosticRuntime,
     NativeDemandRequestInputBundle,
 ) {
-    diagnostic_fixture_with_limits(f, SourceServiceLimits::default())
+    diagnostic_fixture_with_limits(f, selected_tool_source::tests::fixture_source_limits())
 }
 
 fn diagnostic_fixture_with_limits(
@@ -87,13 +87,8 @@ fn diagnostic_fixture_with_work(
         )
         .unwrap(),
     );
-    inputs.command_policy = BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-        Some("unused@1.0"),
-        true,
-        f.workspace.path(),
-        ["platforms=platforms"],
-    )
-    .unwrap();
+    inputs.command_policy =
+        selected_tool_source::tests::fixture_command_policy(f.workspace.path(), &[]);
     inputs.environment_policy =
         BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(Some("other@2.0")).unwrap();
     inputs.registry_urls = RegistryUrls::new(["https://explicit.invalid"]);
@@ -432,13 +427,10 @@ fn actual_local_registry_refusal_retains_cause_and_fresh_policy_repair_releases_
         let (diagnostic, mut inputs) = diagnostic_fixture(&f);
         inputs.registry_urls = RegistryUrls::new([url.as_str()]);
         if repaired {
-            inputs.command_policy = BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-                Some("unused@1.0"),
-                true,
+            inputs.command_policy = selected_tool_source::tests::fixture_command_policy(
                 f.workspace.path(),
-                ["platforms=platforms", "refusal_probe=local_probe"],
-            )
-            .unwrap();
+                &["refusal_probe=local_probe"],
+            );
         }
         let (engine, images, prior) = diagnostic.inspect_for_test(|runtime, _| {
             (
@@ -513,7 +505,7 @@ fn actual_local_registry_refusal_retains_cause_and_fresh_policy_repair_releases_
                 SelectedSourceRefusalTermination::Classified
             );
             assert!(classification.variant_path_complete());
-            assert!(classification.native_detail_observed());
+            assert!(classification.native_detail_observed(), "{classification:?}");
             let cause = classification.native_cause().unwrap();
             assert_eq!(cause.site, RegistryRefusalSite::LocalPin);
             assert!(
@@ -678,7 +670,10 @@ fn normal_selected_owner_registry_limit_pairs_first_origin_and_retires_recorder(
         classification.termination(),
         SelectedSourceRefusalTermination::Classified
     );
-    assert!(classification.variant_path_complete() && classification.native_detail_observed());
+    assert!(
+        classification.variant_path_complete() && classification.native_detail_observed(),
+        "{classification:?}"
+    );
     assert_eq!(
         classification.native_cause(),
         Some(RegistryRefusalCause {
@@ -695,7 +690,12 @@ fn normal_selected_owner_registry_limit_pairs_first_origin_and_retires_recorder(
     let counters = scope.snapshot();
     assert_eq!(counters.registry_attempts, 1);
     assert_eq!(counters.registry_admitted_bytes, source.len() as u64);
-    assert_eq!(counters.source_attempts, 0);
+    // The root MODULE is captured and rechecked, and each pinned MODULE is
+    // read once. The second registry admission refuses before tool capture.
+    assert_eq!(
+        counters.source_attempts,
+        2 + selected_tool_source::tests::FIXTURE_BUILTIN_MODULE_COUNT
+    );
     let observed = recorder.snapshot();
     assert!(observed.complete);
     assert_eq!(observed.admitted_entries, 1);

@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 12,
+  "remaining": 6,
   "raw_columns": [
     "path",
     "bytes",
@@ -136,6 +136,20 @@
       ["/tmp/slug-wp425-registered-final.yaHR3z/replays.json", 2013, "04d0203b47bc9dae315f46d753c0968a851dec3873c5ad17d6df9c730cdd3a84"],
       ["/tmp/slug-wp425-registered-analysis.ulu7Du/replays.json", 679, "576333eef19e515909ff2b1f00a9e0d05243203c4fcff76dbcfc029dd5a9f8e3"],
       ["/tmp/slug-wp425-current-remainder.t0GziP/replays.json", 2953, "ef29efd7186183c383ec925643a1a4d5f5d76d45bdee70b8137fdf37204e1ec6"]
+    ]
+  },
+  "selected_source_fixtures": {
+    "base": "060a1913a313007c67a84865e46fe23cd08e5499",
+    "change": "Supply command-line overrides for every pinned module when ignoring dev dependencies. Bazel 9.2 ModuleThreadContext.addOverride drops MODULE overrides in that mode. The registry limit verifies two root reads and one read per pinned MODULE before refusing the second registry admission.",
+    "scope": "A complete scoped source-view test charges 223 source attempts. The fixture admits 256 for repeated frontier verification. The production default is 64 and the registry-refusal fixture admits one registry attempt.",
+    "fixed": 6,
+    "artifact_sha256": "295ee962068d1887b97773b9c1709bf8150be479461805d0e66da9878869a26a",
+    "passed": 8,
+    "wall_seconds": 0.444,
+    "raw": [
+      ["/tmp/slug-wp425-source-owner-trace.Tc6g8Z/gdb-paths.tail", 3535, "4c571d6d568c0d03786a9d4804d8bf27953144e63ba3fcfd20493be580630d92"],
+      ["/tmp/slug-wp425-core-lifecycle-final.SM0bRd/count-ordinary.tail", 801, "9dbe3a720c8d4259c5bfd344c985958a3c365eaab8fe4f55e7b2fcc327eb94ec"],
+      ["/tmp/slug-wp425-core-lifecycle-final.SM0bRd/replays.json", 3839, "e52948d0652c91af5e9789742ed10054e029912226ed79a06a706df8ec5e2dde"]
     ]
   },
   "repository_composition": {

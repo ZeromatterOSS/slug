@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use slug_bzlmod_v2::BzlmodCommandPolicyKey;
 use slug_bzlmod_v2::SelectedScratchPolicy;
 use slug_bzlmod_v2::SelectedToolOperand;
 use slug_bzlmod_v2::SelectedToolRole;
@@ -16,9 +17,13 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::runtime::ProcessHostOwner;
+use crate::runtime::dice::source_service::SourceServiceLimits;
 
 #[path = "../../../../slug_analysis_v2/tests/builtin_module_pins.rs"]
 mod builtin_module_pins;
+
+pub(in crate::runtime::dice) const FIXTURE_BUILTIN_MODULE_COUNT: u64 =
+    builtin_module_pins::BUILTIN_MODULES.len() as u64;
 
 pub(in crate::runtime::dice) const PROOF_EXTENSION: &str =
     "e=use_extension('//:ext.bzl','ext')\nuse_repo(e, proof='proof')\n";
@@ -56,6 +61,35 @@ pub(in crate::runtime::dice) fn write_fixture_module(workspace: &Path, directive
         }
     }
     fs::write(workspace.join("MODULE.bazel"), module).unwrap();
+}
+
+pub(in crate::runtime::dice) fn fixture_command_policy(
+    workspace: &Path,
+    overrides: &[&str],
+) -> BzlmodCommandPolicyKey {
+    // Bazel ignores MODULE overrides with --ignore_dev_dependency. Retain the
+    // fixture's local module graph under that policy through command overrides.
+    let builtin_overrides =
+        builtin_module_pins::BUILTIN_MODULES.map(|(name, _)| format!("{name}={name}"));
+    BzlmodCommandPolicyKey::from_flags_with_module_overrides(
+        Some("unused@1.0"),
+        true,
+        workspace,
+        builtin_overrides
+            .iter()
+            .map(String::as_str)
+            .chain(overrides.iter().copied()),
+    )
+    .unwrap()
+}
+
+pub(in crate::runtime::dice) fn fixture_source_limits() -> SourceServiceLimits {
+    // A scoped source-view fixture can seed an accepted revision and then
+    // recheck its full local module frontier through capture and restoration.
+    SourceServiceLimits {
+        source_attempts: 256,
+        ..SourceServiceLimits::default()
+    }
 }
 
 pub(in crate::runtime::dice) struct Fixture {

@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::UNIX_EPOCH;
 
 use selected_tool_source::tests::Fixture;
+use selected_tool_source::tests::fixture_command_policy;
 use selected_tool_source::tests::scratch_program;
 use selected_tool_source::tests::wire;
 use slug_bzlmod_v2::GuestNamespaceLimits;
@@ -109,7 +110,15 @@ fn seed_prior(f: &Fixture, inputs: &NativeDemandRequestInputBundle, name: &Appar
                 &key,
                 std::time::Instant::now() + std::time::Duration::from_secs(10),
             ))
-            .unwrap();
+            .unwrap_or_else(|error| {
+                let selection = match &error {
+                    NativeDemandSessionError::Computation(cause) => cause
+                        .downcast_ref::<slug_loading_v2::SelectedPreparationOwnerError>()
+                        .and_then(slug_loading_v2::SelectedPreparationOwnerError::source_selection),
+                    _ => None,
+                };
+                panic!("seed selected owner: {error:?}, selection {selection:?}")
+            });
         f.runtime.runtime.block_on(f.runtime.dice.wait_for_idle());
         match result {
             selected_tool_source::attempt::Attempt::Need(need) => {
@@ -139,13 +148,7 @@ fn request_selected_empty_runtime_full_caller_and_exact_prior_some_restore() {
     let mut a = NativeDemandRequestInputBundle::normalized_initial();
     a.runtime_sources = Some(p.dupe());
     a.guest_namespace = Some(guest());
-    a.command_policy = BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-        Some("unused@1.0"),
-        true,
-        f.workspace.path(),
-        ["platforms=platforms"],
-    )
-    .unwrap();
+    a.command_policy = fixture_command_policy(f.workspace.path(), &[]);
     a.environment_policy =
         BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(Some("other@2.0")).unwrap();
     a.lockfile_mode = LockfileMode::Off;
@@ -680,7 +683,6 @@ fn request_failed_real_label_capture_retains_partial_and_unused_stages_during_re
 #[test]
 fn scoped_cancel_at_restoration_preserves_full_prior_some_and_drops_captured_images() {
     use crate::runtime::dice::source_service::SourceServiceError;
-    use crate::runtime::dice::source_service::SourceServiceLimits;
     use crate::runtime::dice::source_service::SourceServiceScope;
     use crate::runtime::dice::source_service::WorkspaceSourceServices;
     let mut f = Fixture::new(&scratch_program(1));
@@ -689,7 +691,7 @@ fn scoped_cancel_at_restoration_preserves_full_prior_some_and_drops_captured_ima
         f.runtime.repository_materializer.workspace().dupe(),
         work,
         work + std::time::Duration::from_secs(3),
-        SourceServiceLimits::default(),
+        selected_tool_source::tests::fixture_source_limits(),
     )
     .unwrap();
     f.runtime = WorkspaceRuntime::new_with_source_services(
@@ -703,13 +705,7 @@ fn scoped_cancel_at_restoration_preserves_full_prior_some_and_drops_captured_ima
     prior_inputs.runtime_sources = Some(policy(&f, &[]));
     prior_inputs.guest_namespace = Some(guest());
     prior_inputs.lockfile_mode = LockfileMode::Off;
-    prior_inputs.command_policy = BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-        Some("unused@1.0"),
-        true,
-        f.workspace.path(),
-        ["platforms=platforms"],
-    )
-    .unwrap();
+    prior_inputs.command_policy = fixture_command_policy(f.workspace.path(), &[]);
     seed_prior(&f, &prior_inputs, &name);
     let prior = snapshot(&f.runtime);
     let before_restore = Cell::new(false);
