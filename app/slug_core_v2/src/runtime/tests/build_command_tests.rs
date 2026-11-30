@@ -2243,21 +2243,25 @@ fn assert_observed_epoch_uses_input_arcs(
 #[derive(Clone)]
 struct PointerDistinctObservedBuildRoot {
     root: BuildCommandRootObservationKey,
-    conflict: bool,
+    conflicting_bytes: Option<PathObservationDemand>,
 }
 
 impl PointerDistinctObservedBuildRoot {
     fn exact(root: BuildCommandRootObservationKey) -> Self {
         Self {
             root,
-            conflict: false,
+            conflicting_bytes: None,
         }
     }
 
-    fn conflicting(root: BuildCommandRootObservationKey) -> Self {
+    fn conflicting(root: BuildCommandRootObservationKey, build_file: &Path) -> Self {
         Self {
             root,
-            conflict: true,
+            conflicting_bytes: Some(PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                NormalizedAbsolutePath::new(build_file).unwrap(),
+                PathObservationOperation::FileBytes,
+            )),
         }
     }
 }
@@ -2296,17 +2300,21 @@ impl NativeCommandRoot for PointerDistinctObservedBuildRoot {
                 slug_bzlmod_v2::SourcePreparationOutcome::Need(need)
             }
             slug_bzlmod_v2::SourcePreparationOutcome::Complete(mut terminal) => {
+                if let Some(demand) = &self.conflicting_bytes {
+                    assert!(matches!(
+                        terminal.observations.get(demand).map(Arc::as_ref),
+                        Some(PathObservationResult::FileBytes(PathOperationResult::Present(_)))
+                    ));
+                }
                 terminal.observations = PathObservationEpoch::from_shared(
-                    terminal.observations.observations().iter().enumerate().map(
-                        |(index, (demand, result))| {
-                            let result = if self.conflict && index == 0 {
-                                PathObservationResult::Lstat(PathOperationResult::Missing)
-                            } else {
-                                result.as_ref().clone()
-                            };
-                            (demand.dupe(), Arc::new(result))
-                        },
-                    ),
+                    terminal.observations.observations().iter().map(|(demand, result)| {
+                        let result = if self.conflicting_bytes.as_ref() == Some(demand) {
+                            PathObservationResult::FileBytes(PathOperationResult::Missing)
+                        } else {
+                            result.as_ref().clone()
+                        };
+                        (demand.dupe(), Arc::new(result))
+                    }),
                 )
                 .unwrap();
                 rebind_build_result_certificate(&mut terminal.result, &terminal.observations);
@@ -2649,7 +2657,10 @@ fn terminal_epoch_replaces_equal_arcs_and_conflicts_abort_before_publication() {
     let error = runtime
         .drive_command(
             NativeDemandRequestInputBundle::normalized_initial(),
-            PointerDistinctObservedBuildRoot::conflicting(observed_key),
+            PointerDistinctObservedBuildRoot::conflicting(
+                observed_key,
+                &workspace.path().join("pkg/BUILD.bazel"),
+            ),
         )
         .unwrap_err();
     assert!(matches!(error, NativeDemandSessionError::PathEpoch(_)));

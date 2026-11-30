@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::time::UNIX_EPOCH;
 
 use selected_tool_source::tests::Fixture;
 use selected_tool_source::tests::scratch_program;
@@ -441,7 +442,8 @@ fn request_materialization_need_refreshes_only_normal_wrapper_and_changed_owner_
             scratch_program(8).replace("ext=module_extension", "other=module_extension"),
         )
         .unwrap();
-        let original_module = fs::read_to_string(f.workspace.path().join("MODULE.bazel")).unwrap();
+        let module = f.workspace.path().join("MODULE.bazel");
+        let original_module = fs::read_to_string(&module).unwrap();
         let mut inputs = NativeDemandRequestInputBundle::normalized_initial();
         inputs.runtime_sources = Some(p);
         inputs.guest_namespace = Some(guest());
@@ -451,7 +453,6 @@ fn request_materialization_need_refreshes_only_normal_wrapper_and_changed_owner_
         let pending_origin = Cell::new(None);
         let legacy_progress = Cell::new(0u64);
         let refreshed = Cell::new(false);
-        let sibling = std::cell::RefCell::new(None);
         let result = f.runtime.prepare_selected_source_view_inner(
             SelectedSourcePreparationRequest {
                 apparent_repository: &name,
@@ -477,15 +478,18 @@ fn request_materialization_need_refreshes_only_normal_wrapper_and_changed_owner_
                         if !need.repository_materializations().is_empty()
                             && !material_need.replace(true) =>
                     {
-                        // Hold this real /tmp change until the complete operation
-                        // has finished. The normal progress owner reobserves it.
-                        *sibling.borrow_mut() = Some(tempfile::tempdir().unwrap());
                         if change_owner {
                             let changed = original_module.replace(
                                 "use_repo(e,",
                                 "f=use_extension('//:second.bzl','other')\nuse_repo(f,",
                             );
-                            fs::write(f.workspace.path().join("MODULE.bazel"), changed).unwrap();
+                            fs::write(&module, changed).unwrap();
+                        } else {
+                            // The module contributes exact metadata to the owner frontier.
+                            fs::File::open(&module)
+                                .unwrap()
+                                .set_modified(UNIX_EPOCH)
+                                .unwrap();
                         }
                     }
                     selected_tool_source::ToolPhase::OwnerRefreshed(old, fresh) if old != fresh => {
@@ -523,7 +527,7 @@ fn request_materialization_need_refreshes_only_normal_wrapper_and_changed_owner_
             let view = result.unwrap();
             assert!(
                 refreshed.get(),
-                "normal complete owner wrapper must carry the new ancestor observation"
+                "normal complete owner wrapper must carry refreshed module metadata"
             );
             assert_eq!(view.selected().owner(), f.key.owner());
             drop(view);

@@ -1,0 +1,47 @@
+{
+  "prior": "wp1225-installed-integration-sweep-2026-11-29.json",
+  "baseline": [
+    "06dc406a2b213df729ec294f4aac7576b1477e98",
+    "4f1565ae7ca5986a3b5a67b0de14167f42c74cc0655c2bfdd001f11b6a330701"
+  ],
+  "basis": "Pinned nightly-2025-09-14 Core assertion executable. Exact nonignored selectors under the unprivileged host. Installed O3 helper image unchanged.",
+  "replay": "All 42 outstanding cases failed again. The runner retained up to 16 KiB per case and recorded the digest and total size of the complete stream.",
+  "file_observation_fixtures": {
+    "change": "Refresh MODULE.bazel metadata while the generated write is pending. Inject the deliberate terminal conflict at the observed BUILD.bazel byte demand.",
+    "fixed": [
+      "runtime::dice::source_preparation::tests::request_materialization_need_refreshes_only_normal_wrapper_and_changed_owner_refuses",
+      "runtime::dice::tests::build_command_tests::terminal_epoch_replaces_equal_arcs_and_conflicts_abort_before_publication"
+    ],
+    "candidate_sha256": "52e549399bf95db7d5f87c01487fb413c69e6be14604b987f086d381622a067e",
+    "passed": 5,
+    "wall_seconds": 15.461
+  },
+  "remaining": 40,
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-remaining-integration.a6cDWB/replays.json",
+      10215,
+      "419f6000f9111f2c14369798a02d28f76d53717ccd645d912b189c4a8c9716f1"
+    ],
+    [
+      "/tmp/slug-wp425-remaining-integration.a6cDWB/case-00.tail",
+      970,
+      "06f570c992d5a8d20568b800547e809a2c5f747c5ba54eddc524c073ccc3b8d1"
+    ],
+    [
+      "/tmp/slug-wp425-remaining-integration.a6cDWB/case-17.tail",
+      1091,
+      "96bc481b895e6aa23fab407018e15f5bdb3999bec9698835206c6fe165f69dcf"
+    ],
+    [
+      "/tmp/slug-wp425-exact-refresh.37Y760/cases.json",
+      776,
+      "16d759d77b6fced00c798c55d301a2c40108db6b66c85df13996edec1d7b8bf8"
+    ]
+  ]
+}

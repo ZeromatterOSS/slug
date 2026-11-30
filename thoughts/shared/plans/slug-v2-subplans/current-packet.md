@@ -14,8 +14,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
-[Installed sweep][installed-sweep] ended at 1,119/1,220 Core and 67/68 CLI.
-Recovered 59 Core cases. Triage remaining failures.
+[Installed sweep][installed-sweep] recovered 61 Core cases. 40 remain.
 [Packed decode][source-archive-phases] takes 61–62 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
@@ -213,7 +212,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
-[installed-sweep]: wp1225-installed-integration-sweep-2026-11-29.json
+[installed-sweep]: wp1225-remaining-core-2026-11-29.json
 [execute-phases]: wp1225-payload-supervisor-phases-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
