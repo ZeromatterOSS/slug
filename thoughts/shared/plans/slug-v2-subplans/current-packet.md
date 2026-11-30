@@ -13,9 +13,9 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
-[Bundled helper][confined-helper] saves 33 ms across 57 launches.
+[Helper bundle][confined-helper] saves 33 ms in 57 launches.
 [O3 Core sweep][installed-sweep] covered 1,222 ordinary cases.
-[Source scratch][source-archive-phases] cuts queue wait 8–228 ms.
+[Source scratch][source-archive-phases] queues 8–228 ms earlier.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -142,8 +142,8 @@ Six-archive, General glob and [O3 recheck][installed-quota] passed. [Protected
 correctness][installed-sweep] reviewed. Broader Rust and Slug closure [open][readiness].
 Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
-[Retained Build][prequeue-current] primes both daemons with empty CAS/AC.
-Wall 1.99×–2.04× vs 1.25×, RSS 0.60×–0.62×. First queue is 2.79–2.99 s later.
+[Retained Build][prequeue-current] uses empty CAS/AC after both primes.
+Wall 1.93×–1.94× vs 1.25×, RSS 0.62×–0.72×. First queue is 2.59–2.69 s later.
 [Query medians][startup-query] (first/repeat ms) are Bazel 785/20, Slug 32/1.8 and Zabel 24/23.
 
 ## Evidence and history
@@ -197,7 +197,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[prequeue-current]: wp1225-retained-gate-after-worker-2026-11-29.json
+[prequeue-current]: wp1225-retained-gate-after-manifest-buffer-2026-11-30.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json

@@ -1,0 +1,180 @@
+{
+  "source": "e4c88a84f0f5513615d018ec773a81dfacf24e38",
+  "prior": [
+    "wp1225-source-manifest-buffer-2026-11-30.json",
+    "wp1225-retained-gate-after-worker-2026-11-29.json"
+  ],
+  "scope": "Paired Bazel/Slug/Slug/Bazel on the same host and O3 installed Slug. Each measured Build follows exact CrateInfo on the retained daemon. This primes both tools before empty verifying NativeLink CAS/AC. Repeat retains the daemon, workspace and backend. Bazel uses the preinstalled pinned distribution.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "images_sha256": {
+    "slug_sha256": "145defa94c15cbb6ed3cd63448e373d5b3c619b98258fe853ecf694b80597afc",
+    "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "sample_interval_seconds": 0.005,
+  "verification": "Exact CrateInfo, four worker outputs and a runnable identical published executable in all lanes. All eight Slug required closures match. Six sealed Archive frames persist across first and repeat Build. Four Action Cache records are byte-identical on repeat. Slug repeats report four hits and zero uploads.",
+  "lane_columns": [
+    "lane",
+    "daemon_generation",
+    "prime_ns",
+    "first_build_ns",
+    "first_queue_ns",
+    "first_peak_kib",
+    "repeat_build_ns",
+    "repeat_peak_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      [
+        2183862,
+        "193434611"
+      ],
+      11038242025,
+      3234681045,
+      1898663348,
+      1048960,
+      41934344,
+      1070656
+    ],
+    [
+      "1-slug",
+      [
+        2185303,
+        "193436088"
+      ],
+      10829371708,
+      6278193552,
+      4585548859,
+      647904,
+      4171619851,
+      674984
+    ],
+    [
+      "2-slug",
+      [
+        2187148,
+        "193438235"
+      ],
+      10767155244,
+      6221156549,
+      4487895988,
+      647468,
+      4108367773,
+      671496
+    ],
+    [
+      "3-bazel",
+      [
+        2189035,
+        "193440365"
+      ],
+      10780939618,
+      3230219398,
+      1899656092,
+      892984,
+      37148526,
+      908268
+    ]
+  ],
+  "pair_columns": [
+    "first_wall_ratio",
+    "first_rss_ratio",
+    "repeat_wall_ratio",
+    "repeat_rss_ratio",
+    "first_queue_lag_ms"
+  ],
+  "pairs": [
+    [
+      1.941,
+      0.618,
+      99.48,
+      0.63,
+      2686.886
+    ],
+    [
+      1.926,
+      0.725,
+      110.593,
+      0.739,
+      2588.24
+    ]
+  ],
+  "decision": "The retained wall gate remains open. Production General stays Disabled. Continue measured first-queue work under the protected route. First Build still needs 2.18–2.23 s against the two observed retained Bazel controls.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.rg.lzwwkO/summary.json",
+      2270,
+      "abbfa5bc051a419ada976fb030d3552ab02adde77ded270a898be70c50d5892f"
+    ],
+    [
+      "/var/tmp/slug-wp425-manifest-buffer-bazel.fJEjdz/comparison.tail",
+      730,
+      "9baf0efae4ad2f6d47218d96151325185c2028c0747f4e747a1de0f8977bd652"
+    ],
+    [
+      "/var/tmp/slug-wp425-manifest-buffer-bazel.fJEjdz/verified-closures.json",
+      1785,
+      "582e245f19fe37f1c9b77c696edbb059af9dd38589a0465600d8db89a5c1ee82"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/0-bazel/build.window.json",
+      155,
+      "fa1515a7b3f98eae514d862ab319a979957b24cc194e6350af43b8b16bac2d72"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/0-bazel/repeat.json",
+      842,
+      "0c2ee98da85bcdfa87449f4b5305c306c49e596ffa7cb1b31f72c81824b148da"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/1-slug/sealed.json",
+      666,
+      "ea68d910ffa9282d354fda5623144f4d6ec4d5232a304fffbd90e9cd6b07a390"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/1-slug/build.window.json",
+      155,
+      "a2a0fe4dce0d3126b877eeee9b03f8f79d8b1b353fb7eb774711dfe355e86ef4"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/1-slug/repeat.json",
+      843,
+      "bddb2625854375d98587c165381c978c2928ef7afe0da5d58338500e1a663b44"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/2-slug/sealed.json",
+      666,
+      "b6ba73d3d1ef2aceda674a37093ea6a0aaa70534d62aace1d3d1fb5b007dac6e"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/2-slug/build.window.json",
+      155,
+      "228cbebe0b5894740501afb43f6e347e0bb8c632627f2c45d4bd3a3cf239efba"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/2-slug/repeat.json",
+      843,
+      "2aea5bbb2dc19b0f01d6aa4067fb276d853f532092128355bf3b8c4a787bee24"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/3-bazel/build.window.json",
+      155,
+      "40b67ce3ad8c23e88404a56300ea0f657e10f0ba4ec1f110ef4bbc95a8c01e41"
+    ],
+    [
+      "/var/tmp/.rg.lzwwkO/3-bazel/repeat.json",
+      841,
+      "5499caa5fedca06cc96043e13234aedbba6a00a60bccf16bb9cfe5ef353e0f94"
+    ]
+  ],
+  "gate_remaining_ms": [
+    2234.842,
+    2183.382
+  ]
+}
