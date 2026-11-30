@@ -179,6 +179,26 @@ check_fds:
 replay_output:
     mov $257, %eax
     mov $-100, %edi
+    mov 32(%r14), %rsi
+    xor %edx, %edx
+    xor %r10d, %r10d
+    syscall
+    test %eax, %eax
+    js failed
+    mov %eax, %edi
+    sub $16, %rsp
+    mov %rsp, %rsi
+    mov $16, %edx
+    xor %eax, %eax
+    syscall
+    cmp $5, %eax
+    jne failed
+    cmpl $0x746c6564, (%rsp)
+    jne failed
+    cmpb $0x61, 4(%rsp)
+    jne failed
+    mov $257, %eax
+    mov $-100, %edi
     mov 16(%r14), %rsi
     xor %edx, %edx
     xor %r10d, %r10d
@@ -646,7 +666,8 @@ def impl(ctx):
     if ctx.read(result) != 'certified' or ctx.read('output/final', watch='no') != 'certified':
         fail('incorrect prior scratch tree')
     ctx.file(result, 'replacement', executable=True)
-    second = ctx.execute([tool, result, 'replay'])
+    next_marker = ctx.path(Label('//:next_marker'))
+    second = ctx.execute([tool, result, 'replay', next_marker])
     if second.return_code != 23 or second.stdout != 'replacement' or second.stderr:
         fail('incorrect second process result')
     ctx.watch(marker_path)
@@ -657,6 +678,12 @@ ext=module_extension(implementation=impl)
             path.display()
         );
         let fixture = Fixture::new(&source);
+        fs::write(
+            fixture.workspace.path().join("BUILD.bazel"),
+            "exports_files(['marker', 'next_marker'])\n",
+        )
+        .unwrap();
+        fs::write(fixture.workspace.path().join("next_marker"), b"delta").unwrap();
         let policy = host_leaf_policy(&fixture.runtime, &[&asset], &[], &[]);
         let mut request = NativeDemandRequestInputBundle::normalized_initial();
         request.runtime_sources = Some(policy.dupe());
@@ -689,9 +716,12 @@ ext=module_extension(implementation=impl)
                 (prepare(&fixture, &policy, guest(11)), None)
             }
         };
-        run_selected_command(&fixture, view, |command, result, active| {
-            match (kind, result) {
-                ("good", Ok(workspace)) => {
+        run_selected_command(
+            &fixture,
+            kind == "good",
+            view,
+            |command, result, active| match (kind, result) {
+                ("good", Ok(mut workspace)) => {
                     assert_eq!(
                         process_output(workspace.result()),
                         (37, contents.as_slice(), contents.as_slice())
@@ -728,9 +758,9 @@ ext=module_extension(implementation=impl)
                     for removed in ["fresh", "discard", "transient"] {
                         assert_eq!(entry(removed), None);
                     }
-                    let replay = command
+                    let mut replay = command
                         .authorize_selected_process_replay(
-                            &workspace,
+                            &mut workspace,
                             None,
                             &fixture.runtime.scratch_resources,
                             &|| true,
@@ -761,13 +791,6 @@ ext=module_extension(implementation=impl)
                     );
                     let next_key =
                         SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(tools));
-                    let prepare = || {
-                        fixture.runtime.prepare_selected_guest_namespace_replay(
-                            next_key.clone(),
-                            request.clone(),
-                            &replay,
-                        )
-                    };
                     assert!(matches!(
                         fixture.runtime.begin_native_demand_command(),
                         Err(NativeDemandSessionError::Busy),
@@ -785,7 +808,13 @@ ext=module_extension(implementation=impl)
                     });
                     let next_view = active.view().dupe();
                     let next = next_view.facts().profile().tool_sources().prefix();
-                    assert_eq!(next.prefix().predecessor(), Some(result));
+                    assert_eq!(next.prefix().predecessor(), Some(workspace.result()));
+                    let scratch_bytes = next
+                        .prefix()
+                        .seed_files()
+                        .map(|(_, blob, _)| blob.bytes().len() as u64)
+                        .sum::<u64>();
+                    let before = replay.command_scope().snapshot().written_bytes;
                     assert!(matches!(
                         fixture
                             .runtime
@@ -793,9 +822,17 @@ ext=module_extension(implementation=impl)
                             .block_on(command.initialize_selected_scratch(next.dupe(), &|| true)),
                         Err(PhysicalRootError::Reservation)
                     ));
-                    let second =
-                        execute_selected_view(&fixture.runtime, command, next_view, Some(&replay))
-                            .unwrap();
+                    let mut second = execute_selected_view(
+                        &fixture.runtime,
+                        command,
+                        next_view,
+                        Some(&mut replay),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        replay.command_scope().snapshot().written_bytes - before,
+                        scratch_bytes + 5
+                    );
                     let output = second.result();
                     assert_eq!(
                         process_output(output),
@@ -818,7 +855,7 @@ ext=module_extension(implementation=impl)
                     assert_eq!(entry("discard"), None);
                     let completed = command
                         .authorize_selected_process_replay(
-                            &second,
+                            &mut second,
                             Some(&replay),
                             &fixture.runtime.scratch_resources,
                             &|| true,
@@ -828,7 +865,7 @@ ext=module_extension(implementation=impl)
                     assert!(
                         command
                             .authorize_selected_process_replay(
-                                &second,
+                                &mut second,
                                 None,
                                 &fixture.runtime.scratch_resources,
                                 &|| true,
@@ -850,7 +887,16 @@ ext=module_extension(implementation=impl)
                     assert_selected_process_input_revoked(&fixture);
                     verify_selected_publication(&fixture, &request, &replay, &completed);
                     fixture.replace(&source.replace("replacement", "changed-next-bytes"));
-                    assert!(prepare().is_err());
+                    assert!(
+                        fixture
+                            .runtime
+                            .prepare_selected_guest_namespace_replay(
+                                next_key.clone(),
+                                request.clone(),
+                                &replay,
+                            )
+                            .is_err()
+                    );
                     fixture.replace(&source);
                     completed.command_scope().cancel();
                     assert!(completed.records().is_err());
@@ -877,8 +923,8 @@ ext=module_extension(implementation=impl)
                 ),
                 (_, Err(error)) => panic!("selected execute {kind}: {error:?}"),
                 _ => panic!("unexpected successful selected execute {kind}"),
-            }
-        });
+            },
+        );
         if kind != "good" {
             fixture.restored();
         }
@@ -1703,6 +1749,7 @@ fn run_selected_view(
 ) {
     run_selected_command(
         fixture,
+        false,
         |_| (view, ()),
         |_, result, ()| {
             fixture.restored();
@@ -1713,6 +1760,7 @@ fn run_selected_view(
 
 fn run_selected_command<State>(
     fixture: &Fixture,
+    keep_base: bool,
     prepare: impl FnOnce(&Arc<SourceServiceScope>) -> (PreparedGuestNamespaceViewLease, State),
     verify: impl FnOnce(
         &RepositoryWorkspaceCommand,
@@ -1725,7 +1773,7 @@ fn run_selected_command<State>(
 ) {
     let workspace = fixture.key.workspace().clone();
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),
+        RepositoryRootResourceLimits::new(128 << 20, 256, 5 << 30).unwrap(),
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(24);
@@ -1751,39 +1799,28 @@ fn run_selected_command<State>(
     .unwrap();
     let (view, state) = prepare(&scope);
     let base = resources.snapshot();
-    let result = execute_selected_view(&fixture.runtime, &command, view, None);
-    let released = resources.snapshot();
-    assert_eq!(
-        (
-            released.retained_bytes,
-            released.native_fds,
-            released.backing_bytes
-        ),
-        (base.retained_bytes, base.native_fds, base.backing_bytes),
-    );
+    let result = fixture
+        .runtime
+        .runtime
+        .block_on(command.execute_selected_view(view, None, keep_base));
     verify(&command, result, state);
+    let released = resources.snapshot();
+    // The callback can consume the prepared session as well as the replay.
+    assert!(released.retained_bytes <= base.retained_bytes);
+    assert_eq!(
+        (released.native_fds, released.backing_bytes),
+        (base.native_fds, base.backing_bytes),
+    );
 }
 
 pub(in crate::runtime::dice) fn execute_selected_view(
     runtime: &WorkspaceRuntime,
     command: &RepositoryWorkspaceCommand,
     view: PreparedGuestNamespaceViewLease,
-    replay: Option<&crate::runtime::repository_physical_root::SelectedProcessReplay>,
+    replay: Option<&mut crate::runtime::repository_physical_root::SelectedProcessReplay>,
 ) -> Result<crate::runtime::repository_physical_root::SelectedProcessObservation, PhysicalRootError>
 {
-    runtime.runtime.block_on(async {
-        let scratch = command
-            .initialize_selected_scratch_for_replay(
-                view.facts().profile().tool_sources().prefix().dupe(),
-                replay,
-                &|| true,
-            )
-            .await?;
-        let runtime = command
-            .install_selected_runtime(&scratch, view, &|| true)
-            .await?;
-        command
-            .execute_selected_workspace(scratch, runtime, &|| true)
-            .await
-    })
+    runtime
+        .runtime
+        .block_on(command.execute_selected_view(view, replay, false))
 }

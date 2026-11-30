@@ -1,5 +1,6 @@
 //! Command-owned selected-extension scratch. The setup helper runs without a
 //! payload and the empty root is admitted only after its full reap.
+use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::PermissionsExt;
 
@@ -13,6 +14,7 @@ use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
 use super::launch::attest_successor;
+use super::selected_runtime_volume::PinnedNamespace;
 use super::*;
 use crate::runtime::dice::source_service::SourceCounter;
 use crate::runtime::repository_process_wire::RunMode;
@@ -38,6 +40,7 @@ pub(in crate::runtime) struct SelectedScratchVolume {
 
 pub(in crate::runtime::repository_physical_root) async fn initialize(
     prefix: ObservedSelectedExtensionScratchPrefix,
+    namespace: Option<&File>,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -56,6 +59,9 @@ pub(in crate::runtime::repository_physical_root) async fn initialize(
     let bootstrap = Bootstrap {
         candidate: None,
         prefix,
+        namespace: namespace
+            .map(|file| PinnedNamespace::new(file, resources))
+            .transpose()?,
         display: NormalizedAbsolutePath::new(SELECTED_SCRATCH_ROOT)
             .expect("fixed selected scratch root"),
         resources: resources.clone(),
@@ -169,6 +175,7 @@ pub(super) fn seed_root(
 struct Bootstrap {
     candidate: Option<(File, AttachedMountClone)>,
     prefix: ObservedSelectedExtensionScratchPrefix,
+    namespace: Option<PinnedNamespace>,
     display: NormalizedAbsolutePath,
     resources: Arc<RepositoryRootResources>,
     scope: Arc<SourceServiceScope>,
@@ -216,7 +223,10 @@ impl ProcessLaunch for Bootstrap {
     }
 
     fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {
-        Ok(None)
+        Ok(self
+            .namespace
+            .as_ref()
+            .map(|namespace| namespace.file().as_fd()))
     }
 
     fn transfer(&mut self, _: BorrowedFd<'_>, _: &[u8; 16]) -> Result<(), PhysicalRootError> {
@@ -235,6 +245,13 @@ impl ProcessLaunch for Bootstrap {
             return Err(PhysicalRootError::Mode);
         }
         let mount = attest_successor(&root, token, owner, words, &self.resources)?;
+        if let Some(namespace) = &self.namespace {
+            if namespace_identity(namespace.file()).map_err(PhysicalRootError::mount)?
+                != mount.namespace
+            {
+                return Err(PhysicalRootError::Reservation);
+            }
+        }
         let (identity, flags) =
             backing_identity_and_flags_for_quota(&root, SELECTED_SCRATCH_QUOTA)?;
         let required = (libc::ST_NOSUID | libc::ST_NODEV | libc::ST_NOEXEC) as u64;

@@ -30,6 +30,10 @@ Keep full-seal checks for both lower layers and unchanged rooted broker checks
 for the combined tree. [Installed composition][runtime-layers] verifies both
 sealed roots, read-only bytes, mount identity and resource release after reap.
 
+The [authenticated replay][runtime-replay] passed the synthetic stock fixture
+and the pinned write gate with the wakeup candidate. Stock pinned Generate
+still times out. General configured replay reaches the separate retention cap.
+
 Qualify the real helper with same-scope addition, changed mode or bytes,
 removed paths, changed symlink, foreign replay and premature scope closure.
 Check metadata and alias/absence agreement through the broker, old scratch
@@ -37,6 +41,7 @@ invisibility and last-owner release after reap. Then rerun the pinned General
 diagnostic on the original cap.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
+[runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 
 ## Compatibility and semantic owner
 

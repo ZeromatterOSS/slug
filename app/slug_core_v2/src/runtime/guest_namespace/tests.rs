@@ -182,6 +182,50 @@ fn add_host_library(
     }
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn runtime_projection_requires_the_complete_unchanged_lower() {
+    use crate::runtime::repository_physical_root::PhysicalRootError;
+
+    let f = Fixture::new(&scratch_program(1));
+    let host = tempfile::tempdir().unwrap();
+    let first = host.path().join("first");
+    let second = host.path().join("second");
+    let added = host.path().join("added");
+    let alias = host.path().join("alias");
+    for file in [&first, &second, &added] {
+        fs::write(file, b"A").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    symlink("first", &alias).unwrap();
+    let lower_policy = host_leaf_policy(&f.runtime, &[&first, &second], &[&alias], &[]);
+    let lower = prepare(&f, &lower_policy, guest(7));
+    let added_policy = host_leaf_policy(&f.runtime, &[&first, &second, &added], &[&alias], &[]);
+    let extended = prepare(&f, &added_policy, guest(7));
+    assert!(extended.extends_runtime(lower.facts(), &|| true).unwrap());
+    assert!(!lower.extends_runtime(extended.facts(), &|| true).unwrap());
+    assert!(matches!(
+        extended.extends_runtime(lower.facts(), &|| false),
+        Err(PhysicalRootError::Snapshot)
+    ));
+    drop(extended);
+
+    let differs = || {
+        let current = prepare(&f, &lower_policy, guest(7));
+        assert!(!current.extends_runtime(lower.facts(), &|| true).unwrap());
+    };
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o755)).unwrap();
+    differs();
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&first, b"B").unwrap();
+    differs();
+    fs::write(&first, b"A").unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink("second", &alias).unwrap();
+    differs();
+    f.restored();
+}
+
 #[test]
 fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
     let f = Fixture::new(&scratch_program(1));

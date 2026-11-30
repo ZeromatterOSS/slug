@@ -545,7 +545,7 @@ pub(super) fn limits(timeout_millis: u64, mode: RunMode) -> Result<()> {
         (libc::RLIMIT_NOFILE, MAX_PAYLOAD_FDS),
         (
             libc::RLIMIT_FSIZE,
-            if mode == RunMode::ExecuteSelectedWorkspace {
+            if mode.selected_execution() {
                 wire::SELECTED_MAX_FILE_BYTES
             } else {
                 PROCESS_BYTES

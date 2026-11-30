@@ -49,6 +49,8 @@ pub(super) enum RunMode {
     AttachSelectedWorkspace = 10,
     ExecuteSelectedWorkspace = 11,
     ComposeSelectedRuntime = 12,
+    ExecuteSelectedWorkspaceWithBase = 13,
+    ExecuteSelectedLayeredWorkspace = 14,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -60,15 +62,23 @@ impl RunMode {
         )
     }
     pub fn has_payload(self) -> bool {
+        matches!(self, Self::FirstExecute | Self::ContinueExecute) || self.selected_execution()
+    }
+    pub fn selected_execution(self) -> bool {
         matches!(
             self,
-            Self::FirstExecute | Self::ContinueExecute | Self::ExecuteSelectedWorkspace
+            Self::ExecuteSelectedWorkspace
+                | Self::ExecuteSelectedWorkspaceWithBase
+                | Self::ExecuteSelectedLayeredWorkspace
         )
     }
     pub fn selected_workspace(self) -> bool {
+        self == Self::AttachSelectedWorkspace || self.selected_execution()
+    }
+    pub fn returns_selected_base(self) -> bool {
         matches!(
             self,
-            Self::AttachSelectedWorkspace | Self::ExecuteSelectedWorkspace
+            Self::ExecuteSelectedWorkspaceWithBase | Self::ComposeSelectedRuntime
         )
     }
     pub fn is_finalize(self) -> bool {
@@ -94,6 +104,8 @@ impl RunMode {
             | Self::FinalizeSelectedRuntime
             | Self::ComposeSelectedRuntime
             | Self::AttachSelectedWorkspace
+            | Self::ExecuteSelectedWorkspaceWithBase
+            | Self::ExecuteSelectedLayeredWorkspace
             | Self::ExecuteSelectedWorkspace => Some(SELECTED_RUNTIME_ROOT),
             _ => None,
         }
@@ -115,6 +127,8 @@ impl TryFrom<u8> for RunMode {
             10 => Ok(Self::AttachSelectedWorkspace),
             11 => Ok(Self::ExecuteSelectedWorkspace),
             12 => Ok(Self::ComposeSelectedRuntime),
+            13 => Ok(Self::ExecuteSelectedWorkspaceWithBase),
+            14 => Ok(Self::ExecuteSelectedLayeredWorkspace),
             _ => Err(invalid()),
         }
     }
@@ -190,7 +204,7 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
 impl RunPlan {
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
-        let selected_exec = self.mode == RunMode::ExecuteSelectedWorkspace;
+        let selected_exec = self.mode.selected_execution();
         let selected = self.mode.selected_root();
         let mut scaffold = if let Some(selected) = selected {
             if display != selected.as_bytes() {
@@ -602,6 +616,7 @@ pub(super) enum Kind {
     SelectedReadReply = 15,
     SelectedBroker = 16,
     SelectedLowerIncoming = 17,
+    SelectedBaseSuccessor = 18,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -624,6 +639,7 @@ impl TryFrom<u8> for Kind {
             15 => Ok(Self::SelectedReadReply),
             16 => Ok(Self::SelectedBroker),
             17 => Ok(Self::SelectedLowerIncoming),
+            18 => Ok(Self::SelectedBaseSuccessor),
             _ => Err(invalid()),
         }
     }

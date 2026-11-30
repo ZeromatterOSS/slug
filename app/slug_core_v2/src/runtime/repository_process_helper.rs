@@ -187,6 +187,12 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     setup::mountpoint(plan)?;
     send(plan, Kind::Ready, [0; 8], &[])?;
     let composed = plan.mode == RunMode::ComposeSelectedRuntime;
+    let layered = plan.mode == RunMode::ExecuteSelectedLayeredWorkspace;
+    let root_kind = if composed || layered {
+        MountRootKind::SelectedOverlay
+    } else {
+        MountRootKind::Tmpfs
+    };
     let (initial, attached) = if composed {
         (
             Some(selected_layers::compose(
@@ -201,18 +207,19 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         let owner = files.pop().ok_or_else(|| invalid(4))?;
         let token = files.pop().ok_or_else(|| invalid(4))?;
         let original = files.pop().ok_or_else(|| invalid(4))?;
-        let attached = attach_in_owning_namespace(
+        let attached = attach_mount(
             token,
             &owner,
             Path::new(plan.display.to_str().map_err(|_| invalid(4))?),
             &resources,
             &scope,
             &|| true,
+            root_kind,
         )
         .map_err(|e| native(5, e))?;
         if !same_backing(
-            identity(&original).map_err(|e| native(5, e))?,
-            identity(&attached.file).map_err(|e| native(5, e))?,
+            mount_identity(&original, root_kind).map_err(|e| native(5, e))?,
+            mount_identity(&attached.file, root_kind).map_err(|e| native(5, e))?,
         ) {
             return Err(invalid(5));
         }
@@ -284,13 +291,15 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         RunMode::InitializeSelectedRuntime
         | RunMode::FinalizeSelectedRuntime
         | RunMode::AttachSelectedWorkspace
-        | RunMode::ExecuteSelectedWorkspace => wire::SELECTED_RUNTIME_QUOTA,
+        | RunMode::ExecuteSelectedWorkspace
+        | RunMode::ExecuteSelectedWorkspaceWithBase
+        | RunMode::ExecuteSelectedLayeredWorkspace => wire::SELECTED_RUNTIME_QUOTA,
         RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
             quota(RepositoryWorkspaceMode::Archive)
         }
         _ => quota(RepositoryWorkspaceMode::Process),
     };
-    if !composed {
+    if !composed && !layered {
         backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
             .map_err(|_| invalid(6))?;
     }
@@ -299,17 +308,21 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     }
     let mut selected = None;
     let successor = if plan.mode.selected_workspace() {
+        if plan.mode == RunMode::ExecuteSelectedWorkspaceWithBase {
+            selected_layers::send_base(plan, root, &plan.display, &resources, &scope)?;
+        }
         let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
         selected = Some(selected_workspace::attach(
             plan, root, incoming, &resources, &scope,
         )?);
-        clone_attached_tree(
+        clone_attached_mount(
             root,
             Path::new(wire::SELECTED_RUNTIME_ROOT),
             &resources,
             &scope,
             &|| true,
             true,
+            root_kind,
         )
         .map_err(|e| native(7, e))?
     } else if composed {
@@ -344,24 +357,11 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         .map_err(|e| native(7, e))?
     };
     let a = successor.attached;
-    let d = successor.detached;
-    let n = successor.namespace;
-    send(
-        plan,
-        Kind::Successor,
-        [
-            a.device, a.inode, a.mount, d.device, d.inode, d.mount, n.device, n.inode,
-        ],
-        &[
-            root.as_fd(),
-            successor.token.as_fd(),
-            successor.owner.as_fd(),
-        ],
-    )?;
+    send_mount_successor(plan, Kind::Successor, root, &successor)?;
     transfer_views(plan, &resources, &scope, deadline)?;
     receive(plan, Kind::Ack, 0, deadline)?;
     setup::finish_mounts(plan)?;
-    if plan.mode == RunMode::ExecuteSelectedWorkspace {
+    if plan.mode.selected_execution() {
         checked(14, unsafe { libc::fchdir(root.as_raw_fd()) })?;
     } else {
         setup::cwd(plan, root, &resources, &scope)?;
@@ -374,7 +374,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         unsafe { libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) } as i32,
     )?;
     setup::single_thread()?;
-    let proc = if plan.mode == RunMode::ExecuteSelectedWorkspace {
+    let proc = if plan.mode.selected_execution() {
         Some(trace::TraceProc::pin().map_err(|error| failure(20, error))?)
     } else {
         None
@@ -415,6 +415,29 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         return Ok(());
     }
     supervisor::execute(plan, deadline)
+}
+
+fn send_mount_successor(
+    plan: &RunPlan,
+    kind: Kind,
+    root: &File,
+    successor: &AttachedMountClone,
+) -> Result<()> {
+    let a = successor.attached;
+    let d = successor.detached;
+    let n = successor.namespace;
+    send(
+        plan,
+        kind,
+        [
+            a.device, a.inode, a.mount, d.device, d.inode, d.mount, n.device, n.inode,
+        ],
+        &[
+            root.as_fd(),
+            successor.token.as_fd(),
+            successor.owner.as_fd(),
+        ],
+    )
 }
 
 /// Trusted sequential handoff. Each temporary attachment is closed after its

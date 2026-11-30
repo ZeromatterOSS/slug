@@ -49,6 +49,7 @@ pub(in crate::runtime) const THP_SETTING_PATH: &CStr =
 #[allow(dead_code)]
 pub(in crate::runtime) struct SelectedRuntimeVolume {
     facts: ObservedGuestNamespaceFacts,
+    lower_facts: Option<ObservedGuestNamespaceFacts>,
     volume: Volume,
 }
 
@@ -62,7 +63,7 @@ struct Volume {
     scratch: Option<SelectedScratchVolume>,
     lower: Option<SealedLower>,
     scope: Arc<SourceServiceScope>,
-    credit: resources::ResourceCredit,
+    credit: Arc<resources::ResourceCredit>,
     retirement: RepositoryWorkspaceRetirementGuard,
     capture: Option<ReapedCapture>,
     post_scratch: Option<ScratchTree>,
@@ -70,13 +71,106 @@ struct Volume {
 
 struct SealedLower {
     root: Root,
-    _credit: resources::ResourceCredit,
+    scope: Arc<SourceServiceScope>,
+    _credit: Arc<resources::ResourceCredit>,
+    _root_credit: Option<resources::ResourceCredit>,
     _retirement: RepositoryWorkspaceRetirementGuard,
+}
+
+struct RuntimeBase {
+    layer: SealedLower,
+    facts: ObservedGuestNamespaceFacts,
+}
+
+pub(in crate::runtime::repository_physical_root) async fn execute_view(
+    view: PreparedGuestNamespaceViewLease,
+    replay: Option<&mut SelectedProcessReplay>,
+    keep_base: bool,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<SelectedProcessObservation, PhysicalRootError> {
+    check(scope, active)?;
+    if !view.authorizes_command_scope(scope) {
+        return Err(PhysicalRootError::Reservation);
+    }
+    let prefix = view.facts().profile().tool_sources().prefix();
+    let base = match replay {
+        Some(replay) => {
+            replay.verify_next(scope, prefix, active)?;
+            match replay.base.take() {
+                Some(base)
+                    if view.extends_runtime(&base.facts, &|| check(scope, active).is_ok())? =>
+                {
+                    Some(base)
+                }
+                _ => None,
+            }
+        }
+        None if prefix.prefix().process_index() != 0 => return Err(PhysicalRootError::Reservation),
+        None => None,
+    };
+    let namespace = base.as_ref().map(|base| &base.layer.root.mount.owner);
+    let scratch = super::selected_scratch_volume::initialize(
+        prefix.dupe(),
+        namespace,
+        scope,
+        resources,
+        retirement.clone(),
+        launcher,
+        active,
+    )
+    .await?;
+    let mode = if base.is_some() {
+        RunMode::ExecuteSelectedLayeredWorkspace
+    } else if keep_base {
+        RunMode::ExecuteSelectedWorkspaceWithBase
+    } else {
+        RunMode::ExecuteSelectedWorkspace
+    };
+    let runtime = install_with_base(
+        &scratch,
+        view,
+        base,
+        scope,
+        resources,
+        retirement.clone(),
+        launcher,
+        active,
+    )
+    .await?;
+    let mut result = attach(
+        mode, scratch, runtime, scope, resources, retirement, launcher, active,
+    )
+    .await?
+    .into_process_observation(scope, active)?;
+    if !keep_base {
+        result.base = None;
+    }
+    Ok(result)
 }
 
 pub(in crate::runtime::repository_physical_root) async fn install(
     scratch: &SelectedScratchVolume,
     view: PreparedGuestNamespaceViewLease,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<SelectedRuntimeVolume, PhysicalRootError> {
+    install_with_base(
+        scratch, view, None, scope, resources, retirement, launcher, active,
+    )
+    .await
+}
+
+async fn install_with_base(
+    scratch: &SelectedScratchVolume,
+    view: PreparedGuestNamespaceViewLease,
+    base: Option<RuntimeBase>,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -113,15 +207,30 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         namespace,
         scope,
         resources,
-        retirement,
+        retirement.clone(),
         launcher,
         active,
-        |file| view.seed_runtime(file, scope, &|| check(scope, active).is_ok()),
+        |file| {
+            view.seed_runtime(file, scope, base.as_ref().map(|base| &base.facts), &|| {
+                check(scope, active).is_ok()
+            })
+        },
     )
     .await?;
+    let (volume, lower_facts) = match base {
+        Some(base) => (
+            compose_layers(
+                base.layer, volume, scope, resources, retirement, launcher, active,
+            )
+            .await?,
+            Some(base.facts),
+        ),
+        None => (volume, None),
+    };
     Ok(SelectedRuntimeVolume {
         volume,
         facts: view.facts().clone(),
+        lower_facts,
     })
 }
 
@@ -134,20 +243,19 @@ async fn seal_layer(
     active: &(dyn Fn() -> bool + Sync),
     seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
 ) -> Result<Volume, PhysicalRootError> {
-    let namespace_credit = resources.reserve(std::mem::size_of::<PinnedNamespace>(), 1, 0)?;
-    let namespace = PinnedNamespace {
-        file: namespace.try_clone()?,
-        _credit: namespace_credit,
-    };
+    let namespace = PinnedNamespace::new(namespace, resources)?;
     let display =
         NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT).expect("fixed selected runtime root");
     // The next root returned while the previous root is held is covered by
     // the runner's temporary descriptor allowance. Both share this backing.
-    let credit = resources.reserve(
-        std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
+    let credit = Arc::new(resources.reserve(
+        add(
+            std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
+            arc_bytes::<resources::ResourceCredit>()?,
+        )?,
         1,
         SELECTED_RUNTIME_QUOTA.0,
-    )?;
+    )?);
     let setup = Setup {
         mode: RunMode::InitializeSelectedRuntime,
         prior: None,
@@ -155,6 +263,7 @@ async fn seal_layer(
         candidate: None,
         scratch: None,
         lower: None,
+        received_base: false,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -177,6 +286,7 @@ async fn seal_layer(
         candidate: None,
         scratch: None,
         lower: None,
+        received_base: false,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -190,9 +300,8 @@ async fn seal_layer(
     process_owner::run(setup, launcher.platform()?, active).await
 }
 
-#[allow(dead_code)] // Qualified separately from replay and payload attachment.
 async fn compose_layers(
-    base: Volume,
+    base: SealedLower,
     delta: Volume,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
@@ -204,9 +313,7 @@ async fn compose_layers(
     check_bank(scope, resources)?;
     require_selected_scope(&base.scope, scope, active)?;
     require_selected_scope(&delta.scope, scope, active)?;
-    if base.scratch.is_some()
-        || delta.scratch.is_some()
-        || base.lower.is_some()
+    if delta.scratch.is_some()
         || delta.lower.is_some()
         || base.root.mount.namespace != delta.root.mount.namespace
         || !Arc::ptr_eq(resources, &base.root.mount.resources)
@@ -220,11 +327,8 @@ async fn compose_layers(
         initial_namespace: None,
         candidate: None,
         scratch: None,
-        lower: Some(SealedLower {
-            root: base.root,
-            _credit: base.credit,
-            _retirement: base.retirement,
-        }),
+        lower: Some(base),
+        received_base: false,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -257,6 +361,7 @@ pub(in crate::runtime) struct SelectedWorkspace {
     volume: Volume,
     _facts: ObservedGuestNamespaceFacts,
     _scope: Arc<SourceServiceScope>,
+    lower_facts: Option<ObservedGuestNamespaceFacts>,
 }
 
 /// The command's native evidence travels with the retained result. Only the
@@ -266,6 +371,7 @@ pub(in crate::runtime) struct SelectedProcessObservation {
     facts: ObservedGuestNamespaceFacts,
     scope: Arc<SourceServiceScope>,
     result: SelectedScratchProcessResult,
+    base: Option<RuntimeBase>,
 }
 
 /// Carries replay authority only while the originating native scope is live.
@@ -273,6 +379,7 @@ pub(in crate::runtime) struct SelectedProcessObservation {
 pub(in crate::runtime) struct SelectedProcessReplay {
     scope: Arc<SourceServiceScope>,
     records: slug_loading_v2::SelectedExtensionReplay,
+    base: Option<RuntimeBase>,
 }
 
 #[allow(dead_code)]
@@ -322,7 +429,7 @@ impl SelectedProcessObservation {
         require_selected_scope(&self.scope, scope, active)
     }
     pub(in crate::runtime::repository_physical_root) fn authorize_replay(
-        &self,
+        &mut self,
         scope: &Arc<SourceServiceScope>,
         previous: Option<&SelectedProcessReplay>,
         resources: &slug_bzlmod_v2::SelectedScratchResources,
@@ -343,6 +450,7 @@ impl SelectedProcessObservation {
         Ok(SelectedProcessReplay {
             scope: scope.clone(),
             records,
+            base: self.base.take(),
         })
     }
 }
@@ -381,11 +489,17 @@ impl SelectedWorkspace {
             .prefix()
             .dupe();
         let result = tree.into_result(prefix, capture)?;
+        let base = match (self.volume.lower.take(), self.lower_facts) {
+            (Some(layer), Some(facts)) => Some(RuntimeBase { layer, facts }),
+            (None, None) => None,
+            _ => return Err(PhysicalRootError::Mode),
+        };
         check(scope, active)?;
         Ok(SelectedProcessObservation {
             facts: self._facts,
             scope: self._scope,
             result,
+            base,
         })
     }
 }
@@ -414,6 +528,20 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     if !mode.selected_workspace() {
         return Err(PhysicalRootError::Mode);
     }
+    let lower_facts = match mode {
+        RunMode::ExecuteSelectedWorkspaceWithBase if runtime.volume.lower.is_none() => {
+            Some(runtime.facts.dupe())
+        }
+        RunMode::ExecuteSelectedLayeredWorkspace if runtime.volume.lower.is_some() => {
+            runtime.lower_facts
+        }
+        RunMode::AttachSelectedWorkspace | RunMode::ExecuteSelectedWorkspace
+            if runtime.volume.lower.is_none() =>
+        {
+            None
+        }
+        _ => return Err(PhysicalRootError::Mode),
+    };
     check(scope, active)?;
     check_bank(scope, resources)?;
     if !Arc::ptr_eq(scope, &runtime.volume.scope) || runtime.volume.scratch.is_some() {
@@ -495,7 +623,8 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         initial_namespace: None,
         candidate: None,
         scratch: Some(scratch),
-        lower: None,
+        lower: runtime.volume.lower,
+        received_base: false,
         overlays,
         interpreters: Some(InterpreterChecks {
             paths,
@@ -515,6 +644,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         volume,
         _facts: runtime.facts,
         _scope: scope.clone(),
+        lower_facts,
     })
 }
 
@@ -546,6 +676,7 @@ struct Setup {
     candidate: Option<Root>,
     scratch: Option<SelectedScratchVolume>,
     lower: Option<SealedLower>,
+    received_base: bool,
     overlays: Vec<CString>,
     interpreters: Option<InterpreterChecks>,
     _plan_paths_credit: Option<resources::ResourceCredit>,
@@ -553,7 +684,7 @@ struct Setup {
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
-    credit: resources::ResourceCredit,
+    credit: Arc<resources::ResourceCredit>,
     guard: RepositoryWorkspaceRetirementGuard,
 }
 
@@ -562,9 +693,24 @@ struct InterpreterChecks {
     facts: ObservedGuestNamespaceFacts,
 }
 
-struct PinnedNamespace {
+pub(super) struct PinnedNamespace {
     file: File,
     _credit: resources::ResourceCredit,
+}
+impl PinnedNamespace {
+    pub(super) fn new(
+        file: &File,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        let credit = resources.reserve(std::mem::size_of::<Self>(), 1, 0)?;
+        Ok(Self {
+            file: file.try_clone()?,
+            _credit: credit,
+        })
+    }
+    pub(super) fn file(&self) -> &File {
+        &self.file
+    }
 }
 
 impl ProcessLaunch for Setup {
@@ -622,7 +768,7 @@ impl ProcessLaunch for Setup {
     }
 
     fn selected_process(&self) -> Option<&SelectedScratchProcessCall> {
-        if self.mode != RunMode::ExecuteSelectedWorkspace {
+        if !self.mode.selected_execution() {
             return None;
         }
         Some(
@@ -682,7 +828,8 @@ impl ProcessLaunch for Setup {
         nonce: &[u8; 16],
     ) -> Result<(), PhysicalRootError> {
         let prior = self.prior.as_ref().ok_or(PhysicalRootError::Mode)?;
-        if let Some(lower) = &self.lower {
+        if self.mode == RunMode::ComposeSelectedRuntime {
+            let lower = self.lower.as_ref().ok_or(PhysicalRootError::Mode)?;
             send_mount_attachment(
                 socket,
                 [
@@ -719,7 +866,10 @@ impl ProcessLaunch for Setup {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError> {
-        if self.candidate.is_some() || quota.is_some() {
+        if self.candidate.is_some()
+            || quota.is_some()
+            || self.received_base != self.mode.returns_selected_base()
+        {
             return Err(PhysicalRootError::Mode);
         }
         if self.mode == RunMode::ComposeSelectedRuntime {
@@ -737,6 +887,24 @@ impl ProcessLaunch for Setup {
                 || mount.namespace != delta.mount.namespace
                 || mount.attached.device == lower.root.mount.attached.device
                 || mount.attached.device == delta.mount.attached.device
+            {
+                return Err(PhysicalRootError::Backing);
+            }
+            self.candidate = Some(Root { file, mount });
+            return Ok(());
+        }
+        if self.mode == RunMode::ExecuteSelectedLayeredWorkspace {
+            let prior = self.prior.as_ref().ok_or(PhysicalRootError::Mode)?;
+            let mount = attest_successor_mount(
+                &file,
+                token,
+                owner,
+                words,
+                &self.resources,
+                MountRootKind::SelectedOverlay,
+            )?;
+            if !same_backing(prior.mount.attached, mount.attached)
+                || prior.mount.namespace != mount.namespace
             {
                 return Err(PhysicalRootError::Backing);
             }
@@ -772,6 +940,51 @@ impl ProcessLaunch for Setup {
             }
         }
         self.candidate = Some(Root { file, mount });
+        Ok(())
+    }
+
+    fn verify_selected_base(
+        &mut self,
+        file: File,
+        token: File,
+        owner: File,
+        words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        if self.received_base || self.candidate.is_some() || !self.mode.returns_selected_base() {
+            return Err(PhysicalRootError::Mode);
+        }
+        let original = self
+            .lower
+            .as_ref()
+            .map(|base| &base.root)
+            .or(self.prior.as_ref())
+            .ok_or(PhysicalRootError::Mode)?;
+        let mount = attest_successor(&file, token, owner, words, &self.resources)?;
+        if backing_identity_for_quota(&file, SELECTED_RUNTIME_QUOTA)? != mount.attached
+            || !same_backing(original.mount.attached, mount.attached)
+            || original.mount.namespace != mount.namespace
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        for descriptor in [&original.file, &file, &mount.token] {
+            readonly::check_readonly(descriptor).map_err(PhysicalRootError::mount)?;
+        }
+        let root = Root { file, mount };
+        if let Some(base) = &mut self.lower {
+            base.root = root;
+        } else {
+            let credit = self
+                .resources
+                .reserve(std::mem::size_of::<RuntimeBase>(), 1, 0)?;
+            self.lower = Some(SealedLower {
+                root,
+                scope: self.scope.clone(),
+                _credit: self.credit.clone(),
+                _root_credit: Some(credit),
+                _retirement: self.retirement.worker_guard(),
+            });
+        }
+        self.received_base = true;
         Ok(())
     }
 
@@ -918,7 +1131,13 @@ mod tests {
             .await
             .unwrap();
             let combined = compose_layers(
-                base,
+                SealedLower {
+                    root: base.root,
+                    scope: base.scope,
+                    _credit: base.credit,
+                    _root_credit: None,
+                    _retirement: base.retirement,
+                },
                 delta,
                 &scope,
                 &resources,

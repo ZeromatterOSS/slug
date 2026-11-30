@@ -54,8 +54,28 @@ pub(super) fn compose(
     if combined.device == base_identity.device || combined.device == delta_identity.device {
         return Err(invalid(STAGE));
     }
+    send_base(plan, &base.file, BASE, resources, scope)?;
     scope.check().map_err(|_| invalid(STAGE))?;
     Ok(root)
+}
+
+pub(super) fn send_base(
+    plan: &RunPlan,
+    root: &File,
+    display: &CStr,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+) -> Result<()> {
+    readonly::check_readonly(root).map_err(|error| native(STAGE, error))?;
+    let clone = clone_from_attached_root(
+        root,
+        Path::new(OsStr::from_bytes(display.to_bytes())),
+        resources,
+        scope,
+        &|| true,
+    )
+    .map_err(|error| native(STAGE, error))?;
+    send_mount_successor(plan, Kind::SelectedBaseSuccessor, root, &clone)
 }
 
 fn attach(

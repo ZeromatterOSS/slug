@@ -44,7 +44,7 @@ impl SelectedBroker {
         control: BorrowedFd<'_>,
         successor: &Frame,
     ) -> Result<Option<Self>, PhysicalRootError> {
-        let payload = owner.mode() == RunMode::ExecuteSelectedWorkspace;
+        let payload = owner.mode().selected_execution();
         if owner.selected_interpreters().is_empty() && !payload {
             return Ok(None);
         }

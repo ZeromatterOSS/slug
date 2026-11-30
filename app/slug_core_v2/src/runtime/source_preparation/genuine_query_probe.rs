@@ -188,7 +188,7 @@ fn actual_slug_crates_executes_locked_query() {
     )
     .unwrap();
     let prepared_at = started.elapsed();
-    let observation = execute_probe::execute_selected_view(&runtime, &command, view, None)
+    let mut observation = execute_probe::execute_selected_view(&runtime, &command, view, None)
         .expect("execute the prepared pinned extension's first process");
     let result = observation.result();
     assert_eq!(
@@ -200,7 +200,12 @@ fn actual_slug_crates_executes_locked_query() {
     assert!(result.stdout().is_empty());
     assert!(result.stderr().is_empty());
     let replay = command
-        .authorize_selected_process_replay(&observation, None, &runtime.scratch_resources, &|| true)
+        .authorize_selected_process_replay(
+            &mut observation,
+            None,
+            &runtime.scratch_resources,
+            &|| true,
+        )
         .unwrap();
     assert_eq!(replay.records().unwrap().completed(), 1);
     println!("PINNED_QUERY execute=locked-query-ok");

@@ -1,0 +1,32 @@
+{
+  "base": "9d874cc54a1725574ba0ab57119c5b79da79dca4",
+  "class": "Slug-native command-local runtime placement for authenticated replay.",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "stock": {
+    "compile_seconds": [28, 2],
+    "installed_image_sha256": "37b459767285f674993fdde0d60fb499a3e15f9444b91d8551d212e11ca7c34c",
+    "core_test_image_sha256": "6d50c392d9894b11c3bce4918e1bfddc78ee827d410d029afbfe8b88891b6a31",
+    "tests": "Native composition, layered payload and scratch, exact charged delta, shape negatives, nine wire tests",
+    "layered_payload_seconds": 1.68,
+    "pinned": "Locked Query passed. Generate reached the existing work deadline at 27 seconds."
+  },
+  "pinned_wakeup_candidate": {
+    "installed_image_sha256": "5e85e90766977ec0b5233359d8aece1f6656373a0705d582d53d77049e621fa4",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "general": "Enabled only in the diagnostic",
+    "written_cap_bytes": 2147483648,
+    "generate_charged_bytes": 19356303,
+    "generate_entries": 903,
+    "generate_elapsed_ms_from_command_start": 18404,
+    "configured_self_cquery": "RepositoryWorkspace(Protocol(RetentionLimit))"
+  },
+  "open": "Attribute the configured retention refusal and qualify stock pinned Generate. General production remains Disabled.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "selected-layer-protected.stdout": [268, "d48329355dab64a4de26adffad2fc16298044e846170e0539b0c71bf1d0a26a7"],
+    "selected-projection.stdout": [223, "700336fd923b2e58a94168f052260c664729cbf0b72ff8162f54f4c75c450693"],
+    "pinned/configured-layered-generate.stdout": [780, "f32eed6846632b6f5348ad562aa04df79e22ba9159ef116e4805ba783533f11a"],
+    "pinned/configured-layered-generate.stderr": [411, "20989676c5348f4283c4256cae820a851a1e5905e77a0eb8c77f59b7b3ed55be"],
+    "pinned/stock-layered-hub.stderr": [344, "b316c6397bde611fa906022cb9edc6b433a980628da5b841f858ba933bc70b93"]
+  }
+}

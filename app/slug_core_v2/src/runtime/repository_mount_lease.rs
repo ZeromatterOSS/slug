@@ -325,6 +325,26 @@ pub(super) fn attach_in_owning_namespace(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<AttachedSetupRoot, MountLeaseError> {
+    attach_mount(
+        incoming,
+        owner,
+        display,
+        resources,
+        scope,
+        active,
+        MountRootKind::Tmpfs,
+    )
+}
+
+fn attach_mount(
+    incoming: File,
+    owner: &File,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    kind: MountRootKind,
+) -> Result<AttachedSetupRoot, MountLeaseError> {
     use std::os::unix::fs::OpenOptionsExt;
     check(scope, active)?;
     if display.as_os_str().len() > 4096 {
@@ -336,7 +356,7 @@ pub(super) fn attach_in_owning_namespace(
     if namespace_identity(owner)? != namespace_identity(&current)? {
         return Err(MountLeaseError::Namespace);
     }
-    let expected = identity(&incoming)?;
+    let expected = mount_identity(&incoming, kind)?;
     let path = std::ffi::CString::new(display.as_os_str().as_bytes())
         .map_err(|_| MountLeaseError::AttachedRoot)?;
     if !display.is_absolute() {
@@ -359,7 +379,7 @@ pub(super) fn attach_in_owning_namespace(
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(display)?;
-    if identity(&root)? != expected {
+    if mount_identity(&root, kind)? != expected {
         return Err(MountLeaseError::AttachedRoot);
     }
     path_identity(display, expected)?;

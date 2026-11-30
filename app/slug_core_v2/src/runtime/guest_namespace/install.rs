@@ -11,10 +11,44 @@ use crate::runtime::repository_root_io::RootIoLimits;
 use crate::runtime::repository_root_io::WriteMode;
 
 impl PreparedGuestNamespaceViewLease {
+    pub(in crate::runtime) fn extends_runtime(
+        &self,
+        lower: &ObservedGuestNamespaceFacts,
+        active: &dyn Fn() -> bool,
+    ) -> Result<bool, PhysicalRootError> {
+        let current = self.facts();
+        let mut nodes = current
+            .nodes()
+            .iter()
+            .filter(|node| installed(node))
+            .peekable();
+        for base in lower.nodes().iter().filter(|node| installed(node)) {
+            if !self.is_valid() || !active() {
+                return Err(PhysicalRootError::Snapshot);
+            }
+            while nodes.peek().is_some_and(|next| next.path() < base.path()) {
+                nodes.next();
+            }
+            let Some(next) = nodes.next() else {
+                return Ok(false);
+            };
+            if next.path() != base.path()
+                || next.kind() != base.kind()
+                || next.mode() != base.mode()
+                || (base.kind() == GuestNamespaceNodeKind::Symlink
+                    && current.link_target(next) != lower.link_target(base))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(in crate::runtime) fn seed_runtime(
         &self,
         directory: &File,
         scope: &SourceServiceScope,
+        lower: Option<&ObservedGuestNamespaceFacts>,
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         let limits = self.facts().policy().limits();
@@ -30,14 +64,40 @@ impl PreparedGuestNamespaceViewLease {
                 max_link_bytes: limits.max_path_bytes,
             },
         )?;
+        let mut reused = lower
+            .into_iter()
+            .flat_map(|facts| facts.nodes())
+            .filter(|node| installed(node))
+            .peekable();
         for node in self.facts().nodes() {
             if !self.is_valid() || !active() {
                 return Err(PhysicalRootError::Snapshot);
             }
+            if !installed(node) {
+                continue;
+            }
+            if reused.next_if(|base| base.path() == node.path()).is_some() {
+                // The current certificate is still live evidence. Rechecking
+                // it reads the source and verifies its digest without copying it.
+                match node.kind() {
+                    GuestNamespaceNodeKind::Directory => {}
+                    GuestNamespaceNodeKind::RegularFile(_) => self
+                        .read_regular(node.path(), &mut |_| Ok(()), active)
+                        .map_err(|_| PhysicalRootError::Snapshot)?,
+                    GuestNamespaceNodeKind::Symlink => {
+                        self.read_link(node.path())
+                            .map_err(|_| PhysicalRootError::Snapshot)?;
+                    }
+                }
+                continue;
+            }
             let path = relative(node)?;
+            if lower.is_some() && node.kind() != GuestNamespaceNodeKind::Directory {
+                root.ensure_directory(path.parent().ok_or(PhysicalRootError::Snapshot)?, 0o755)?;
+            }
             match node.kind() {
                 GuestNamespaceNodeKind::Directory => root.ensure_directory(path, 0o755)?,
-                GuestNamespaceNodeKind::RegularFile(digest) if node.read_only() => {
+                GuestNamespaceNodeKind::RegularFile(digest) => {
                     scope.charge(SourceCounter::WrittenBytes, digest.size_bytes())?;
                     root.write_file_chunks(
                         path,
@@ -55,9 +115,6 @@ impl PreparedGuestNamespaceViewLease {
                         },
                     )?;
                 }
-                // The writable instance is populated by the selected scratch
-                // volume. Readonly scratch executables stay in this image.
-                GuestNamespaceNodeKind::RegularFile(_) => {}
                 GuestNamespaceNodeKind::Symlink => {
                     let literal = self
                         .read_link(node.path())
@@ -81,12 +138,22 @@ impl PreparedGuestNamespaceViewLease {
                 return Err(PhysicalRootError::Snapshot);
             }
             if node.kind() == GuestNamespaceNodeKind::Directory {
-                root.open_directory(relative(node)?)?
-                    .set_permissions(std::fs::Permissions::from_mode(node.mode()))?;
+                let file = match root.open_directory(relative(node)?) {
+                    Ok(file) => file,
+                    Err(error) if lower.is_some() && error.kind() == io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                file.set_permissions(std::fs::Permissions::from_mode(node.mode()))?;
             }
         }
         Ok(())
     }
+}
+
+fn installed(node: &GuestNamespaceNode) -> bool {
+    node.read_only() || !matches!(node.kind(), GuestNamespaceNodeKind::RegularFile(_))
 }
 
 fn relative(node: &GuestNamespaceNode) -> Result<&Path, PhysicalRootError> {

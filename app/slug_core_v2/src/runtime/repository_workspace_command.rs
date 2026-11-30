@@ -432,6 +432,7 @@ impl RepositoryWorkspaceCommand {
         }
         super::mount_lease::selected_scratch_volume::initialize(
             prefix,
+            None,
             &self.scope,
             &self.resources,
             self.retirement_observer(),
@@ -512,12 +513,36 @@ impl RepositoryWorkspaceCommand {
     #[allow(dead_code)] // Selected module-extension activation remains private.
     pub(in crate::runtime) fn authorize_selected_process_replay(
         &self,
-        observation: &super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
+        observation: &mut super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
         previous: Option<&super::SelectedProcessReplay>,
         resources: &slug_bzlmod_v2::SelectedScratchResources,
         active: &dyn Fn() -> bool,
     ) -> Result<super::SelectedProcessReplay, PhysicalRootError> {
         observation.authorize_replay(&self.scope, previous, resources, active)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)] // Selected module-extension activation remains private.
+    pub(in crate::runtime) async fn execute_selected_view(
+        &self,
+        view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        replay: Option<&mut super::SelectedProcessReplay>,
+        keep_base: bool,
+    ) -> Result<
+        super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
+        PhysicalRootError,
+    > {
+        super::mount_lease::selected_runtime_volume::execute_view(
+            view,
+            replay,
+            keep_base,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            &|| true,
+        )
+        .await
     }
 
     /// Pure complete-frontier preadmission. Future snapshots remain actual

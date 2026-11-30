@@ -132,6 +132,15 @@ pub(super) trait ProcessLaunch: Send + 'static {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError>;
+    fn verify_selected_base(
+        &mut self,
+        _attached: File,
+        _token: File,
+        _userns: File,
+        _words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        Err(PhysicalRootError::Mode)
+    }
     fn finish_reaped(
         self,
         capture: ReapedCapture,
@@ -339,7 +348,7 @@ fn plan<L: ProcessLaunch>(
             RepositoryWorkspaceOperation::Execute(e) => Some(Payload::General(e)),
             _ => return Err(PhysicalRootError::Mode),
         },
-        (None, Some(selected)) if launch.mode() == RunMode::ExecuteSelectedWorkspace => {
+        (None, Some(selected)) if launch.mode().selected_execution() => {
             Some(Payload::Selected(selected))
         }
         (None, None) => None,
@@ -836,6 +845,16 @@ fn drive<L: ProcessLaunch>(
                     {
                         quota = Some(frame.words);
                         phase = Phase::AfterQuota;
+                    }
+                    Kind::SelectedBaseSuccessor
+                        if phase == Phase::Successor
+                            && owner.mode().returns_selected_base()
+                            && rights.len() == 3 =>
+                    {
+                        let [attached, token, userns]: [File; 3] = rights
+                            .try_into()
+                            .map_err(|_| failure("invalid selected base rights"))?;
+                        owner.verify_selected_base(attached, token, userns, frame.words)?;
                     }
                     Kind::Successor
                         if rights.len() == 3
