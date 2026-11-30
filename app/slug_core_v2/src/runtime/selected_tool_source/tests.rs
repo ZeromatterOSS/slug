@@ -1,7 +1,9 @@
 //! Genuine definition/usage checkpoint -> ordinary Needs -> one retained lease.
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use slug_bzlmod_v2::SelectedScratchPolicy;
 use slug_bzlmod_v2::SelectedToolOperand;
@@ -15,6 +17,47 @@ use tempfile::TempDir;
 use super::*;
 use crate::runtime::ProcessHostOwner;
 
+#[path = "../../../../slug_analysis_v2/tests/builtin_module_pins.rs"]
+mod builtin_module_pins;
+
+pub(in crate::runtime::dice) const PROOF_EXTENSION: &str =
+    "e=use_extension('//:ext.bzl','ext')\nuse_repo(e, proof='proof')\n";
+
+/// Exercise the builtin mapping through ordinary local module discovery.
+/// Only platforms needs package sources for these source-view fixtures.
+pub(in crate::runtime::dice) fn write_fixture_module(workspace: &Path, directives: &str) {
+    let mut module = String::from("module(name='selected_source_fixture')\n");
+    module.push_str(directives);
+    for (name, version) in builtin_module_pins::BUILTIN_MODULES {
+        let directory = workspace.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("MODULE.bazel"),
+            format!("module(name={name:?}, version={version:?})\n"),
+        )
+        .unwrap();
+        // Root dependencies also select the builtin MODULE's nodep entries,
+        // keeping their local overrides live without registry reads.
+        writeln!(module, "bazel_dep(name={name:?}, version={version:?})").unwrap();
+        writeln!(
+            module,
+            "local_path_override(module_name={name:?}, path={name:?})"
+        )
+        .unwrap();
+        if name == "platforms" {
+            let host = directory.join("host");
+            fs::create_dir_all(&host).unwrap();
+            fs::write(
+                host.join("BUILD.bazel"),
+                "exports_files(['constraints.bzl'])\nplatform(name='host')\n",
+            )
+            .unwrap();
+            fs::write(host.join("constraints.bzl"), "HOST_CONSTRAINTS = []\n").unwrap();
+        }
+    }
+    fs::write(workspace.join("MODULE.bazel"), module).unwrap();
+}
+
 pub(in crate::runtime::dice) struct Fixture {
     pub(in crate::runtime::dice) workspace: TempDir,
     pub(in crate::runtime::dice) runtime: WorkspaceRuntime,
@@ -23,26 +66,7 @@ pub(in crate::runtime::dice) struct Fixture {
 impl Fixture {
     pub(in crate::runtime::dice) fn new(source: &str) -> Self {
         let workspace = tempfile::tempdir().unwrap();
-        let platforms = workspace.path().join("platforms");
-        fs::create_dir_all(platforms.join("host")).unwrap();
-        fs::write(
-            platforms.join("MODULE.bazel"),
-            "module(name='platforms', version='1.0.0')\n",
-        )
-        .unwrap();
-        fs::write(
-            platforms.join("host/BUILD.bazel"),
-            "exports_files(['constraints.bzl'])\nplatform(name='host')\n",
-        )
-        .unwrap();
-        fs::write(
-            platforms.join("host/constraints.bzl"),
-            "HOST_CONSTRAINTS = []\n",
-        )
-        .unwrap();
-        fs::write(workspace.path().join("MODULE.bazel"),
-            "module(name='bazel_tools')\ne=use_extension('//:ext.bzl','ext')\nuse_repo(e, proof='proof')\nbazel_dep(name='platforms', version='1.0.0')\nlocal_path_override(module_name='platforms', path='platforms')\n"
-        ).unwrap();
+        write_fixture_module(workspace.path(), PROOF_EXTENSION);
         fs::write(
             workspace.path().join("BUILD.bazel"),
             "exports_files(['marker'])\n",

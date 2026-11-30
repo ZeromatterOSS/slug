@@ -3,7 +3,11 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
+use selected_tool_source::tests::PROOF_EXTENSION;
+use selected_tool_source::tests::write_fixture_module;
 use slug_bzlmod_v2::SelectedScratchPayloadBudget;
 use slug_bzlmod_v2::SelectedScratchPolicy;
 use slug_bzlmod_v2::SelectedScratchResources;
@@ -19,26 +23,7 @@ struct Fixture {
 impl Fixture {
     fn new(source: &str) -> Self {
         let workspace = tempfile::tempdir().unwrap();
-        let platforms = workspace.path().join("platforms");
-        fs::create_dir_all(platforms.join("host")).unwrap();
-        fs::write(
-            platforms.join("MODULE.bazel"),
-            "module(name='platforms', version='1.0.0')\n",
-        )
-        .unwrap();
-        fs::write(
-            platforms.join("host/BUILD.bazel"),
-            "exports_files(['constraints.bzl'])\nplatform(name='host')\n",
-        )
-        .unwrap();
-        fs::write(
-            platforms.join("host/constraints.bzl"),
-            "HOST_CONSTRAINTS = []\n",
-        )
-        .unwrap();
-        fs::write(workspace.path().join("MODULE.bazel"),
-            "module(name='bazel_tools')\ne=use_extension('//:ext.bzl','ext')\nuse_repo(e, proof='proof')\nbazel_dep(name='platforms', version='1.0.0')\nlocal_path_override(module_name='platforms', path='platforms')\n"
-        ).unwrap();
+        write_fixture_module(workspace.path(), PROOF_EXTENSION);
         fs::write(
             workspace.path().join("BUILD.bazel"),
             "exports_files(['marker'])\n",
@@ -268,13 +253,13 @@ ext = module_extension(implementation=impl)
 "#,
         artifact.display()
     ));
-    let ancestor = fixture.workspace.path().parent().unwrap();
+    let definition = fixture.workspace.path().join("ext.bzl");
     let demand = PathObservationDemand::new(
         PathObservationNamespace::Host,
-        NormalizedAbsolutePath::new(ancestor.to_owned()).unwrap(),
+        NormalizedAbsolutePath::new(definition.clone()).unwrap(),
         PathObservationOperation::Lstat,
     );
-    let mutations = RefCell::new(Vec::new());
+    let next_mtime = Cell::new(UNIX_EPOCH);
     let refreshed = RefCell::new(None);
     let result = fixture
         .runtime
@@ -283,11 +268,14 @@ ext = module_extension(implementation=impl)
             Some(&|phase| {
                 match phase {
                     StagePhase::BeforeRefresh => {
-                        // Keep a new sibling alive so the already observed ancestor
-                        // changes deterministically, independent of timestamp granularity.
-                        mutations
-                            .borrow_mut()
-                            .push(tempfile::tempdir_in(ancestor).unwrap());
+                        // This leaf requires exact metadata. Parent traversal can
+                        // legitimately ignore changes to unrelated siblings.
+                        let mtime = next_mtime.get();
+                        fs::File::open(&definition)
+                            .unwrap()
+                            .set_modified(mtime)
+                            .unwrap();
+                        next_mtime.set(mtime + Duration::from_secs(1));
                     }
                     StagePhase::Refreshed { previous, fresh } => {
                         assert_eq!(previous.observations().len(), fresh.observations().len());
@@ -302,7 +290,7 @@ ext = module_extension(implementation=impl)
                             let current = fresh.get(&demand).unwrap();
                             assert_ne!(
                                 old, current,
-                                "complete raw refresh includes changed ancestor"
+                                "complete raw refresh includes changed definition metadata"
                             );
                             *refreshed.borrow_mut() = Some(current.dupe());
                         }

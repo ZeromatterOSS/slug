@@ -334,5 +334,98 @@
       16384,
       "ca628bfcb59b2bf7f591bc65fdc64a51e40f0b0faa6b0558c18dcc5f903968b0"
     ]
-  ]
+  ],
+  "source_view_fixture_recovery": {
+    "scope": "Test inputs only. The five selected source-view families now use an ordinary root MODULE with local overrides at the shared builtin fixture pins. They compute the actual builtin mapping and selected extension owner.",
+    "root_cause": "The old synthetic root was named bazel_tools, suppressing the builtin mapping required by ordinary extension loading.",
+    "oracle_columns": [
+      "root module",
+      "Bazel 9.2 exit",
+      "label output",
+      "stderr sha256"
+    ],
+    "oracle": [
+      [
+        "bazel_tools",
+        48,
+        "",
+        "59f7051d8a8810d59d12fc8f634244b1cbd7845fa7e121268bd24741032bffba"
+      ],
+      [
+        "source_view_probe",
+        0,
+        "@proof//:marker",
+        "72ebdd18302e15ceb6af2dd984b6f7024e8256eb2fd11236913d0533f3bd27cc"
+      ]
+    ],
+    "raw_refresh": "Change the observed extension definition mtime during refresh. A sibling creation does not change an ancestor traversal witness.",
+    "result_columns": [
+      "passed",
+      "failed",
+      "timed out"
+    ],
+    "results": {
+      "guest_namespace": [
+        18,
+        0,
+        0
+      ],
+      "selected_label_data": [
+        1,
+        0,
+        0
+      ],
+      "selected_scratch_source": [
+        9,
+        0,
+        0
+      ],
+      "selected_tool_source": [
+        8,
+        0,
+        0
+      ],
+      "runtime_sources": [
+        7,
+        0,
+        0
+      ]
+    },
+    "representative_core_executables": [
+      "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733",
+      "a658721e113269e993e27fa0f6892f58209269841c57cf11027ed804b94cad31"
+    ],
+    "raw": [
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/synthetic-category.json",
+        464,
+        "169e853dabdeac662e9913f4feecb168278f18dd5cbcbede3618c7d448514d69"
+      ],
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/source-failure.json",
+        356,
+        "b979de4f94fa039aa564e92dc6b13fe0481d37ebeae8fd83b1506659fafab1be"
+      ],
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/bazel-root-name.json",
+        253,
+        "460df5d4df93e36037fb8af1e75229a4d5a463e03f526519da336e6ade55532e"
+      ],
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/raw-refresh-before.stdout",
+        886,
+        "9b22795a2a89028c840524690b6b9e8af4258f4f700718504f9383b284fadbdf"
+      ],
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/source-fixtures-preflight.stdout",
+        57,
+        "42c5147205a678047fd74263d9bbe9c45a187e4baed740b9d62db848097b46ff"
+      ],
+      [
+        "/tmp/slug-wp425-source-view-triage.ZuW3YX/source-fixtures.json",
+        6323,
+        "5988f7b144b561f1796ec03cf8047150c8a0b70b0cc9f8747e74cdd3b9824181"
+      ]
+    ]
+  }
 }

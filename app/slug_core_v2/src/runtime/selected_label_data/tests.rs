@@ -5,9 +5,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 use selected_tool_source::tests::Fixture;
+use selected_tool_source::tests::PROOF_EXTENSION;
 use selected_tool_source::tests::discover_owner;
 use selected_tool_source::tests::literal;
 use selected_tool_source::tests::wire;
+use selected_tool_source::tests::write_fixture_module;
 use slug_bzlmod_v2::GuestLabelDataPolicy;
 use slug_bzlmod_v2::GuestNamespaceLimits;
 use slug_bzlmod_v2::GuestNamespacePolicy;
@@ -79,7 +81,12 @@ ext=module_extension(implementation=_consumer,tag_classes={{'cfg':cfg}})
         literal(&wire(1))
     );
     let mut f = Fixture::new(&source);
-    fs::write(f.workspace.path().join("MODULE.bazel"),format!("module(name='bazel_tools')\np=use_extension('//:ext.bzl','producer')\nuse_repo(p,assets='assets')\ne=use_extension('//:ext.bzl','ext')\nuse_repo(e,proof='proof')\ne.cfg(root='{root_label}',repo='@assets//:data')\nbazel_dep(name='platforms',version='1.0.0')\nlocal_path_override(module_name='platforms',path='platforms')\n")).unwrap();
+    write_fixture_module(
+        f.workspace.path(),
+        &format!(
+            "p=use_extension('//:ext.bzl','producer')\nuse_repo(p,assets='assets')\n{PROOF_EXTENSION}e.cfg(root={root_label:?},repo='@assets//:data')\n"
+        ),
+    );
     fs::write(
         f.workspace.path().join("BUILD.bazel"),
         "exports_files(['marker','data'])\n",
