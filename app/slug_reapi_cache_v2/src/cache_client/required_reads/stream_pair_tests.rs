@@ -135,7 +135,7 @@ impl Fixture {
             limits,
             check_active,
             move |group, _| ready(Ok(self.reply(group, gap_missing))),
-            move |digest| {
+            move |digest, _| {
                 let index = self
                     .streams
                     .iter()
@@ -293,7 +293,7 @@ fn releases_a_reader_before_ordered_delivery_and_stops_at_window_bound() {
         |_, _| -> std::future::Ready<Result<proto::BatchReadBlobsResponse, CacheError>> {
             panic!("stream-only fixture")
         },
-        |digest| {
+        |digest, _| {
             let (expected, gate) = next.next().unwrap();
             assert_eq!(digest, expected);
             assert!(
@@ -356,7 +356,7 @@ fn paired_batches_defer_newer_transport_and_member_failures_past_older_stream() 
                         Ok(reply)
                     })
                 },
-                |digest| {
+                |digest, _| {
                     assert_eq!(digest, &fixture.streams[0]);
                     assert!(batches.iter().all(|batch| batch.dropped.load(SeqCst)));
                     ControlledRead(&stream)
@@ -420,7 +420,7 @@ fn paired_batches_retire_on_parent_cancel_older_failure_and_source_refusal() {
                 ControlledRead(&batches[usize::from(newer)])
                     .map(move |result| result.map(|_| reply))
             },
-            |_| -> std::future::Ready<Result<(), CacheError>> {
+            |_, _| -> std::future::Ready<Result<(), CacheError>> {
                 panic!("an earlier refusal prevents dispatching streams")
             },
         ));

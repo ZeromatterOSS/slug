@@ -311,8 +311,9 @@ fn source_reader_drain_refuses_queued_running_and_buffered_read_owners() {
 #[tokio::test]
 async fn source_reader_drain_closes_admission_until_effect_retires() {
     struct PendingEffect {
-        peer: Arc<ReadActivity>,
-        dropped_while_closed: Arc<AtomicBool>,
+        stop: Option<std::sync::mpsc::Sender<()>>,
+        worker: Option<std::thread::JoinHandle<()>>,
+        _credit: NativeReaderCredit,
     }
     impl Future for PendingEffect {
         type Output = ();
@@ -322,11 +323,8 @@ async fn source_reader_drain_closes_admission_until_effect_retires() {
     }
     impl Drop for PendingEffect {
         fn drop(&mut self) {
-            let refusal = self.peer.begin().err().map(|error| error.kind());
-            self.dropped_while_closed.store(
-                refusal == Some(io::ErrorKind::WouldBlock),
-                Ordering::Release,
-            );
+            drop(self.stop.take());
+            self.worker.take().unwrap().join().unwrap();
         }
     }
 
@@ -358,11 +356,29 @@ async fn source_reader_drain_closes_admission_until_effect_retires() {
     drop(starting_open);
 
     let dropped_while_closed = Arc::new(AtomicBool::new(false));
+    let before_worker = bank.snapshot().retained_bytes;
+    let credit = bank.reserve(4096, 0, 0).unwrap();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn({
+        let peer = peer.clone();
+        let bank = bank.clone();
+        let dropped_while_closed = dropped_while_closed.clone();
+        move || {
+            stopped.recv().unwrap_err();
+            assert_eq!(bank.snapshot().retained_bytes, before_worker + 4096);
+            let refusal = peer.begin().err().map(|error| error.kind());
+            dropped_while_closed.store(
+                refusal == Some(io::ErrorKind::WouldBlock),
+                Ordering::Release,
+            );
+        }
+    });
     let mut guard = Box::pin(activity.with_drained(
         &access,
         PendingEffect {
-            peer: peer.clone(),
-            dropped_while_closed: dropped_while_closed.clone(),
+            stop: Some(stop),
+            worker: Some(worker),
+            _credit: credit,
         },
     ));
     poll_pending(guard.as_mut());
@@ -377,6 +393,7 @@ async fn source_reader_drain_closes_admission_until_effect_retires() {
     );
     drop(guard);
     assert!(dropped_while_closed.load(Ordering::Acquire));
+    assert_eq!(bank.snapshot().retained_bytes, before_worker);
     drop(open().unwrap());
 
     let result = peer

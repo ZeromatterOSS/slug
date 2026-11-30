@@ -1,0 +1,223 @@
+{
+  "base": "0a44baed433e7c66bd05bdbe3c25536a705cfbf0",
+  "status": "Accepted, exact integrity and Slug-native scheduling",
+  "prior": [
+    "wp1225-cas-whole-stream-trial-2026-11-29.json",
+    "wp1225-cache-hot-build-phases-2026-11-29.json"
+  ],
+  "design": "Start at the first admissible paired stream. One Linux verifier shares the configured channel and the original Source activity only. The native reader bank optionally prepays 256 KiB stack plus 4 KiB control without eviction. Refused admission or startup uses inline verification. Preserve the existing two in-flight responses, sorted outcomes, frame/length/SHA-256/EOF checks, and test Source on every response. Cancellation wakes and joins the worker before credit refund or reopen.",
+  "toolchain": "nightly-2025-09-14, Cargo release opt_level 3 confirmed by unit graph for both CLI routes and all affected crates",
+  "images_sha256": {
+    "baseline": "ff12f81152c78340e49928b39b0d5f1941af06994d85e8defb4b92082275f5c3",
+    "worker": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "NativeLink 1.7.1": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "ordinary_passes": {
+    "slug_reapi_cache_v2": 32,
+    "slug_reapi_v2": 57,
+    "native_source_access": 7,
+    "slug_cli_v2": 3
+  },
+  "supervised_lifecycle": {
+    "selector": "action_chain::readback_retirement_tests::nativelink_source_readback_retires_at_original_deadline_and_build_recovers",
+    "artifact_sha256": "f4b0ed1e0a56a48fd4a90f4c74b35808ef663fd7bc6d9a5f892c12873a664515",
+    "exit": 0,
+    "seconds": 27.264,
+    "passed": true
+  },
+  "lifecycle_proof": "Hold the actual repository tool response at EOF, observe original 27 s work/3 s cleanup and no downstream effects, check process thread and Source open retirement, then recover exact output. Also prove singleton receives no reservation, paired refusal uses inline, and the second ready empty frame observes sticky refusal. Current-thread unit holds the RPC socket through synchronous join.",
+  "installed": "Protected one-shot, retained daemon and contended daemon all passed. Default CLI still refuses Execute on both routes.",
+  "independent_source_and_correctness_review": "ACCEPT after deferring worker admission to the first legal pair, refunding failed startup, and verifying optional refusal and empty frames.",
+  "compile_time": {
+    "affected_o3_test_binaries": "12.09s",
+    "installed_and_default_o3_cli": "5.63s",
+    "cli_o3_test": "29.99s"
+  },
+  "measurement": {
+    "fixture": "rules-rust-073-toolchain-owner",
+    "input_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "method": "ABBA between two installed O3 Slug binaries. Every lane primes an authenticated fresh daemon with the exact pinned Bazel CrateInfo row. First Build uses an empty verifying NativeLink CAS/AC. Repeat uses that same daemon and endpoint plus populated CAS/AC.",
+    "lanes_columns": [
+      "lane",
+      "daemon_generation",
+      "prime_ns",
+      "first_ns",
+      "first_queue_ns",
+      "repeat_ns",
+      "first_peak_kib",
+      "repeat_peak_kib"
+    ],
+    "lanes": [
+      [
+        "0-baseline",
+        [
+          2043298,
+          "192826097"
+        ],
+        10791133708,
+        6701604112,
+        4802303868,
+        4459566361,
+        652308,
+        672536
+      ],
+      [
+        "1-candidate",
+        [
+          2045147,
+          "192828311"
+        ],
+        10810277585,
+        6274545798,
+        4578507249,
+        4195826233,
+        653232,
+        683100
+      ],
+      [
+        "2-candidate",
+        [
+          2047083,
+          "192830459"
+        ],
+        10848560608,
+        6287791490,
+        4597033403,
+        4171219794,
+        653228,
+        682452
+      ],
+      [
+        "3-baseline",
+        [
+          2048933,
+          "192832610"
+        ],
+        10864431402,
+        6656300839,
+        4724699116,
+        4457296722,
+        648736,
+        676100
+      ]
+    ],
+    "pair_columns": [
+      "first_saved_ms",
+      "repeat_saved_ms",
+      "first_peak_delta_kib",
+      "repeat_peak_delta_kib"
+    ],
+    "pairs": [
+      [
+        427.058,
+        263.74,
+        924,
+        10564
+      ],
+      [
+        368.509,
+        286.077,
+        4492,
+        6352
+      ]
+    ],
+    "rss_interval_seconds": 0.005,
+    "integrity": "16 required Transitive CAS closures, four ordered action keys and pinned worker outputs per lane; exact published and executable probe, six frozen archive backings, four misses then four hits and no repeat uploads or AC row changes. Published metadata agrees after replacing only each fresh lane's own absolute workspace prefix in the runfiles manifest.",
+    "normalized_manifest_sha256": "235f27c5fc0b564c3a1708a4e56a772f9645912588d500b621f657dd41b5ba81",
+    "closure_columns": [
+      "action",
+      "digest",
+      "required_digests",
+      "sorted_digests_sha256"
+    ],
+    "common_closures": [
+      [
+        "libtinyjson-1317710085.rlib",
+        "4b7415c933f6f9516d3e49be1cd087d9aa8af05b46053d2c38f561a895610f68/144",
+        96,
+        "ce0529196bc7be7c7fdc2fc9a2c45b8d05c351a545e196c4c0927a7850f5d62b"
+      ],
+      [
+        "process_wrapper",
+        "7643fb58ca2bda67d1ec65654c6800ecc5635691fd64a69a6f1dd94e8763775a/144",
+        101,
+        "47d1bc1f39aedb5f83e5235079eb9aca28e16dd12ea2d3a102e0196ede03f600"
+      ],
+      [
+        "libsupport-483290713.rlib",
+        "6e82d9ceca8d5d940fbca006d9f575f038ddd53ce7c1a6905e822dd20922ae95/144",
+        97,
+        "ed6ce57333ec36cb9539ba757a4c8ea8b4602c906bdb9964b9d7acd0f30f80d7"
+      ],
+      [
+        "probe",
+        "14a332db23dec9b0602cf7d051fc19c04380b13976c68fadb555f444a0f39344/144",
+        98,
+        "0d969d7774395be5b3853987f7a1b90553ee1dfe979c30704aa2553ad8cd52ae"
+      ]
+    ]
+  },
+  "remaining": "General production is disabled. The retained Bazel latency gate still needs a passing result. The matched-run effect measures the worker, and the prior cache-hot attribution still identifies native graph preparation as the largest phase.",
+  "evidence_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "evidence": [
+    [
+      "/var/tmp/.rg.XJmvL4/summary.json",
+      2391,
+      "9574693b7c107112dcf7958d2c61d81a2db6ff431e0ee6885047afbcf9f846ca"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/comparison.tail",
+      776,
+      "bb45fa1f2bba6643660ab85c53f4bef83b055eb770d5293e113897a0eac94b45"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/verified-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/deadline.json",
+      277,
+      "f9641ec33bc26ea6e72acd4b0bc66303145da5ecfd6f4ad74fd4fbd621c2b48e"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/lifecycle.tail",
+      265,
+      "335edd1657f120d8ec9c8ee66baabc5816cf2cb746343fa07a6771d138ea18e8"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/optimization.json",
+      138,
+      "23c68ebbdc4807e1f84b7cc808113fa941e98ccbe852ba786d8a74a416b8d6c3"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/qualification.tail",
+      156,
+      "8db3efda01ddaf026b2d9cae72d7ed4a2ac2e915cbdff9ac07dbcab51c4cd400"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/slug_reapi_cache_v2-ordinary.tail",
+      3488,
+      "ff5561b90b5045a6694dc2c370f75fb9f8e3069966805f36bd4f0f7aba9578c8"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/slug_reapi_v2-ordinary.tail",
+      5944,
+      "25e6e31eeabf015ea348cd3bed8bb3e269f834f1726310003c0efe62f6733bc4"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/core-tests.tail",
+      912,
+      "400c4bb693a6e50b41fa3eac275fe861f19f0dc2e78e937489d2e98e042642e4"
+    ],
+    [
+      "/var/tmp/slug-wp425-required-readback-worker.mr5gR5/cli-tests.tail",
+      327,
+      "f586ad69b1ca4ce5590b3b97d1fe906dcb1269ae37c3526c49985b18ff253d71"
+    ]
+  ]
+}

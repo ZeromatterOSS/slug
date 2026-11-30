@@ -168,7 +168,7 @@ impl RepositoryRootResources {
         result
     }
 
-    pub(super) fn reserve_optional(
+    pub(in crate::runtime) fn reserve_optional(
         self: &Arc<Self>,
         bytes: usize,
         fds: usize,

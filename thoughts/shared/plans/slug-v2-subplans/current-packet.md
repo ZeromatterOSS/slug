@@ -44,7 +44,7 @@ trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[Frames][sha-worker] cut copies. Worker saved 316–355 ms. [Handoff][sha-handoff], [SHA][sha-backends].
+[Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
 [Hot readback][action-staging] still takes 1.21–1.23 s.
@@ -191,7 +191,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
-[sha-worker]: wp1225-cas-whole-stream-trial-2026-11-29.json
+[sha-worker]: wp1225-cas-worker-acceptance-2026-11-29.json
 [native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
 [retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json

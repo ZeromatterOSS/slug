@@ -70,7 +70,7 @@ pub struct ActionChainReapiSession {
     config: RemoteConfig,
     templates: Vec<Template>,
     results: Vec<ActionChainStepResult>,
-    cache: CacheClient,
+    cache: Arc<CacheClient>,
     channel: tonic::transport::Channel,
     identity: Arc<()>,
     #[cfg(test)]
@@ -80,9 +80,9 @@ pub struct ActionChainReapiSession {
 #[cfg(test)]
 struct ReadbackProbe {
     digest: ReapiDigest,
-    cache: CacheClient,
-    received_bytes: Arc<std::sync::atomic::AtomicUsize>,
-    blocked_opens: Arc<std::sync::atomic::AtomicUsize>,
+    companion: ReapiDigest,
+    cache: Arc<CacheClient>,
+    worker_checks: Arc<std::sync::atomic::AtomicUsize>,
     source_uploads: Arc<std::sync::atomic::AtomicUsize>,
     client_retired: Arc<std::sync::Mutex<Option<ReadbackRetirement>>>,
 }
@@ -91,11 +91,13 @@ struct ReadbackProbe {
 struct ReadbackRetirement {
     at: std::time::Instant,
     verified: bool,
+    opens_closed: bool,
 }
 
 #[cfg(test)]
 struct ObserveReadDrop<'a> {
     receipt: &'a std::sync::Mutex<Option<ReadbackRetirement>>,
+    inputs: &'a NativeActionChainInputs,
     verified: bool,
 }
 
@@ -105,6 +107,7 @@ impl Drop for ObserveReadDrop<'_> {
         let previous = self.receipt.lock().unwrap().replace(ReadbackRetirement {
             at: std::time::Instant::now(),
             verified: self.verified,
+            opens_closed: matches!(self.inputs.open_source(0), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
         });
         assert!(previous.is_none());
     }
@@ -126,14 +129,27 @@ impl ReadbackProbe {
             .await
             .map_err(cache_error)?;
         inputs.check_active().map_err(|e| protocol(e.to_string()))?;
+        assert!(self.companion < self.digest);
+        let pair = BTreeSet::from([self.companion.clone(), self.digest.clone()]);
+        let activity = inputs.readback_activity();
+        let worker_checks = self.worker_checks.clone();
+        let check = move || {
+            if std::thread::current().name() == Some("slug-cas-read") {
+                worker_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            activity()
+        };
         // Tuple fields drop in order, including on cancellation.
         let mut read = (
-            Box::pin(self.cache.read_blob_verified(&self.digest, |chunk| {
-                self.observe_chunk(inputs, chunk);
-                Ok(())
-            })),
+            Box::pin(
+                self.cache
+                    .verify_required_blobs_with_worker(&pair, check, |bytes| {
+                        inputs.try_reserve_readback_worker(bytes)
+                    }),
+            ),
             ObserveReadDrop {
                 receipt: &self.client_retired,
+                inputs,
                 verified: false,
             },
         );
@@ -145,20 +161,6 @@ impl ReadbackProbe {
             .verify_required_blobs(&after, || inputs.check_active())
             .await
             .map_err(cache_error)
-    }
-
-    fn observe_chunk(&self, inputs: &NativeActionChainInputs, chunk: &[u8]) {
-        use std::sync::atomic::Ordering;
-
-        if !chunk.is_empty() {
-            assert!(matches!(
-                inputs.open_source(0),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock,
-            ));
-            self.blocked_opens.fetch_add(1, Ordering::Relaxed);
-            self.received_bytes
-                .fetch_add(chunk.len(), Ordering::Release);
-        }
     }
 }
 pub struct StagedChainAction {
@@ -447,7 +449,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     config: self.config.clone(),
                     templates,
                     results: Vec::new(),
-                    cache,
+                    cache: Arc::new(cache),
                     channel,
                     identity: Arc::new(()),
                     #[cfg(test)]
@@ -614,7 +616,11 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         }
                         session
                             .cache
-                            .verify_required_blobs(&required, || session.inputs.check_active())
+                            .verify_required_blobs_with_worker(
+                                &required,
+                                session.inputs.readback_activity(),
+                                |bytes| session.inputs.try_reserve_readback_worker(bytes),
+                            )
                             .await
                             .map_err(cache_error)
                     })

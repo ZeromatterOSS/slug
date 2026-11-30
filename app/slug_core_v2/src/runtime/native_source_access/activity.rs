@@ -36,6 +36,10 @@ impl ReadActivity {
         Ok(ReadPermit(self.clone()))
     }
 
+    pub(super) fn drain_held(&self) -> bool {
+        self.readers.load(Ordering::Acquire) == DRAIN_HELD
+    }
+
     pub(super) async fn with_drained<F: Future>(
         &self,
         access: &NativeSourceAccess,

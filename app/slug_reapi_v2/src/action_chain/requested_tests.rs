@@ -84,7 +84,9 @@ pub(super) fn disconnected_session(
         inputs,
         config: transport.config,
         results: Vec::new(),
-        cache: CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap(),
+        cache: Arc::new(
+            CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap(),
+        ),
         channel,
         identity: Arc::new(()),
     }

@@ -246,18 +246,21 @@ impl CacheClient {
         F: FnMut(&[u8]) -> Result<(), CacheError>,
     {
         let batch = digest.size_bytes().saturating_add(256) <= self.policy.max_batch_bytes as u64;
-        self.read_blob_verified_on_route(digest, batch, sink).await
+        self.read_blob_verified_on_route(digest, batch, || Ok(()), sink)
+            .await
     }
 
     async fn read_blob_verified_on_route<F>(
         &self,
         digest: &ReapiDigest,
         batch: bool,
+        mut check: impl FnMut() -> Result<(), CacheError>,
         mut sink: F,
     ) -> Result<(), CacheError>
     where
         F: FnMut(&[u8]) -> Result<(), CacheError>,
     {
+        check()?;
         let mut hasher = Sha256::new();
         let mut size = 0u64;
         if batch {
@@ -275,6 +278,7 @@ impl CacheClient {
                 .map_err(CacheError::Transport)?
                 .into_inner();
             let bytes = validate_read_response(digest, &response)?;
+            check()?;
             consume_chunk(bytes, digest, &mut size, &mut hasher, &mut sink)?;
         } else {
             let mut client =
@@ -289,11 +293,13 @@ impl CacheClient {
                 .map_err(CacheError::Transport)?
                 .into_inner();
             while let Some(response) = responses.message().await.map_err(CacheError::Transport)? {
+                check()?;
                 for chunk in response.data.chunks(self.policy.chunk_bytes) {
                     consume_chunk(chunk, digest, &mut size, &mut hasher, &mut sink)?;
                 }
             }
         }
+        check()?;
         verify_download(digest, size, hasher)
     }
 

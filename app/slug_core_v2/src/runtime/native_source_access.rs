@@ -140,12 +140,7 @@ impl NativeSourceAccess {
         })))
     }
     fn check_active(&self) -> io::Result<()> {
-        if let Some(scope) = &self.0.scope {
-            scope
-                .check()
-                .map_err(|e| io::Error::other(format!("native source scope: {e:?}")))?;
-        }
-        Ok(())
+        check_source_scope(self.0.scope.as_deref())
     }
     async fn run_while_active<F: std::future::Future>(&self, future: F) -> io::Result<F::Output> {
         self.check_active()?;
@@ -173,6 +168,14 @@ impl NativeSourceAccess {
             activity,
         )
     }
+}
+fn check_source_scope(scope: Option<&SourceServiceScope>) -> io::Result<()> {
+    if let Some(scope) = scope {
+        scope
+            .check()
+            .map_err(|e| io::Error::other(format!("native source scope: {e:?}")))?;
+    }
+    Ok(())
 }
 fn error(value: impl std::fmt::Debug) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::anyhow!("native source access: {value:?}"))
@@ -274,6 +277,28 @@ impl NativeActionChainInputs {
         self.reader_activity
             .with_drained(&self.access, future)
             .await
+    }
+    /// An owned activity check for a readback worker. It carries the original
+    /// clock and no ability to open or retain a native source reader.
+    pub fn readback_activity(
+        &self,
+    ) -> impl Fn() -> io::Result<()> + Clone + Send + Sync + 'static + use<> {
+        let scope = self.access.0.scope.clone();
+        move || check_source_scope(scope.as_deref())
+    }
+    /// Optional capacity for a worker started inside the drained-reader effect.
+    /// The caller must retain the credit until that worker has joined.
+    pub fn try_reserve_readback_worker(&self, bytes: usize) -> Option<impl Send + 'static + use<>> {
+        if !self.reader_activity.drain_held() || self.check_active().is_err() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        return self.access.0.readers.reserve_optional(bytes, 0, 0).ok();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = bytes;
+            None::<NativeReaderCredit>
+        }
     }
     pub fn metadata(&self) -> &PreparedActionChainInputs {
         &self.prepared

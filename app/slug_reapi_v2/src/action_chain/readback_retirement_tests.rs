@@ -45,8 +45,7 @@ struct ProbedTransport {
     inner: ActionChainReapiTransport,
     readback_channel: tonic::transport::Channel,
     calls: Calls,
-    received_bytes: Arc<AtomicUsize>,
-    blocked_opens: Arc<AtomicUsize>,
+    worker_checks: Arc<AtomicUsize>,
     source_uploads: Arc<AtomicUsize>,
     client_retired: Arc<Mutex<Option<ReadbackRetirement>>>,
     selected: Mutex<Option<Selected>>,
@@ -61,8 +60,7 @@ impl ProbedTransport {
             .unwrap(),
             readback_channel: endpoint.channel(),
             calls: Calls::default(),
-            received_bytes: Arc::default(),
-            blocked_opens: Arc::default(),
+            worker_checks: Arc::default(),
             source_uploads: Arc::default(),
             client_retired: Arc::default(),
             selected: Mutex::default(),
@@ -80,8 +78,13 @@ impl ProbedTransport {
         assert_eq!(receipt.resource_name, format!("blobs/{}", selected.tool));
         assert_eq!(receipt.bytes, size);
         assert_eq!(receipt.eof, completed);
-        assert_eq!(self.received_bytes.load(Ordering::Acquire), size);
-        assert_eq!(self.blocked_opens.load(Ordering::Relaxed), 1);
+        // Start, two ready empty frames, data, and EOF on the recovery path.
+        assert_eq!(
+            self.worker_checks.load(Ordering::Acquire),
+            4 + usize::from(completed)
+        );
+        assert!(retired.opens_closed);
+        assert!(!super::readback_endpoint::verifier_live());
         assert_eq!(
             self.source_uploads.load(Ordering::Relaxed),
             usize::from(!completed)
@@ -172,17 +175,19 @@ impl ActionChainTransport for ProbedTransport {
         ));
         session.readback_probe = Some(ReadbackProbe {
             digest: tool.clone(),
-            cache: CacheClient::new(
-                self.readback_channel.clone(),
-                String::new(),
-                TransferPolicy {
-                    max_batch_bytes: 1,
-                    ..TransferPolicy::default()
-                },
-            )
-            .map_err(cache_error)?,
-            received_bytes: self.received_bytes.clone(),
-            blocked_opens: self.blocked_opens.clone(),
+            companion: super::readback_endpoint::companion().0,
+            cache: Arc::new(
+                CacheClient::new(
+                    self.readback_channel.clone(),
+                    String::new(),
+                    TransferPolicy {
+                        max_batch_bytes: 1,
+                        ..TransferPolicy::default()
+                    },
+                )
+                .map_err(cache_error)?,
+            ),
+            worker_checks: self.worker_checks.clone(),
             source_uploads: self.source_uploads.clone(),
             client_retired: self.client_retired.clone(),
         });
@@ -332,6 +337,7 @@ fn nativelink_source_readback_retires_at_original_deadline_and_build_recovers() 
     for path in &recovered.outputs {
         assert_eq!(fs::read(fixture.root.join(path)).unwrap(), b"aaa");
     }
+    check_worker_admission_and_empty_frames(&backend, &recovered.tool);
 
     drop(fixture.runtime.take());
     drop(timed_out);
@@ -341,4 +347,84 @@ fn nativelink_source_readback_retires_at_original_deadline_and_build_recovers() 
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.backing_bytes, baseline.backing_bytes);
+}
+
+fn check_worker_admission_and_empty_frames(backend: &str, tool: &ReapiDigest) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let companion = super::readback_endpoint::companion().0;
+    let pair = BTreeSet::from([companion.clone(), tool.clone()]);
+    let cache = |endpoint: &ReadbackEndpoint| {
+        Arc::new(
+            CacheClient::new(
+                endpoint.channel(),
+                String::new(),
+                TransferPolicy {
+                    max_batch_bytes: 1,
+                    ..TransferPolicy::default()
+                },
+            )
+            .unwrap(),
+        )
+    };
+    let endpoint = ReadbackEndpoint::start(backend, false);
+    let inline = cache(&endpoint);
+    let caller = std::thread::current().id();
+    let check_inline = move || {
+        assert_eq!(std::thread::current().id(), caller);
+        Ok(())
+    };
+    let mut attempts = 0;
+    runtime.block_on(async {
+        inline
+            .verify_required_blobs_with_worker(
+                &BTreeSet::from([companion]),
+                check_inline,
+                |_| -> Option<()> { panic!("an unpaired stream needs no worker credit") },
+            )
+            .await
+            .unwrap();
+        inline
+            .verify_required_blobs_with_worker(&pair, check_inline, |_| {
+                attempts += 1;
+                None::<()>
+            })
+            .await
+            .unwrap();
+    });
+    assert_eq!(attempts, 1);
+    assert!(endpoint.receipt().eof);
+
+    let endpoint = ReadbackEndpoint::start(backend, true);
+    let cache = cache(&endpoint);
+    let worker_checks = Arc::new(AtomicUsize::new(0));
+    let checks = worker_checks.clone();
+    let result = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            cache.verify_required_blobs_with_worker(
+                &pair,
+                move || {
+                    if std::thread::current().id() != caller {
+                        checks.fetch_add(1, Ordering::AcqRel);
+                    }
+                    if checks.load(Ordering::Acquire) >= 3 {
+                        return Err(std::io::Error::other("refused on second empty frame"));
+                    }
+                    Ok(())
+                },
+                |_| Some(()),
+            ),
+        )
+        .await
+        .expect("ready empty frame must reach the activity check")
+    });
+    assert!(
+        matches!(result, Err(CacheError::Source(message)) if message == "refused on second empty frame")
+    );
+    assert_eq!(worker_checks.load(Ordering::Acquire), 3);
+    assert!(!endpoint.receipt().eof);
+    assert!(!super::readback_endpoint::verifier_live());
 }

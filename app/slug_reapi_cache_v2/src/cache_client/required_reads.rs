@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use futures::FutureExt;
 use futures::StreamExt;
@@ -26,6 +28,10 @@ use super::proto;
 use super::read_response_data;
 use super::to_proto;
 use super::verify_download;
+
+mod stream_worker;
+use stream_worker::StreamWorker;
+use stream_worker::WORKER_BYTES;
 
 // Resource separator, blobs prefix, digest, size, and protobuf/gRPC framing.
 const STREAM_REQUEST_OVERHEAD: usize = 128;
@@ -142,6 +148,69 @@ impl CacheClient {
         check_active: impl FnMut() -> io::Result<()> + Send,
     ) -> Result<(), CacheError> {
         let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
+        self.verify_required_with_streams(required, limits, check_active, |digest, _| {
+            self.read_blob_verified_on_route(digest, false, || Ok(()), |_| Ok(()))
+        })
+        .await
+    }
+
+    /// Same verification with one optional, prepaid worker for a paired stream.
+    /// The activity check must be thread-safe and independent of the IO driver.
+    /// The worker joins before the caller's reservation is released.
+    pub async fn verify_required_blobs_with_worker<Credit: Send + Sync>(
+        self: &Arc<Self>,
+        required: &BTreeSet<ReapiDigest>,
+        check_active: impl Fn() -> io::Result<()> + Clone + Send + Sync + 'static,
+        reserve_worker: impl FnOnce(usize) -> Option<Credit> + Send,
+    ) -> Result<(), CacheError> {
+        let limits = BatchLimits::new(self.policy.max_batch_bytes, self.instance_name.len());
+        // Admission happens at the first legal paired dispatch. The tuple
+        // joins the worker before refunding its credit on every exit.
+        let worker_slot = &OnceLock::new();
+        let mut reserve_worker = Some(reserve_worker);
+        let check_stream = &check_active;
+        self.verify_required_with_streams(
+            required,
+            limits,
+            || check_active(),
+            |digest, paired| {
+                let worker = if paired {
+                    worker_slot
+                        .get_or_init(|| {
+                            let reserve = reserve_worker.take()?;
+                            let credit = reserve(WORKER_BYTES)?;
+                            StreamWorker::start(self.clone(), check_active.clone())
+                                .map(|worker| (worker, credit))
+                        })
+                        .as_ref()
+                        .map(|(worker, _)| worker)
+                } else {
+                    None
+                };
+                async move {
+                    let check = || active(&mut || check_stream());
+                    if let Some(worker) = worker {
+                        worker.read_or_inline(self, digest, check).await
+                    } else {
+                        self.read_blob_verified_on_route(digest, false, check, |_| Ok(()))
+                            .await
+                    }
+                }
+            },
+        )
+        .await
+    }
+
+    async fn verify_required_with_streams<'a, Stream>(
+        &self,
+        required: &'a BTreeSet<ReapiDigest>,
+        limits: BatchLimits,
+        check_active: impl FnMut() -> io::Result<()> + Send,
+        read_stream: impl FnMut(&'a ReapiDigest, bool) -> Stream + Send,
+    ) -> Result<(), CacheError>
+    where
+        Stream: Future<Output = Result<(), CacheError>> + Send,
+    {
         verify_required_in_order(
             required,
             limits,
@@ -154,11 +223,7 @@ impl CacheClient {
                 };
                 self.read_batch(request, response_limit)
             },
-            |digest| {
-                // Reuse the exact ByteStream path, including when the blob
-                // could fit the ordinary uncapped singleton BatchRead.
-                self.read_blob_verified_on_route(digest, false, |_| Ok(()))
-            },
+            read_stream,
         )
         .await
     }
@@ -191,7 +256,7 @@ async fn verify_required_in_order<'a, Batch, Stream>(
     limits: BatchLimits,
     mut check_active: impl FnMut() -> io::Result<()> + Send,
     mut read_batch: impl FnMut(&[&ReapiDigest], usize) -> Batch + Send,
-    mut read_stream: impl FnMut(&'a ReapiDigest) -> Stream + Send,
+    mut read_stream: impl FnMut(&'a ReapiDigest, bool) -> Stream + Send,
 ) -> Result<(), CacheError>
 where
     Batch: Future<Output = Result<proto::BatchReadBlobsResponse, CacheError>> + Send,
@@ -226,7 +291,7 @@ where
                 )
                 .await?;
             } else {
-                read_stream(digest).await?;
+                read_stream(digest, false).await?;
             }
             continue;
         }
@@ -294,7 +359,7 @@ async fn verify_stream_window<'a, Active, Read>(
     remaining: &mut impl Iterator<Item = &'a ReapiDigest>,
     mut lookahead: impl FnMut(&mut Active) -> Result<Option<&'a ReapiDigest>, CacheError>,
     check_active: &mut Active,
-    read_stream: &mut impl FnMut(&'a ReapiDigest) -> Read,
+    read_stream: &mut impl FnMut(&'a ReapiDigest, bool) -> Read,
 ) -> Result<(), CacheError>
 where
     Active: FnMut() -> io::Result<()>,
@@ -337,7 +402,9 @@ where
             }
             let index = accepted + ordered.len();
             ordered.push_back((digest, None));
-            in_flight.push(read_stream(digest).map(move |result| (index, result)));
+            in_flight.push(
+                read_stream(digest, !in_flight.is_empty()).map(move |result| (index, result)),
+            );
         }
         let Some((index, result)) = in_flight.next().await else {
             return Ok(());
@@ -667,7 +734,7 @@ mod tests {
                         responses: vec![last_response.clone(), first_response.clone()],
                     }))
                 },
-                |digest| {
+                |digest, _| {
                     assert_eq!(digest, &stream);
                     calls.lock().unwrap().push("stream");
                     let mut size = 0;
@@ -714,7 +781,7 @@ mod tests {
             |_, _| -> std::future::Ready<Result<proto::BatchReadBlobsResponse, CacheError>> {
                 panic!("cancelled scan cannot dispatch a batch")
             },
-            |_| -> std::future::Ready<Result<(), CacheError>> {
+            |_, _| -> std::future::Ready<Result<(), CacheError>> {
                 panic!("cancelled scan cannot dispatch a stream")
             },
         )
