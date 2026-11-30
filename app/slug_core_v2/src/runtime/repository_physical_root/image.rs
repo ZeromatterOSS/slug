@@ -39,7 +39,8 @@ impl RepositoryPhysicalRoot {
             .map_err(|_| InputImageCaptureError::Cancelled)?;
         self.validate_backing()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
-        if backing_identity(file, self.mode).map_err(|_| InputImageCaptureError::StaleSource)?
+        if backing_identity_for_quota(file, self.native_quota())
+            .map_err(|_| InputImageCaptureError::StaleSource)?
             != self.identity
         {
             return Err(InputImageCaptureError::StaleSource);

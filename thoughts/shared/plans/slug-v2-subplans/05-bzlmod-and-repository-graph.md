@@ -520,6 +520,9 @@ The wakeup candidate publishes the pinned hub with 222 byte-identical files.
 Query retains the canonical route for a literal foreign alias actual.
 The pinned hub lists 219 aliases on the original clock.
 [Alias query receipt](wp1225-generated-alias-query-2026-11-30.json).
+Image descriptors verify the retained archive quota after contraction.
+The General diagnostic proceeds through Query and stops at the write cap
+during Generate setup. [Archive image receipt](wp1225-frozen-archive-image-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

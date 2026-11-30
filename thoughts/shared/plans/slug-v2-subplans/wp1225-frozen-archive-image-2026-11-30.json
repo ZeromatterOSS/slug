@@ -1,0 +1,45 @@
+{
+  "base": "244cc2a8473c28d514f014493f5d2efc63418e3d",
+  "prior": "wp1225-generated-alias-query-2026-11-30.json",
+  "class": "Slug-native image admission over an unchanged confined Archive root.",
+  "change": "Validate the duplicate image descriptor against the owner's effective frozen quota and exact backing identity.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "installed_image_sha256": "d7119d69a730b02bbb98d9db2ba236a27e26a9ec1c6a5c8ee1f9016550e0af5c",
+    "native_test": "Contract the same original Archive after reap, then pin and release an image reader under the same scope.",
+    "native_elapsed_ms": 38
+  },
+  "configured_candidate": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "general_disabled": "With pinned nightly and accepted crate replay, cquery requests rules_cc local_config_cc Execute.",
+    "general_enabled_before": "Physical archive image admission refuses.",
+    "general_enabled_after": "Query succeeds. Generate setup reaches the original command WrittenBytes cap.",
+    "generate_ready_ms": 17431,
+    "elapsed_ms": 17624
+  },
+  "open": "Attribute the shared write counter and preserve its cap. Stock Generate and production self-query remain open. General stays Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-frozen-archive-image._eh_7ut1",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "frozen-image.stdout": [
+      311,
+      "9907578a4ce8dcaddae01864ca2b4919290d87d86b5027581f2fe4c11491c266"
+    ],
+    "configured-self-nightly-1.stderr": [
+      610,
+      "a0b4a8588cd6e3a17464b44aca844415e41128ba6655782a6e56e006f24668be"
+    ],
+    "configured-self-frozen-image.stdout": [
+      696,
+      "f84f29d9f20afe6a9557b6ca4a08db5b26abee750b0949cb55e113e110c892e8"
+    ],
+    "configured-self-frozen-image.stderr": [
+      366,
+      "911579289fdd36d8394c9bbba5354db1f767a2f6d882e97c1596633f46dc1a2a"
+    ]
+  }
+}

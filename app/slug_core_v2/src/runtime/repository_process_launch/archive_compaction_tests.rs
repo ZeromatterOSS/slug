@@ -291,6 +291,8 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
         RepositoryWorkspaceOperation::File { .. }
     ));
     assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
+    let image = sealed.root().image_source(&scope, &|| true).unwrap();
+    drop(image);
     let mut reader = sealed.root().open_member("data", &scope, &|| true).unwrap();
     drop(command);
     drop(view);
