@@ -16,14 +16,15 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Locked generation][selected-trace] and [private replay publication][scratch-replay] passed.
-Pinned extension orchestration and production self-query remain open.
+[Locked generation][selected-trace], [replay publication][scratch-replay] and
+[private first-process handoff][scratch-handoff] passed. Pinned extension
+orchestration and production self-query remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
-Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
-path and scope before sealed digest reuse. Sealing, refusal, Source64 and quota
-at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
-Keep finite CAS/worker supervision, drains, one sticky Source budget, freshness and cancellation.
+Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
+checks current FD, path and scope. Sealing, refusal, Source64 and quota at
+`abf266471`, lines 30–48. REAPI certifies before effects. Keep bounded CAS/workers,
+drains, Source budget, freshness and cancellation.
 Held readers and post-miss Host drift block Execute. Close Process before transport,
 drain on the original clock and keep dormant backing charged. Registry drains
 after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
@@ -179,6 +180,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [selected-trace]: wp1225-selected-generator-stat-2026-11-30.json
 [scratch-replay]: wp1225-selected-terminal-publication-2026-11-30.json
+[scratch-handoff]: wp1225-selected-command-handoff-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

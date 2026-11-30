@@ -185,6 +185,7 @@ impl<T> SourcePreparationOutcome<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct SourcePreparationNeeds {
     scratch_elf_metadata: Option<crate::SelectedScratchElfMetadataNeeds>,
+    selected_extension_process: Option<crate::SelectedScratchPrefix>,
     root_module_bootstrap: Option<RootModuleBootstrapRequest>,
     repository_environment: Option<crate::NeedRepositoryEnvironmentNames>,
     path_observations: Option<NeedPathObservations>,
@@ -212,6 +213,7 @@ pub struct SourcePreparationNeeds {
 impl SourcePreparationNeeds {
     const EMPTY: Self = Self {
         scratch_elf_metadata: None,
+        selected_extension_process: None,
         root_module_bootstrap: None,
         repository_environment: None,
         path_observations: None,
@@ -228,6 +230,7 @@ impl SourcePreparationNeeds {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub enum SourcePreparationNeedsError {
     ScratchElfMetadata(crate::SelectedToolSourceError),
+    ConflictingSelectedExtensionProcess,
     ConflictingRootModuleBootstrap,
     ConflictingSourceSnapshot {
         canonical_repo: CanonicalRepoName,
@@ -310,6 +313,17 @@ impl SourcePreparationNeeds {
 
     pub fn scratch_elf_metadata_requests(&self) -> Option<&crate::SelectedScratchElfMetadataNeeds> {
         self.scratch_elf_metadata.as_ref()
+    }
+
+    pub fn selected_extension_process(prefix: crate::SelectedScratchPrefix) -> Self {
+        Self {
+            selected_extension_process: Some(prefix),
+            ..Self::EMPTY
+        }
+    }
+
+    pub fn selected_extension_process_request(&self) -> Option<&crate::SelectedScratchPrefix> {
+        self.selected_extension_process.as_ref()
     }
 
     pub fn root_module_bootstrap(request: RootModuleBootstrapRequest) -> Self {
@@ -437,6 +451,7 @@ impl SourcePreparationNeeds {
     pub fn only_path_observations(&self) -> Option<&NeedPathObservations> {
         let Self {
             scratch_elf_metadata,
+            selected_extension_process,
             root_module_bootstrap,
             repository_environment,
             path_observations,
@@ -449,6 +464,7 @@ impl SourcePreparationNeeds {
             workspace_operations,
         } = self;
         if scratch_elf_metadata.is_none()
+            && selected_extension_process.is_none()
             && root_module_bootstrap.is_none()
             && repository_environment.is_none()
             && repository_materializations.is_empty()
@@ -493,6 +509,17 @@ impl SourcePreparationNeeds {
     }
 
     pub fn try_union(&self, other: &Self) -> Result<Self, SourcePreparationNeedsError> {
+        // An activated command owns only one selected invocation and its next call.
+        let selected_extension_process = match (
+            &self.selected_extension_process,
+            &other.selected_extension_process,
+        ) {
+            (Some(left), Some(right)) if left != right => {
+                return Err(SourcePreparationNeedsError::ConflictingSelectedExtensionProcess);
+            }
+            (Some(prefix), _) | (None, Some(prefix)) => Some(prefix.dupe()),
+            (None, None) => None,
+        };
         // Validate and reserve the new bounded family before any legacy map clone.
         let scratch_elf_metadata = match (&self.scratch_elf_metadata, &other.scratch_elf_metadata) {
             (Some(left), Some(right)) => Some(
@@ -691,6 +718,7 @@ impl SourcePreparationNeeds {
             };
         debug_assert!(
             scratch_elf_metadata.is_some()
+                || selected_extension_process.is_some()
                 || root_module_bootstrap.is_some()
                 || repository_environment.is_some()
                 || path_observations.is_some()
@@ -704,6 +732,7 @@ impl SourcePreparationNeeds {
         );
         Ok(Self {
             scratch_elf_metadata,
+            selected_extension_process,
             root_module_bootstrap,
             repository_environment,
             path_observations,

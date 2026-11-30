@@ -21,8 +21,9 @@ mod replay;
 pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
+pub use replay::SelectedExtensionProcessInput;
+pub use replay::SelectedExtensionProcessInputKey;
 pub use replay::SelectedExtensionReplay;
-pub use replay::SelectedExtensionReplayKey;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -262,18 +263,27 @@ pub(super) async fn compute_observed_owner(
     cancellation: &CancellationContext,
 ) -> OwnerPureDriver {
     let selected = ctx
-        .compute(&SelectedExtensionReplayKey::new(owner.workspace.dupe()))
+        .compute(&SelectedExtensionProcessInputKey::new(
+            owner.workspace.dupe(),
+        ))
         .await;
     let authority = ctx
         .per_transaction_data()
         .data
-        .get::<SelectedExtensionReplay>()
+        .get::<SelectedExtensionProcessInput>()
         .ok();
+    let active = |input: &SelectedExtensionProcessInput| {
+        authority.is_some_and(|authority| authority.same_instance(input))
+    };
     let terminal = match selected {
-        Ok(Some(replay)) if replay.for_owner(owner) => {
-            let key = replay.completion_key(owner);
-            evaluate(ctx, &key, cancellation, true).await
-        }
+        Ok(Some(input)) if input.for_owner(owner) => match input {
+            _ if !active(&input) => Err(ReplayError::Inactive.into()),
+            SelectedExtensionProcessInput::Replay(replay) => {
+                let key = replay.completion_key(owner);
+                evaluate(ctx, &key, cancellation, true).await
+            }
+            SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
+        },
         _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {
             Err(ReplayError::Inactive.into())
         }
@@ -290,6 +300,23 @@ pub(super) async fn compute_observed_owner(
             PathObservationEpoch::empty(),
         ),
     }
+}
+
+async fn first_process_need(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionScratchPrefixKey,
+) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
+    if key.process_index() != 0 {
+        return Err(ReplayError::Foreign.into());
+    }
+    let outcome = crate::dependency_cycle::compute_selected_scratch_prefix(ctx, key).await?;
+    let need = match outcome {
+        SourcePreparationOutcome::Need(need) => need,
+        SourcePreparationOutcome::Complete(observed) => {
+            SourcePreparationNeeds::selected_extension_process(observed?.prefix().dupe())
+        }
+    };
+    Ok(SourcePreparationOutcome::Need(need))
 }
 
 #[async_trait]

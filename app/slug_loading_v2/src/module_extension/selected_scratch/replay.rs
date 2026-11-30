@@ -1,4 +1,4 @@
-//! Private replay input injected only for a live Core preparation attempt.
+//! Private process checkpoint and replay input for live Core attempts.
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
 
@@ -100,23 +100,48 @@ impl SelectedExtensionReplay {
 }
 
 #[doc(hidden)]
+#[derive(Debug, Clone, Allocative, Dupe)]
+pub enum SelectedExtensionProcessInput {
+    First(Arc<HostSelectedExtensionScratchPrefixKey>),
+    Replay(SelectedExtensionReplay),
+}
+impl SelectedExtensionProcessInput {
+    pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {
+        match self {
+            Self::First(first) => {
+                first.workspace() == &key.workspace && first.owner() == &key.owner
+            }
+            Self::Replay(replay) => replay.for_owner(key),
+        }
+    }
+
+    pub(super) fn same_instance(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::First(a), Self::First(b)) => Arc::ptr_eq(a, b),
+            (Self::Replay(a), Self::Replay(b)) => a.same_instance(b),
+            _ => false,
+        }
+    }
+}
+
+#[doc(hidden)]
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
-pub struct SelectedExtensionReplayKey(NormalizedAbsolutePath);
-impl SelectedExtensionReplayKey {
+pub struct SelectedExtensionProcessInputKey(NormalizedAbsolutePath);
+impl SelectedExtensionProcessInputKey {
     pub fn new(workspace: NormalizedAbsolutePath) -> Self {
         Self(workspace)
     }
 }
-impl fmt::Display for SelectedExtensionReplayKey {
+impl fmt::Display for SelectedExtensionProcessInputKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "selected-extension-replay:{}", self.0)
+        write!(f, "selected-extension-process-input:{}", self.0)
     }
 }
 // Optional command input with a tracked default. A cold ordinary computation
 // can be reused until activation changes this input, including the first time.
 #[async_trait]
-impl Key for SelectedExtensionReplayKey {
-    type Value = Option<SelectedExtensionReplay>;
+impl Key for SelectedExtensionProcessInputKey {
+    type Value = Option<SelectedExtensionProcessInput>;
 
     async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
         None
@@ -136,25 +161,28 @@ pub(in crate::module_extension) async fn live(
     key: &HostSelectedExtensionScratchPrefixKey,
     resources: &SelectedScratchResources,
 ) -> Result<SelectedExtensionReplay, SelectedScratchPrefixError> {
-    let epoch = ctx
+    let input = ctx
         .per_transaction_data()
         .data
-        .get::<SelectedExtensionReplay>()
+        .get::<SelectedExtensionProcessInput>()
         .map_err(|_| ReplayError::Inactive)?
         .dupe();
+    let SelectedExtensionProcessInput::Replay(epoch) = &input else {
+        return Err(ReplayError::Inactive.into());
+    };
     let injected = ctx
-        .compute(&SelectedExtensionReplayKey::new(key.workspace.dupe()))
+        .compute(&SelectedExtensionProcessInputKey::new(key.workspace.dupe()))
         .await
         .map_err(|_| ReplayError::Inactive)?;
     if !injected
         .as_ref()
-        .is_some_and(|other| other.same_instance(&epoch))
+        .is_some_and(|other| other.same_instance(&input))
         || !epoch.same_resources(resources)
         || epoch.completed() < key.process_index()
     {
         return Err(ReplayError::Foreign.into());
     }
-    Ok(epoch)
+    Ok(epoch.dupe())
 }
 
 /// Recursively re-observe the preceding checkpoint in the current DICE graph.

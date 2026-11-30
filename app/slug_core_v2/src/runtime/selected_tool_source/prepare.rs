@@ -74,7 +74,8 @@ impl WorkspaceRuntime {
         let mut command = self
             .begin_native_demand_command_with_inputs(inputs)?
             .into_command();
-        command.selected_extension_replay = replay;
+        command.selected_extension_process =
+            replay.map(slug_loading_v2::SelectedExtensionProcessInput::Replay);
         let guard = NativeDemandAbortGuard::new(command);
         self.run_selected_sources(
             key,

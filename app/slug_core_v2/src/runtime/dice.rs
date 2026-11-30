@@ -950,6 +950,8 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     },
     PathInternalNonProgress,
     LegacyRepositoryExecuteUnsupported,
+    SelectedExtensionProcessRefused,
+    SelectedExtensionProcessPending(slug_bzlmod_v2::SelectedScratchPrefix),
     ArchiveInternalNonProgress,
     RepositoryFilesystem(super::repository_io::ArchiveMaterializationError),
     ArchiveTranscript(slug_bzlmod_v2::RepositoryFilesystemTranscriptError),
@@ -1080,6 +1082,12 @@ impl fmt::Display for NativeDemandSessionError {
             Self::LegacyRepositoryExecuteUnsupported => {
                 f.write_str("legacy repository execution is unsupported; general repository execution remains gated")
             }
+            Self::SelectedExtensionProcessRefused => {
+                f.write_str("selected extension process checkpoint was refused")
+            }
+            Self::SelectedExtensionProcessPending(_) => {
+                f.write_str("selected extension process awaits native preparation")
+            }
             Self::ExecuteEnvironmentMismatch => {
                 f.write_str("repository execution environment changed before launch")
             }
@@ -1174,7 +1182,7 @@ struct NativeDemandCommand<'a> {
         SmallMap<RepositoryMaterializationRequestId, Arc<RepositoryMaterializationRequest>>,
     image_request: Option<input_image_bridge::DeclaredImageRequest>,
     scratch_metadata: Option<selected_tool_source::ScratchMetadataState>,
-    selected_extension_replay: Option<slug_loading_v2::SelectedExtensionReplay>,
+    selected_extension_process: Option<slug_loading_v2::SelectedExtensionProcessInput>,
     repository_results: RepositoryMaterializationResultEpoch,
     // Immutable facts only. A globally fresh lease precedes graph/prepared reuse.
     workspace_epoch: slug_bzlmod_v2::RepositoryWorkspaceEpoch,
@@ -6982,7 +6990,7 @@ impl WorkspaceRuntime {
                 issued_requests: SmallMap::new(),
                 image_request: None,
                 scratch_metadata: None,
-                selected_extension_replay: None,
+                selected_extension_process: None,
                 repository_results: preflight.repository_results().clone(),
                 workspace_epoch,
                 #[cfg(all(
@@ -7035,8 +7043,8 @@ impl WorkspaceRuntime {
         &self,
         request: NativeDemandRequestInputBundle,
         root: R,
-        selected_replay: Option<(
-            &slug_loading_v2::SelectedExtensionReplay,
+        selected_process: Option<(
+            slug_loading_v2::SelectedExtensionProcessInput,
             &source_service::SourceServiceScope,
         )>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
@@ -7048,13 +7056,13 @@ impl WorkspaceRuntime {
         let preflight = self.begin_native_demand_command_with_inputs(request)?;
         finish_probe_phase!(preflight_phase);
         let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
-        if let Some((records, scope)) = selected_replay {
+        if let Some((input, scope)) = &selected_process {
             if let Err(error) = scope.check() {
                 return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
                     error,
                 )));
             }
-            guard.command.as_mut().unwrap().selected_extension_replay = Some(records.dupe());
+            guard.command.as_mut().unwrap().selected_extension_process = Some(input.dupe());
         }
         if root.requires_workspace_status_inputs() {
             let raw = match self.process_host.workspace_status_inputs() {
@@ -7082,7 +7090,7 @@ impl WorkspaceRuntime {
         let mut revision_events = None;
         loop {
             attempts += 1;
-            if let Some((_, scope)) = selected_replay {
+            if let Some((_, scope)) = &selected_process {
                 if let Err(error) = scope.check() {
                     return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
                         error,
@@ -7222,7 +7230,7 @@ impl WorkspaceRuntime {
                                 },
                             )
                             .await?;
-                        if let Some((_, scope)) = selected_replay {
+                        if let Some((_, scope)) = &selected_process {
                             scope.check().map_err(|error|
                                 NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
                         }
@@ -7341,6 +7349,13 @@ impl WorkspaceRuntime {
             }
             match attempt {
                 CommandAttemptResult::Retry(needs) => {
+                    if let Some((_, scope)) = &selected_process {
+                        if let Err(error) = scope.check() {
+                            return guard.abort(NativeDemandSessionError::Computation(
+                                anyhow::Error::new(error),
+                            ));
+                        }
+                    }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
                     let progress = guard.progress(&needs);
@@ -8456,8 +8471,8 @@ impl NativeDemandCommand<'_> {
         if let Some(state) = &self.scratch_metadata {
             state.install(&mut data)?;
         }
-        if let Some(replay) = &self.selected_extension_replay {
-            data.data.set(replay.dupe());
+        if let Some(input) = &self.selected_extension_process {
+            data.data.set(input.dupe());
         }
         runtime_sources::install_declaration_transaction(
             &mut data,
@@ -8543,7 +8558,7 @@ impl NativeDemandCommand<'_> {
         if let Some(state) = &self.scratch_metadata {
             state.inject(updater, false)?;
         }
-        self.inject_selected_extension_replay(updater, true)
+        self.inject_selected_extension_process(updater, true)
             .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_filesystem_epoch(
             updater,
@@ -8573,17 +8588,17 @@ impl NativeDemandCommand<'_> {
         Ok(())
     }
 
-    fn inject_selected_extension_replay(
+    fn inject_selected_extension_process(
         &self,
         updater: &mut DiceTransactionUpdater,
         active: bool,
     ) -> anyhow::Result<()> {
-        if let Some(replay) = &self.selected_extension_replay {
+        if let Some(input) = &self.selected_extension_process {
             updater.changed_to([(
-                slug_loading_v2::SelectedExtensionReplayKey::new(
+                slug_loading_v2::SelectedExtensionProcessInputKey::new(
                     self.runtime.repository_materializer.workspace().dupe(),
                 ),
-                active.then(|| replay.dupe()),
+                active.then(|| input.dupe()),
             )])?;
         }
         Ok(())
@@ -8605,6 +8620,9 @@ impl NativeDemandCommand<'_> {
         // generic Workspace Execute protocol is the only execution owner.
         if !needs.repository_executes().is_empty() {
             return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
+        }
+        if let Some(prefix) = needs.selected_extension_process_request() {
+            return Err(self.selected_extension_process_handoff(prefix));
         }
         self.validate_source_progress(needs)?;
         if let Some(progress) = self.progress_general_workspace(needs)? {
@@ -8989,7 +9007,7 @@ impl NativeDemandCommand<'_> {
                     if let Some(state) = &self.scratch_metadata {
                         state.inject(&mut updater, true)?;
                     }
-                    self.inject_selected_extension_replay(&mut updater, false)
+                    self.inject_selected_extension_process(&mut updater, false)
                         .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_filesystem_epoch(
                         &mut updater,
@@ -9882,7 +9900,7 @@ fn prepare_selected_native_demand_snapshot(
     )
     .map_err(NativeDemandSessionError::Injection)?;
     command
-        .inject_selected_extension_replay(&mut updater, false)
+        .inject_selected_extension_process(&mut updater, false)
         .map_err(NativeDemandSessionError::Injection)?;
     inject_repository_filesystem_epoch(
         &mut updater,

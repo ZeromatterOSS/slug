@@ -452,9 +452,16 @@ cleanup access on retirement.
 Completed replay returns the ordinary Pure owner receipt through the existing
 repository certificate, query and materializer. The installed probe publishes
 one immutable generated file and one completion print after two real processes.
-An incomplete, revoked or cancelled replay cannot publish. Command driving of
-the pinned extension and production self-query remain open.
+An incomplete, revoked or cancelled replay cannot publish.
 [Terminal publication receipt](wp1225-selected-terminal-publication-2026-11-30.json).
+
+An explicitly scoped private query can request the first process through the
+ordinary Pure owner. Loading shares the bounded prefix with Bzlmod's transient
+Need. Core checks scope, owner, policy, ordinal and resource bank, drains the
+DICE attempt, then restores accepted inputs before returning the handoff.
+General execution remains Disabled. Native preparation must re-observe the full
+checkpoint under the original command's registry, distdir and environment.
+[Command handoff receipt](wp1225-selected-command-handoff-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

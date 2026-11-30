@@ -736,18 +736,7 @@ ext=module_extension(implementation=impl)
                 ));
                 let second =
                     execute_selected_view(&fixture, command, next_view, Some(&replay)).unwrap();
-                fixture.runtime.runtime.block_on(async {
-                    let mut transaction = fixture.runtime.dice.updater().commit().await;
-                    assert!(
-                        transaction
-                            .compute(&slug_loading_v2::SelectedExtensionReplayKey::new(
-                                fixture.key.workspace().dupe(),
-                            ))
-                            .await
-                            .unwrap()
-                            .is_none()
-                    );
-                });
+                assert_selected_process_input_revoked(&fixture);
                 let output = second.result();
                 assert_eq!(
                     process_output(output),
@@ -1414,6 +1403,58 @@ fn verify_selected_publication(
     let warm = ordinary();
     assert!(warm.accepted.terminal_for_test().result().as_ref().is_err());
     assert!(generated().is_empty());
+    let accepted = || {
+        runtime
+            .native_demand_sessions
+            .state
+            .lock()
+            .unwrap()
+            .accepted
+            .clone()
+    };
+    let prior = accepted();
+    let next = runtime.drive_selected_extension_checkpoint(
+        request.clone(),
+        key.clone(),
+        fixture.key.clone(),
+        incomplete.command_scope(),
+    );
+    let Err(NativeDemandSessionError::SelectedExtensionProcessPending(prefix)) = next else {
+        panic!("expected a typed first-process handoff, got {next:?}");
+    };
+    assert_eq!(&prefix, incomplete.records().unwrap().result().prefix());
+    let first = slug_bzlmod_v2::SourcePreparationNeeds::selected_extension_process(prefix);
+    let second = slug_bzlmod_v2::SourcePreparationNeeds::selected_extension_process(
+        complete.records().unwrap().result().prefix().dupe(),
+    );
+    assert_eq!(first.try_union(&first).unwrap(), first);
+    assert!(matches!(
+        first.try_union(&second),
+        Err(slug_bzlmod_v2::SourcePreparationNeedsError::ConflictingSelectedExtensionProcess)
+    ));
+    let restored = accepted();
+    assert_eq!(restored.path_observations, prior.path_observations);
+    assert_eq!(restored.download_results, prior.download_results);
+    assert_selected_process_input_revoked(fixture);
+    let ordinary_after_checkpoint = ordinary();
+    assert!(
+        ordinary_after_checkpoint
+            .accepted
+            .terminal_for_test()
+            .result()
+            .as_ref()
+            .is_err()
+    );
+    assert!(generated().is_empty());
+    assert!(matches!(
+        runtime.drive_selected_extension_checkpoint(
+            request.clone(),
+            key.clone(),
+            fixture.key.after_process().unwrap(),
+            incomplete.command_scope(),
+        ),
+        Err(NativeDemandSessionError::SelectedExtensionProcessRefused)
+    ));
     let partial = runtime.drive_selected_extension_replay(request.clone(), key.clone(), incomplete);
     assert!(
         matches!(
@@ -1462,6 +1503,15 @@ fn verify_selected_publication(
             .is_err()
     );
     assert_eq!(completion_count(&revoked), 0);
+}
+
+fn assert_selected_process_input_revoked(fixture: &Fixture) {
+    fixture.runtime.runtime.block_on(async {
+        let mut transaction = fixture.runtime.dice.updater().commit().await;
+        let input =
+            slug_loading_v2::SelectedExtensionProcessInputKey::new(fixture.key.workspace().dupe());
+        assert!(transaction.compute(&input).await.unwrap().is_none());
+    });
 }
 
 fn process_output(result: &slug_bzlmod_v2::SelectedScratchProcessResult) -> (i32, &[u8], &[u8]) {

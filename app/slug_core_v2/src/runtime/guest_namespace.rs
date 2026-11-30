@@ -197,7 +197,45 @@ impl WorkspaceRuntime {
         let records = replay
             .records()
             .map_err(|_| failure("inactive selected process replay"))?;
-        self.drive_command_inner(request, root, Some((records, replay.command_scope())), None)
+        self.drive_command_inner(
+            request,
+            root,
+            Some((
+                slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
+                replay.command_scope(),
+            )),
+            None,
+        )
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn drive_selected_extension_checkpoint<R: NativeCommandRoot>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        key: slug_loading_v2::HostSelectedExtensionScratchPrefixKey,
+        scope: &source_service::SourceServiceScope,
+    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        if key.workspace() != self.repository_materializer.workspace()
+            || key.workspace() != scope.workspace()
+            || scope.command_resources().is_none()
+            || key.process_index() != 0
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        self.drive_command_inner(
+            request,
+            root,
+            Some((
+                slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(key)),
+                scope,
+            )),
+            None,
+        )
     }
 
     fn prepare_selected_guest_namespace(
@@ -234,6 +272,30 @@ impl WorkspaceRuntime {
             selected_tool_source::PreparedLease::Namespace(view) => Ok(view),
             _ => unreachable!("namespace preparation mode"),
         }
+    }
+}
+
+impl NativeDemandCommand<'_> {
+    pub(super) fn selected_extension_process_handoff(
+        &self,
+        prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
+    ) -> NativeDemandSessionError {
+        let Some(slug_loading_v2::SelectedExtensionProcessInput::First(key)) =
+            &self.selected_extension_process
+        else {
+            return NativeDemandSessionError::SelectedExtensionProcessRefused;
+        };
+        if prefix.workspace().normalized_ref() != key.workspace()
+            || prefix.owner() != key.owner()
+            || prefix.policy() != key.policy()
+            || prefix.process_index() != key.process_index()
+            || !prefix.same_resources(&self.runtime.scratch_resources)
+        {
+            return NativeDemandSessionError::SelectedExtensionProcessRefused;
+        }
+        // The driver has dropped its DICE attempt. Abort restores the accepted
+        // inputs before this descriptor can leave the provisional command.
+        NativeDemandSessionError::SelectedExtensionProcessPending(prefix.dupe())
     }
 }
 pub(super) fn reserve_owner(
