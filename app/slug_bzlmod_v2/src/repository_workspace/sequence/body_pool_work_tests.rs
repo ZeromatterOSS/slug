@@ -101,6 +101,30 @@ fn actual_unchanged_exists_and_read_completion_avoid_canonical_body_hashes() {
 }
 
 #[test]
+fn body_lookup_capacity_counts_allocations_across_repeated_state_references() {
+    let mut history = write(&initial(), vec![7; BYTES].into());
+    let mut expected_scratch = None;
+    for _ in 0..32 {
+        let request = history
+            .request(RepositoryWorkspaceOperation::Exists("out".into()))
+            .unwrap();
+        let result = RepositoryWorkspaceResult::Exists(true);
+        let entries = history.current().entries();
+        let (_, scratch) = history
+            .completion_storage_parts(&request, &result, history.current().mode(), entries)
+            .unwrap();
+        assert_eq!(scratch, *expected_scratch.get_or_insert(scratch));
+        assert_eq!(history.retention.body_allocations, 1);
+        history = history
+            .complete(request, result, history.current().mode(), entries.to_vec())
+            .unwrap();
+    }
+    let next = write(&history, vec![8; BYTES].into());
+    assert_eq!(next.retention.body_allocations, 2);
+    assert_eq!(next.records.len(), 34);
+}
+
+#[test]
 fn raw_equal_distinct_initial_and_history_edges_select_actual_first_pool_key() {
     for with_initial in [false, true] {
         let mut old = write(&initial(), vec![7; BYTES].into());
@@ -136,6 +160,7 @@ fn raw_equal_distinct_initial_and_history_edges_select_actual_first_pool_key() {
             vec![root(), file(foreign.clone())],
         ));
         old.records = Arc::from([Arc::new(record)]);
+        old.retention.body_allocations = if with_initial { 3 } else { 2 };
         let expected = if with_initial { &first } else { &foreign };
         body_pool_work::reset();
         let completed = old

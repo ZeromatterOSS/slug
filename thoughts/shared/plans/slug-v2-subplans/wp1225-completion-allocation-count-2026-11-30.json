@@ -1,0 +1,30 @@
+{
+  "base": "43267a174",
+  "class": "Slug-native repository completion admission",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "change": "Size the existing lookup tables from counted distinct retained body allocations plus incoming occurrences. Validate the count before additional insertion.",
+  "tests": {
+    "workspace_protocol": 91,
+    "core_snapshot": 4,
+    "regression": "Thirty-two historical snapshots of one body leave the lookup forecast constant. New distinct content increases the allocation count."
+  },
+  "configured_candidate": {
+    "installed_sha256": "cb56b93de36ac53536d21551df4b9b3e2e81d7f500d17182345fb530bd8259b0",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "generate_charged_bytes": 19356303,
+    "earlier_retention_refusal_cleared": true,
+    "stop": "Later trusted operation reaches SourceService Limit(WrittenBytes)",
+    "written_bytes": 2147475194,
+    "write_cap_bytes": 2147483648,
+    "source_attempts": 22,
+    "attributed_elapsed_ms": 23149
+  },
+  "open": "Attribute the trusted operation's writes. Stock Generate and production cquery remain open. General stays Disabled.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "retained-allocation-count.stdout": [11560, "92d4d0e26590cf67844cc0bb2ccb6545cb86e96951ba313b21a6d5d840b69ee4"],
+    "retained-allocation-core.stdout": [716, "2a0fcff9f60836f6c9e70f8983fdef962e4939a85eeb59012323f281e395db4f"],
+    "pinned/configured-allocation-count.stderr": [421, "2020cf519599a49778ae8161753b340d3a5cc0252924bf8c363fdd680cbf563d"],
+    "pinned/configured-cquery-late-writes.stderr": [736, "40e9be76c288fe56f376001676991ff81f8f2d97a9fb8e23dfc0e83eadd67434"]
+  }
+}

@@ -32,7 +32,7 @@ sealed roots, read-only bytes, mount identity and resource release after reap.
 
 The [authenticated replay][runtime-replay] passed the synthetic stock fixture
 and the pinned write gate with the wakeup candidate. Stock pinned Generate
-still times out. General configured replay reaches the separate retention cap.
+still times out. General configured replay reaches a later source write cap.
 
 Qualify the real helper with same-scope addition, changed mode or bytes,
 removed paths, changed symlink, foreign replay and premature scope closure.
@@ -1019,7 +1019,9 @@ history bound. State and record tables, transfer overlap and operation/result
 metadata remain charged. Body canonicalization tables have a Core reservation
 through completion and count for the local and command-wide metadata peaks.
 Completed history excludes that released scratch. The [pinned cquery replay](wp1225-completion-scratch-2026-11-30.json)
-now reaches File record 208 of the crate hub. Residual command budgets
+reached File record 208 of the crate hub. [Allocation counts](wp1225-completion-allocation-count-2026-11-30.json)
+size the existing tables from distinct retained body allocations and incoming
+occurrences. Seeding checks that count before inserting new keys. Residual command budgets
 subtract other transcripts' complete metadata/body charges once; they do not
 subtract version counts again from a metadata-derived residual ceiling.
 Keep every initial state, predecessor, successor and record; sealed, equal and

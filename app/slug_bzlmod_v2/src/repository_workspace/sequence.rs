@@ -21,6 +21,7 @@ pub struct RepositoryWorkspaceRetention {
     executes: usize,
     metadata_bytes: usize,
     body_bytes: u64,
+    body_allocations: usize,
 }
 impl RepositoryWorkspaceRetention {
     pub fn state_versions(self) -> usize {
@@ -412,6 +413,7 @@ impl RepositoryWorkspaceTranscript {
                 )?,
             )?,
             body_bytes: 0,
+            body_allocations: 0,
         };
         retention.check(budget, false)?;
         Ok((entries.into_iter().next().unwrap(), retention))
@@ -671,10 +673,9 @@ impl RepositoryWorkspaceTranscript {
             state_sources::BindingSelection::for_request(request, entries)?.owned_bytes()?,
         )?;
         validate_result(request, result, entries)?;
-        let mut refs = 0usize;
-        self.visit_bodies(&mut |_| {
-            refs = refs.saturating_add(1);
-        });
+        // Each completed body is canonicalized once. Earlier states may
+        // reference it many times without needing more lookup table entries.
+        let mut refs = self.retention.body_allocations;
         request.operation.bodies(&mut |_| {
             refs = refs.saturating_add(1);
         });
@@ -882,13 +883,22 @@ impl RepositoryWorkspaceTranscript {
         )?;
         let mut pool: SmallMap<RepositoryWorkspaceBody, ()> = SmallMap::with_capacity(refs);
         let mut seen: SmallSet<RepositoryWorkspaceBodyAllocation> = SmallSet::with_capacity(refs);
+        let mut foreign_count = false;
         self.visit_bodies(&mut |body| {
-            if seen.insert(body.allocation_identity()) {
+            let allocation = body.allocation_identity();
+            if seen.len() == self.retention.body_allocations {
+                // A retained allocation must be covered before it can grow a
+                // table, even if the incoming records could pay for it.
+                foreign_count |= !seen.contains(&allocation);
+            } else if seen.insert(allocation) {
                 #[cfg(test)]
                 body_pool_work::record(body_pool_work::Kind::Seed, 0);
                 pool.insert_hashed(Hashed::new_unchecked(body.routing_hash(), body.clone()), ());
             }
         });
+        if foreign_count || seen.len() != self.retention.body_allocations {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
         let actual = add(
             pool.retained_storage_bytes_upper_bound()
                 .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
@@ -917,6 +927,7 @@ impl RepositoryWorkspaceTranscript {
                 {
                     *body = shared.clone();
                 } else {
+                    retention.body_allocations = add(retention.body_allocations, 1)?;
                     retention.body_bytes = retention
                         .body_bytes
                         .checked_add(body.len() as u64)
@@ -1674,6 +1685,7 @@ impl RepositoryWorkspaceEpoch {
             total.state_versions = add(total.state_versions, item.state_versions)?;
             total.executes = add(total.executes, item.executes)?;
             total.metadata_bytes = add(total.metadata_bytes, item.metadata_bytes)?;
+            total.body_allocations = add(total.body_allocations, item.body_allocations)?;
             total.body_bytes = total
                 .body_bytes
                 .checked_add(item.body_bytes)

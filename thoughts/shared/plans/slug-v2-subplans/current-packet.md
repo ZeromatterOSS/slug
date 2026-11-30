@@ -18,7 +18,7 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
 [pinned hub query][scratch-handoff] passed with the wakeup candidate.
-Stock Generate timeout. General cquery hits scratch peak.
+Stock Generate timeout. Cquery hits later WrittenBytes.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
