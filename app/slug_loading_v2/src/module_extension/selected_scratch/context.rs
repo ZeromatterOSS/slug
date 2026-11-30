@@ -38,6 +38,7 @@ pub(super) struct IssuedLabel {
     pub(super) event: SelectedScratchExternalPath,
     pub(super) recipe: SelectedLabelSourceRecipe,
     pub(super) spelling: ImageChargedPath,
+    pub(super) process_input: bool,
 }
 pub(super) struct RecordedCheckpoint {
     pub(super) prefix: Option<SelectedScratchPrefix>,
@@ -53,6 +54,20 @@ struct RecorderState {
     poison: Option<SelectedScratchPrefixError>,
     boundary: bool,
     completed: usize,
+}
+
+impl RecorderState {
+    fn use_label(
+        &mut self,
+        event: &SelectedScratchExternalPath,
+    ) -> Result<(), SelectedScratchPrefixError> {
+        let index = self
+            .labels
+            .binary_search_by_key(&event.event_index(), |label| label.event.event_index())
+            .map_err(|_| SelectedScratchPrefixError::operational())?;
+        self.labels[index].process_input = true;
+        Ok(())
+    }
 }
 #[derive(Debug, Allocative)]
 pub(super) struct CheckpointRecorder {
@@ -214,6 +229,7 @@ impl CheckpointRecorder {
                 event: event.dupe(),
                 recipe: prepared.recipe().dupe(),
                 spelling: prepared.path().dupe(),
+                process_input: false,
             });
             Ok(event)
         })();
@@ -478,6 +494,19 @@ impl fmt::Display for LabelPathValue {
 starlark::starlark_simple_value!(LabelPathValue);
 #[starlark_value(type = "private_label_path")]
 impl<'v> StarlarkValue<'v> for LabelPathValue {
+    fn collect_repr(&self, collector: &mut String) {
+        // Once text leaves the typed path, its later use may be opaque to
+        // Loading. Keep the exact candidate for the process source planner.
+        if let Ok(mut state) = self.recorder.state.lock()
+            && !state.boundary
+            && state.poison.is_none()
+            && let Err(error) = state.use_label(&self.event)
+        {
+            state.poison = Some(error);
+        }
+        collector.push_str(self.event.spelling());
+    }
+
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         if name != "dirname" {
             self.recorder
@@ -610,6 +639,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
                     if !Arc::ptr_eq(&path.recorder, &this.recorder) {
                         return Err(SelectedScratchPrefixError::unsupported());
                     }
+                    state.use_label(&path.event)?;
                     SelectedScratchOperandSpec::ExternalPath(&path.event)
                 } else {
                     return Err(SelectedScratchPrefixError::unsupported());

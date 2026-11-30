@@ -50,9 +50,10 @@ pub(super) async fn compute(
         .descriptor_budget()
         .try_reserve(std::mem::size_of::<RequestsInner>() + 256)
         .map_err(|_| SelectedDataLabelError::Operational)?;
-    let mut rows = reserve::<SelectedDataLabelRequest>(&mut credit, witnesses.len())?;
+    let inputs = witnesses.iter().filter(|label| label.is_process_input());
+    let mut rows = reserve::<SelectedDataLabelRequest>(&mut credit, inputs.clone().count())?;
     let mut observations = runtime.observations().dupe();
-    for (index, witness) in witnesses.iter().enumerate() {
+    for (index, witness) in inputs.enumerate() {
         active(&check)?;
         let selected = match crate::dependency_cycle::compute_selected_label_source(
             ctx,

@@ -971,11 +971,16 @@ path_tag=tag_class(attrs={{'file':attr.label()}})
 def _consumer(ctx):
     for module in ctx.modules:
         for tag in module.tags.path:
-            tool=ctx.path(tag.file).dirname.get_child('bin/tool')
+            marker=ctx.path(tag.file)
+            parent=marker.dirname
+            tool=parent.get_child('bin/tool')
             generator=ctx.path('generator')
             ctx.download(url='file://{}',output=generator,sha256='{}',executable=True)
             ctx.file('config','scratch-config')
-            ctx.execute([generator,tool,tool])
+            ctx.execute([generator,tool,tool], environment={{
+                'TOOL_MARKER':str(marker),
+                'TOOL_ROOT':str(parent),
+            }})
     fail('no root tag')
 ext=module_extension(implementation=_consumer,tag_classes={{'path':path_tag}})
 "#,

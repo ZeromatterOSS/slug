@@ -112,13 +112,6 @@ pub(super) struct SelectedExtensionCheckpoint<'scope> {
     scope: &'scope Arc<source_service::SourceServiceScope>,
 }
 
-#[cfg(test)]
-impl SelectedExtensionCheckpoint<'_> {
-    pub(super) fn observed(&self) -> &slug_loading_v2::ObservedSelectedExtensionScratchPrefix {
-        &self.observed
-    }
-}
-
 pub(super) struct FirstSelectedPreparation {
     work: Option<(
         slug_loading_v2::SelectedExtensionToolSourcesKey,

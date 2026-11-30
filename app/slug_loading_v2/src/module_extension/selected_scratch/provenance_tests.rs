@@ -189,6 +189,9 @@ async fn selected_scratch_label_provenance_need_replay_and_typed_arguments() {
     let value = scratch_test_value(&completed);
     let labels = value.label_sources();
     assert_eq!(labels.len(), 3);
+    assert!(labels[0].is_process_input());
+    assert!(!labels[1].is_process_input());
+    assert!(labels[2].is_process_input());
     assert_eq!(labels[0].selection().recipe().transforms().len(), 0);
     assert!(matches!(
         labels[1].selection().recipe().transforms(),

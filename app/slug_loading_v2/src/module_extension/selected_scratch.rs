@@ -174,6 +174,7 @@ impl From<SelectedLabelSourceError> for SelectedScratchPrefixError {
 pub struct SelectedScratchLabelSource {
     event: SelectedScratchExternalPath,
     selection: ObservedSelectedLabelSource,
+    process_input: bool,
 }
 impl SelectedScratchLabelSource {
     pub fn event_index(&self) -> usize {
@@ -181,6 +182,9 @@ impl SelectedScratchLabelSource {
     }
     pub fn selection(&self) -> &ObservedSelectedLabelSource {
         &self.selection
+    }
+    pub fn is_process_input(&self) -> bool {
+        self.process_input
     }
 }
 #[derive(Debug, PartialEq, Eq, Allocative)]
@@ -650,6 +654,7 @@ async fn evaluate(
                 labels.push(SelectedScratchLabelSource {
                     event: issued.event.dupe(),
                     selection,
+                    process_input: issued.process_input,
                 });
             }
         }

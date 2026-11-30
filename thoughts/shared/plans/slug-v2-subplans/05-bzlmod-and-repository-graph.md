@@ -472,11 +472,12 @@ transcript matches. General execution remains Disabled.
 The pinned Slug workspace reaches the 12-argument locked Query. Its Cargo and
 rustc spellings bind the provisional tool repository, so Query and preparation
 share one repository session. They release the DICE attempt before capture and
-refresh observations after repository mutations. The original host-tools Label
-is a lexical input to `.dirname`. Data admission currently requests a file
-for that absent marker. Keep its lineage and admit runtime file data according
-to observed path use before launching the pinned Query.
-[Pinned Query receipt](wp1225-pinned-query-command-2026-11-30.json).
+refresh observations after repository mutations. Issued Label paths retain
+derivation lineage and qualify as file inputs when passed to execute or
+rendered as Starlark text. The pinned Query prepares the lockfile, manifest
+and Cargo config while retaining the lexical host-tools marker. Genuine
+execution remains open.
+[Pinned Query inputs receipt](wp1225-pinned-query-inputs-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

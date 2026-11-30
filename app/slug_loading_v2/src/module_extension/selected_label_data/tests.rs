@@ -415,9 +415,53 @@ async fn issued_data_labels_normal_ordered_plan_need_leaf_and_sparse_view() {
 }
 
 #[tokio::test]
+async fn issued_data_labels_select_text_and_typed_arguments_with_dense_occurrences() {
+    let mut fixture = DataTestFixture::new(
+        concat!(
+            "    parent=data.dirname\n",
+            "    marker=parent.get_child('absent')\n",
+            "    typed=marker.dirname.get_child('typed')\n",
+            "    text=parent.get_child('serialized')\n",
+            "    ctx.file('derived',repr(text),executable=False)\n",
+            "    ctx.execute([p,'query',typed])\n",
+        ),
+        "runtime",
+        "/rt",
+    )
+    .await;
+    let plan = fixture.plan().await;
+    let labels = plan
+        .runtime_requests()
+        .tool_requests()
+        .prefix()
+        .label_sources();
+    assert_eq!(labels.len(), 6);
+    let mut inputs = labels.iter().filter(|label| label.is_process_input());
+    let mut requests = plan.requests();
+    for (index, name) in ["typed", "serialized"].into_iter().enumerate() {
+        let label = inputs.next().unwrap();
+        let request = requests.next().unwrap();
+        assert_eq!(request.occurrence_index(), index);
+        assert_eq!(request.event_index(), label.event_index());
+        assert_eq!(request.selection(), label.selection());
+        assert_eq!(
+            request
+                .selection()
+                .selected_file()
+                .as_path()
+                .file_name()
+                .unwrap(),
+            name,
+        );
+    }
+    assert!(inputs.next().is_none());
+    assert!(requests.next().is_none());
+}
+
+#[tokio::test]
 async fn issued_data_labels_all_derived_occurrences_limit_and_uncovered_directory_refusal() {
     let mut f = DataTestFixture::new(
-        "    parent=data.dirname\n    again=parent.get_child('data')\n",
+        "    parent=data.dirname\n    again=parent.get_child('data')\n    ctx.file('derived',str(parent)+str(again),executable=False)\n",
         "runtime",
         "/rt",
     )
@@ -536,7 +580,7 @@ async fn issued_data_labels_reuse_runtime_regular_and_original_directory_without
     ));
     let original = format!("{REPO_RULE_WORKSPACE}/pkg");
     let mut covered = DataTestFixture::new(
-        "    parent=data.dirname\n    again=parent.get_child('data')\n",
+        "    parent=data.dirname\n    again=parent.get_child('data')\n    ctx.file('derived',str(parent)+str(again),executable=False)\n",
         "pkg",
         &original,
     )
@@ -664,7 +708,7 @@ async fn issued_data_labels_full_leaf_frontier_a_b_a_and_warm_authorization() {
 #[tokio::test]
 async fn issued_data_labels_witness_occurrence_caps_and_history_pressure_repair() {
     let mut f = DataTestFixture::new(
-        "    duplicate=ctx.path(ctx.modules[0].tags.path[0].file)\n",
+        "    duplicate=str(ctx.path(ctx.modules[0].tags.path[0].file))\n",
         "runtime",
         "/rt",
     )
@@ -1069,7 +1113,7 @@ fn data_test_tool_epoch(
 async fn issued_data_labels_tool_parent_reuse_retains_complete_membership() {
     let mut f = DataTestFixture::label_case(
         "//pkg:data",
-        "    parent=data.dirname\n    again=parent.get_child('data')\n",
+        "    parent=data.dirname\n    again=parent.get_child('data')\n    ctx.file('derived',str(parent)+str(again),executable=False)\n",
         "runtime",
         "/rt",
         true,
@@ -1284,7 +1328,7 @@ async fn issued_data_labels_current_services_guard_cold_and_warm_without_raw_cha
 
 #[tokio::test]
 async fn issued_data_labels_many_duplicates_keep_first_binding_and_count_all_parents() {
-    let derive = "    duplicate=ctx.path(ctx.modules[0].tags.path[0].file)\n".repeat(31);
+    let derive = "    str(ctx.path(ctx.modules[0].tags.path[0].file))\n".repeat(31);
     let mut f = DataTestFixture::new(&derive, "runtime", "/rt").await;
     let plan = f.plan().await;
     assert_eq!(plan.requests().len(), 32);

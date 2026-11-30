@@ -9,7 +9,6 @@ use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
 use slug_bzlmod_v2::RuntimeSourceLimits;
-use slug_loading_v2::GuestNamespaceFactsError;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
 use slug_loading_v2::SelectedGuestNamespaceFactsKey;
@@ -22,7 +21,7 @@ use crate::runtime::repository_physical_root::RepositoryRootResources;
 
 #[test]
 #[ignore = "requires the supervised current checkout, pinned registry and archive distdir"]
-fn actual_slug_crates_query_reaches_missing_path_label_boundary() {
+fn actual_slug_crates_prepares_locked_query_label_data() {
     let workspace = std::env::current_dir().unwrap();
     let registry = std::env::var("SLUG_GENUINE_QUERY_REGISTRY").unwrap();
     let distdir = std::env::var("SLUG_GENUINE_QUERY_DISTDIR").unwrap();
@@ -108,15 +107,17 @@ fn actual_slug_crates_query_reaches_missing_path_label_boundary() {
         QueryOutputCompletion::Standard,
     )
     .unwrap();
-    let detected = runtime
-        .discover_selected_extension_checkpoint(
-            request.clone(),
-            query.clone(),
-            checkpoint.clone(),
-            &scope,
-        )
-        .expect("scoped Query requests the pinned first process");
-    let observed = detected.observed();
+    let key = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
+        SelectedExtensionToolSourceRequestsKey::new(
+            checkpoint,
+            genuine_root::inputs_tool_policy().unwrap(),
+        ),
+    ));
+    let view = runtime
+        .prepare_selected_extension_first(request, query, key, &scope)
+        .expect("prepare the unchanged pinned extension's first process");
+    let facts = view.facts();
+    let observed = facts.profile().tool_sources().prefix();
     let prefix = observed.prefix();
     let arguments = prefix.process().arguments();
     assert_eq!(prefix.process_index(), 0);
@@ -127,42 +128,33 @@ fn actual_slug_crates_query_reaches_missing_path_label_boundary() {
     let marker = observed
         .label_sources()
         .iter()
-        .map(|witness| witness.selection().selected_file().as_path())
-        .find(|path| {
-            path.file_name()
+        .find(|witness| {
+            witness
+                .selection()
+                .selected_file()
+                .as_path()
+                .file_name()
                 .is_some_and(|name| name == "slug_rust_host_tools")
         })
         .expect("host-tools derivation retains its original Label");
+    assert!(!marker.is_process_input());
+    let data = facts.data_sources().expect("used Label data");
     assert!(
-        arguments
-            .iter()
-            .all(|argument| Path::new(argument.spelling()) != marker)
+        data.requests()
+            .requests()
+            .all(|r| r.event_index() != marker.event_index())
     );
+    for file in ["Cargo.Bazel.lock", "Cargo.toml", ".cargo/config.toml"] {
+        assert!(
+            data.requests()
+                .requests()
+                .any(|r| r.selection().selected_file().as_path() == workspace.join(file)),
+            "missing issued input {file}",
+        );
+    }
     println!(
         "PINNED_QUERY checkpoint=locked-query argc={}",
         arguments.len()
-    );
-    drop(detected);
-
-    let key = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
-        SelectedExtensionToolSourceRequestsKey::new(
-            checkpoint,
-            genuine_root::inputs_tool_policy().unwrap(),
-        ),
-    ));
-    let result = runtime.prepare_selected_extension_first(request, query, key, &scope);
-    assert!(
-        matches!(
-            result,
-            Err(NativeDemandSessionError::Computation(ref cause))
-                if matches!(
-                    cause.downcast_ref::<GuestNamespaceFactsError>(),
-                    Some(GuestNamespaceFactsError::Data(slug_loading_v2::SelectedDataLabelError::Image(
-                        slug_workspace_v2::InputImageError::Missing,
-                    )))
-                )
-        ),
-        "expected the admitted data path frontier: {result:?}"
     );
     scope.check().unwrap();
     let preflight = runtime.begin_native_demand_command().unwrap();
@@ -170,5 +162,5 @@ fn actual_slug_crates_query_reaches_missing_path_label_boundary() {
     NativeDemandAbortGuard::new(preflight.into_command())
         .discard()
         .unwrap();
-    println!("PINNED_QUERY preparation=missing-label-data");
+    println!("PINNED_QUERY preparation=label-data-ready");
 }
