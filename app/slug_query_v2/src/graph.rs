@@ -39,6 +39,7 @@ use slug_loading_v2::AttributeProvenance;
 use slug_loading_v2::AttributeQueryValue;
 use slug_loading_v2::CoercedAttributeValue;
 use slug_loading_v2::ConfiguredDependencyDefault;
+use slug_loading_v2::HostCanonicalRepositoryLoadRoute;
 use slug_loading_v2::HostRootRepositoryLoadRoute;
 use slug_loading_v2::LoadedPackage;
 use slug_loading_v2::LoadingPreparationOutcome;
@@ -70,7 +71,14 @@ use crate::provenance::QueryPackageIdentity;
 #[derive(Debug, Clone, Allocative, Dupe)]
 pub struct QueryLabel {
     canonical: Arc<CanonicalLabel>,
-    apparent_repo: Option<Arc<ApparentRepoName>>,
+    repository: QueryRepository,
+}
+
+#[derive(Debug, Clone, Allocative, Dupe)]
+enum QueryRepository {
+    Unrouted,
+    Apparent(Arc<ApparentRepoName>),
+    Canonical,
 }
 
 impl PartialEq for QueryLabel {
@@ -110,7 +118,7 @@ impl QueryLabel {
         CanonicalLabel::parse(&canonical)
             .map(|label| Self {
                 canonical: Arc::new(label),
-                apparent_repo: None,
+                repository: QueryRepository::Unrouted,
             })
             .map_err(QueryError::evaluation)
     }
@@ -118,19 +126,35 @@ impl QueryLabel {
     pub fn from_canonical(label: CanonicalLabel) -> Self {
         Self {
             canonical: Arc::new(label),
-            apparent_repo: None,
+            repository: QueryRepository::Unrouted,
+        }
+    }
+
+    fn from_external_actual(label: CanonicalLabel) -> Self {
+        if label.package().repo().is_root() {
+            return Self::from_canonical(label);
+        }
+        Self {
+            canonical: Arc::new(label),
+            repository: QueryRepository::Canonical,
         }
     }
 
     fn from_canonical_for_external_owner(
         label: CanonicalLabel,
         canonical_repo: &CanonicalRepoName,
-        apparent_repo: &ApparentRepoName,
+        apparent_repo: Option<&ApparentRepoName>,
     ) -> Self {
-        let same_owner_repo = label.package().repo() == canonical_repo;
+        let repository = if label.package().repo() == canonical_repo {
+            apparent_repo.map_or(QueryRepository::Canonical, |apparent| {
+                QueryRepository::Apparent(Arc::new(apparent.clone()))
+            })
+        } else {
+            QueryRepository::Unrouted
+        };
         Self {
             canonical: Arc::new(label),
-            apparent_repo: same_owner_repo.then(|| Arc::new(apparent_repo.clone())),
+            repository,
         }
     }
 
@@ -147,43 +171,47 @@ impl QueryLabel {
         .map_err(QueryError::evaluation)?;
         Ok(Self {
             canonical: Arc::new(canonical),
-            apparent_repo: Some(Arc::new(label.repo().clone())),
+            repository: QueryRepository::Apparent(Arc::new(label.repo().clone())),
         })
     }
 
-    pub(crate) fn in_external_package(
+    pub(crate) fn in_external_package<'a>(
         canonical_repo: &CanonicalRepoName,
-        apparent_repo: &ApparentRepoName,
+        apparent_repo: impl Into<Option<&'a ApparentRepoName>>,
         package: &PackagePath,
         target: &str,
     ) -> Result<Self, QueryError> {
         let canonical = CanonicalLabel::parse(&format!("{}//{}:{target}", canonical_repo, package))
             .map_err(QueryError::evaluation)?;
-        Ok(Self {
-            canonical: Arc::new(canonical),
-            apparent_repo: Some(Arc::new(apparent_repo.clone())),
-        })
+        Ok(Self::from_canonical_for_external_owner(
+            canonical,
+            canonical_repo,
+            apparent_repo.into(),
+        ))
     }
 
     pub(crate) fn owner_identity(&self) -> Result<QueryPackageIdentity, QueryError> {
         let canonical_repo = self.canonical.package().repo();
         let package = self.canonical.package().package();
-        match (canonical_repo.is_root(), self.apparent_repo.as_deref()) {
-            (true, None) => Ok(QueryPackageIdentity::root(package.clone())),
-            (false, Some(apparent_repo)) if !apparent_repo.is_root() => {
+        match (canonical_repo.is_root(), &self.repository) {
+            (true, QueryRepository::Unrouted) => Ok(QueryPackageIdentity::root(package.clone())),
+            (false, QueryRepository::Apparent(apparent_repo)) if !apparent_repo.is_root() => {
                 QueryPackageIdentity::external(
                     canonical_repo.clone(),
-                    apparent_repo.clone(),
+                    apparent_repo.as_ref().clone(),
                     package.clone(),
                 )
             }
-            (true, Some(_)) => Err(QueryError::evaluation(
+            (false, QueryRepository::Canonical) => {
+                QueryPackageIdentity::external(canonical_repo.clone(), None, package.clone())
+            }
+            (true, _) => Err(QueryError::evaluation(
                 "root query label unexpectedly retained an apparent repository route",
             )),
-            (false, None) => Err(QueryError::evaluation(
+            (false, QueryRepository::Unrouted) => Err(QueryError::evaluation(
                 "external query label lost its apparent repository route",
             )),
-            (false, Some(_)) => Err(QueryError::evaluation(
+            (false, QueryRepository::Apparent(_)) => Err(QueryError::evaluation(
                 "external query label retained the root apparent repository route",
             )),
         }
@@ -193,13 +221,11 @@ impl QueryLabel {
         owner: &QueryPackageIdentity,
         target: &str,
     ) -> Result<Self, QueryError> {
-        match owner.apparent_repo() {
+        match owner.canonical_repo() {
             None => Self::parse_root(&format!("//{}:{target}", owner.package().as_str())),
-            Some(apparent_repo) => Self::in_external_package(
-                owner
-                    .canonical_repo()
-                    .expect("external owner retains canonical repository"),
-                apparent_repo,
+            Some(canonical_repo) => Self::in_external_package(
+                canonical_repo,
+                owner.apparent_repo(),
                 owner.package(),
                 target,
             ),
@@ -234,16 +260,21 @@ impl QueryLabel {
     }
 
     pub(crate) fn output_label(&self) -> CompactString {
-        Self::output_label_for(&self.canonical, self.apparent_repo.as_deref())
+        Self::output_label_for(&self.canonical, self.apparent_repo())
+    }
+
+    fn apparent_repo(&self) -> Option<&ApparentRepoName> {
+        match &self.repository {
+            QueryRepository::Apparent(repo) => Some(repo),
+            QueryRepository::Canonical | QueryRepository::Unrouted => None,
+        }
     }
 
     pub(crate) fn output_attribute_label(&self, label: &CanonicalLabel) -> CompactString {
         let same_owner_repo = label.package().repo() == self.canonical.package().repo();
         Self::output_label_for(
             label,
-            same_owner_repo
-                .then(|| self.apparent_repo.as_deref())
-                .flatten(),
+            same_owner_repo.then(|| self.apparent_repo()).flatten(),
         )
     }
 
@@ -300,7 +331,6 @@ impl QueryNodeKind {
 #[derive(Debug, Clone, Eq, PartialEq, Allocative)]
 pub enum QueryDeferredAliasActual {
     NonVisible(Arc<ResolvedOptionLabel>),
-    VisibleExternal(CanonicalLabel),
 }
 
 impl QueryDeferredAliasActual {
@@ -308,10 +338,6 @@ impl QueryDeferredAliasActual {
         match self {
             Self::NonVisible(actual) => QueryError::evaluation(format!(
                 "in 'actual' of alias {}: repository in {} is not visible",
-                alias, actual
-            )),
-            Self::VisibleExternal(actual) => QueryError::unsupported_feature(format!(
-                "external repository alias actual traversal is deferred: {} -> {}",
                 alias, actual
             )),
         }
@@ -382,9 +408,35 @@ pub(crate) struct RootUnconfiguredPackageGraphKey {
     package: PackagePath,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Allocative)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
+pub(crate) struct ExternalQueryRoute {
+    apparent_repo: Option<ApparentRepoName>,
+    source: HostRepositorySourceRoute,
+}
+
+impl ExternalQueryRoute {
+    pub(crate) fn apparent(route: &HostRootRepositoryLoadRoute) -> Self {
+        Self {
+            apparent_repo: Some(route.apparent_repo().clone()),
+            source: route.source().clone(),
+        }
+    }
+
+    pub(crate) fn canonical(route: &HostCanonicalRepositoryLoadRoute) -> Self {
+        Self {
+            apparent_repo: None,
+            source: HostRepositorySourceRoute::canonical(route.input().clone()),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &HostRepositorySourceRoute {
+        &self.source
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
 pub(crate) struct ExternalUnconfiguredPackageGraphKey {
-    route: HostRootRepositoryLoadRoute,
+    route: ExternalQueryRoute,
     package: PackagePath,
 }
 
@@ -431,21 +483,14 @@ impl RootUnconfiguredPackageGraphObservationKey {
 }
 
 impl ExternalUnconfiguredPackageGraphKey {
-    pub(crate) fn new(route: HostRootRepositoryLoadRoute, package: PackagePath) -> Self {
+    pub(crate) fn new(route: ExternalQueryRoute, package: PackagePath) -> Self {
         Self { route, package }
     }
 }
 
 impl ExternalUnconfiguredPackageGraphObservationKey {
-    pub(crate) fn new(route: HostRootRepositoryLoadRoute, package: PackagePath) -> Self {
+    pub(crate) fn new(route: ExternalQueryRoute, package: PackagePath) -> Self {
         Self(ExternalUnconfiguredPackageGraphKey::new(route, package))
-    }
-}
-
-impl Hash for ExternalUnconfiguredPackageGraphKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.route.hash(state);
-        self.package.hash(state);
     }
 }
 
@@ -464,7 +509,7 @@ impl fmt::Display for ExternalUnconfiguredPackageGraphKey {
         write!(
             f,
             "external-unconfigured-package-graph:{}//{}",
-            self.route.canonical_repo(),
+            self.route.source().canonical_repo(),
             self.package
         )
     }
@@ -1215,9 +1260,13 @@ fn package_graph_from_loaded(
         if matches!(kind, QueryNodeKind::DeferredAlias(_)) {
             attributes.push(project_visibility_attribute(target));
         } else if let Some(native_attributes) = native_attributes {
-            attributes =
-                project_native_attributes(native_attributes, target.raw_visibility_labels(), None)?
-                    .to_vec();
+            attributes = project_native_attributes(
+                native_attributes,
+                target.raw_visibility_labels(),
+                None,
+                None,
+            )?
+            .to_vec();
         } else if kind.is_rule() && !matches!(target.kind, PackageTargetKind::StarlarkRule(_)) {
             attributes.push(project_visibility_attribute(target));
         }
@@ -1309,13 +1358,13 @@ fn package_graph_from_loaded(
 }
 
 fn external_package_graph_from_loaded(
-    route: &HostRootRepositoryLoadRoute,
+    route: &ExternalQueryRoute,
     package: &PackagePath,
     loaded: &LoadedPackage,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     external_package_graph_from_targets(
-        route.canonical_repo(),
-        route.apparent_repo(),
+        route.source().canonical_repo(),
+        route.apparent_repo.as_ref(),
         package,
         &loaded.build_file,
         &loaded.default_visibility,
@@ -1324,15 +1373,16 @@ fn external_package_graph_from_loaded(
     )
 }
 
-fn external_package_graph_from_targets(
+fn external_package_graph_from_targets<'a>(
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: impl Into<Option<&'a ApparentRepoName>>,
     package: &PackagePath,
     build_path: &Path,
     default_visibility: &RuleVisibility,
     targets: &[slug_loading_v2::PackageTarget],
     native_attributes: Option<&[slug_loading_v2::NativeTargetAttributes]>,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
+    let apparent_repo = apparent_repo.into();
     let build_basename = build_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1500,76 +1550,69 @@ fn external_package_graph_from_targets(
                     let mut actual_labels = Vec::new();
                     actual_value.labels(&mut actual_labels);
                     let selector_keys = actual_value.selector_key_labels();
-                    if actual_labels.len() == 1
-                        && selector_keys.is_empty()
-                        && actual_labels[0].package().repo() != canonical_repo
-                    {
-                        (
-                            QueryNodeKind::DeferredAlias(
-                                QueryDeferredAliasActual::VisibleExternal(actual_labels[0].clone()),
-                            ),
-                            Arc::from([]),
-                            Arc::from([]),
-                        )
-                    } else {
-                        let actual_labels = actual_labels
-                            .iter()
-                            .map(|actual| {
+                    let actual_labels = actual_labels
+                        .iter()
+                        .map(|actual| {
+                            if matches!(&actual_value, CoercedAttributeValue::Label(_))
+                                && actual.package().repo() != canonical_repo
+                            {
+                                Ok(QueryLabel::from_external_actual(actual.clone()))
+                            } else {
                                 external_alias_actual_label(
                                     canonical_repo,
                                     apparent_repo,
                                     package,
                                     actual,
                                 )
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let condition_labels = selector_keys
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let condition_labels = selector_keys
+                        .iter()
+                        .map(|condition| {
+                            external_alias_actual_label(
+                                canonical_repo,
+                                apparent_repo,
+                                package,
+                                condition,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (
+                        QueryNodeKind::Rule(CompactString::new("alias rule")),
+                        actual_labels
                             .iter()
-                            .map(|condition| {
-                                external_alias_actual_label(
-                                    canonical_repo,
-                                    apparent_repo,
-                                    package,
-                                    condition,
-                                )
+                            .cloned()
+                            .map(|target| QueryEdge {
+                                kind: QueryEdgeKind::Ordinary,
+                                target,
                             })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        (
-                            QueryNodeKind::Rule(CompactString::new("alias rule")),
-                            actual_labels
-                                .iter()
-                                .cloned()
-                                .map(|target| QueryEdge {
-                                    kind: QueryEdgeKind::Ordinary,
-                                    target,
-                                })
-                                .chain(condition_labels.iter().cloned().map(|target| QueryEdge {
-                                    kind: QueryEdgeKind::Implicit,
-                                    target,
-                                }))
-                                .collect::<Vec<_>>()
-                                .into(),
-                            vec![
-                                QueryAttribute {
-                                    name: CompactString::new("actual"),
-                                    labels: actual_labels.into(),
-                                    explicit: true,
-                                    value: Some(AttributeQueryValue {
-                                        kind: AttributeKind::Label,
-                                        provenance: AttributeProvenance::Explicit,
-                                        value: actual_value,
-                                    }),
-                                },
-                                QueryAttribute {
-                                    name: CompactString::new("$config_dependencies"),
-                                    labels: condition_labels.into(),
-                                    explicit: false,
-                                    value: None,
-                                },
-                            ]
+                            .chain(condition_labels.iter().cloned().map(|target| QueryEdge {
+                                kind: QueryEdgeKind::Implicit,
+                                target,
+                            }))
+                            .collect::<Vec<_>>()
                             .into(),
-                        )
-                    }
+                        vec![
+                            QueryAttribute {
+                                name: CompactString::new("actual"),
+                                labels: actual_labels.into(),
+                                explicit: true,
+                                value: Some(AttributeQueryValue {
+                                    kind: AttributeKind::Label,
+                                    provenance: AttributeProvenance::Explicit,
+                                    value: actual_value,
+                                }),
+                            },
+                            QueryAttribute {
+                                name: CompactString::new("$config_dependencies"),
+                                labels: condition_labels.into(),
+                                explicit: false,
+                                value: None,
+                            },
+                        ]
+                        .into(),
+                    )
                 }
             },
             PackageTargetKind::ConfigSetting { declaration } => {
@@ -1765,6 +1808,15 @@ fn external_package_graph_from_targets(
                 native,
                 raw_visibility,
                 Some((canonical_repo, apparent_repo)),
+                matches!(&target.kind, PackageTargetKind::Alias { .. })
+                    .then(|| {
+                        edges
+                            .iter()
+                            .find(|edge| edge.kind == QueryEdgeKind::Ordinary)
+                    })
+                    .flatten()
+                    .filter(|edge| edge.target.canonical.package().repo() != canonical_repo)
+                    .map(|edge| &edge.target),
             )?
         } else {
             attributes
@@ -1874,7 +1926,10 @@ fn external_package_graph_from_targets(
             .iter()
             .find(|edge| edge.kind == QueryEdgeKind::Ordinary)
             .map(|edge| &edge.target)
-            .expect("external alias projection has exactly one ordinary edge");
+            .expect("external alias projection has an ordinary edge");
+        if actual.canonical.package().repo() != canonical_repo {
+            continue;
+        }
         match &nodes
             .get(actual)
             .expect("same-package external alias actual is projected")
@@ -2119,7 +2174,7 @@ fn validate_external_restricted_visibility(
 
 fn external_package_group_include_label(
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
     package: &PackagePath,
     include: &CanonicalLabel,
 ) -> Result<QueryLabel, QueryError> {
@@ -2181,7 +2236,7 @@ fn validate_external_test_suite_memberships(
 
 fn external_test_suite_member_label(
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
     package: &PackagePath,
     member: &CanonicalLabel,
 ) -> Result<QueryLabel, QueryError> {
@@ -2201,7 +2256,7 @@ fn external_test_suite_member_label(
 
 fn external_filegroup_source_label(
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
     source: &CanonicalLabel,
 ) -> Result<QueryLabel, QueryError> {
     if source.package().repo() == canonical_repo {
@@ -2218,7 +2273,7 @@ fn external_filegroup_source_label(
 
 fn external_alias_actual_label(
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
     package: &PackagePath,
     actual: &CanonicalLabel,
 ) -> Result<QueryLabel, QueryError> {
@@ -2315,7 +2370,7 @@ fn raw_visibility(source: &VisibilitySource) -> &[CanonicalLabel] {
 fn project_attributes(
     implementation: &StarlarkRuleImplementation,
     raw_visibility: &[CanonicalLabel],
-    external_route: Option<(&CanonicalRepoName, &ApparentRepoName)>,
+    external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
 ) -> Result<Arc<[QueryAttribute]>, QueryError> {
     implementation
         .schema()
@@ -2360,7 +2415,7 @@ fn project_attributes(
 
 fn project_literal_hidden_attributes(
     implementation: &StarlarkRuleImplementation,
-    external_route: Option<(&CanonicalRepoName, &ApparentRepoName)>,
+    external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
 ) -> Result<Vec<QueryAttribute>, QueryError> {
     let mut projected = Vec::new();
     for attribute in implementation
@@ -2419,7 +2474,7 @@ fn starlark_nodep_edges(attributes: &[QueryAttribute]) -> impl Iterator<Item = Q
 fn external_starlark_label(
     label: CanonicalLabel,
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
 ) -> Result<QueryLabel, QueryError> {
     let repo = label.package().repo();
     if !repo.is_root() && repo != canonical_repo {
@@ -2449,7 +2504,7 @@ fn root_rule_toolchain_edge(label: &CanonicalLabel) -> Result<QueryEdge, QueryEr
 fn external_rule_toolchain_edge(
     label: &CanonicalLabel,
     canonical_repo: &CanonicalRepoName,
-    apparent_repo: &ApparentRepoName,
+    apparent_repo: Option<&ApparentRepoName>,
 ) -> Result<QueryEdge, QueryError> {
     if label.package().repo() != canonical_repo {
         return Err(QueryError::unsupported_feature(format!(
@@ -2464,7 +2519,7 @@ fn external_rule_toolchain_edge(
 
 fn filegroup_selector_condition_edges(
     attributes: Option<&slug_loading_v2::NativeRuleAttributes>,
-    external_route: Option<(&CanonicalRepoName, &ApparentRepoName)>,
+    external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
 ) -> Result<Vec<QueryEdge>, QueryError> {
     let Some((_, attribute)) = attributes.and_then(|value| value.get("$config_dependencies"))
     else {
@@ -2513,7 +2568,8 @@ fn filegroup_selector_condition_edges(
 fn project_native_attributes(
     attributes: &slug_loading_v2::NativeRuleAttributes,
     raw_visibility: &[CanonicalLabel],
-    external_route: Option<(&CanonicalRepoName, &ApparentRepoName)>,
+    external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
+    external_alias_actual: Option<&QueryLabel>,
 ) -> Result<Arc<[QueryAttribute]>, QueryError> {
     let projected = attributes
         .iter()
@@ -2539,17 +2595,25 @@ fn project_native_attributes(
             }
             let labels = labels
                 .into_iter()
-                .map(|label| match external_route {
-                    Some((canonical_repo, apparent_repo)) => {
-                        Ok(QueryLabel::from_canonical_for_external_owner(
-                            label,
-                            canonical_repo,
-                            apparent_repo,
-                        ))
+                .map(|label| {
+                    if schema.query_name() == "actual"
+                        && let Some(actual) = external_alias_actual
+                        && actual.canonical.as_ref() == &label
+                    {
+                        return actual.dupe();
                     }
-                    None => Ok(QueryLabel::from_canonical(label)),
+                    match external_route {
+                        Some((canonical_repo, apparent_repo)) => {
+                            QueryLabel::from_canonical_for_external_owner(
+                                label,
+                                canonical_repo,
+                                apparent_repo,
+                            )
+                        }
+                        None => QueryLabel::from_canonical(label),
+                    }
                 })
-                .collect::<Result<Vec<_>, QueryError>>()?;
+                .collect::<Vec<_>>();
             Ok(QueryAttribute {
                 name: CompactString::new(schema.query_name()),
                 labels: labels.into(),
@@ -2772,13 +2836,13 @@ mod graph_tests {
         let sibling = super::external_starlark_label(
             CanonicalLabel::parse("@@dep+//pkg:sibling").unwrap(),
             &canonical,
-            &apparent,
+            Some(&apparent),
         )
         .unwrap();
         let main = super::external_starlark_label(
             CanonicalLabel::parse("@@//main:target").unwrap(),
             &canonical,
-            &apparent,
+            Some(&apparent),
         )
         .unwrap();
         assert_eq!(sibling.output_label(), "@dep//pkg:sibling");
@@ -2813,7 +2877,7 @@ mod graph_tests {
         let unmapped = super::external_starlark_label(
             CanonicalLabel::parse("@@other+//pkg:target").unwrap(),
             &canonical,
-            &apparent,
+            Some(&apparent),
         )
         .unwrap_err();
         assert!(
@@ -3068,7 +3132,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let apparent_repo = ApparentRepoName::new("dep").unwrap();
         let same_owner = CanonicalLabel::parse("@@dep+//pkg:toolchain_type").unwrap();
         let external =
-            super::external_rule_toolchain_edge(&same_owner, &canonical_repo, &apparent_repo)
+            super::external_rule_toolchain_edge(&same_owner, &canonical_repo, Some(&apparent_repo))
                 .unwrap();
         assert_eq!(external.kind, QueryEdgeKind::RuleToolchain);
         assert_eq!(external.target.output_label(), "@dep//pkg:toolchain_type");
@@ -3076,9 +3140,9 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let foreign = CanonicalLabel::parse("@@foreign+//pkg:toolchain_type").unwrap();
         for error in [
             super::root_rule_toolchain_edge(&foreign).unwrap_err(),
-            super::external_rule_toolchain_edge(&foreign, &canonical_repo, &apparent_repo)
+            super::external_rule_toolchain_edge(&foreign, &canonical_repo, Some(&apparent_repo))
                 .unwrap_err(),
-            super::external_rule_toolchain_edge(&root, &canonical_repo, &apparent_repo)
+            super::external_rule_toolchain_edge(&root, &canonical_repo, Some(&apparent_repo))
                 .unwrap_err(),
         ] {
             assert_eq!(error.error_kind(), "unsupported_feature");
@@ -3181,7 +3245,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let cross_label = QueryLabel::from_canonical_for_external_owner(
             cross_package,
             &canonical_repo,
-            &apparent_repo,
+            Some(&apparent_repo),
         );
         assert!(graph.nodes.get(&cross_label).is_none());
         assert!(
@@ -3564,7 +3628,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
     }
 
     #[test]
-    fn external_deferred_aliases_keep_typed_actuals_without_fabricated_edges() {
+    fn external_aliases_keep_resolved_routes_and_nonvisible_actuals() {
         let canonical_repo = CanonicalRepoName::new("dep+").unwrap();
         let apparent_repo = ApparentRepoName::new("dep").unwrap();
         let package = PackagePath::parse("").unwrap();
@@ -3636,12 +3700,16 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         );
 
         let foreign_alias = graph.nodes.get(&label("foreign")).unwrap();
-        assert_eq!(
-            foreign_alias.kind,
-            QueryNodeKind::DeferredAlias(QueryDeferredAliasActual::VisibleExternal(foreign))
-        );
-        assert!(foreign_alias.edges.is_empty());
-        assert!(foreign_alias.attributes.is_empty());
+        assert_eq!(foreign_alias.kind, QueryNodeKind::Rule("alias rule".into()));
+        let [edge] = foreign_alias.edges.as_ref() else {
+            panic!("expected one alias edge: {:?}", foreign_alias.edges);
+        };
+        assert_eq!(edge.kind, QueryEdgeKind::Ordinary);
+        assert_eq!(edge.target.output_label(), foreign.to_string());
+        let owner = edge.target.owner_identity().unwrap();
+        assert_eq!(owner.canonical_repo(), Some(foreign.package().repo()));
+        assert!(owner.apparent_repo().is_none());
+        assert_eq!(graph.nodes.len(), 4);
     }
 
     #[test]

@@ -23,6 +23,79 @@ fn query_test_registry() -> tempfile::TempDir {
     registry
 }
 
+#[test]
+fn generated_repository_query_alias_follows_its_canonical_sibling() {
+    let registry = query_test_registry();
+    let registry_urls = [url::Url::from_file_path(registry.path()).unwrap().to_string()];
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(
+        workspace.path().join("MODULE.bazel"),
+        "module(name = 'alias_oracle')\next = use_extension('//:repos.bzl', 'repos')\nuse_repo(ext, 'hub')\n",
+    )
+    .unwrap();
+    fs::write(workspace.path().join("BUILD.bazel"), "").unwrap();
+    let extension = workspace.path().join("repos.bzl");
+    let implementation = r#"
+def _files(ctx):
+    ctx.file("BUILD.bazel", ctx.attr.build)
+    ctx.file("source.txt", "source")
+    ctx.file("second.txt", "second")
+files = repository_rule(implementation = _files, attrs = {"build": attr.string()})
+
+def _repos(ctx):
+    files(name = "crate", build = 'exports_files(["source.txt", "second.txt"])\n')
+    files(name = "hub", build = 'alias(name = "entry", actual = "@crate//:source.txt")\n')
+repos = module_extension(implementation = _repos)
+"#;
+    fs::write(&extension, implementation).unwrap();
+    let runtime = test_runtime(workspace.path()).unwrap();
+    let query = |expression: &str| {
+        let accepted = runtime
+            .query_command_with_policy_and_bzlmod_inputs_and_output_completion(
+                expression,
+                QueryOrder::Auto,
+                QueryPolicy::default(),
+                BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Off,
+                &registry_urls,
+                QueryOutputCompletion::Standard,
+            )
+            .unwrap();
+        accepted
+            .terminal_for_test()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .stdout()
+    };
+    assert_eq!(query("@hub//:entry"), "@hub//:entry\n");
+    assert_eq!(query("@hub//:all"), "@hub//:entry\n");
+    let closure = "deps(@hub//:entry, 1)";
+    assert_eq!(
+        query(closure),
+        "@@+repos+crate//:source.txt\n@hub//:entry\n"
+    );
+    assert_eq!(
+        query("labels(actual, @hub//:entry)"),
+        "@@+repos+crate//:source.txt\n"
+    );
+    fs::write(
+        &extension,
+        implementation.replace("@crate//:source.txt", "@crate//:second.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        query(closure),
+        "@@+repos+crate//:second.txt\n@hub//:entry\n"
+    );
+    fs::write(&extension, implementation).unwrap();
+    assert_eq!(
+        query(closure),
+        "@@+repos+crate//:source.txt\n@hub//:entry\n"
+    );
+}
+
     #[test]
     fn real_query_command_drives_typed_results_and_cold_events_without_warm_replay() {
         let registry = query_test_registry();

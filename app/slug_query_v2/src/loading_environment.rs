@@ -24,8 +24,11 @@ use slug_bzlmod_v2::HostRootPackageBoundaryKind;
 use slug_bzlmod_v2::HostRootPackageBoundaryObservationKey;
 use slug_bzlmod_v2::HostSelectedObservationFrontier;
 use slug_identity_v2::CanonicalLabel;
+use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackagePath;
 use slug_identity_v2::TargetPattern;
+use slug_loading_v2::HostCanonicalRepositoryLoadRouteKey;
+use slug_loading_v2::HostCanonicalRepositoryLoadRouteObservationKey;
 use slug_loading_v2::HostRootRepositoryLoadRoute;
 use slug_loading_v2::HostRootRepositoryLoadRouteKey;
 use slug_loading_v2::HostRootRepositoryLoadRouteObservationKey;
@@ -60,6 +63,7 @@ use crate::generic::TargetSet;
 use crate::generic::TestSuiteAttribute;
 use crate::generic::TestTargetInfo;
 use crate::generic::TestTargetKind;
+use crate::graph::ExternalQueryRoute;
 use crate::graph::ExternalUnconfiguredPackageGraphKey;
 use crate::graph::ExternalUnconfiguredPackageGraphObservationKey;
 use crate::graph::QueryError;
@@ -280,14 +284,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             {
                 LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
                 LoadingPreparationOutcome::Complete(Err(error)) => {
-                    match error.selected_frontier() {
-                        HostSelectedObservationFrontier::Path(error) => {
-                            Err(self.observation_restart(error))
-                        }
-                        HostSelectedObservationFrontier::Infrastructure(message) => {
-                            Err(QueryError::evaluation(message.to_string()))
-                        }
-                    }
+                    Err(self.repository_frontier_error(error.selected_frontier()))
                 }
                 LoadingPreparationOutcome::Complete(Ok(value)) => {
                     self.merge_observations(value.observations())?;
@@ -300,16 +297,28 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         }
     }
 
+    fn repository_frontier_error(
+        &mut self,
+        frontier: HostSelectedObservationFrontier,
+    ) -> QueryError {
+        match frontier {
+            HostSelectedObservationFrontier::Path(error) => self.observation_restart(error),
+            HostSelectedObservationFrontier::Infrastructure(message) => {
+                QueryError::evaluation(message.to_string())
+            }
+        }
+    }
+
     async fn verified_repository_route(
         &mut self,
         owner: &QueryPackageIdentity,
-    ) -> Result<HostRootRepositoryLoadRoute, QueryError> {
-        let apparent_repo = owner.apparent_repo().ok_or_else(|| {
-            QueryError::evaluation("external package owner lost its apparent repository route")
-        })?;
+    ) -> Result<ExternalQueryRoute, QueryError> {
         let canonical_repo = owner.canonical_repo().ok_or_else(|| {
             QueryError::evaluation("external package owner lost its canonical repository")
         })?;
+        let Some(apparent_repo) = owner.apparent_repo() else {
+            return self.canonical_repository_route(canonical_repo).await;
+        };
         let route = self.repository_route(apparent_repo).await?;
         if route.canonical_repo() != canonical_repo {
             return Err(QueryError::evaluation(format!(
@@ -319,7 +328,61 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 canonical_repo
             )));
         }
-        Ok(route)
+        Ok(ExternalQueryRoute::apparent(&route))
+    }
+
+    async fn canonical_repository_route(
+        &mut self,
+        repo: &CanonicalRepoName,
+    ) -> Result<ExternalQueryRoute, QueryError> {
+        let workspace = self.root_workspace.dupe().ok_or_else(|| {
+            QueryError::evaluation("external repository query requires Host mode")
+        })?;
+        match self.observation_mode {
+            QueryObservationMode::Legacy => {
+                let route = self
+                    .ctx
+                    .compute(&HostCanonicalRepositoryLoadRouteKey::new(
+                        workspace,
+                        repo.clone(),
+                    ))
+                    .await
+                    .expect("canonical repository route DICE invariant");
+                match route {
+                    LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                    LoadingPreparationOutcome::Complete(result) => result
+                        .as_ref()
+                        .as_ref()
+                        .map(ExternalQueryRoute::canonical)
+                        .map_err(|error| QueryError::evaluation(error.to_string())),
+                }
+            }
+            QueryObservationMode::Observed => {
+                let route = self
+                    .ctx
+                    .compute(&HostCanonicalRepositoryLoadRouteObservationKey::new(
+                        workspace,
+                        repo.clone(),
+                    ))
+                    .await
+                    .expect("observed canonical repository route DICE invariant");
+                match route {
+                    LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                    LoadingPreparationOutcome::Complete(Err(error)) => {
+                        Err(self.repository_frontier_error(error.selected_frontier()))
+                    }
+                    LoadingPreparationOutcome::Complete(Ok(value)) => {
+                        self.merge_observations(value.observations())?;
+                        value
+                            .result()
+                            .as_ref()
+                            .as_ref()
+                            .map(ExternalQueryRoute::canonical)
+                            .map_err(|error| QueryError::evaluation(error.to_string()))
+                    }
+                }
+            }
+        }
     }
 
     async fn package_graph_for_owner(

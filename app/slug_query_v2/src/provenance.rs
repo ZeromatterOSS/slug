@@ -39,7 +39,7 @@ enum QueryPackageIdentityData {
     },
     External {
         canonical_repo: CanonicalRepoName,
-        apparent_repo: ApparentRepoName,
+        apparent_repo: Option<ApparentRepoName>,
         package: PackagePath,
     },
 }
@@ -51,12 +51,17 @@ impl QueryPackageIdentity {
 
     pub(crate) fn external(
         canonical_repo: CanonicalRepoName,
-        apparent_repo: ApparentRepoName,
+        apparent_repo: impl Into<Option<ApparentRepoName>>,
         package: PackagePath,
     ) -> Result<Self, QueryError> {
-        if canonical_repo.is_root() || apparent_repo.is_root() {
+        let apparent_repo = apparent_repo.into();
+        if canonical_repo.is_root()
+            || apparent_repo
+                .as_ref()
+                .is_some_and(ApparentRepoName::is_root)
+        {
             return Err(QueryError::evaluation(
-                "external query package identity requires nonroot canonical and apparent repositories",
+                "external query package identity requires nonroot repositories",
             ));
         }
         Ok(Self(Arc::new(QueryPackageIdentityData::External {
@@ -83,7 +88,7 @@ impl QueryPackageIdentity {
     pub(crate) fn apparent_repo(&self) -> Option<&ApparentRepoName> {
         match self.0.as_ref() {
             QueryPackageIdentityData::Root { .. } => None,
-            QueryPackageIdentityData::External { apparent_repo, .. } => Some(apparent_repo),
+            QueryPackageIdentityData::External { apparent_repo, .. } => apparent_repo.as_ref(),
         }
     }
 
@@ -535,7 +540,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string()
-            .contains("requires nonroot canonical and apparent repositories")
+            .contains("requires nonroot repositories")
         );
     }
 

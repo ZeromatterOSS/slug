@@ -6,9 +6,11 @@ fn original(owner: &QueryLabel, label: &CanonicalLabel) -> CompactString {
     let same_owner_repo = label.package().repo() == owner.canonical.package().repo();
     QueryLabel {
         canonical: Arc::new(label.clone()),
-        apparent_repo: same_owner_repo
-            .then(|| owner.apparent_repo.clone())
-            .flatten(),
+        repository: if same_owner_repo {
+            owner.repository.dupe()
+        } else {
+            QueryRepository::Unrouted
+        },
     }
     .output_label()
 }
@@ -22,7 +24,9 @@ fn hash(label: &QueryLabel) -> u64 {
 fn query(canonical: &str, apparent: Option<&str>) -> QueryLabel {
     QueryLabel {
         canonical: Arc::new(CanonicalLabel::parse(canonical).unwrap()),
-        apparent_repo: apparent.map(|name| Arc::new(ApparentRepoName::new(name).unwrap())),
+        repository: apparent.map_or(QueryRepository::Unrouted, |name| {
+            QueryRepository::Apparent(Arc::new(ApparentRepoName::new(name).unwrap()))
+        }),
     }
 }
 
@@ -47,9 +51,9 @@ fn attribute_label_rendering_preserves_spelling_capacity_and_source_identity() {
         let before_hash = hash(&owner);
         let before_text = owner.to_string();
         let before_canonical = Arc::as_ptr(&owner.canonical);
-        let before_apparent = owner.apparent_repo.as_ref().map(Arc::as_ptr);
+        let before_apparent = owner.apparent_repo().map(std::ptr::from_ref);
         let displayed = owner.output_label();
-        let expected_display = if let Some(repo) = &owner.apparent_repo {
+        let expected_display = if let Some(repo) = owner.apparent_repo() {
             format!("@{}//{}:{}", repo.as_str(), owner.package(), owner.target())
         } else {
             before_text.clone()
@@ -65,10 +69,10 @@ fn attribute_label_rendering_preserves_spelling_capacity_and_source_identity() {
             let output = owner.output_attribute_label(&label);
             let expected = original(&owner, &label);
             let same = label.package().repo() == owner.canonical.package().repo();
-            let expected_text = if same && owner.apparent_repo.is_some() {
+            let expected_text = if same && owner.apparent_repo().is_some() {
                 format!(
                     "@{}//{}:{}",
-                    owner.apparent_repo.as_ref().unwrap().as_str(),
+                    owner.apparent_repo().unwrap().as_str(),
                     label.package().package(),
                     label.target()
                 )
@@ -89,7 +93,7 @@ fn attribute_label_rendering_preserves_spelling_capacity_and_source_identity() {
         assert_eq!(owner.to_string(), before_text);
         assert_eq!(Arc::as_ptr(&owner.canonical), before_canonical);
         assert_eq!(
-            owner.apparent_repo.as_ref().map(Arc::as_ptr),
+            owner.apparent_repo().map(std::ptr::from_ref),
             before_apparent
         );
     }

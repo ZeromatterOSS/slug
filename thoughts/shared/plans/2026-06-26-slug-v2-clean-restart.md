@@ -52,11 +52,12 @@ The generation replay matches the 679 expected host files byte for byte.
 The pinned extension's Query and Generate publish the immutable hub on the
 original clock with the supervisor wakeup candidate. The stock supervisor
 still reaches the deadline, and the wakeup candidate has an intermittent
-refusal. External alias traversal and the production self-query remain open.
+refusal. Loading query follows literal cross-repository alias actuals through
+the canonical route. The production self-query remains open.
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
-and [Pinned publication](./slug-v2-subplans/wp1225-pinned-publication-2026-11-30.json).
+and [Pinned hub query](./slug-v2-subplans/wp1225-generated-alias-query-2026-11-30.json).
 
 ### Bootstrap command queue
 
