@@ -12,11 +12,13 @@ use super::*;
 
 pub(in super::super) struct SyscallListener(File);
 
-const BROKERED: [libc::c_long; 12] = [
+const BROKERED: [libc::c_long; 14] = [
     libc::SYS_openat,
     libc::SYS_access,
     libc::SYS_faccessat,
     libc::SYS_faccessat2,
+    libc::SYS_readlink,
+    libc::SYS_readlinkat,
     libc::SYS_mkdir,
     libc::SYS_mkdirat,
     libc::SYS_unlink,
@@ -180,18 +182,21 @@ impl SyscallListener {
                 }
                 Ok(i64::from(result))
             }
-            OpenResult::Error(error) => self.send_status(id, -error.errno()),
+            OpenResult::Error(error) => self.send_reply(id, 0, -error.errno()),
         }
     }
 
-    pub(super) fn reply_status(&self, id: u64, result: Result<(), Errno>) -> io::Result<i64> {
-        self.send_status(id, result.err().map_or(0, |error| -(error as i32)))
+    pub(super) fn reply_scalar(&self, id: u64, result: Result<i64, Errno>) -> io::Result<i64> {
+        match result {
+            Ok(value) => self.send_reply(id, value, 0),
+            Err(error) => self.send_reply(id, 0, -(error as i32)),
+        }
     }
 
-    fn send_status(&self, id: u64, error: i32) -> io::Result<i64> {
+    fn send_reply(&self, id: u64, value: i64, error: i32) -> io::Result<i64> {
         let response = libc::seccomp_notif_resp {
             id,
-            val: 0,
+            val: value,
             error,
             flags: 0,
         };
@@ -205,7 +210,7 @@ impl SyscallListener {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(i64::from(error))
+        Ok(if error == 0 { value } else { i64::from(error) })
     }
 
     fn receive(&self, group: &TraceGroup) -> io::Result<libc::seccomp_notif> {

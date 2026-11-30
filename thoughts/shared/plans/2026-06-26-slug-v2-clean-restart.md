@@ -47,13 +47,13 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner starts a GNU-loaded program and brokers pathname
-metadata from certified descriptors. An undeclared preload spelling refuses.
+The installed O3 runner starts a GNU-loaded program and verifies its
+`/proc/self/exe` reply against the sealed executable's guest path.
 The self-query still stops at crate-universe's scratch path `get_child`.
 Cargo runtime closure, descendant mediation, publication, broader Rust coverage,
 Stage 10 and whole-goal memory fit remain open. Finish correctness before
 resuming broader performance work.
-[Pathname metadata receipt](./slug-v2-subplans/wp1225-selected-path-stat-2026-11-30.json).
+[Executable link receipt](./slug-v2-subplans/wp1225-selected-executable-link-2026-11-30.json).
 
 ### Bootstrap command queue
 

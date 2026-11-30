@@ -67,10 +67,9 @@ impl TraceProc {
         tid: libc::pid_t,
         expected: SyscallEntry,
     ) -> io::Result<()> {
-        let name = CString::new(tid.to_string()).map_err(|_| invalid())?;
         // Both samples use one pinned task directory in the PID 1 namespace.
         // Admission has excluded new births while the whole group is parked.
-        let task = open_entry(&self.0, &name, OFlag::O_PATH | OFlag::O_DIRECTORY)?;
+        let task = self.open_task(tid)?;
         let mut bytes = [0u8; PROC_LIMIT];
         loop {
             group.check_active()?;
@@ -91,6 +90,39 @@ impl TraceProc {
             return Err(robust::unproved_writer());
         }
         group.check_active()
+    }
+
+    pub(super) fn verify_executable(&self, tid: libc::pid_t, expected: &CStr) -> io::Result<()> {
+        let task = self.open_task(tid)?;
+        let mut observed = [0u8; PROC_LIMIT];
+        let expected = expected.to_bytes();
+        let capacity = expected
+            .len()
+            .checked_add(1)
+            .filter(|len| *len <= PROC_LIMIT)
+            .ok_or_else(invalid)?;
+        // Read the task's magic link as text. One extra byte rules out a
+        // truncated match, including a kernel-added deleted suffix.
+        let count = unsafe {
+            libc::readlinkat(
+                task.as_raw_fd(),
+                c"exe".as_ptr(),
+                observed.as_mut_ptr().cast(),
+                capacity,
+            )
+        };
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if count as usize != expected.len() || &observed[..expected.len()] != expected {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn open_task(&self, tid: libc::pid_t) -> io::Result<OwnedFd> {
+        let name = CString::new(tid.to_string()).map_err(|_| invalid())?;
+        open_entry(&self.0, &name, OFlag::O_PATH | OFlag::O_DIRECTORY)
     }
 }
 

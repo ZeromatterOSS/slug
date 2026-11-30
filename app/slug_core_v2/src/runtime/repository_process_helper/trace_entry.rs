@@ -164,8 +164,8 @@ impl ExclusiveEntry<'_> {
             return Err(invalid());
         }
         let id = self.begin_broker()?;
-        let result = effect()?;
-        self.send_status(id, result)
+        let result = effect()?.map(|()| 0);
+        self.send_result(id, result)
     }
 
     /// Write a fixed native ABI result to the notifying task after the lookup
@@ -180,10 +180,37 @@ impl ExclusiveEntry<'_> {
         let address = self.call.args[2];
         let id = self.begin_broker()?;
         let result = match effect()? {
-            Ok(bytes) => self.write_output(id, address, &bytes)?,
+            Ok(bytes) => self.write_output(id, address, &bytes)?.map(|()| 0),
             Err(errno) => Err(errno),
         };
-        self.send_status(id, result)
+        self.send_result(id, result)
+    }
+
+    /// The selected runner allows this observation only after its bound exec.
+    /// The proc pin stays in the tracer. Return only the attested guest name.
+    pub(in super::super) fn broker_executable_link(mut self, expected: &CStr) -> io::Result<()> {
+        let path_arg = match libc::c_long::from(self.call.number) {
+            libc::SYS_readlink => 0,
+            libc::SYS_readlinkat => 1,
+            _ => return Err(invalid()),
+        };
+        let address = self.call.args[path_arg + 1];
+        let capacity = self.call.args[path_arg + 2] as libc::c_int;
+        let mut path = [0; OPEN_PATH_BYTES];
+        if self.read_c_string(path_arg, &mut path)? != c"/proc/self/exe" {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        let id = self.begin_broker()?;
+        if capacity <= 0 {
+            return self.send_result(id, Err(Errno::EINVAL));
+        }
+        self.group.proc.verify_executable(self.task.tid, expected)?;
+        let bytes = expected.to_bytes();
+        let bytes = &bytes[..bytes.len().min(capacity as usize)];
+        let result = self
+            .write_output(id, address, bytes)?
+            .map(|()| bytes.len() as i64);
+        self.send_result(id, result)
     }
 
     fn check_range(&self, range: WriteRange, indirect: &robust::RobustWrites) -> io::Result<()> {
@@ -231,14 +258,14 @@ impl ExclusiveEntry<'_> {
         }
     }
 
-    fn send_status(&mut self, id: u64, result: Result<(), Errno>) -> io::Result<()> {
+    fn send_result(&mut self, id: u64, result: Result<i64, Errno>) -> io::Result<()> {
         self.group.check_active()?;
         let returned = self
             .group
             .listener
             .as_ref()
             .expect("bound listener")
-            .reply_status(id, result)?;
+            .reply_scalar(id, result)?;
         self.finish_broker(returned);
         Ok(())
     }

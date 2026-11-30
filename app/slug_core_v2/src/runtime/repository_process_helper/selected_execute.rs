@@ -119,7 +119,7 @@ pub(super) fn run(
     group
         .bind_listener(listener(local, &handoff, deadline).map_err(at)?)
         .map_err(at)?;
-    supervise(group, executable_fd, &mut broker, &scratch).map_err(at)
+    supervise(group, executable_fd, &plan.argv[0], &mut broker, &scratch).map_err(at)
 }
 
 fn denied() -> io::Error {
@@ -129,6 +129,7 @@ fn denied() -> io::Error {
 fn supervise(
     mut group: TraceGroup,
     executable_fd: u64,
+    executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
 ) -> io::Result<i32> {
@@ -166,7 +167,7 @@ fn supervise(
                     entry.allow()?;
                     exec_entry = true;
                 } else {
-                    admit(entry, broker, scratch, &mut writable)?;
+                    admit(entry, executable_path, broker, scratch, &mut writable)?;
                 }
             }
             Poll::Ready(TraceEvent::Exec(task)) if exec_entry && !running => {
@@ -186,6 +187,7 @@ fn supervise(
 
 fn admit(
     mut entry: trace::ExclusiveEntry<'_>,
+    executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
     writable: &mut [bool; FD_LIMIT as usize],
@@ -212,6 +214,9 @@ fn admit(
         }
         libc::SYS_access | libc::SYS_faccessat | libc::SYS_faccessat2 => {
             return access(entry, broker, scratch);
+        }
+        libc::SYS_readlink | libc::SYS_readlinkat => {
+            return entry.broker_executable_link(executable_path);
         }
         libc::SYS_newfstatat if arg3 == 0 => return stat(entry, broker, scratch),
         _ if trace::requires_broker(call) => {

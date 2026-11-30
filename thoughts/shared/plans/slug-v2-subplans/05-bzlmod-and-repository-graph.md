@@ -103,6 +103,7 @@ query plus locked generate remain open.
 [scratch-namespace]: wp1225-scratch-namespace-2026-11-30.json
 [selected-dynamic]: wp1225-selected-dynamic-2026-11-30.json
 [selected-path-stat]: wp1225-selected-path-stat-2026-11-30.json
+[selected-executable-link]: wp1225-selected-executable-link-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -365,9 +366,13 @@ The installed runner starts a GNU-loaded program. PID 1 checks access on a
 certified descriptor or returns the certified absence errno. An undeclared
 `/etc/ld.so.preload` refuses startup. Pathname `newfstatat` with flags zero uses
 the same certificate and copies one native stat through a live, correlated
-notification. A writer conflict or short copy invalidates the run. Pinned Cargo
-uses this stat shape and also needs a process-owned `/proc/self/exe` result.
+notification. A writer conflict or short copy invalidates the run.
 [GNU startup][selected-dynamic] and [pathname metadata][selected-path-stat].
+
+The tracer uses its private proc pin to confirm the launched task's executable
+link against the sealed guest path. Only the matching `readlink` or `readlinkat`
+text is returned. Cargo's Rust stack guard also reads `/proc/self/maps` via
+glibc `pthread_getattr_np`. [Executable link receipt][selected-executable-link].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

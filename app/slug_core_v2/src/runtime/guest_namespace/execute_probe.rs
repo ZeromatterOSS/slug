@@ -241,6 +241,14 @@ fn installed_selected_dynamic_startup_certifies_pathname_metadata() {
 #include <unistd.h>
 static const struct stat readonly;
 int main(int argc, char **argv) {
+    const char expected[] = "/__slug_module/bin/generator";
+    char link[sizeof expected];
+    memset(link, '!', sizeof link);
+    if (readlinkat(-1, "/proc/self/exe", link, sizeof link) != sizeof expected - 1 ||
+        memcmp(link, expected, sizeof expected - 1) || link[sizeof expected - 1] != '!') return 51;
+    memset(link, '!', sizeof link);
+    if (readlink("/proc/self/exe", link, 4) != 4 || memcmp(link, expected, 4) || link[4] != '!') return 52;
+    if (syscall(SYS_readlinkat, -1, "/proc/self/exe", link, 0) != -1 || errno != EINVAL) return 53;
     struct stat named, descriptor;
     if (access("/etc/ld.so.cache", R_OK) || access("/lib64", X_OK)) return 38;
     if (access("/etc/ld.so.preload", R_OK) != -1 || errno != ENOENT) return 39;
@@ -270,6 +278,14 @@ int main(int argc, char **argv) {
         syscall(SYS_set_tid_address, &named);
         syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &named, 0);
         return 50;
+    }
+    if (argv[1][0] == 'p') {
+        readlinkat(AT_FDCWD, "/proc/self/cwd", link, sizeof link);
+        return 54;
+    }
+    if (argv[1][0] == 'f') {
+        open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+        return 55;
     }
     puts("GNU dynamic output");
     return 37;
@@ -301,6 +317,8 @@ int main(int argc, char **argv) {
         (false, "good"),
         (true, "unowned"),
         (true, "writer"),
+        (true, "proc"),
+        (true, "follow"),
     ] {
         let fixture = Fixture::new(&format!(
             r#"
@@ -328,6 +346,15 @@ ext=module_extension(implementation=impl)
             }
             (true, "writer", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
+            }
+            (true, "proc", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
+            }
+            (true, "follow", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(
+                    error.to_string(),
+                    "selected runtime path lacks a certified read"
+                )
             }
             (_, _, Err(error)) => panic!("selected dynamic startup {case}: {error:?}"),
             _ => panic!("unexpected successful selected dynamic startup {case}"),
