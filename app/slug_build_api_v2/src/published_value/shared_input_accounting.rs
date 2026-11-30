@@ -37,7 +37,7 @@ impl PublishedValueArenaBuilder {
             SharedAdmission::Owner(witness) => (witness.input(), !self.strict_shared_audit),
         };
         let result = (|| {
-            self.charge_visit()?;
+            self.charge_closure_visit()?;
             self.charge_bytes(SHARED_FRAME_BYTES)?;
             self.audit_shared_node(input, depth, certified)
         })();
@@ -52,7 +52,7 @@ impl PublishedValueArenaBuilder {
         depth: usize,
         certified: bool,
     ) -> Result<(), PublishedValueError> {
-        self.charge_visit()?;
+        self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         let full = input.retained_shape();
         self.observe_closure_depth(
@@ -151,7 +151,7 @@ impl PublishedValueArenaBuilder {
             while index < children.len() {
                 // Pay the new iteration/descriptor work and the child frame
                 // BEFORE the child-handle read or recursive invocation.
-                self.charge_visit()?;
+                self.charge_closure_visit()?;
                 self.charge_bytes(SHARED_FRAME_BYTES)?;
                 let child = &children[index];
                 self.audit_shared_node(child, child_depth, certified)?;

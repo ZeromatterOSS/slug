@@ -45,6 +45,62 @@ fn shared(children: Vec<SharedPublicationInput>) -> SharedPublicationInput {
         full,
     }))
 }
+
+#[test]
+fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
+    let leaf = shared(vec![]);
+    let root = shared(vec![leaf.clone(), leaf]);
+    let child_owner = owner(1);
+    let imported = arena(2);
+    let mut draft = PublishedValueArenaBuilder::new();
+    draft.charge_visit().unwrap();
+
+    draft.audit_shared_input_at_depth(&root, 1).unwrap();
+    assert_eq!(draft.intrinsic_shape().visits, 7);
+    assert_eq!(draft.owner_draft_shape().visits, 1);
+
+    draft.audit_owner_shape(&child_owner).unwrap();
+    draft.audit_owner_shape(&child_owner).unwrap();
+    draft.import(imported.clone()).unwrap();
+    draft.import(imported.clone()).unwrap();
+    let intrinsic = draft.intrinsic_shape();
+    assert_eq!(intrinsic.visits, 15);
+    let retained = draft.owner_draft_shape();
+    assert_eq!(retained.visits, 5);
+    assert_eq!(
+        (
+            retained.nodes,
+            retained.edges,
+            retained.bytes,
+            retained.depth
+        ),
+        (
+            intrinsic.nodes,
+            intrinsic.edges,
+            intrinsic.bytes,
+            intrinsic.depth
+        ),
+    );
+    assert_eq!(draft.charged_visits(), 17);
+    assert_eq!(draft.owners().len(), 1);
+    assert_eq!(draft.imports().len(), 1);
+
+    let mut bounded = PublishedValueArenaBuilder::new();
+    bounded
+        .charge_storage(crate::DepsetStorageCharge {
+            visits: NODE_LIMIT - 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        bounded.import(imported),
+        Err(PublishedValueError::Limit("visits")),
+    );
+    assert_eq!(bounded.charged_visits(), NODE_LIMIT);
+    assert_eq!(bounded.owner_draft_shape().visits, NODE_LIMIT - 1);
+    assert!(bounded.imports().is_empty());
+}
+
 #[test]
 fn positive_references_cover_root_prior_owner_shared_children_and_arena_only_bodies() {
     let leaf = shared(vec![]);

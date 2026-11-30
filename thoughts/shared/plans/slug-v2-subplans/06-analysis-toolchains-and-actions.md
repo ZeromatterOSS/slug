@@ -155,6 +155,8 @@ memo drops before owner construction. Distinct arrays retain their full cost.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.
+Configured drafts pay closure lookups and traversal against producer work.
+Owner completion accounts for the declared bodies and reference cells.
 All construction byte forecasts remain fully paid under one fixed 128 MiB joint
 publication policy, shared by retained closure and post-seal projection. This
 explicitly doubles the former aggregate resource envelope; it does not reduce

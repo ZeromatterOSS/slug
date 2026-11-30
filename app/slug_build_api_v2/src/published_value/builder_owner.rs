@@ -57,6 +57,21 @@ impl PublishedValueArenaBuilder {
             depth: self.maximum_depth,
         }
     }
+    /// Intrinsic shape for an owner draft that declares its audited guards.
+    /// The constructor counts their retained bodies and reference cells. This
+    /// draft has already paid the temporary work of walking those closures.
+    pub fn owner_draft_shape(&self) -> PublicationShape {
+        let mut shape = self.intrinsic_shape();
+        shape.visits -= self.closure_walk_visits;
+        shape
+    }
+
+    pub(super) fn charge_closure_visit(&mut self) -> Result<(), PublishedValueError> {
+        self.charge_visit()?;
+        self.closure_walk_visits += 1;
+        Ok(())
+    }
+
     pub(in crate::published_value) fn complete_shape(
         &mut self,
     ) -> Result<PublicationShape, PublishedValueError> {
@@ -128,7 +143,7 @@ impl PublishedValueArenaBuilder {
         owner: &FunctionEvaluationOwner,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        self.charge_visit()?;
+        self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(owner.retained_shape().depth))?;
         let key = owner.storage_identity();

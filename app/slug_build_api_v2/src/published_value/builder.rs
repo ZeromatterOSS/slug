@@ -16,6 +16,8 @@ pub struct PublishedValueArenaBuilder {
     failed_budget: bool,
     // Legacy total includes producer work and full certified owner/shared facts.
     visits: usize,
+    // Lookup and traversal work in the prior-owner, arena and shared-input DAG.
+    closure_walk_visits: usize,
     // Subset of shared_payload.visits whose replay was certified by Owner::new.
     certified_shared_visits: usize,
     strict_shared_audit: bool,

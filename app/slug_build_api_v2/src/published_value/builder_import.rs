@@ -41,7 +41,7 @@ impl PublishedValueArenaBuilder {
         arena: &PublishedValueArena,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        self.charge_visit()?;
+        self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(arena.shape().depth))?;
         let key = arena.identity();
@@ -96,7 +96,7 @@ impl PublishedValueArenaBuilder {
             self.audit_arena_closure(imported, depth.saturating_add(1))?;
         }
         for source in arena.sources() {
-            self.charge_visit()?;
+            self.charge_closure_visit()?;
             if !self.source_seen.contains(&source.storage_identity()) {
                 self.charge_bytes(std::mem::size_of::<CallableSourceAuthority>() * 4)?;
                 self.source_seen.insert(source.storage_identity());

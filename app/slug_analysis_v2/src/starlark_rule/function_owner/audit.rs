@@ -27,7 +27,7 @@ pub(super) struct Audit {
 
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
-        let mut shape = self.native.intrinsic_shape();
+        let mut shape = self.native.owner_draft_shape();
         // This memo belongs only to the draft audit. All of its bytes were
         // admitted while it was live.
         shape.bytes -= mapping_memo_bytes(self.runfiles_mappings.len());
