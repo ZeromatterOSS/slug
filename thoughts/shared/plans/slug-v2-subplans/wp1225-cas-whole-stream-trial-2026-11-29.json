@@ -1,0 +1,129 @@
+{
+  "base": "bde55c9c09602564207b100947d7b746dac9d491",
+  "status": "Diagnostic prototype",
+  "scope": "Four exact required closures from a verified retained Rust Build. The same O3 release-symbols executable drives Slug's current-thread runtime and stock Linux REAPI connector in both modes. Each round warms both modes on one verified NativeLink 1.7.1 store. The second round inverts the order. Timings sum the four verifier calls.",
+  "candidate": "One scoped worker polls a complete ByteStream read when two streams are admitted. The shared channel keeps the existing route, size, SHA-256 and EOF checks. The verifier owns the two-stream cap, sorted outcomes and Source checks. Cancellation wakes and joins the worker.",
+  "closure_sizes": [
+    [
+      96,
+      606150033
+    ],
+    [
+      101,
+      606565832
+    ],
+    [
+      97,
+      606927268
+    ],
+    [
+      98,
+      606932213
+    ]
+  ],
+  "closure_witness": [
+    "/run/media/system/Colossus/dev/.bp.ArWRs9/1-slug/verified-input-closure.json",
+    3210,
+    "a0679511f1e6e0d6fbf9ecae1661067788c989b448ca41497d55c4446da05e35"
+  ],
+  "seed_unique_blobs_and_bytes": [
+    150,
+    607462486
+  ],
+  "same_image_sha256": "aa802efa88a7429f1dd0692ce2771b9e5aead280eb5d91a4fa5f136d3e07ad1e",
+  "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+  "median_readback_ms": {
+    "baseline": 1232.862,
+    "candidate": 923.656
+  },
+  "paired_savings_ms": [
+    311.454,
+    314.902,
+    308.803,
+    311.006,
+    318.747,
+    309.548,
+    321.409,
+    294.354
+  ],
+  "validation": "32 O3 cache tests passed, including retirement while the only IO driver stops polling a pending connection. The earlier multithreaded configuration also improved eight pairs. Active-response EOF stalls and production Source deadline recovery still need candidate coverage.",
+  "next": "Compare a full retained Build and verify response retirement before Source cleanup at the original deadline. Resolve bounded worker ownership and independent review before production integration.",
+  "prior_trial": "wp1225-cas-stream-sha-worker-trial-2026-11-29.json",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/replay-current-first.json",
+      1712,
+      "0088de207de4cf3a932b477938c5db31e42d23e260f282030b4b5e65906bf57d"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/replay-current-reverse.json",
+      1711,
+      "f3a6b757cf8dfc8478923da5ec3f55138a8046f89f33cfdfa177ec7cb8412401"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/replay-first.json",
+      1716,
+      "a0ed556e7570090c7273c32b42fda32aaef16ac663ebe3bbd722fe384a1b79ce"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/replay-repeat.json",
+      1715,
+      "00f9fae89218f1c81117ff8ff143746b0356bbce728eb762cbd27b8eb27d4fde"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/tracked.patch",
+      7198,
+      "5dcc18ebdb52a15c9cdfb9e517023cc18c1344d8ddeeef07c3c323f95782b4e2"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/whole-stream-measured.rs",
+      4955,
+      "e5b91a27f1043ddfdb37f15f571a78de7f25c6e5e7331e91f3194cb8135e7e1c"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/whole-stream-tests.rs",
+      6569,
+      "f44748cfa9d9f43127fbacefd3b17b464bf7dfa2b70122a764a696fdc2f02dd9"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/cas_readback_trial.rs",
+      4115,
+      "d91908f0f676f1abe1f6d91f0498328c33e6bb763cad2ab743500d5822e3a186"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/run-live-replay.py",
+      3502,
+      "f29c027e83a958f6bb4fe04d231e1e60b0a1fd5893348c61cf9216a377560fa4"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/cache-tests.tail",
+      4475,
+      "c4e10ee8ff51aa4357cb64505d7eb1ca80046499acf356bd03c400e116d44c12"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/closure-0.tsv",
+      7473,
+      "34861ae7cc5546032f9024622343b4df6d26050451a0b40b7b8222c5ccbdb57c"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/closure-1.tsv",
+      7860,
+      "a65de66a179b0c27b0244a5ef9ecbee8e775f3b197b56784df6c9460a0542296"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/closure-2.tsv",
+      7541,
+      "daf112133b3bf908069a685f2826528febfa4ae212e893d5cfb7695b3b342dcc"
+    ],
+    [
+      "/var/tmp/slug-wp425-whole-stream.j6CNN9/closure-3.tsv",
+      7624,
+      "164c2b6223383354245d45f8a1f1fcf251ac03b44cf811b50a1197f594124215"
+    ]
+  ]
+}

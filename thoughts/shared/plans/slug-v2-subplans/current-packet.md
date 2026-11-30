@@ -24,8 +24,7 @@ Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
 path and scope before sealed digest reuse. Sealing, refusal, Source64 and quota
 at `abf266471`, lines 30–48. REAPI certifies before effects and publication.
-Review clock changes for finite CAS/worker supervision, drains, one sticky
-Source budget, freshness and cancellation.
+Keep finite CAS/worker supervision, drains, one sticky Source budget, freshness and cancellation.
 Held readers and post-miss Host drift block Execute. Close Process before transport,
 drain on the original clock and keep dormant backing charged. Registry drains
 after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
@@ -46,7 +45,7 @@ trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[SHA handoff][sha-handoff], [backends][sha-backends] and [worker][sha-worker].
+[Whole-stream trial][sha-worker] saved 0.31 s in replay. [Handoff][sha-handoff], [backends][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.
@@ -144,7 +143,7 @@ final review precedes activation.
 Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
 closure [remain open][readiness]. Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
-[Retained Build][prequeue-current] uses primed daemons and empty CAS/AC.
+[Retained Build][prequeue-current] primes both daemons and empties CAS/AC.
 Wall 2.05×–2.15× vs 1.25×, RSS 0.59×–0.86×. SHA-256 leads pre-queue CPU.
 [Query medians][startup-query] (first/repeat ms) are Bazel 784/18, Slug 32/1.8 and Zabel 22/22.
 
@@ -193,7 +192,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json
 [sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
 [sha-backends]: wp1225-required-sha-backends-2026-11-29.json
-[sha-worker]: wp1225-cas-stream-sha-worker-trial-2026-11-29.json
+[sha-worker]: wp1225-cas-whole-stream-trial-2026-11-29.json
 [native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
 [retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
