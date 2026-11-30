@@ -600,7 +600,19 @@ fn native_source_link_reads_charge_content_only_and_refuse_changed_own_route_bef
         &active,
     );
     let before = scope.snapshot();
-    drop(route.read("own").unwrap());
+    {
+        use crate::runtime::repository_root_io::read_work_for_test;
+
+        let work = read_work_for_test::begin();
+        drop(route.read("own").unwrap());
+        assert_eq!(
+            work.snapshot(),
+            read_work_for_test::Snapshot {
+                contents_payload: 3,
+                ..Default::default()
+            }
+        );
+    }
     assert_eq!(scope.snapshot().source_attempts, before.source_attempts);
     assert_eq!(scope.snapshot().decoded_bytes, before.decoded_bytes);
     io.unlink(Path::new("own")).unwrap();

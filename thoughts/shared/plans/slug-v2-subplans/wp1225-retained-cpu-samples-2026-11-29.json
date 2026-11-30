@@ -104,8 +104,43 @@
   "findings": [
     "The 1.25\u00d7 wall gate still fails in both stock pairs. First queue is 2.76\u20132.92 s later for Slug. Both RSS pairs pass.",
     "SHA-256 takes 36\u201338 percent of the sampled pre-queue user CPU and 82\u201384 percent after the queue. About three quarters of pre-queue SHA samples occur after the three-second mark.",
-    "The sampled leaf measures CPU concentration. The owner and overlap with transport await need phase-specific attribution. Split rooted acquisition, upload verification and mandatory CAS readback before choosing a digest optimization."
+    "Owned file observations lead the pre-queue SHA work. Upload and first-action CAS readback each account for about a quarter of it. Later required readbacks account for nearly all post-queue SHA samples."
   ],
+  "sha_attribution": {
+    "method": "Match the captured build ID and executable mapping. The SHA-NI leaf keeps its stack pointer and arrives by tail branch. Validate its saved return address against direct call instructions or the resolved ELF relocation. Resolve the upload and CAS callers through the captured stack and ELF call frame rows. Use static direct callers to distinguish the two rooted reader instantiations and the parent-scoped manifest reader.",
+    "columns": ["owner", "0-slug pre-queue SHA samples", "1-slug pre-queue SHA samples"],
+    "pre_queue": [
+      ["Owned file digest observations", 157, 153],
+      ["Source manifest digests", 84, 81],
+      ["Sealed compressed input verification", 50, 46],
+      ["ByteStream upload verification", 124, 113],
+      ["Required CAS readback", 122, 115],
+      ["Builtin repository file verification", 4, 5]
+    ],
+    "post_queue_required_sha_samples": [[353, 354], [345, 348]],
+    "post_queue_columns": ["required", "total"],
+    "raw": [
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/sites.json", 5091, "16d38f4eba83cb721d1d10091bcfeb00c722c43a242773d61fd9fe35b38f2cb5"],
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/sha-return-sites.py", 10816, "f46748545170227727a56ae04d482bee03df68d40bd0ab08ac72e73a2babe536"],
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/disassembled-callers.tail", 7372, "0916c9b7b75d5b45baf93e479c11a31bcccd135247c31643b10b1c81cce0bc59"]
+    ]
+  },
+  "routed_owned_read": {
+    "change": "The owned-body route uses RootIo::read_file_contents when its exact byte comparison supplies the result. The existing framed reader checks regularity, name, FD, activity, size and EOF.",
+    "validation": "The native fixture fails the new work assertion on the original implementation and passes with the stat-only reader. All 15 selected ordinary Core checks and the O3 installed cquery passed. The retained candidate Build matched the pinned CrateInfo, four ordered actions, full input closures, six sealed XZ hashes, packed Source and executable.",
+    "core_sha256": "7841483edaa602a68554c1dfba7fc707f6fc6d5af0214f2a6e20a5b6a7e8a5e2",
+    "installed_o3_sha256": "2f0baa215b32d588990a960377368cc45e33c9a73c16ef26586831233cf06572",
+    "read_columns": ["digest payload bytes", "SHA bytes", "content payload bytes"],
+    "observed_before_after": [[3, 3, 0], [0, 0, 3]],
+    "retained_candidate": ["0-slug", 6876688936, 4879935851, 650624, 650624],
+    "gate": "One protected retained candidate lane qualifies behavior. The stock paired wall gate remains open.",
+    "raw": [
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/red-test.tail", 1208, "4ed93464abda86a739663d7c245ac682f527c923160160f8800dfde140e94219"],
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/green-test.tail", 282, "98828da03f082e0ce6f0d9e75ce0d47943cc42f204a0a3636f34bf285314500d"],
+      ["/var/tmp/slug-wp425-sha-owners.JGUeoY/ordinary.tail", 2148, "4c2db45445e9510b0189a00a76b56b9e4945248f163e30deba817fac565442d3"],
+      ["/run/media/system/Colossus/dev/.bp.Ix5sDK/summary.json", 2463, "297ff2805dd44586e38528cc387b8c2b5c3d14bfe8a78a3cbc9bfca5f00c3e24"]
+    ]
+  },
   "raw_columns": [
     "path",
     "bytes",

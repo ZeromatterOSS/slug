@@ -315,7 +315,7 @@ impl<'a> RouteRoots<'a> {
                 )?;
                 let mut offset = 0usize;
                 let captured = body.with_range_comparison(|compare| {
-                    io.read_file(
+                    io.read_file_contents(
                         relative,
                         &|| (self.active)() && self.scope.check().is_ok(),
                         |chunk| {
