@@ -2,12 +2,12 @@
 use std::ffi::CStr;
 use std::os::fd::AsFd;
 
+use super::super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::super::selected_runtime_volume::OpenResult;
 use super::writers::WriteRange;
 use super::*;
 use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 
-const MAX_PATH: usize = 4096;
 const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
 
 impl TraceGroup {
@@ -122,7 +122,7 @@ impl ExclusiveEntry<'_> {
         {
             return Err(invalid());
         }
-        let mut bytes = [0u8; MAX_PATH];
+        let mut bytes = [0u8; OPEN_PATH_BYTES];
         let path = self.read_c_string(1, &mut bytes)?;
         if !path.to_bytes().starts_with(b"/") {
             return Err(invalid());
@@ -183,7 +183,7 @@ impl Drop for ExclusiveEntry<'_> {
 
 fn read_c_string(tid: libc::pid_t, mut address: usize, output: &mut [u8]) -> io::Result<&CStr> {
     const WORD: usize = size_of::<libc::c_ulong>();
-    let limit = output.len().min(MAX_PATH);
+    let limit = output.len().min(OPEN_PATH_BYTES);
     let mut filled = 0;
     while filled < limit {
         let aligned = address & !(WORD - 1);

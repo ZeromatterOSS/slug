@@ -47,13 +47,13 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-Protected O3 checks passed paired runtime/scratch attachment, sealed loader
-resolution and native openat descriptor replies in separate fixtures. The
+Protected O3 checks passed paired runtime/scratch attachment and delivered the
+sealed loader descriptor to a traced child over a private broker channel. The
 self-query still stops at crate-universe's scratch path `get_child`. Runtime closure,
 access mediation, confined execution and capture, broader Rust coverage,
 Slug closure, Stage 10 and whole-goal memory fit remain open. Finish
 correctness before resuming broader performance work.
-[Brokered open receipt](./slug-v2-subplans/wp1225-selected-broker-open-2026-11-30.json).
+[Broker channel receipt](./slug-v2-subplans/wp1225-selected-read-relay-2026-11-30.json).
 
 ### Bootstrap command queue
 

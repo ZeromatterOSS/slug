@@ -11,6 +11,11 @@ use slug_loading_v2::GuestNamespaceOperation;
 
 use super::*;
 
+#[path = "selected_runtime_open_channel.rs"]
+mod channel;
+pub(in crate::runtime) use channel::OPEN_PATH_BYTES;
+pub(in crate::runtime) use channel::OpenChannel;
+
 pub(in crate::runtime) enum OpenResult<T> {
     File(T),
     Missing(MissingOpen),
@@ -44,8 +49,22 @@ impl AsFd for SealedRead<'_> {
 }
 
 impl SelectedWorkspace {
-    /// The workspace holds both mounts while the injected descriptor is live.
-    /// This broker may only resolve immutable bytes in the sealed runtime.
+    pub(in crate::runtime) fn serve_runtime_read(
+        &self,
+        channel: &mut OpenChannel<'_>,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        channel.serve(|path| {
+            self.open_runtime_read(path, active)
+                .map_err(|error| match error {
+                    PhysicalRootError::Io(error) => error,
+                    _ => io::ErrorKind::PermissionDenied.into(),
+                })
+        })
+    }
+
+    /// The returned descriptor and its local credit borrow the paired mounts.
+    /// A caller transferring the descriptor retains the workspace through reap.
     pub(in crate::runtime) fn open_runtime_read(
         &self,
         path: &CStr,

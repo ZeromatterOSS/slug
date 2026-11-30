@@ -542,6 +542,8 @@ pub(super) enum Kind {
     ViewIncoming = 11,
     ViewSuccessor = 12,
     SelectedScratchIncoming = 13,
+    SelectedRead = 14,
+    SelectedReadReply = 15,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -560,6 +562,8 @@ impl TryFrom<u8> for Kind {
             11 => Ok(Self::ViewIncoming),
             12 => Ok(Self::ViewSuccessor),
             13 => Ok(Self::SelectedScratchIncoming),
+            14 => Ok(Self::SelectedRead),
+            15 => Ok(Self::SelectedReadReply),
             _ => Err(invalid()),
         }
     }
@@ -677,18 +681,27 @@ pub(super) fn check_socket(fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn send(fd: BorrowedFd<'_>, frame: &Frame, rights: &[BorrowedFd<'_>]) -> io::Result<()> {
+    send_body(fd, frame, rights, &[])
+}
+
+pub(super) fn send_body(
+    fd: BorrowedFd<'_>,
+    frame: &Frame,
+    rights: &[BorrowedFd<'_>],
+    body: &[u8],
+) -> io::Result<()> {
     if rights.len() > 3 {
         return Err(invalid());
     }
     let bytes = frame.bytes();
-    let mut io = libc::iovec {
-        iov_base: bytes.as_ptr().cast_mut().cast(),
-        iov_len: bytes.len(),
-    };
+    let mut io = [bytes.as_slice(), body].map(|slice| libc::iovec {
+        iov_base: slice.as_ptr().cast_mut().cast(),
+        iov_len: slice.len(),
+    });
     let mut control = Control([0; 128]);
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut io;
-    msg.msg_iovlen = 1;
+    msg.msg_iov = io.as_mut_ptr();
+    msg.msg_iovlen = if body.is_empty() { 1 } else { 2 };
     if !rights.is_empty() {
         msg.msg_control = control.0.as_mut_ptr().cast();
         msg.msg_controllen =
@@ -723,7 +736,7 @@ pub(super) fn send(fd: BorrowedFd<'_>, frame: &Frame, rights: &[BorrowedFd<'_>])
             }
             return Err(e);
         }
-        return if n as usize == bytes.len() {
+        return if n as usize == bytes.len() + body.len() {
             Ok(())
         } else {
             Err(invalid())
@@ -733,17 +746,38 @@ pub(super) fn send(fd: BorrowedFd<'_>, frame: &Frame, rights: &[BorrowedFd<'_>])
 /// Nonblocking receive. Every delivered SCM_RIGHTS descriptor is owned before
 /// validation, including an oversized/truncated/malformed/unexpected packet.
 pub(super) fn receive(fd: BorrowedFd<'_>) -> io::Result<(Frame, Vec<File>)> {
-    let mut bytes = [0; FRAME_LEN + 1];
-    let mut io = libc::iovec {
-        iov_base: bytes.as_mut_ptr().cast(),
-        iov_len: bytes.len(),
-    };
+    let (frame, files, _) = receive_body(fd, &mut [], 3)?;
+    Ok((frame, files))
+}
+
+pub(super) fn receive_body(
+    fd: BorrowedFd<'_>,
+    body: &mut [u8],
+    max_rights: usize,
+) -> io::Result<(Frame, Vec<File>, usize)> {
+    if max_rights > 3 {
+        return Err(invalid());
+    }
+    let mut bytes = [0; FRAME_LEN];
+    let mut io = [
+        libc::iovec {
+            iov_base: bytes.as_mut_ptr().cast(),
+            iov_len: bytes.len(),
+        },
+        libc::iovec {
+            iov_base: body.as_mut_ptr().cast(),
+            iov_len: body.len(),
+        },
+    ];
     let mut control = Control([0; 128]);
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut io;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control.0.as_mut_ptr().cast();
-    msg.msg_controllen = unsafe { libc::CMSG_LEN(3 * std::mem::size_of::<i32>() as u32) } as usize;
+    msg.msg_iov = io.as_mut_ptr();
+    msg.msg_iovlen = if body.is_empty() { 1 } else { 2 };
+    if max_rights != 0 {
+        msg.msg_control = control.0.as_mut_ptr().cast();
+        msg.msg_controllen =
+            unsafe { libc::CMSG_LEN((max_rights * std::mem::size_of::<i32>()) as u32) } as usize;
+    }
     let n = loop {
         let n = unsafe {
             libc::recvmsg(
@@ -780,7 +814,7 @@ pub(super) fn receive(fd: BorrowedFd<'_>) -> io::Result<(Frame, Vec<File>)> {
                 for i in 0..len / std::mem::size_of::<i32>() {
                     let raw = libc::CMSG_DATA(c).cast::<i32>().add(i).read_unaligned();
                     let owner = OwnedFd::from_raw_fd(raw);
-                    if count < descriptors.len() {
+                    if count < max_rights {
                         descriptors[count] = Some(owner);
                         count += 1;
                     } else {
@@ -794,15 +828,19 @@ pub(super) fn receive(fd: BorrowedFd<'_>) -> io::Result<(Frame, Vec<File>)> {
             c = libc::CMSG_NXTHDR(&msg, c);
         }
     }
-    if bad || count > 3 || msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0 {
+    if bad
+        || msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0
+        || n < FRAME_LEN
+        || n - FRAME_LEN > body.len()
+    {
         return Err(invalid());
     }
-    let frame = Frame::decode(&bytes[..n])?;
+    let frame = Frame::decode(&bytes)?;
     let mut files = Vec::with_capacity(count);
     for owner in descriptors.iter_mut().take(count) {
         files.push(File::from(owner.take().unwrap()));
     }
-    Ok((frame, files))
+    Ok((frame, files, n - FRAME_LEN))
 }
 
 #[cfg(test)]

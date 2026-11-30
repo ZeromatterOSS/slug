@@ -783,6 +783,14 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
         let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         assert!(paired.open_runtime_read(&spelling, &|| true).is_err());
     }
+    open_probe::run(
+        &paired,
+        &resources,
+        &Path::new("/").join(&loader_through_alias),
+        &absent,
+        &loader.join("child"),
+        &positive,
+    );
 
     assert_eq!(read(fd, generator), wire(1));
     assert_eq!(
@@ -1755,3 +1763,7 @@ fn guest_view_genuine_current_label_tree_runtime_overlap_refuses_composition() {
 
 #[path = "tests/data.rs"]
 mod data;
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "open_probe.rs"]
+mod open_probe;
