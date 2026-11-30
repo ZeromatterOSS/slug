@@ -1,0 +1,183 @@
+{
+  "source": "75a5d05b6c4e1e2c08bfde89e47a81de6b011367",
+  "prior": [
+    "wp1225-source-manifest-file-sizes-2026-11-29.json",
+    "wp1225-current-source-archive-phases-2026-11-29.json",
+    "wp1225-current-protected-correctness-2026-11-29.json",
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-rooted-name-reuse-2026-11-29.json"
+  ],
+  "scope": "Eight protected installed O3 lanes with ABBA and BAAB order. Exact Bazel CrateInfo primes each retained Slug daemon. First Build uses empty verifying NativeLink 1.7.1 CAS/AC, then repeat uses the same daemon and populated backend.",
+  "candidate": "Borrow one prepaid 64 KiB stack buffer per Source capture. Serial reads, ordinary copying and the caller-side digest-window read share it; credited helpers use their own scratch. SHA, scope, fresh physical association and EOF are unchanged.",
+  "donor": "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a src/memory/scratch.zig bounded phase-owned scratch. Slug uses one Rust borrow and existing storage credit with no arena or retained allocation.",
+  "assembly": "Baseline O3 parent digest contains a 64 KiB zero-fill. Candidate moves the clear to capture_tree entry. Candidate parent digest contains no clear. The prior complete census counts 8218 file reads across both passes, implying about 511 MiB less explicit initialization after allowing for helper reads.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "images_sha256": {
+    "baseline_sha256": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "slug_sha256": "145defa94c15cbb6ed3cd63448e373d5b3c619b98258fe853ecf694b80597afc",
+    "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "lane_columns": [
+    "tool",
+    "prime_ns",
+    "first_build_ns",
+    "first_queue_ns",
+    "first_peak_kib",
+    "repeat_build_ns",
+    "repeat_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        10880916189,
+        6564222921,
+        4869989973,
+        647888,
+        4289059540,
+        678180
+      ],
+      [
+        "candidate",
+        11051309276,
+        6333778559,
+        4642335082,
+        653056,
+        4245514960,
+        673136
+      ],
+      [
+        "candidate",
+        10998869650,
+        6375658553,
+        4686869566,
+        650544,
+        4300937786,
+        673768
+      ],
+      [
+        "baseline",
+        11031064237,
+        6452378863,
+        4765165612,
+        650604,
+        4368345200,
+        675168
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        11045230462,
+        6471286337,
+        4765009062,
+        647796,
+        4272360745,
+        673720
+      ],
+      [
+        "baseline",
+        10994044982,
+        6471764070,
+        4772717522,
+        652996,
+        4300606785,
+        675560
+      ],
+      [
+        "baseline",
+        11027131571,
+        6462300112,
+        4764755231,
+        651864,
+        4306785219,
+        673268
+      ],
+      [
+        "candidate",
+        11037663783,
+        6462043751,
+        4734447713,
+        647416,
+        4324949380,
+        678012
+      ]
+    ]
+  },
+  "pair_columns": [
+    "order",
+    "baseline",
+    "candidate",
+    "prime_saved_ms",
+    "first_saved_ms",
+    "first_queue_saved_ms",
+    "repeat_saved_ms",
+    "baseline_first_peak_kib",
+    "candidate_first_peak_kib",
+    "baseline_repeat_peak_kib",
+    "candidate_repeat_peak_kib"
+  ],
+  "pairs": [
+    [
+      "abba",
+      0,
+      1,
+      -170.393,
+      230.444,
+      227.655,
+      43.545,
+      647888,
+      653056,
+      678180,
+      673136
+    ],
+    [
+      "abba",
+      3,
+      2,
+      32.195,
+      76.72,
+      78.296,
+      67.407,
+      650604,
+      650544,
+      675168,
+      673768
+    ],
+    [
+      "baab",
+      1,
+      0,
+      -51.185,
+      0.478,
+      7.708,
+      28.246,
+      652996,
+      647796,
+      675560,
+      673720
+    ],
+    [
+      "baab",
+      2,
+      3,
+      -10.532,
+      0.256,
+      30.308,
+      -18.164,
+      651864,
+      647416,
+      673268,
+      678012
+    ]
+  ],
+  "validation": "21 exact rooted and digest-window tests passed under O3, including a poisoned reused buffer, shorter file and parent replacement refusal. Independent source review accepted existing credit and scope, EOF and frame preservation. All eight lanes verify four exact worker outputs and closures, the published executable, six sealed XZ SHA-256 values and the packed Source digest. Each repeat uses four AC hits with no uploads.",
+  "decision_rule": "Retain only with exact lane outputs and closures, positive first-queue savings in both alternating orders, and no whole-Build or RSS regression.",
+  "decision": "Adopt. All four first-queue pairs improve. First Build and repeat improve in both order means. Peak RSS differences change sign with ordering. CrateInfo is 69 ms slower in ABBA and 31 ms slower in BAAB order means. Combined CrateInfo and first Build saves 84 ms in ABBA and loses 30 ms in BAAB. Attribute only the removed zero-fill directly to the scratch layout.",
+  "residual": "The prior paired retained 1.25× Bazel gate is open. The next separately bounded trial is ordered upload SHA with lookahead inside one verified reader, subject to existing credit, cancellation, and publication controls.",
+  "raw_manifest": [
+    "/var/tmp/slug-wp425-manifest-buffer.CQF5xh/raw-manifest.json",
+    7034,
+    "8c7d3326cbeb72a17cd504c01b0907fd81f1b9f0d0474492f4c5cb0bec20b32e"
+  ]
+}

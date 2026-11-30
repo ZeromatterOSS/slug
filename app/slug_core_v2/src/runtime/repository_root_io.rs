@@ -22,6 +22,8 @@ use sha2::Sha256;
 
 mod linux;
 
+pub(super) const FILE_READ_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Local operation bounds, not physical quota or a command-wide memory receipt.
 /// The path allowance is relative: the owner must first subtract display-prefix
 /// bytes from its admitted absolute-path limit. No API normalizes input paths.
@@ -120,9 +122,10 @@ impl DigestParent<'_, '_> {
         &self,
         relative: &Path,
         active: &dyn Fn() -> bool,
+        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
     ) -> io::Result<FileCapture> {
         self.source
-            .read_file_digest(relative, active, Some(&self.directory), |_| Ok(()))
+            .read_file_digest(relative, active, Some(&self.directory), buffer, |_| Ok(()))
     }
 }
 
@@ -393,7 +396,17 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
-        self.read_file_digest(relative, active, None, capture)
+        self.read_file_with_buffer(relative, active, &mut [0; FILE_READ_BUFFER_BYTES], capture)
+    }
+
+    pub(super) fn read_file_with_buffer(
+        &self,
+        relative: &Path,
+        active: &dyn Fn() -> bool,
+        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
+        capture: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<FileCapture> {
+        self.read_file_digest(relative, active, None, buffer, capture)
     }
 
     pub(super) fn open_digest_parent(
@@ -413,10 +426,11 @@ impl<'root> RootIo<'root> {
         relative: &Path,
         active: &dyn Fn() -> bool,
         parent: Option<&File>,
+        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
         let (metadata, digest) =
-            self.read_file_kernel::<true>(relative, active, parent, capture)?;
+            self.read_file_kernel::<true>(relative, active, parent, buffer, capture)?;
         Ok(FileCapture {
             metadata,
             digest: digest.ok_or_else(|| invalid("required rooted digest was not derived"))?,
@@ -431,8 +445,14 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<libc::stat> {
-        self.read_file_kernel::<false>(relative, active, None, capture)
-            .map(|(metadata, _)| metadata)
+        self.read_file_kernel::<false>(
+            relative,
+            active,
+            None,
+            &mut [0; FILE_READ_BUFFER_BYTES],
+            capture,
+        )
+        .map(|(metadata, _)| metadata)
     }
 
     fn read_file_kernel<const DERIVE_DIGEST: bool>(
@@ -440,6 +460,7 @@ impl<'root> RootIo<'root> {
         relative: &Path,
         active: &dyn Fn() -> bool,
         parent: Option<&File>,
+        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
         mut capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<(libc::stat, Option<[u8; 32]>)> {
         check_active(active)?;
@@ -452,7 +473,6 @@ impl<'root> RootIo<'root> {
         let before = self.check_regular(&file)?;
         let mut remaining = u64::try_from(before.st_size).map_err(|_| limit())?;
         self.admit_file_size(remaining)?;
-        let mut buffer = [0u8; 64 * 1024];
         // Only a digest-returning API requests SHA; both result classes retain
         // the same complete byte stream and opened/named-frame checks.
         let mut digest = DERIVE_DIGEST.then(Sha256::new);

@@ -111,7 +111,7 @@ const ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS_BYTES: u64 = 64 * 1024 * 1024;
 // Three temporary descriptors are positively counted in the separate native
 // bank. Fixed credits cover actual native buffers/control, never kernel RAM.
-const IO_SCRATCH: usize = 64 * 1024
+const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
     + 8192
     + 4 * 4096
     + 4096

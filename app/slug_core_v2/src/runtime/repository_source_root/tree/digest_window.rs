@@ -44,6 +44,7 @@ impl DigestWindow {
         index: usize,
         resources: &Arc<RepositoryRootResources>,
         running: &(dyn Fn() -> bool + Sync),
+        file_buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
     ) -> Option<io::Result<FileCapture>> {
         for slot in &mut self.ready {
             if slot.as_ref().is_some_and(|file| file.index == index) {
@@ -109,7 +110,12 @@ impl DigestWindow {
             if handles.iter().all(Option::is_none) {
                 return None;
             }
-            let current = source.digest_file(Path::new(walk[index].entry.path()), running);
+            let current = source.read_file_with_buffer(
+                Path::new(walk[index].entry.path()),
+                running,
+                file_buffer,
+                |_| Ok(()),
+            );
             if current.is_err() {
                 stop.store(true, Relaxed);
             }

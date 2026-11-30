@@ -9,13 +9,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
 [Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
 [Ordered File][ordered-files] saved 73 ms to first queue.
-[Archive SHA][archive-handoff] saves 291 ms on repeat Build. [CrateInfo][earned-digests]
+[Archive SHA][archive-handoff] saves 291 ms on repeat. [CrateInfo][earned-digests]
 earns zero. [Native recurrence][native-recurrence] matched 273 slots.
-[TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
+[TAR][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [O3 Core sweep][installed-sweep] covered 1,222 ordinary cases.
-[Rooted names][source-archive-phases] reuse scratch.
+[Source scratch][source-archive-phases] cuts queue wait 8–228 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -224,7 +224,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-create]: wp1225-source-fused-parent-create-2026-11-29.json
 [source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
-[source-archive-phases]: wp1225-rooted-name-reuse-2026-11-29.json
+[source-archive-phases]: wp1225-source-manifest-buffer-2026-11-30.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [native-placement]: wp1225-frozen-proof-window-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json

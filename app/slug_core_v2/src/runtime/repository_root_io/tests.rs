@@ -441,28 +441,29 @@ fn parent_digest_rechecks_the_full_name_after_reading() {
     let directory = fixture.path().join("parent");
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("first"), b"first").unwrap();
-    fs::write(directory.join("second"), b"second").unwrap();
+    fs::write(directory.join("second"), b"x").unwrap();
     let root = File::open(fixture.path()).unwrap();
     let io = RootIo::new(&root, limits()).unwrap();
     let parent = io
         .open_digest_parent(Path::new("parent"), &|| true)
         .unwrap();
 
+    let mut buffer = [0xff; FILE_READ_BUFFER_BYTES];
     let first = parent
-        .digest_file(Path::new("parent/first"), &|| true)
+        .digest_file(Path::new("parent/first"), &|| true, &mut buffer)
         .unwrap();
     assert_eq!(first.digest, <[u8; 32]>::from(Sha256::digest(b"first")));
     let second = parent
-        .digest_file(Path::new("parent/second"), &|| true)
+        .digest_file(Path::new("parent/second"), &|| true, &mut buffer)
         .unwrap();
-    assert_eq!(second.digest, <[u8; 32]>::from(Sha256::digest(b"second")));
+    assert_eq!(second.digest, <[u8; 32]>::from(Sha256::digest(b"x")));
 
     fs::rename(&directory, fixture.path().join("moved")).unwrap();
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("second"), b"second").unwrap();
     assert!(
         parent
-            .digest_file(Path::new("parent/second"), &|| true)
+            .digest_file(Path::new("parent/second"), &|| true, &mut buffer)
             .is_err()
     );
     assert_eq!(read(&io, "parent/second"), b"second");

@@ -9,6 +9,7 @@ use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_PATH;
 
 use super::*;
 use crate::runtime::repository_root_io::DigestParent;
+use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::RootedFrame;
 
 #[path = "tree/digest_window.rs"]
@@ -161,6 +162,7 @@ fn capture_tree(
     // Lookahead workers reserve their own descriptors.
     let _scratch = resources.reserve(2 * IO_SCRATCH + REPOSITORY_SOURCE_SNAPSHOT_PATH, 8, 0)?;
     let mut directory_path = [0; REPOSITORY_SOURCE_SNAPSHOT_PATH];
+    let mut file_buffer = [0; FILE_READ_BUFFER_BYTES];
     let mut walk = walk_storage(REPOSITORY_SOURCE_SNAPSHOT_ENTRIES)?;
     let root = source.root_stat()?;
     if root.st_mode & libc::S_IFMT != libc::S_IFDIR {
@@ -251,7 +253,7 @@ fn capture_tree(
                     .as_mut()
                     .zip(native_running.as_ref())
                     .and_then(|(window, running)| {
-                        window.read(source, &walk, index, resources, running)
+                        window.read(source, &walk, index, resources, running, &mut file_buffer)
                     });
                 let path = Path::new(walk[index].entry.path());
                 let mut output = destination
@@ -273,23 +275,25 @@ fn capture_tree(
                             let opened = source.open_digest_parent(parent, &running)?;
                             digest_parent = Some((index, opened));
                         }
-                        digest_parent
-                            .as_ref()
-                            .unwrap()
-                            .1
-                            .digest_file(path, &running)?
+                        digest_parent.as_ref().unwrap().1.digest_file(
+                            path,
+                            &running,
+                            &mut file_buffer,
+                        )?
                     }
-                    None => source.read_file(path, &running, |bytes| {
-                        if let Some(file) = &mut output {
-                            crate::runtime::repository_io::source_service::write_counted(
-                                file,
-                                bytes,
-                                &running,
-                                Some(scope),
-                            )?;
-                        }
-                        Ok(())
-                    })?,
+                    None => {
+                        source.read_file_with_buffer(path, &running, &mut file_buffer, |bytes| {
+                            if let Some(file) = &mut output {
+                                crate::runtime::repository_io::source_service::write_counted(
+                                    file,
+                                    bytes,
+                                    &running,
+                                    Some(scope),
+                                )?;
+                            }
+                            Ok(())
+                        })?
+                    }
                 };
                 if !framed.matches(&captured.metadata) {
                     return Err(PhysicalRootError::Snapshot);

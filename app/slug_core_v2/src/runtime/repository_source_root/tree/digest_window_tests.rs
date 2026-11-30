@@ -54,9 +54,10 @@ fn cross_directory_results_reopen_the_current_frame_and_refund_helpers() {
     let source = RootIo::new(&file, limits()).unwrap();
     let resources = bank();
     let before = resources.snapshot();
+    let mut file_buffer = [0; FILE_READ_BUFFER_BYTES];
     let mut window = DigestWindow::with_width(2);
     let captured = window
-        .read(&source, &entries, 0, &resources, &|| true)
+        .read(&source, &entries, 0, &resources, &|| true, &mut file_buffer)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -68,7 +69,7 @@ fn cross_directory_results_reopen_the_current_frame_and_refund_helpers() {
     );
     assert!(
         window
-            .read(&source, &entries, 1, &resources, &|| true)
+            .read(&source, &entries, 1, &resources, &|| true, &mut file_buffer)
             .is_none()
     );
     assert_eq!(resources.snapshot().retained_bytes, before.retained_bytes);
@@ -77,11 +78,11 @@ fn cross_directory_results_reopen_the_current_frame_and_refund_helpers() {
     regular(root.path(), "replacement", MIN_FILE_BYTES + 11, 0x33);
     std::fs::rename(root.path().join("replacement"), root.path().join("c/body")).unwrap();
     let replacement = window
-        .read(&source, &entries, 2, &resources, &|| true)
+        .read(&source, &entries, 2, &resources, &|| true, &mut file_buffer)
         .unwrap();
     assert!(replacement.is_err());
     let captured = window
-        .read(&source, &entries, 3, &resources, &|| true)
+        .read(&source, &entries, 3, &resources, &|| true, &mut file_buffer)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -105,11 +106,12 @@ fn refusal_and_inactive_slot_keep_order_and_serial_fallback() {
     let file = File::open(root.path()).unwrap();
     let source = RootIo::new(&file, limits()).unwrap();
     let resources = bank();
+    let mut file_buffer = [0; FILE_READ_BUFFER_BYTES];
     let mut window = DigestWindow::with_width(2);
     let lease = resources.reserve_optional(0, 3, 0).unwrap();
     assert!(
         window
-            .read(&source, &entries, 0, &resources, &|| true)
+            .read(&source, &entries, 0, &resources, &|| true, &mut file_buffer)
             .is_none()
     );
     assert!(window.ready.iter().all(Option::is_none));
@@ -119,13 +121,20 @@ fn refusal_and_inactive_slot_keep_order_and_serial_fallback() {
     std::fs::remove_file(root.path().join("c/body")).unwrap();
     assert!(
         window
-            .read(&source, &entries, 0, &resources, &|| true)
+            .read(&source, &entries, 0, &resources, &|| true, &mut file_buffer)
             .unwrap()
             .is_ok()
     );
     assert_eq!(
         window
-            .read(&source, &entries, 1, &resources, &|| false)
+            .read(
+                &source,
+                &entries,
+                1,
+                &resources,
+                &|| false,
+                &mut file_buffer
+            )
             .unwrap()
             .err()
             .unwrap()
@@ -134,7 +143,7 @@ fn refusal_and_inactive_slot_keep_order_and_serial_fallback() {
     );
     assert_eq!(
         window
-            .read(&source, &entries, 2, &resources, &|| true)
+            .read(&source, &entries, 2, &resources, &|| true, &mut file_buffer)
             .unwrap()
             .err()
             .unwrap()
