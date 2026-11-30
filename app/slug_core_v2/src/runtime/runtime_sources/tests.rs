@@ -812,7 +812,7 @@ fn runtime_sources_invalid_second_before_first_proof_or_factory_and_live_control
     );
     let k = key(&f);
     let deadline = Instant::now() + Duration::from_secs(15);
-    let _storage = prepare::Storage::new(&f.runtime, p.declarations().len()).unwrap();
+    let _storage = prepare::Storage::new(&f.runtime, &p).unwrap();
     let (mut guard, plan, reachable) = current_plan(&f, &p, &k);
     let resources = &f.runtime.scratch_resources;
     guard.command.as_mut().unwrap().scratch_metadata = Some(
@@ -946,7 +946,7 @@ fn runtime_sources_invalid_second_before_first_proof_or_factory_and_live_control
     guard.discard().unwrap();
     f.restored();
     // Recompute normal facts after rename/restore; do not repair a certificate.
-    let _next_storage = prepare::Storage::new(&f.runtime, p.declarations().len()).unwrap();
+    let _next_storage = prepare::Storage::new(&f.runtime, &p).unwrap();
     let (mut guard, plan, reachable) = current_plan(&f, &p, &k);
     guard.command.as_mut().unwrap().scratch_metadata = Some(
         selected_tool_source::ScratchMetadataState::new(plan.tool_requests(), resources).unwrap(),

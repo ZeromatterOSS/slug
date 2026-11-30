@@ -16,8 +16,8 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Scratch setup][scratch-volume] and [loader alias][runtime-alias] passed.
-Runtime assets, execute/capture and self-query remain open. Correctness first.
+[Scratch setup][scratch-volume] and [loader assets][runtime-assets] passed.
+Runtime closure, execute/capture and self-query remain open. Correctness first.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -141,7 +141,7 @@ Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] uses empty CAS/AC after both primes.
 [Wall and first queue][prequeue-current] remain slower.
-[Cold and retained query][startup-query] medians.
+[Query medians][startup-query].
 
 ## Evidence and history
 
@@ -178,7 +178,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
-[runtime-alias]: wp1225-runtime-alias-2026-11-30.json
+[runtime-assets]: wp1225-runtime-startup-assets-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

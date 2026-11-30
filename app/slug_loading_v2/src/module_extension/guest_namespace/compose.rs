@@ -437,6 +437,7 @@ pub(super) fn build(
         .map_err(|_| GuestNamespaceFactsError::Operational)?;
     let (mounts, length) = scopes(&profile)?;
     let mut totals = Totals::default();
+    let mut missing = 0;
     for scope in mounts[..length].iter().flatten() {
         visit(*scope, &profile, &mut |r| {
             active(check)?;
@@ -449,6 +450,10 @@ pub(super) fn build(
             };
             totals.add(r.root, r.suffix, size(r.data), target_bytes, policy)
         })?;
+        if scope.image.is_some_and(ObservedInputImage::is_missing_root) {
+            totals.add(scope.root, "", 0, 0, policy)?;
+            missing += 1;
+        }
         parents(scope.root, &mut |p| totals.add(p, "", 0, 0, policy))?;
     }
     if let Some(data) = &data_sources {
@@ -462,7 +467,7 @@ pub(super) fn build(
             parents(r.root, &mut |p| totals.add(p, "", 0, 0, policy))
         })?;
     }
-    let mut nodes = reserve::<GuestNamespaceNode>(&mut credit, totals.entries)?;
+    let mut nodes = reserve::<GuestNamespaceNode>(&mut credit, totals.entries - missing)?;
     for scope in mounts[..length].iter().flatten() {
         if !scope.duplicate {
             visit(*scope, &profile, &mut |r| {
@@ -471,10 +476,9 @@ pub(super) fn build(
         }
         parents(scope.root, &mut |p| {
             let mut row = scaffold(p, policy);
-            if scope
-                .image
-                .is_some_and(|image| image.is_regular_file_root() || image.is_symlink_root())
-            {
+            if scope.image.is_some_and(|image| {
+                image.is_regular_file_root() || image.is_symlink_root() || image.is_missing_root()
+            }) {
                 row.binding = GuestNamespaceBinding::DataScaffold;
             }
             append(&mut nodes, &mut credit, row, policy, check)

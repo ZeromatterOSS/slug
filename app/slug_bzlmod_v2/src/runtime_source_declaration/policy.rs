@@ -17,12 +17,19 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use super::types::*;
 
 #[derive(Debug, Eq, PartialEq, Hash, Allocative)]
+enum HostLeafKind {
+    File,
+    Alias,
+    Missing,
+}
+
+#[derive(Debug, Eq, PartialEq, Hash, Allocative)]
 enum Selector {
     Host(ImageChargedPath),
     HostLeaf {
         parent: ImageChargedPath,
         path: ImageChargedPath,
-        alias: bool,
+        kind: HostLeafKind,
     },
     Workspace(BudgetedImageBlock<Vec<RuntimeSourceComponent>>),
     Label(
@@ -54,6 +61,10 @@ pub enum RuntimeSourceSelectorRef<'a> {
         parent: &'a ImageChargedPath,
         path: &'a ImageChargedPath,
     },
+    ExplicitHostMissing {
+        parent: &'a ImageChargedPath,
+        path: &'a ImageChargedPath,
+    },
     WorkspaceRelativeDirectory {
         components: &'a [RuntimeSourceComponent],
     },
@@ -72,16 +83,13 @@ impl RuntimeSourceDeclaration {
     pub fn selector(&self) -> RuntimeSourceSelectorRef<'_> {
         match self.source.get() {
             Selector::Host(anchor) => RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor },
-            Selector::HostLeaf {
-                parent,
-                path,
-                alias: false,
-            } => RuntimeSourceSelectorRef::ExplicitHostFile { parent, path },
-            Selector::HostLeaf {
-                parent,
-                path,
-                alias: true,
-            } => RuntimeSourceSelectorRef::ExplicitHostAlias { parent, path },
+            Selector::HostLeaf { parent, path, kind } => match kind {
+                HostLeafKind::File => RuntimeSourceSelectorRef::ExplicitHostFile { parent, path },
+                HostLeafKind::Alias => RuntimeSourceSelectorRef::ExplicitHostAlias { parent, path },
+                HostLeafKind::Missing => {
+                    RuntimeSourceSelectorRef::ExplicitHostMissing { parent, path }
+                }
+            },
             Selector::Workspace(rows) => RuntimeSourceSelectorRef::WorkspaceRelativeDirectory {
                 components: rows.get(),
             },
@@ -217,7 +225,8 @@ impl RuntimeSourceDeclarationPolicy {
                     Selector::Host(host_path(anchor, budget)?)
                 }
                 RuntimeSourceSelectorInput::ExplicitHostFile { path }
-                | RuntimeSourceSelectorInput::ExplicitHostAlias { path } => {
+                | RuntimeSourceSelectorInput::ExplicitHostAlias { path }
+                | RuntimeSourceSelectorInput::ExplicitHostMissing { path } => {
                     let parent = Path::new(path)
                         .parent()
                         .and_then(Path::to_str)
@@ -225,10 +234,18 @@ impl RuntimeSourceDeclarationPolicy {
                     Selector::HostLeaf {
                         parent: host_path(parent, budget)?,
                         path: host_path(path, budget)?,
-                        alias: matches!(
-                            row.source,
-                            RuntimeSourceSelectorInput::ExplicitHostAlias { .. }
-                        ),
+                        kind: match row.source {
+                            RuntimeSourceSelectorInput::ExplicitHostFile { .. } => {
+                                HostLeafKind::File
+                            }
+                            RuntimeSourceSelectorInput::ExplicitHostAlias { .. } => {
+                                HostLeafKind::Alias
+                            }
+                            RuntimeSourceSelectorInput::ExplicitHostMissing { .. } => {
+                                HostLeafKind::Missing
+                            }
+                            _ => unreachable!("validated Host leaf"),
+                        },
                     }
                 }
                 RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative } => {
@@ -273,19 +290,21 @@ impl RuntimeSourceDeclarationPolicy {
         RuntimeSourcePlatform::LinuxX86_64
     }
     pub fn fact_tier(&self) -> RuntimeSourceFactTier {
-        let mut tier = RuntimeSourceFactTier::TreeOnly;
-        for row in self.declarations() {
-            match row.selector() {
+        self.declarations()
+            .map(|row| match row.selector() {
+                RuntimeSourceSelectorRef::ExplicitHostMissing { .. } => {
+                    RuntimeSourceFactTier::TreeWithExactOutcomes
+                }
                 RuntimeSourceSelectorRef::ExplicitHostAlias { .. } => {
-                    return RuntimeSourceFactTier::TreeFileAndAlias;
+                    RuntimeSourceFactTier::TreeFileAndAlias
                 }
                 RuntimeSourceSelectorRef::ExplicitHostFile { .. } => {
-                    tier = RuntimeSourceFactTier::TreeAndFile;
+                    RuntimeSourceFactTier::TreeAndFile
                 }
-                _ => {}
-            }
-        }
-        tier
+                _ => RuntimeSourceFactTier::TreeOnly,
+            })
+            .max()
+            .unwrap_or(RuntimeSourceFactTier::TreeOnly)
     }
     pub fn same_budget(&self, budget: &ImageDescriptorBudget) -> bool {
         self.0.same_budget(budget)
@@ -321,7 +340,8 @@ fn source_text<'a>(input: RuntimeSourceSelectorInput<'a>) -> (&'a str, bool) {
     match input {
         RuntimeSourceSelectorInput::ExplicitHostDirectory { anchor } => (anchor, false),
         RuntimeSourceSelectorInput::ExplicitHostFile { path }
-        | RuntimeSourceSelectorInput::ExplicitHostAlias { path } => (path, false),
+        | RuntimeSourceSelectorInput::ExplicitHostAlias { path }
+        | RuntimeSourceSelectorInput::ExplicitHostMissing { path } => (path, false),
         RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative } => (relative, true),
         RuntimeSourceSelectorInput::SelectedToolOriginLabelParent { children, .. } => {
             (children, true)

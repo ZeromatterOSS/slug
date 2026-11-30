@@ -179,6 +179,7 @@ enum ImageRootShape {
     Directory,
     RegularFile,
     Symlink,
+    Missing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative, Dupe)]
@@ -249,11 +250,28 @@ impl ObservedInputImageKey {
         key.root_shape = ImageRootShape::Symlink;
         Ok(key)
     }
+    /// Certify absence of one directory entry using the exact nofollow parent.
+    pub fn missing_from_charged(
+        namespace: PathObservationNamespace,
+        parent: ImageChargedPath,
+        path: ImageChargedPath,
+        policy: InputImagePolicy,
+    ) -> Result<Self, InputImageSpecError> {
+        if path.as_path().parent() != Some(parent.as_path()) {
+            return Err(InputImageError::InvalidScope);
+        }
+        let mut key = Self::from_charged(namespace, parent, path, policy)?;
+        key.root_shape = ImageRootShape::Missing;
+        Ok(key)
+    }
     pub fn is_regular_file_root(&self) -> bool {
         self.root_shape == ImageRootShape::RegularFile
     }
     pub fn is_symlink_root(&self) -> bool {
         self.root_shape == ImageRootShape::Symlink
+    }
+    pub fn is_missing_root(&self) -> bool {
+        self.root_shape == ImageRootShape::Missing
     }
     pub fn namespace(&self) -> PathObservationNamespace {
         self.namespace
@@ -283,6 +301,7 @@ impl fmt::Display for ObservedInputImageKey {
             ImageRootShape::Directory => Ok(()),
             ImageRootShape::RegularFile => f.write_str(":regular-file"),
             ImageRootShape::Symlink => f.write_str(":symlink"),
+            ImageRootShape::Missing => f.write_str(":missing"),
         }
     }
 }
@@ -353,6 +372,9 @@ impl ObservedInputImage {
     }
     pub fn is_symlink_root(&self) -> bool {
         self.0.get().spec.is_symlink_root()
+    }
+    pub fn is_missing_root(&self) -> bool {
+        self.0.get().spec.is_missing_root()
     }
     pub fn namespace(&self) -> PathObservationNamespace {
         self.0.get().spec.namespace()
@@ -619,10 +641,25 @@ impl ImageBuilder<'_, '_, '_> {
                 .map_err(|error| failed(error.into()))?;
             self.path_limit(&path)?;
         }
+        self.descriptor(path.as_path().as_os_str().len())?;
+        if key.is_missing_root() {
+            let value = self
+                .observe(&path, ImageObservationOperation::Lstat)
+                .await?;
+            return match value.data() {
+                ImageObservationData::Lstat(PathOperationResult::Missing) => Ok(()),
+                ImageObservationData::Lstat(PathOperationResult::Present(_)) => {
+                    Err(failed(InputImageError::WrongKind))
+                }
+                ImageObservationData::Lstat(PathOperationResult::Error(error)) => {
+                    Err(failed(InputImageError::Observation(*error)))
+                }
+                _ => Err(failed(InputImageError::ObservationMismatch)),
+            };
+        }
         let mut pending = Vec::new();
         budget::reserve_vec_slot(&mut self.reservation, &mut pending)
             .map_err(|error| failed(error.into()))?;
-        self.descriptor(path.as_path().as_os_str().len())?;
         self.discovered_entries = 1;
         pending.push((path, 0usize));
         while let Some((path, depth)) = pending.pop() {

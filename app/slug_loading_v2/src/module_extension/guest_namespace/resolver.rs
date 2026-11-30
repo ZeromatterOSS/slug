@@ -125,7 +125,12 @@ impl ObservedGuestNamespaceFacts {
                     });
                     current = match position {
                         Ok(position) => &self.nodes()[children[position]],
-                        Err(_) if current.is_owned_tree() => return Err(GuestLookupError::Missing),
+                        Err(_)
+                            if current.is_owned_tree()
+                                || self.owns_missing_child(current, name) =>
+                        {
+                            return Err(GuestLookupError::Missing);
+                        }
                         Err(_) => return Err(GuestLookupError::Unowned),
                     };
                 }
@@ -173,6 +178,21 @@ impl ObservedGuestNamespaceFacts {
             self.search_directory(current, check)?;
         }
         self.finish_lookup(current, operation, check)
+    }
+
+    fn owns_missing_child(&self, parent: &GuestNamespaceNode, name: &str) -> bool {
+        // The runtime policy has at most 64 declarations. Borrow those exact
+        // spellings on a sparse lookup miss without adding synthetic nodes.
+        self.profile()
+            .requests()
+            .requests()
+            .zip(self.profile().images())
+            .filter(|(_, image)| image.is_missing_root())
+            .any(|(request, _)| {
+                let path = request.guest_prefix().as_path();
+                path.parent() == Some(std::path::Path::new(parent.path()))
+                    && path.file_name() == Some(std::ffi::OsStr::new(name))
+            })
     }
 
     fn search_directory(

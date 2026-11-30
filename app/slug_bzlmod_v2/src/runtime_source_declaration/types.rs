@@ -11,11 +11,14 @@ use slug_workspace_v2::ImageDescriptorBudgetError;
 pub enum RuntimeSourcePlatform {
     LinuxX86_64,
 }
-#[derive(Debug, Clone, Copy, Dupe, Eq, PartialEq, Hash, Allocative)]
+#[derive(
+    Debug, Clone, Copy, Dupe, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative
+)]
 pub enum RuntimeSourceFactTier {
     TreeOnly,
     TreeAndFile,
     TreeFileAndAlias,
+    TreeWithExactOutcomes,
 }
 #[derive(Debug, Clone, Copy, Dupe, Eq, PartialEq, Hash, Allocative)]
 pub struct RuntimeSourceLimits {
@@ -125,6 +128,9 @@ pub enum RuntimeSourceSelectorInput<'a> {
         path: &'a str,
     },
     ExplicitHostAlias {
+        path: &'a str,
+    },
+    ExplicitHostMissing {
         path: &'a str,
     },
     WorkspaceRelativeDirectory {

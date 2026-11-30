@@ -92,7 +92,7 @@ impl Stages {
             );
         }
         let runtime_storage = runtime_policy
-            .map(|p| runtime_sources::prepare::Storage::new(runtime, p.declarations().len()))
+            .map(|p| runtime_sources::prepare::Storage::new(runtime, p))
             .transpose()?;
         let namespace_capture = if guest_policy.is_some() {
             Some(guest_namespace::ViewCapture::new(

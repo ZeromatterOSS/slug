@@ -219,6 +219,7 @@ pub struct RuntimeSourceTotals {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
 pub enum RuntimeSourceImageBinding {
     Captured,
+    Missing,
     CoveredTool {
         role: usize,
         root_entry: usize,
@@ -255,7 +256,7 @@ impl ObservedRuntimeSourceProfile {
             RuntimeSourceImageBinding::CoveredTool {
                 role, root_entry, ..
             } => Some((role, root_entry)),
-            RuntimeSourceImageBinding::Captured => None,
+            RuntimeSourceImageBinding::Captured | RuntimeSourceImageBinding::Missing => None,
         }
     }
     pub fn tool_member(&self, declaration: usize, entry: usize) -> Option<(usize, usize)> {

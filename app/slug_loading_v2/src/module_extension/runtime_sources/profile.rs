@@ -70,18 +70,26 @@ pub(super) async fn compute(
         if !image.same_budget(r.descriptor_budget()) || !image.matches_key(row.image_key()) {
             return Err(RuntimeSourcesError::Operational);
         }
-        // Match the image's path and literal link accounting across all
-        // declarations. Capacities and frontiers have separate credits.
-        let descriptors = image.entries().iter().try_fold(0usize, |n, e| {
-            n.checked_add(e.path().as_path().as_os_str().len())
-                .and_then(|n| {
-                    n.checked_add(e.link_target().map_or(0, |target| target.as_os_str().len()))
-                })
-                .ok_or(RuntimeSourcesError::AggregateLimit)
-        })?;
+        // An absent leaf has no image entry but still consumes one named
+        // outcome and its spelling from the aggregate budget.
+        let initial_descriptors = if image.is_missing_root() {
+            image.source_root().as_path().as_os_str().len()
+        } else {
+            0
+        };
+        let descriptors = image
+            .entries()
+            .iter()
+            .try_fold(initial_descriptors, |n, e| {
+                n.checked_add(e.path().as_path().as_os_str().len())
+                    .and_then(|n| {
+                        n.checked_add(e.link_target().map_or(0, |target| target.as_os_str().len()))
+                    })
+                    .ok_or(RuntimeSourcesError::AggregateLimit)
+            })?;
         totals.entries = totals
             .entries
-            .checked_add(image.entries().len())
+            .checked_add(image.entries().len().max(1))
             .ok_or(RuntimeSourcesError::AggregateLimit)?;
         totals.file_bytes = totals
             .file_bytes
@@ -98,7 +106,11 @@ pub(super) async fn compute(
             return Err(RuntimeSourcesError::AggregateLimit);
         }
         observations = merge(&mut credit, &observations, image.observations())?;
-        bindings.push(covered_tool::certify(row, &image, &tools, &active)?);
+        bindings.push(if image.is_missing_root() {
+            RuntimeSourceImageBinding::Missing
+        } else {
+            covered_tool::certify(row, &image, &tools, &active)?
+        });
         images.push(image);
     }
     require_active(&active)?;

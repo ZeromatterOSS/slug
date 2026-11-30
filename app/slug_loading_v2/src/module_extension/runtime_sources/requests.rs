@@ -95,6 +95,15 @@ pub(super) async fn compute(
                 )?,
                 None,
             ),
+            RuntimeSourceSelectorRef::ExplicitHostMissing { parent, path } => (
+                ObservedInputImageKey::missing_from_charged(
+                    PathObservationNamespace::Host,
+                    parent.dupe(),
+                    path.dupe(),
+                    declaration.image_policy(),
+                )?,
+                None,
+            ),
             RuntimeSourceSelectorRef::WorkspaceRelativeDirectory { components } => {
                 let anchor =
                     ImageChargedPath::pin_existing(key.workspace().dupe(), r.descriptor_budget())

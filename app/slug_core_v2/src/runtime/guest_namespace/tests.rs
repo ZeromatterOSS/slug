@@ -122,6 +122,7 @@ fn host_leaf_policy(
     f: &Fixture,
     files: &[&Path],
     aliases: &[&Path],
+    missing: &[&Path],
 ) -> RuntimeSourceDeclarationPolicy {
     let budget = f.runtime.image_resources.descriptor_budget();
     let workspace = ImageChargedPath::pin_existing(
@@ -138,6 +139,13 @@ fn host_leaf_policy(
             aliases
                 .iter()
                 .map(|path| RuntimeSourceSelectorInput::ExplicitHostAlias {
+                    path: path.to_str().unwrap(),
+                }),
+        )
+        .chain(
+            missing
+                .iter()
+                .map(|path| RuntimeSourceSelectorInput::ExplicitHostMissing {
                     path: path.to_str().unwrap(),
                 }),
         )
@@ -165,7 +173,7 @@ fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
         .unwrap()
         .set_len(8 << 30)
         .unwrap();
-    let policy = host_leaf_policy(&f, &[&source], &[]);
+    let policy = host_leaf_policy(&f, &[&source], &[], &[]);
     let mut views = Vec::new();
     for (expected, mode) in [(b'A', 0o755), (b'B', 0o644), (b'A', 0o755)] {
         fs::write(&source, [expected]).unwrap();
@@ -263,6 +271,7 @@ fn exact_host_runtime_alias_preserves_literal_and_parent_traversal() {
             &second.join("nested/member"),
         ],
         &[&branch, &chain],
+        &[],
     );
     let through_parent = chain.join("../loader");
     let branch_text = branch.to_str().unwrap();
@@ -363,18 +372,143 @@ fn exact_host_runtime_alias_preserves_literal_and_parent_traversal() {
 }
 
 #[test]
-#[ignore = "actual Linux loader and alias; finite supervisor and loader paths required"]
-fn exact_host_runtime_loader_resolves_certified_original_alias() {
+fn exact_host_runtime_absence_is_sparse_and_rechecked_before_export() {
+    let f = Fixture::new(&scratch_program(1));
+    let host = tempfile::tempdir().unwrap();
+    let cache = host.path().join("cache");
+    let preload = host.path().join("preload");
+    let preload_text = preload.to_str().unwrap();
+    fs::write(&cache, b"cache").unwrap();
+    let policy = host_leaf_policy(&f, &[&cache], &[], &[&preload]);
+    let first = prepare(&f, &policy, guest(7));
+    let profile = first.facts().profile();
+    let missing = profile.images().nth(1).unwrap();
+    assert!(missing.is_missing_root());
+    assert!(missing.entries().is_empty());
+    assert_eq!(profile.totals().entries, 2);
+    assert_eq!(profile.totals().file_bytes, 5);
+    assert_eq!(
+        profile.totals().descriptor_bytes,
+        cache.as_os_str().len() + preload.as_os_str().len()
+    );
+    assert_eq!(missing.observations().observations().len(), 2);
+    assert_eq!(first.sources().test_captured_count(), 1);
+    assert_eq!(first.sources().test_stage_count(), 0);
+    assert!(
+        first
+            .facts()
+            .nodes()
+            .iter()
+            .all(|n| n.path() != preload_text)
+    );
+    for op in [
+        GuestNamespaceOperation::Lstat,
+        GuestNamespaceOperation::Access(4),
+        GuestNamespaceOperation::ReadRegular,
+        GuestNamespaceOperation::ReadLink,
+    ] {
+        known(&first, preload_text, op, GuestLookupError::Missing);
+    }
+    assert_eq!(read(&first, cache.to_str().unwrap()), b"cache");
+    f.restored();
+
+    let inserted = Cell::new(false);
+    let changed = f.runtime.prepare_selected_guest_namespace_view_inner(
+        key(&f),
+        Some(policy.dupe()),
+        Some(guest(7)),
+        Some(&|phase| {
+            if matches!(phase, selected_tool_source::ToolPhase::AfterCapture) {
+                inserted.set(true);
+                fs::write(&preload, b"appeared").unwrap();
+            }
+            Ok(())
+        }),
+    );
+    assert!(inserted.get());
+    assert!(changed.is_err());
+    f.restored();
+    known(
+        &first,
+        preload_text,
+        GuestNamespaceOperation::Access(4),
+        GuestLookupError::Missing,
+    );
+    fs::remove_file(&preload).unwrap();
+    symlink("cache", &preload).unwrap();
+    assert!(
+        f.runtime
+            .prepare_selected_guest_namespace_view(key(&f), Some(policy.dupe()), Some(guest(7)))
+            .is_err()
+    );
+    f.restored();
+    fs::remove_file(&preload).unwrap();
+    let restored = prepare(&f, &policy, guest(7));
+    known(
+        &restored,
+        preload_text,
+        GuestNamespaceOperation::Access(4),
+        GuestLookupError::Missing,
+    );
+    assert!(matches!(
+        first.lookup(
+            host.path().join("other").to_str().unwrap(),
+            GuestNamespaceOperation::Stat
+        ),
+        Err(ViewError::Lookup(GuestLookupError::Unowned))
+    ));
+    assert!(matches!(
+        restored.list_directory(host.path().to_str().unwrap()),
+        Err(ViewError::Lookup(GuestLookupError::Unowned))
+    ));
+    f.restored();
+    drop((first, restored));
+    assert_eq!(f.runtime.image_resources.logical_bytes_used(), 0);
+}
+
+#[test]
+#[ignore = "actual Linux loader assets and preload; finite supervisor and explicit paths required"]
+fn exact_host_runtime_loader_assets_and_missing_preload_are_certified() {
     let path = std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE")
         .expect("select the actual nofollow interpreter file");
     let path = Path::new(&path);
     let alias = std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").expect("select the actual alias");
     let alias = Path::new(&alias);
     let interpreter = alias.join(path.file_name().unwrap());
+    let cache = Path::new("/etc/ld.so.cache");
+    let preload = Path::new("/etc/ld.so.preload");
     assert!(fs::symlink_metadata(path).unwrap().is_file());
+    assert_eq!(
+        fs::symlink_metadata(preload).unwrap_err().raw_os_error(),
+        Some(libc::ENOENT)
+    );
     let digest = sha2::Sha256::digest(fs::read(path).unwrap());
     let f = Fixture::new(&scratch_program(1));
-    let policy = host_leaf_policy(&f, &[path], &[alias]);
+    let libraries: Vec<std::path::PathBuf> =
+        serde_json::from_str(&std::env::var("SLUG_RUNTIME_HOST_LIBRARIES").unwrap()).unwrap();
+    assert!(!libraries.is_empty() && libraries.len() <= 32);
+    let mut files = vec![path.to_owned(), cache.to_owned()];
+    let mut aliases = vec![alias.to_owned()];
+    for library in &libraries {
+        if library == &interpreter {
+            continue;
+        }
+        let meta = fs::symlink_metadata(library).unwrap();
+        if meta.is_symlink() {
+            let target = fs::read_link(library).unwrap();
+            assert_eq!(target.parent(), Some(Path::new("")));
+            let target = library.with_file_name(target);
+            assert!(fs::symlink_metadata(&target).unwrap().is_file());
+            files.push(target);
+            aliases.push(library.clone());
+        } else {
+            assert!(meta.is_file());
+            files.push(library.clone());
+        }
+    }
+    let file_paths: Vec<_> = files.iter().map(|path| path.as_path()).collect();
+    let alias_paths: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
+    let policy = host_leaf_policy(&f, &file_paths, &alias_paths, &[preload]);
     let view = prepare(&f, &policy, guest(7));
     assert_eq!(
         view.read_link(alias.to_str().unwrap()).unwrap(),
@@ -383,6 +517,18 @@ fn exact_host_runtime_loader_resolves_certified_original_alias() {
     let bytes = read(&view, interpreter.to_str().unwrap());
     assert_eq!(bytes.get(..4), Some(&b"\x7fELF"[..]));
     assert_eq!(sha2::Sha256::digest(&bytes), digest);
+    for asset in libraries.iter().map(|path| path.as_path()).chain([cache]) {
+        assert_eq!(
+            sha2::Sha256::digest(read(&view, asset.to_str().unwrap())),
+            sha2::Sha256::digest(fs::read(asset).unwrap())
+        );
+    }
+    known(
+        &view,
+        preload.to_str().unwrap(),
+        GuestNamespaceOperation::Access(4),
+        GuestLookupError::Missing,
+    );
     let image = view.facts().profile().images().next().unwrap();
     assert_eq!(image.entries().len(), 1);
     assert_eq!(image.source_root().as_path(), path);
@@ -1162,8 +1308,7 @@ fn guest_view_genuine_current_label_tree_runtime_overlap_refuses_composition() {
     let (f, _download, _host, p, k, _) = composite_fixture();
     // Precreate storage before normal Label ancestor facts, just like the
     // production driver. No capture or completed profile is injected here.
-    let storage =
-        runtime_sources::prepare::Storage::new(&f.runtime, p.declarations().len()).unwrap();
+    let storage = runtime_sources::prepare::Storage::new(&f.runtime, &p).unwrap();
     let (mut guard, initial, _) = runtime_sources::tests::current_plan(&f, &p, k.profile_key());
     let original_root = initial
         .tool_requests()

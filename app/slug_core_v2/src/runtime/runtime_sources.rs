@@ -207,6 +207,7 @@ impl CertifiedRuntimeSourcesLease {
             return None;
         }
         match owner.profile.image_binding(declaration)? {
+            slug_loading_v2::RuntimeSourceImageBinding::Missing => None,
             slug_loading_v2::RuntimeSourceImageBinding::Captured => owner
                 .images
                 .get(declaration)?

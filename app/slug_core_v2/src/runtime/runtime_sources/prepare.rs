@@ -12,11 +12,8 @@ pub(in crate::runtime::dice) struct Storage {
 impl Storage {
     pub(in crate::runtime::dice) fn new(
         runtime: &WorkspaceRuntime,
-        admitted_len: usize,
+        policy: &RuntimeSourceDeclarationPolicy,
     ) -> Result<Self, NativeDemandSessionError> {
-        if admitted_len > 64 {
-            return Err(refusal("runtime stage count overflow"));
-        }
         // Both fixed slot arrays and the final owner are admitted BEFORE any
         // stage allocation. Their ownership moves into the final retained block.
         let credit = runtime
@@ -27,7 +24,13 @@ impl Storage {
             )
             .map_err(image_error)?;
         let mut stages = std::array::from_fn(|_| None);
-        for slot in &mut stages[..admitted_len] {
+        for (slot, declaration) in stages.iter_mut().zip(policy.declarations()) {
+            if matches!(
+                declaration.selector(),
+                slug_bzlmod_v2::RuntimeSourceSelectorRef::ExplicitHostMissing { .. }
+            ) {
+                continue;
+            }
             *slot = Some(
                 input_image::prepare_input_image_stage(&runtime.image_resources)
                     .map_err(NativeDemandSessionError::InputImage)?,
@@ -56,6 +59,10 @@ impl Storage {
                 .ok_or_else(|| refusal("missing runtime binding"))?
             {
                 slug_loading_v2::RuntimeSourceImageBinding::Captured => {}
+                slug_loading_v2::RuntimeSourceImageBinding::Missing => {
+                    catalog.verify_absence(command, index, image)?;
+                    continue;
+                }
                 slug_loading_v2::RuntimeSourceImageBinding::CoveredTool { .. } => {
                     // Normal interval proof plus actual retained certificate binds the FD.
                     let root = profile

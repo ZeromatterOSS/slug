@@ -203,8 +203,7 @@ fn data_mixed_need_invalid_second_denies_before_proof_or_source_io_and_repairs()
     use crate::runtime::input_image::elf_metadata;
     let (f, _host, p, key) = fixture("//:data");
     let _storage = prepare::Storage::new(&f.runtime, 2).unwrap();
-    let _runtime =
-        runtime_sources::prepare::Storage::new(&f.runtime, p.declarations().len()).unwrap();
+    let _runtime = runtime_sources::prepare::Storage::new(&f.runtime, &p).unwrap();
     let _scratch = selected_scratch_source::PreparedStage::new(&f.runtime).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut guard, plan, reachable) = current_data(&f, &p, key.profile_key(), deadline);

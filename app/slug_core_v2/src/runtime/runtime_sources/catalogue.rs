@@ -202,6 +202,26 @@ impl Catalogue {
         }
         .map_err(NativeDemandSessionError::InputImage)
     }
+
+    pub(in crate::runtime::dice) fn verify_absence(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        index: usize,
+        image: &ObservedInputImage,
+    ) -> Result<(), NativeDemandSessionError> {
+        let row = self
+            .plan
+            .requests()
+            .nth(index)
+            .ok_or_else(|| refusal("unknown runtime absence"))?;
+        if !image.is_missing_root() || !image.matches_key(row.image_key()) {
+            return Err(refusal("foreign runtime absence certificate"));
+        }
+        let active = || selected_scratch_source::active(command, self.deadline).is_ok();
+        let source = self.source(command, index, &active)?;
+        input_image::verify_frontier(&source, image, &command.runtime.image_resources, &active)
+            .map_err(NativeDemandSessionError::InputImage)
+    }
 }
 fn allows(key: &slug_workspace_v2::ObservedInputImageKey, demand: &PathObservationDemand) -> bool {
     let PathObservationOperation::InputImage(scope) = demand.operation() else {
@@ -222,7 +242,7 @@ fn allows(key: &slug_workspace_v2::ObservedInputImageKey, demand: &PathObservati
         return matches!(scope.operation(), ImageObservationOperation::Lstat);
     }
     let limits = key.policy().limits();
-    if key.is_regular_file_root() || key.is_symlink_root() {
+    if key.is_regular_file_root() || key.is_symlink_root() || key.is_missing_root() {
         return path == key.source_root().as_path()
             && match scope.operation() {
                 ImageObservationOperation::Lstat => true,
