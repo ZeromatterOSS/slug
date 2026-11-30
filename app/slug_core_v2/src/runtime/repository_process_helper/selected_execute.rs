@@ -2,12 +2,15 @@
 use std::os::fd::OwnedFd;
 use std::task::Poll;
 
+use nix::errno::Errno;
 use nix::sys::socket::AddressFamily;
 use nix::sys::socket::SockFlag;
 use nix::sys::socket::SockType;
 use nix::sys::socket::socketpair;
 
+use super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::selected_runtime_volume::OpenChannel;
+use super::super::selected_runtime_volume::OpenResult;
 use super::trace::ForkedTrace;
 use super::trace::SyscallListener;
 use super::trace::TraceEvent;
@@ -207,6 +210,9 @@ fn admit(
             }
             return Ok(());
         }
+        libc::SYS_access | libc::SYS_faccessat | libc::SYS_faccessat2 => {
+            return access(entry, broker, scratch);
+        }
         _ if trace::requires_broker(call.number) => {
             return selected_scratch::mutation::admit(entry, scratch);
         }
@@ -241,6 +247,10 @@ fn admit(
         libc::SYS_mmap
             if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
                 && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
+        libc::SYS_prlimit64
+            if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
+        libc::SYS_getrandom
+            if call.args[1] <= 256 && arg2 & !u64::from(libc::GRND_NONBLOCK) == 0 => {}
         libc::SYS_brk
         | libc::SYS_mprotect
         | libc::SYS_munmap
@@ -255,4 +265,53 @@ fn admit(
         _ => return Err(denied()),
     }
     entry.allow()
+}
+
+fn access(
+    mut entry: trace::ExclusiveEntry<'_>,
+    broker: &mut OpenChannel,
+    scratch: &selected_scratch::Access<'_>,
+) -> io::Result<()> {
+    let call = entry.call();
+    let [a, b, c, d, _, _] = call.args;
+    let (dirfd, path_arg, mode, flags) = match libc::c_long::from(call.number) {
+        libc::SYS_access => (libc::AT_FDCWD as i64 as u64, 0, b, 0),
+        libc::SYS_faccessat => (a, 1, c, 0),
+        libc::SYS_faccessat2 => (a, 1, c, d),
+        _ => return Err(denied()),
+    };
+    if mode > 7 || flags & !(libc::AT_EACCESS as u64) != 0 {
+        return Err(denied());
+    }
+    let mut bytes = [0; OPEN_PATH_BYTES];
+    let path = entry.read_c_string(path_arg, &mut bytes)?;
+    entry.broker_status(|| {
+        let resolved = match scratch.metadata(dirfd, path)? {
+            Some(witness) => witness,
+            None => broker.request_metadata(path)?,
+        };
+        // PID 1 and the tracee have the same real/effective IDs and retired
+        // capabilities. Access tests the selected file description directly.
+        let file = match resolved {
+            OpenResult::File(file) => file,
+            OpenResult::Error(error) => return Ok(Err(Errno::from_raw(error.errno()))),
+        };
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_faccessat2,
+                file.as_raw_fd() as libc::c_long,
+                c"".as_ptr(),
+                mode as libc::c_long,
+                (flags | libc::AT_EMPTY_PATH as u64) as libc::c_long,
+            )
+        };
+        if result == 0 {
+            return Ok(Ok(()));
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().map(Errno::from_raw) {
+            Some(errno @ (Errno::EACCES | Errno::EROFS)) => Ok(Err(errno)),
+            _ => Err(error),
+        }
+    })
 }

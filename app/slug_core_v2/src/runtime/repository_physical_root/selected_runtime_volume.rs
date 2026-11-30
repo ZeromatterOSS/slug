@@ -31,7 +31,8 @@ pub(in crate::runtime) use read_open::OPEN_PATH_BYTES;
 pub(in crate::runtime) use read_open::OpenChannel;
 pub(in crate::runtime) use read_open::OpenError;
 pub(in crate::runtime) use read_open::OpenResult;
-pub(in crate::runtime) use read_open::SealedRead;
+pub(in crate::runtime) use read_open::PathUse;
+pub(in crate::runtime) use read_open::SealedPath;
 
 /// The retained facts travel with the installed image. Scratch writes live
 /// in the separately owned scratch volume.
@@ -398,11 +399,19 @@ impl ProcessLaunch for Setup {
     fn selected_read(
         &self,
         path: &CStr,
+        purpose: PathUse,
         active: &dyn Fn() -> bool,
-    ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
+    ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
         let checked = self.interpreters.as_ref().ok_or(PhysicalRootError::Mode)?;
         let root = self.candidate.as_ref().ok_or(PhysicalRootError::Mode)?;
-        read_open::open_runtime_read(&root.mount, &checked.facts, &self.scope, path, active)
+        read_open::open_runtime(
+            &root.mount,
+            &checked.facts,
+            &self.scope,
+            path,
+            purpose,
+            active,
+        )
     }
 
     fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {

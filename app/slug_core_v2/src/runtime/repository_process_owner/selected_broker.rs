@@ -55,11 +55,13 @@ impl SelectedBroker {
         if self.closed || (expected.is_none() && !self.payload) {
             return Ok(());
         }
-        let ready = self.channel.try_serve(|path| {
-            if expected.is_some_and(|expected| path != expected.as_c_str()) {
+        let ready = self.channel.try_serve(|path, purpose| {
+            if expected
+                .is_some_and(|expected| path != expected.as_c_str() || purpose != PathUse::Read)
+            {
                 return Err(invalid("unexpected selected interpreter spelling"));
             }
-            match owner.selected_read(path, &|| !stop.load(Ordering::Acquire)) {
+            match owner.selected_read(path, purpose, &|| !stop.load(Ordering::Acquire)) {
                 Ok(OpenResult::File(file)) => Ok(OpenResult::File(file)),
                 Ok(OpenResult::Error(reason)) if expected.is_none() => {
                     Ok(OpenResult::Error(reason))
@@ -67,6 +69,9 @@ impl SelectedBroker {
                 Err(PhysicalRootError::Io(error)) => Err(error),
                 _ if expected.is_some() => {
                     Err(invalid("selected interpreter lacks a sealed executable"))
+                }
+                _ if purpose == PathUse::Metadata => {
+                    Err(invalid("selected runtime path lacks certified metadata"))
                 }
                 _ => Err(invalid("selected runtime path lacks a certified read")),
             }

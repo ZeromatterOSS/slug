@@ -21,6 +21,13 @@ pub(in crate::runtime) enum OpenResult<T> {
     Error(OpenError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
+pub(in crate::runtime) enum PathUse {
+    Read = 0,
+    Metadata = 1,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::runtime) enum OpenError {
     NoEntry,
@@ -40,13 +47,13 @@ impl OpenError {
     }
 }
 
-pub(in crate::runtime) struct SealedRead<'a> {
+pub(in crate::runtime) struct SealedPath<'a> {
     file: File,
     _credit: resources::ResourceCredit,
     _mount: &'a AttachedMountClone,
 }
 
-impl AsFd for SealedRead<'_> {
+impl AsFd for SealedPath<'_> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
@@ -73,35 +80,37 @@ impl SelectedWorkspace {
         &self,
         path: &CStr,
         active: &dyn Fn() -> bool,
-    ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
-        open_runtime_read(
+    ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
+        open_runtime(
             &self.volume.root.mount,
             &self._facts,
             &self._scope,
             path,
+            PathUse::Read,
             active,
         )
     }
 }
 
 /// The caller retains the certified mount and its workspace through reap.
-pub(super) fn open_runtime_read<'a>(
+pub(super) fn open_runtime<'a>(
     mount: &'a AttachedMountClone,
     facts: &ObservedGuestNamespaceFacts,
     scope: &SourceServiceScope,
     path: &CStr,
+    purpose: PathUse,
     active: &dyn Fn() -> bool,
-) -> Result<OpenResult<SealedRead<'a>>, PhysicalRootError> {
+) -> Result<OpenResult<SealedPath<'a>>, PhysicalRootError> {
     check(scope, active)?;
     let spelling = path.to_str().map_err(|_| PhysicalRootError::Mode)?;
-    let node = facts.lookup_with(
-        spelling,
-        GuestNamespaceOperation::ReadRegular,
-        &mut |node, _| {
-            node.path() != wire::SELECTED_SCRATCH_ROOT
-                && !matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
-        },
-    );
+    let operation = match purpose {
+        PathUse::Read => GuestNamespaceOperation::ReadRegular,
+        PathUse::Metadata => GuestNamespaceOperation::Stat,
+    };
+    let node = facts.lookup_with(spelling, operation, &mut |node, _| {
+        node.path() != wire::SELECTED_SCRATCH_ROOT
+            && !matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
+    });
     readonly::check_readonly(&mount.token).map_err(PhysicalRootError::mount)?;
     let _request = mount
         .resources
@@ -126,9 +135,6 @@ pub(super) fn open_runtime_read<'a>(
             }
         }
     };
-    let GuestNamespaceNodeKind::RegularFile(digest) = node.kind() else {
-        return Err(PhysicalRootError::Mode);
-    };
     if !node.read_only() {
         return Err(PhysicalRootError::Mode);
     }
@@ -137,13 +143,22 @@ pub(super) fn open_runtime_read<'a>(
     let file = mount_open(
         &mount.token,
         &canonical,
-        OFlag::O_RDONLY,
+        match purpose {
+            PathUse::Read => OFlag::O_RDONLY,
+            PathUse::Metadata => OFlag::O_PATH,
+        },
         ResolveFlag::RESOLVE_NO_SYMLINKS,
     )?;
     let metadata = file.metadata()?;
-    if !metadata.is_file()
+    let shape_matches = match node.kind() {
+        GuestNamespaceNodeKind::RegularFile(digest) => {
+            metadata.is_file() && metadata.len() == digest.size_bytes()
+        }
+        GuestNamespaceNodeKind::Directory => purpose == PathUse::Metadata && metadata.is_dir(),
+        GuestNamespaceNodeKind::Symlink => false,
+    };
+    if !shape_matches
         || metadata.dev() != mount.detached.device
-        || metadata.len() != digest.size_bytes()
         || metadata.mode() & 0o7777 != node.mode() & 0o7777
     {
         return Err(PhysicalRootError::Snapshot);
@@ -155,7 +170,7 @@ pub(super) fn open_runtime_read<'a>(
         }
     }
     check(scope, active)?;
-    Ok(OpenResult::File(SealedRead {
+    Ok(OpenResult::File(SealedPath {
         file,
         _credit: credit,
         _mount: mount,

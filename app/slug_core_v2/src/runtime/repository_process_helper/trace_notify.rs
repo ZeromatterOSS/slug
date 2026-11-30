@@ -12,8 +12,11 @@ use super::*;
 
 pub(in super::super) struct SyscallListener(File);
 
-const BROKERED: [libc::c_long; 9] = [
+const BROKERED: [libc::c_long; 12] = [
     libc::SYS_openat,
+    libc::SYS_access,
+    libc::SYS_faccessat,
+    libc::SYS_faccessat2,
     libc::SYS_mkdir,
     libc::SYS_mkdirat,
     libc::SYS_unlink,

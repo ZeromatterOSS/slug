@@ -101,6 +101,7 @@ query plus locked generate remain open.
 [selected-execute]: wp1225-selected-execute-2026-11-30.json
 [scratch-capture]: wp1225-selected-scratch-capture-2026-11-30.json
 [scratch-namespace]: wp1225-scratch-namespace-2026-11-30.json
+[selected-dynamic]: wp1225-selected-dynamic-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -358,6 +359,12 @@ and movement. The tracer correlates the pending notification before applying an
 operation and checks the actual syscall exit. Reaped capture preserves new
 directories, renamed bytes and absence of deleted names.
 [Scratch namespace receipt][scratch-namespace].
+
+The installed runner starts a GNU-loaded program. PID 1 checks access on a
+certified descriptor or returns the certified absence errno. An undeclared
+`/etc/ld.so.preload` refuses startup. Pinned Cargo also reaches origin-relative
+library searches and proc lookups that still need mediation.
+[GNU startup receipt][selected-dynamic].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

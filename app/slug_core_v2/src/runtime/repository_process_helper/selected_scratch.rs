@@ -174,4 +174,28 @@ impl<'plan> Access<'plan> {
         }
         Ok(Some((OpenResult::File(file), writable)))
     }
+
+    pub(super) fn metadata(&self, dirfd: u64, path: &CStr) -> io::Result<Option<OpenResult<File>>> {
+        if path.to_bytes() == wire::SELECTED_SCRATCH_ROOT.as_bytes() {
+            return Ok(Some(OpenResult::File(self.root.try_clone()?)));
+        }
+        if path == c"." && (dirfd == (libc::AT_FDCWD as u32) as u64 || dirfd == AT_CWD) {
+            return Ok(Some(OpenResult::File(self.cwd.try_clone()?)));
+        }
+        let Some(target) = self.target(dirfd, path)? else {
+            return Ok(None);
+        };
+        match openat2(
+            target.anchor,
+            target.relative,
+            OpenHow::new()
+                .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+                .resolve(RESOLVE),
+        ) {
+            Ok(file) => Ok(Some(OpenResult::File(File::from(file)))),
+            Err(Errno::ENOENT) => Ok(Some(OpenResult::Error(OpenError::NoEntry))),
+            Err(Errno::ENOTDIR) => Ok(Some(OpenResult::Error(OpenError::NotDirectory))),
+            Err(error) => Err(error.into()),
+        }
+    }
 }

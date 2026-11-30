@@ -47,13 +47,13 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner captured the scratch tree after creation, rename and
-deletion, alongside both streams and a normal nonzero exit. The self-query
-still stops at crate-universe's scratch path `get_child`. Runtime closure,
-descendant mediation, broader Rust coverage,
-Slug closure, Stage 10 and whole-goal memory fit remain open. Finish
-correctness before resuming broader performance work.
-[Scratch namespace receipt](./slug-v2-subplans/wp1225-scratch-namespace-2026-11-30.json).
+The installed O3 runner starts a GNU-loaded program with certified absence of
+`/etc/ld.so.preload` and refuses the same program without that certificate.
+The self-query still stops at crate-universe's scratch path `get_child`.
+Cargo runtime closure, descendant mediation, publication, broader Rust coverage,
+Stage 10 and whole-goal memory fit remain open. Finish correctness before
+resuming broader performance work.
+[GNU startup receipt](./slug-v2-subplans/wp1225-selected-dynamic-2026-11-30.json).
 
 ### Bootstrap command queue
 

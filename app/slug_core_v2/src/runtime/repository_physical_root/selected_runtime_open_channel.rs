@@ -1,4 +1,4 @@
-//! One outstanding immutable read on a dedicated, trusted broker channel.
+//! One outstanding immutable path request on the trusted broker channel.
 use std::ffi::CStr;
 use std::fs::File;
 use std::io;
@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use super::OpenError;
 use super::OpenResult;
+use super::PathUse;
 use crate::runtime::repository_process_wire as wire;
 
 pub(in crate::runtime) const OPEN_PATH_BYTES: usize = wire::SELECTED_READ_PATH_BYTES;
@@ -51,7 +52,20 @@ impl<S: AsFd> OpenChannel<S> {
     }
 
     pub(in crate::runtime) fn request(&mut self, path: &CStr) -> io::Result<OpenResult<File>> {
-        let (request, mut reply) = self.begin()?;
+        self.request_for(path, PathUse::Read)
+    }
+
+    pub(in crate::runtime) fn request_metadata(
+        &mut self,
+        path: &CStr,
+    ) -> io::Result<OpenResult<File>> {
+        self.request_for(path, PathUse::Metadata)
+    }
+
+    fn request_for(&mut self, path: &CStr, purpose: PathUse) -> io::Result<OpenResult<File>> {
+        let (mut request, mut reply) = self.begin()?;
+        request.words[1] = purpose as u64;
+        reply.words[2] = purpose as u64;
         let path = path.to_bytes_with_nul();
         if !path.starts_with(b"/") || path.len() > OPEN_PATH_BYTES {
             return Err(invalid());
@@ -80,7 +94,12 @@ impl<S: AsFd> OpenChannel<S> {
         &mut self,
         resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
     ) -> io::Result<()> {
-        match self.service(true, resolve)? {
+        match self.service(true, |path, purpose| {
+            if purpose != PathUse::Read {
+                return Err(invalid());
+            }
+            resolve(path)
+        })? {
             Poll::Ready(()) => Ok(()),
             Poll::Pending => Err(invalid()),
         }
@@ -88,7 +107,7 @@ impl<S: AsFd> OpenChannel<S> {
 
     pub(in crate::runtime) fn try_serve<T: AsFd>(
         &mut self,
-        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
+        resolve: impl FnOnce(&CStr, PathUse) -> io::Result<OpenResult<T>>,
     ) -> io::Result<Poll<()>> {
         self.service(false, resolve)
     }
@@ -96,9 +115,9 @@ impl<S: AsFd> OpenChannel<S> {
     fn service<T: AsFd>(
         &mut self,
         wait: bool,
-        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
+        resolve: impl FnOnce(&CStr, PathUse) -> io::Result<OpenResult<T>>,
     ) -> io::Result<Poll<()>> {
-        let (request, mut reply) = self.begin()?;
+        let (mut request, mut reply) = self.begin()?;
         let mut path = [0u8; OPEN_PATH_BYTES];
         let mut receive = || wire::receive_body(self.as_fd(), &mut path, 0);
         let (received, _, len) = match if wait { self.wait(receive) } else { receive() } {
@@ -108,6 +127,13 @@ impl<S: AsFd> OpenChannel<S> {
             }
             result => result?,
         };
+        let purpose = match received.words[1] {
+            0 => PathUse::Read,
+            1 => PathUse::Metadata,
+            _ => return Err(invalid()),
+        };
+        request.words[1] = purpose as u64;
+        reply.words[2] = purpose as u64;
         if received != request {
             return Err(invalid());
         }
@@ -115,7 +141,7 @@ impl<S: AsFd> OpenChannel<S> {
         if !path.to_bytes().starts_with(b"/") {
             return Err(invalid());
         }
-        let resolved = resolve(path)?;
+        let resolved = resolve(path, purpose)?;
         self.check_deadline()?;
         match resolved {
             OpenResult::File(file) => wire::send(self.as_fd(), &reply, &[file.as_fd()])?,
@@ -208,7 +234,7 @@ mod tests {
         let mut broker = OpenChannel::new(server.as_fd(), nonce, operation, deadline).unwrap();
         assert!(
             broker
-                .try_serve::<File>(|_| unreachable!())
+                .try_serve::<File>(|_, _| unreachable!())
                 .unwrap()
                 .is_pending()
         );
@@ -218,7 +244,8 @@ mod tests {
         wire::send_body(client.as_fd(), &request, &[], &path).unwrap();
         assert!(
             broker
-                .try_serve::<File>(|received| {
+                .try_serve::<File>(|received, purpose| {
+                    assert!(purpose == PathUse::Read);
                     assert_eq!(received.to_bytes_with_nul(), path);
                     Ok(OpenResult::Error(OpenError::NoEntry))
                 })
@@ -226,9 +253,27 @@ mod tests {
                 .is_ready()
         );
         assert_eq!(wire::receive(client.as_fd()).unwrap().0, reply);
+        let mut metadata = request;
+        metadata.words[0] = 2;
+        metadata.words[1] = PathUse::Metadata as u64;
+        wire::send_body(client.as_fd(), &metadata, &[], b"/directory\0").unwrap();
+        assert!(
+            broker
+                .try_serve::<File>(|path, purpose| {
+                    assert_eq!(path, c"/directory");
+                    assert!(purpose == PathUse::Metadata);
+                    Ok(OpenResult::Error(OpenError::NoEntry))
+                })
+                .unwrap()
+                .is_ready()
+        );
+        let mut metadata_reply = reply;
+        metadata_reply.words[0] = 2;
+        metadata_reply.words[2] = PathUse::Metadata as u64;
+        assert_eq!(wire::receive(client.as_fd()).unwrap().0, metadata_reply);
         wire::send_body(client.as_fd(), &request, &[], b"/old\0").unwrap();
         assert!(broker.serve::<File>(|_| unreachable!()).is_err());
-        request.words[0] = 2;
+        request.words[0] = 3;
         wire::send_body(client.as_fd(), &request, &[], b"/new\0").unwrap();
         assert!(broker.serve::<File>(|_| unreachable!()).is_err());
         assert_eq!(

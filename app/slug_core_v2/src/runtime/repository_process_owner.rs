@@ -33,7 +33,8 @@ use wire::RunPlan;
 
 use super::super::repository_process_wire as wire;
 use super::mount_lease::selected_runtime_volume::OpenResult;
-use super::mount_lease::selected_runtime_volume::SealedRead;
+use super::mount_lease::selected_runtime_volume::PathUse;
+use super::mount_lease::selected_runtime_volume::SealedPath;
 use super::progress::command::RepositoryProcessJob;
 #[cfg(test)]
 use super::progress::command::RepositoryWorkspaceResultDeliveryProbe;
@@ -95,8 +96,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
     fn selected_read(
         &self,
         _path: &CStr,
+        _purpose: PathUse,
         _active: &dyn Fn() -> bool,
-    ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
+    ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
         Err(PhysicalRootError::Mode)
     }
     fn transfer_view(

@@ -223,6 +223,78 @@ overlay_dir: .asciz "bin"
 "#;
 
 #[test]
+#[ignore = "requires installed native helper, real GNU loader assets and host gcc"]
+fn installed_selected_dynamic_startup_requires_the_certified_preload_absence() {
+    let input = tempfile::tempdir().unwrap();
+    let source = input.path().join("probe.c");
+    let elf = input.path().join("dynamic");
+    fs::write(
+        &source,
+        r#"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    if (access("/etc/ld.so.cache", R_OK) || access("/lib64", X_OK)) return 38;
+    if (access("/etc/ld.so.preload", R_OK) != -1 || errno != ENOENT) return 39;
+    if (faccessat(AT_FDCWD, ".", R_OK | X_OK, AT_EACCESS)) return 40;
+    puts("GNU dynamic output");
+    return 37;
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("/usr/bin/gcc")
+            .args(["-O3", "-o"])
+            .arg(&elf)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
+    let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
+    let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let libc = loader.with_file_name("libc.so.6");
+    let cache = Path::new("/etc/ld.so.cache");
+    let preload = Path::new("/etc/ld.so.preload");
+    assert_eq!(
+        fs::symlink_metadata(preload).unwrap_err().raw_os_error(),
+        Some(libc::ENOENT)
+    );
+    for missing in [true, false] {
+        let fixture = Fixture::new(&format!(
+            r#"
+def impl(ctx):
+    tool=ctx.path('bin/generator')
+    ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
+    ctx.execute([tool])
+ext=module_extension(implementation=impl)
+"#,
+            elf.display()
+        ));
+        let absence = if missing { &[preload][..] } else { &[] };
+        let policy = host_leaf_policy(&fixture, &[&loader, &libc, cache], &[&alias], absence);
+        run_selected(&fixture, &policy, |result| match (missing, result) {
+            (true, Ok(workspace)) => assert_eq!(
+                workspace.output_for_test(),
+                (37, b"GNU dynamic output\n".as_slice(), b"".as_slice())
+            ),
+            (false, Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(
+                    error.to_string(),
+                    "selected runtime path lacks certified metadata"
+                )
+            }
+            (_, Err(error)) => panic!("selected dynamic startup: {error:?}"),
+            _ => panic!("selected dynamic startup accepted an unowned preload spelling"),
+        });
+    }
+}
+
+#[test]
 #[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
 fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_operations() {
     let input = tempfile::tempdir().unwrap();
@@ -271,46 +343,7 @@ ext=module_extension(implementation=impl)
             path.display()
         ));
         let policy = host_leaf_policy(&fixture, &[&asset], &[], &[]);
-        let view = prepare(&fixture, &policy, guest(11));
-        let workspace = fixture.key.workspace().clone();
-        let resources = RepositoryRootResources::new(
-            RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),
-        )
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(24);
-        let scope = SourceServiceScope::new_command(
-            workspace.clone(),
-            deadline,
-            deadline + Duration::from_secs(3),
-            SourceServiceLimits::default(),
-            resources.clone(),
-        )
-        .unwrap();
-        let command = RepositoryWorkspaceCommand::new(
-            workspace,
-            1,
-            slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
-            resources.clone(),
-            scope,
-            &|| true,
-        )
-        .unwrap();
-        let base = resources.snapshot();
-        let result = fixture.runtime.runtime.block_on(async {
-            let scratch = command
-                .initialize_selected_scratch(
-                    view.facts().profile().tool_sources().prefix().dupe(),
-                    &|| true,
-                )
-                .await?;
-            let runtime = command
-                .install_selected_runtime(&scratch, view, &|| true)
-                .await?;
-            command
-                .execute_selected_workspace(scratch, runtime, &|| true)
-                .await
-        });
-        match (kind, result) {
+        run_selected(&fixture, &policy, |result| match (kind, result) {
             ("good", Ok(workspace)) => {
                 assert_eq!(
                     workspace.output_for_test(),
@@ -348,17 +381,7 @@ ext=module_extension(implementation=impl)
             ),
             (_, Err(error)) => panic!("selected execute {kind}: {error:?}"),
             _ => panic!("unexpected successful selected execute {kind}"),
-        }
-        let released = resources.snapshot();
-        assert_eq!(
-            (
-                released.retained_bytes,
-                released.native_fds,
-                released.backing_bytes
-            ),
-            (base.retained_bytes, base.native_fds, base.backing_bytes),
-        );
-        fixture.restored();
+        });
     };
     run(&asset, "good");
     run(&asset, "deny");
@@ -367,4 +390,63 @@ ext=module_extension(implementation=impl)
     run(&asset, "move");
     run(&asset, "target");
     run(&unowned, "unowned");
+}
+
+fn run_selected(
+    fixture: &Fixture,
+    policy: &RuntimeSourceDeclarationPolicy,
+    verify: impl FnOnce(
+        Result<crate::runtime::repository_physical_root::SelectedWorkspace, PhysicalRootError>,
+    ),
+) {
+    let view = prepare(fixture, policy, guest(11));
+    let workspace = fixture.key.workspace().clone();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(24);
+    let scope = SourceServiceScope::new_command(
+        workspace.clone(),
+        deadline,
+        deadline + Duration::from_secs(3),
+        SourceServiceLimits::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        workspace,
+        1,
+        slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        resources.clone(),
+        scope,
+        &|| true,
+    )
+    .unwrap();
+    let base = resources.snapshot();
+    let result = fixture.runtime.runtime.block_on(async {
+        let scratch = command
+            .initialize_selected_scratch(
+                view.facts().profile().tool_sources().prefix().dupe(),
+                &|| true,
+            )
+            .await?;
+        let runtime = command
+            .install_selected_runtime(&scratch, view, &|| true)
+            .await?;
+        command
+            .execute_selected_workspace(scratch, runtime, &|| true)
+            .await
+    });
+    verify(result);
+    let released = resources.snapshot();
+    assert_eq!(
+        (
+            released.retained_bytes,
+            released.native_fds,
+            released.backing_bytes
+        ),
+        (base.retained_bytes, base.native_fds, base.backing_bytes),
+    );
+    fixture.restored();
 }
