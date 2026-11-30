@@ -104,8 +104,15 @@ fn raw(spare: bool) -> Rows {
     )])
 }
 fn charges(value: &LoadingTransitionDefinition) -> Vec<slug_build_api_v2::DepsetStorageCharge> {
+    charges_with_declared_table(value, None)
+}
+
+fn charges_with_declared_table(
+    value: &LoadingTransitionDefinition,
+    declared: Option<&crate::source_table::CertifiedSourceTable>,
+) -> Vec<slug_build_api_v2::DepsetStorageCharge> {
     let mut rows = Vec::new();
-    metadata::transition(value, &mut |c| {
+    metadata::transition(value, declared, &mut |c| {
         rows.push(c);
         Ok(())
     })
@@ -163,6 +170,7 @@ fn foreign_nested_table_and_empty_table_keep_complete_positive_envelopes() {
         Ok(())
     })
     .unwrap();
+    let prefix = old.len();
     metadata::sources(value.source_identities_by_filename(), &mut |c| {
         old.push(c);
         Ok(())
@@ -175,6 +183,23 @@ fn foreign_nested_table_and_empty_table_keep_complete_positive_envelopes() {
         );
     }
     assert_eq!(actual.len(), old.len() + 3);
+    let same = charges_with_declared_table(&value, Some(value.certified_source_table()));
+    assert_eq!(same[..prefix], actual[..prefix]);
+    assert_eq!(same[prefix..], actual[old.len()..old.len() + 2]);
+    assert_eq!(
+        charges_with_declared_table(&value, Some(other.certified_source_table())),
+        actual,
+    );
+    let mut budget = Budget::default();
+    let separate_descriptor =
+        crate::source_table::SourceTableCapture::from_raw(foreign.clone(), &mut budget)
+            .certified(&mut budget)
+            .unwrap();
+    assert_eq!(
+        charges_with_declared_table(&value, Some(&separate_descriptor)),
+        actual,
+    );
+    drop(separate_descriptor);
     let allowance = 64 + std::mem::size_of::<usize>();
     assert_eq!(
         actual[old.len()].bytes,
@@ -202,7 +227,7 @@ fn foreign_nested_table_and_empty_table_keep_complete_positive_envelopes() {
         audit
             .charge_bytes(BYTE_LIMIT - audit.local_shape().bytes - total + extra)
             .unwrap();
-        let result = metadata::transition(&value, &mut |c| {
+        let result = metadata::transition(&value, None, &mut |c| {
             audit.charge_storage(c).map_err(|e| e.to_string())
         });
         assert_eq!(result.is_ok(), extra == 0);

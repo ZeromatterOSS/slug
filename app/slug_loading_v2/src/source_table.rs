@@ -47,6 +47,9 @@ impl CertifiedSourceTable {
     pub(crate) fn raw(&self) -> &Rows {
         &self.table.raw
     }
+    pub(crate) fn shares_descriptor(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.table, &other.table)
+    }
     #[cfg(test)]
     pub(crate) fn descriptor_strong_count(&self) -> usize {
         Arc::strong_count(&self.table)

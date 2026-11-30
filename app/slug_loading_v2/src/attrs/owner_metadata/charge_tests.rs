@@ -144,7 +144,7 @@ fn transition_source_rows_and_repeated_mapping_entries_keep_full_order_and_forec
     )
     .unwrap();
     let mut actual = Vec::new();
-    super::transition(&transition, &mut |c| {
+    super::transition(&transition, None, &mut |c| {
         actual.push(c);
         Ok(())
     })

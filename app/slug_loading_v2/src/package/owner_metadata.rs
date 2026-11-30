@@ -60,14 +60,11 @@ impl StarlarkRuleImplementation {
         } = self;
         row::<Self>(visit)?;
         source(definition_source, visit)?;
-        if full_table {
-            complete_sources(source_identities_by_filename, visit)?;
-        } else {
-            // The exact declared table body is separate; local pair/guard fields
-            // and declaration reference storage remain positive intrinsic data.
-            row::<crate::source_table::CertifiedSourceTable>(visit)?;
-            row::<slug_build_api_v2::published_value::SharedPublicationInput>(visit)?;
-        }
+        // Intrinsic owner metadata uses the same primary descriptor that
+        // owner_shared_inputs declares. Transition aliases keep their own
+        // local references and share that descriptor's audited body.
+        let declared = (!full_table).then_some(source_identities_by_filename);
+        source_table(source_identities_by_filename, declared, visit)?;
         for value in &**dependencies {
             label(value, visit)?;
         }
@@ -142,7 +139,7 @@ impl StarlarkRuleImplementation {
             text(&value.exported_name, visit)?;
         }
         for value in &**schema {
-            value.visit_owner_metadata(visit)?;
+            value.visit_owner_metadata(declared, visit)?;
         }
         for value in &**values {
             row::<AttributeValue>(visit)?;
@@ -152,7 +149,7 @@ impl StarlarkRuleImplementation {
         row::<RuleCapability>(visit)?;
         text(&capability.rule_class, visit)?;
         if let Some(value) = incoming_transition {
-            transition(value, visit)?;
+            transition(value, declared, visit)?;
         }
         for value in &**predeclared_outputs {
             row::<PredeclaredOutput>(visit)?;

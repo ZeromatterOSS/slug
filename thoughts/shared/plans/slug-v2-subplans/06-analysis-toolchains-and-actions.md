@@ -152,6 +152,9 @@ Host min(host-remaining, native-remaining) clipping stay unchanged.
 Configured rule drafts charge runfiles mapping entries once per guarded
 backing slice. Mapping occurrences and group facts remain paid. The audit
 memo drops before owner construction. Distinct arrays retain their full cost.
+Incoming and attribute transitions share a source table body only when its
+exact descriptor is already declared by the rule. Their local references and
+the complete forecasts for other descriptors remain paid.
 All construction byte forecasts remain fully paid under one fixed 128 MiB joint
 publication policy, shared by retained closure and post-seal projection. This
 explicitly doubles the former aggregate resource envelope; it does not reduce

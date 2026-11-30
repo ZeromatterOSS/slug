@@ -1,0 +1,100 @@
+{
+  "source": "386c04c3eb9c315fbe7a4bde4ca9cc3520194560",
+  "prior": "wp1225-runfiles-owner-audit-2026-11-30.json",
+  "change": "Incoming and attribute transitions keep their own local metadata and share the source table body when their certified descriptor is the exact one declared by the configured rule. Standalone tables and all other descriptors retain complete forecasts. No additional allocation, equality change or quota change.",
+  "baseline_diagnostic": {
+    "target": "//generated:script_probe",
+    "rule_transition_table_visits": 6049,
+    "including_certified_body_visits": 3281,
+    "same_descriptor_as_primary": true,
+    "attribute_transitions": 0
+  },
+  "compiler_publication": {
+    "columns": [
+      "intrinsic_visits",
+      "owner_visits",
+      "imported_visits",
+      "shared_visits",
+      "complete_visits",
+      "limit_visits"
+    ],
+    "baseline": [
+      17872,
+      30593,
+      78755,
+      9416,
+      138259,
+      131072
+    ],
+    "qualified": [
+      11827,
+      30593,
+      78755,
+      9416,
+      132214,
+      131072
+    ],
+    "reduction": 6045,
+    "status": "Configured publication remains 1142 visits over the cap. Zero NativeLink action cache rows. Inspect repeated execution context and provider backing in the configured input snapshot."
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3 on the unprivileged host.",
+    "tests_passed": 20,
+    "controls": "Same descriptor, equal foreign descriptor, separately certified same raw table, empty table, quota preflight, and last-guard release.",
+    "test_sha256": "546b7a7d77f2ab00ed372d11d4f17bf7f99cc42ec8cd46584e4dfe085d080a5f",
+    "image_sha256": "bae69ca6e5be8e766c669ba6d255047fcd731d0fb2b64ccfb7c12da0c5ccf946",
+    "runfile_generator": "Seven verified NativeLink actions. Compiled script, generated source, compiler environment and manifest mappings match the retained-daemon Bazel oracle."
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-owner-transition.RvOS3e/slug/build.stderr",
+      1959,
+      "b521cad3bb97165451eab0562a32f83f78eb90427adfe60ec7f6dbf9e895729a"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-transition.RvOS3e/diagnostic.patch",
+      4008,
+      "ac894f054aac06271273c9c5c23e40cb5d9836c570fc385ee0e45a9a904dfd9e"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/test-profile.json",
+      245,
+      "cdbb5b1ddf06bf43e9ae4992d02dbf3a37c47b37ce022d8f3d34e9eb8568fac2"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/tests.tail",
+      2511,
+      "2b4db608a019d9b90d2f49d1a90a4f9fa9d7bcf46ac2faa534d30b55ffa3f07c"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/image-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/slug/build.stderr",
+      1891,
+      "bc3e85f3e49c8eba86ac8150b74d0f8357c247f8115722d0a3d35038f947403f"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/summary.json",
+      878,
+      "69fd5f147a1e76412b12a7b3445fff2d19748a97b61663e52ac24142340ff1ff"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-runfile.uy3tin/summary.json",
+      1002,
+      "00e441a08561b565e56d320847fbc3feb10d0a4d44a26451b34aed869daadc5e"
+    ],
+    [
+      "/var/tmp/slug-wp425-transition-qualified.AAMfo6/runfile-verified.json",
+      423,
+      "0d1541e9381cc65f5d95b194d41ae2d9263047c21a544a7b37cf3680173192da"
+    ]
+  ]
+}

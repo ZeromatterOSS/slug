@@ -61,16 +61,22 @@ pub(crate) fn sources(
     }
     Ok(())
 }
-/// Keep every original scalar callback, then cover the newly retained pair and
-/// COMPLETE private certificate. Conservative duplicate body coverage is deliberate:
-/// a foreign nested table is not covered by the implementation's top declaration.
-pub(crate) fn complete_sources(
+pub(crate) fn source_table(
     value: &crate::source_table::CertifiedSourceTable,
+    declared: Option<&crate::source_table::CertifiedSourceTable>,
     visit: &mut Visitor<'_>,
 ) -> Result<(), String> {
-    sources(value, visit)?;
+    // Only the exact descriptor in the owner's declaration covers this body.
+    // An equal table or a second descriptor of the same raw data pays in full.
+    let shared = declared.is_some_and(|declared| value.shares_descriptor(declared));
+    if !shared {
+        sources(value, visit)?;
+    }
     row::<crate::source_table::CertifiedSourceTable>(visit)?;
     row::<slug_build_api_v2::published_value::SharedPublicationInput>(visit)?;
+    if shared {
+        return Ok(());
+    }
     // The two control rows positively precede all cached reads and transfer.
     let full = value.declarations()[0].retained_shape();
     visit(slug_build_api_v2::DepsetStorageCharge {
@@ -129,6 +135,7 @@ pub(crate) fn allowed(
 }
 pub(crate) fn transition(
     value: &TransitionDefinition,
+    declared: Option<&crate::source_table::CertifiedSourceTable>,
     visit: &mut Visitor<'_>,
 ) -> Result<(), String> {
     row::<TransitionDefinition>(visit)?;
@@ -138,7 +145,7 @@ pub(crate) fn transition(
         text(&setting.declared, visit)?;
     }
     source(&value.definition_source, visit)?;
-    complete_sources(&value.source_identities_by_filename, visit)
+    source_table(&value.source_identities_by_filename, declared, visit)
 }
 pub(crate) fn coerced(
     value: &CoercedAttributeValue,
@@ -231,7 +238,11 @@ pub(crate) fn coerced(
     Ok(())
 }
 impl AttributeSchema {
-    pub(crate) fn visit_owner_metadata(&self, visit: &mut Visitor<'_>) -> Result<(), String> {
+    pub(crate) fn visit_owner_metadata(
+        &self,
+        declared: Option<&crate::source_table::CertifiedSourceTable>,
+        visit: &mut Visitor<'_>,
+    ) -> Result<(), String> {
         let Self {
             declaration_name,
             query_name,
@@ -265,7 +276,9 @@ impl AttributeSchema {
         match dependency_configuration {
             AttributeDependencyConfiguration::Target | AttributeDependencyConfiguration::Exec => {}
             AttributeDependencyConfiguration::ExecGroup(name) => text(name, visit)?,
-            AttributeDependencyConfiguration::Starlark(value) => transition(value, visit)?,
+            AttributeDependencyConfiguration::Starlark(value) => {
+                transition(value, declared, visit)?
+            }
         }
         Ok(())
     }
@@ -278,7 +291,7 @@ mod tests {
         let mut visits = 0;
         let mut bytes = 0;
         schema
-            .visit_owner_metadata(&mut |n| {
+            .visit_owner_metadata(None, &mut |n| {
                 visits += n.visits;
                 bytes += n.bytes;
                 Ok(())
@@ -312,7 +325,7 @@ mod tests {
         assert!(expanded.1>=baseline.1+"long_allowed_valueother.longsuffixprivate_ruleclass//very/long/source:defs.bzlRequired".len());
         let mut visits = 0;
         let error = schema
-            .visit_owner_metadata(&mut |_| {
+            .visit_owner_metadata(None, &mut |_| {
                 visits += 1;
                 Err("budget before clone".into())
             })
