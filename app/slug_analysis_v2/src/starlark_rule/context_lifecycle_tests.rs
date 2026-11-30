@@ -240,6 +240,10 @@ fn check_rule_context_teardown(fail: bool) {
                 .unwrap(),
         )
     };
+    let platform = ConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//pkg:platform").unwrap(),
+        key.configuration().clone(),
+    );
     let ctx = module.heap().alloc(AnalysisContextGen {
         workspace_status: Arc::new(slug_build_api_v2::WorkspaceStatusArtifacts::new(
             slug_workspace_v2::NormalizedAbsolutePath::new("/fixture/workspace").unwrap(),
@@ -265,6 +269,15 @@ fn check_rule_context_teardown(fail: bool) {
             .alloc(AllocDict([("COMPILATION_MODE", "fastbuild")]))),
         resolved_attributes: Arc::from([]),
         predeclared_outputs: Arc::from([]),
+        target_platform: Arc::new(ConfiguredPlatform::new(
+            platform.clone(),
+            platform,
+            crate::result::PlatformSemanticFact {
+                exec_properties: Arc::from([]),
+                missing_toolchain_error: None,
+            },
+            Arc::from([]),
+        )),
         build_setting_value: None,
         fragments: Value::new_none(),
         toolchain: None,

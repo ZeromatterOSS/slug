@@ -1,9 +1,19 @@
 //! Complete borrowed owner input frontier and phase-local quota accounting.
 
+use std::mem::align_of;
+
+use slug_build_api_v2::RunfilesRepositoryMapping;
+use slug_identity_v2::ApparentRepoName;
+use slug_identity_v2::CanonicalRepoName;
+use starlark_map::unordered_map::UnorderedMap;
+
 use super::*;
 
 #[cfg(test)]
 mod tests;
+
+type MappingEntries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
+type MappingMemo = UnorderedMap<usize, MappingEntries>;
 
 /// A phase-local borrowed audit. No semantic identity uses its accounting or
 /// pointer memo; they only prevent retaining inputs beyond publication limits.
@@ -12,9 +22,18 @@ pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
     pub(super) runfiles_stores:
         slug_build_api_v2::DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
+    runfiles_mappings: MappingMemo,
 }
 
 impl Audit {
+    pub(super) fn intrinsic_shape(&self) -> PublicationShape {
+        let mut shape = self.native.intrinsic_shape();
+        // This memo belongs only to the draft audit. All of its bytes were
+        // admitted while it was live.
+        shape.bytes -= mapping_memo_bytes(self.runfiles_mappings.len());
+        shape
+    }
+
     pub(super) fn bytes(&mut self, bytes: usize) -> Result<(), String> {
         self.native.charge_visit().map_err(|e| e.to_string())?;
         self.native.charge_bytes(bytes).map_err(|e| e.to_string())
@@ -296,15 +315,7 @@ impl Audit {
                 self.row::<RunfilesPackageMetadata>()?;
                 self.text(value.package().repo().as_str())?;
                 self.text(value.package().package().as_str())?;
-                for (apparent, canonical) in value.mapping().entries() {
-                    self.edge()?;
-                    self.text(apparent.as_str())?;
-                    self.text(canonical.as_str())?;
-                }
-                if let Some(group) = value.mapping().compact_group() {
-                    self.text(group)?;
-                }
-                Ok(())
+                self.runfiles_mapping(value.mapping())
             }
         });
         // Keep the poisoned memo too: partial audits must never become reusable
@@ -312,4 +323,42 @@ impl Audit {
         self.runfiles_stores = stores;
         result.map_err(|e| e.to_string())
     }
+
+    fn runfiles_mapping(&mut self, mapping: &RunfilesRepositoryMapping) -> Result<(), String> {
+        self.bytes(size_of::<RunfilesRepositoryMapping>() + 2 * size_of::<usize>())?;
+        if let Some(group) = mapping.compact_group() {
+            self.text(group)?;
+        }
+        let entries = mapping.entries_owner();
+        let key = Arc::as_ptr(entries).cast::<()>() as usize;
+        if let Some(prior) = self.runfiles_mappings.get(&key) {
+            debug_assert!(Arc::ptr_eq(prior, entries));
+            return Ok(());
+        }
+        self.bytes(2 * size_of::<usize>())?;
+        for (apparent, canonical) in entries.iter() {
+            self.edge()?;
+            self.bytes(size_of::<ApparentRepoName>() + apparent.retained_capacity_bytes())?;
+            self.bytes(size_of::<CanonicalRepoName>() + canonical.retained_capacity_bytes())?;
+        }
+        let count = self.runfiles_mappings.len();
+        let growth = mapping_memo_bytes(count + 1) - mapping_memo_bytes(count);
+        self.native
+            .producer_scratch()
+            .charge_bytes(growth)
+            .map_err(|e| e.to_string())?;
+        self.native.charge_visit().map_err(|e| e.to_string())?;
+        self.runfiles_mappings.insert(key, entries.clone());
+        Ok(())
+    }
+}
+
+fn mapping_memo_bytes(count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    // Cover the table's minimum size, control bytes, alignment, and rehash peak.
+    // Each entry already paid at least one visit under the publication cap.
+    let cell = size_of::<(usize, MappingEntries)>() + 16 + align_of::<(usize, MappingEntries)>();
+    size_of::<MappingMemo>() + count.max(4) * 8 * cell
 }

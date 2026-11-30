@@ -194,7 +194,7 @@ pub(super) fn prepare(
     let mut audit = Audit::default();
     audit.row::<StableKey>()?;
     audit.key(key)?;
-    let stable_shape = audit.native.intrinsic_shape();
+    let stable_shape = audit.intrinsic_shape();
     audit.row::<InputValidity>()?;
     audit.row::<AnalysisValue>()?; // enclosing joint tuple
     implementation.visit_owner_intrinsic_metadata(&mut |charge| {
@@ -324,7 +324,7 @@ pub(super) fn prepare(
         imports: audit.native.imports().to_vec(),
         retained_owners: audit.native.owners().to_vec(),
         shape: {
-            let full = audit.native.intrinsic_shape();
+            let full = audit.intrinsic_shape();
             PublicationShape {
                 nodes: full.nodes - stable_shape.nodes,
                 edges: full.edges - stable_shape.edges,
@@ -335,6 +335,7 @@ pub(super) fn prepare(
         },
         _original_heaps: heaps.into_ref(),
     };
+    drop(audit);
     let owner = FunctionEvaluationOwner::new(
         FunctionOwnerDomain::ConfiguredRule,
         Arc::new(StableKey {

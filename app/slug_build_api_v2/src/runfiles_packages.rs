@@ -48,6 +48,11 @@ impl RunfilesRepositoryMapping {
         &self.entries
     }
 
+    #[doc(hidden)]
+    pub fn entries_owner(&self) -> &Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        &self.entries
+    }
+
     pub fn compact_group(&self) -> Option<&str> {
         self.compact_group.as_deref()
     }

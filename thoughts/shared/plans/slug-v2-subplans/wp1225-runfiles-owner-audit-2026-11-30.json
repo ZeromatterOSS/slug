@@ -1,0 +1,108 @@
+{
+  "source": "6710cab551db3490616bff89c1947b5a45ab904c",
+  "prior": "wp1225-args-file-projection-2026-11-30.json",
+  "anchors": [
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a RepoMappingManifestAction.java:63\u201385",
+    "06-analysis-toolchains-and-actions.md, Original function-valued providers"
+  ],
+  "change": "Configured owner audits pay repository mapping entry bodies once per actual immutable Arc slice. All mapping encounters and group metadata remain paid. Separate equal arrays pay independently and full semantic equality is preserved. The local memo prepays growth and drops before owner construction.",
+  "baseline_diagnostic": {
+    "target": "//generated:script_probe",
+    "runfiles_package_value_encounters": 89,
+    "runfiles_mapping_entry_encounters": 3831,
+    "unique_mapping_entry_backings": 27,
+    "unique_backing_entries": 1109,
+    "runfiles_visits": 12244,
+    "implementation_metadata_delta_visits": 8315
+  },
+  "compiler_publication": {
+    "columns": [
+      "intrinsic_visits",
+      "owner_visits",
+      "imported_visits",
+      "complete_visits",
+      "limit_visits"
+    ],
+    "baseline": [
+      25895,
+      38912,
+      78755,
+      154601,
+      131072
+    ],
+    "qualified": [
+      17872,
+      30593,
+      78755,
+      138259,
+      131072
+    ],
+    "reduction": 16342,
+    "status": "Configured publication remains 7187 visits over the cap. Zero NativeLink action cache rows. Inspect the accounting for the rule's incoming transition source table."
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3 on the unprivileged host.",
+    "tests_passed": 13,
+    "controls": "Shared and distinct-equal slices, spare name capacity, exact byte cap and one byte over, guard retirement, and real ctx lifecycle. The existing lifecycle fixture now supplies the required target platform.",
+    "test_sha256": "b32e77e062801a51825a0a29b8642655c33448afee361e5889d7e070674b4bbe",
+    "image_sha256": "c708e4778dfdd2596dde82ced5b86fb03c8e95d34f64209739a9cf9fa224eec3",
+    "runfile_generator": "Seven verified NativeLink actions. Compiled script, generated source, compiler environment and manifest mappings match existing retained-daemon Bazel evidence."
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-owner-runfiles.QjYmVk/slug/build.stderr",
+      2040,
+      "ba58c213d4ea5038644aa7906e4d2f297f3a2c98edf9e480df3803da1191f468"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-runfiles.QjYmVk/diagnostic.patch",
+      6153,
+      "a41a9b54f5edf53ed2254f7d724cf4f72a464d3b7f79f2df53eec71e3dbdf1d2"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/test-profile.json",
+      246,
+      "ac42c105a6cce1f6e0d69a8e5601c3339c20ed0b73f06440175f1a92eef9defb"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/tests.tail",
+      1721,
+      "a26bcad752f7c8791b30fa0a2bcdd1360de6f62689a2ea810ce2660956b2de10"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/image-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/slug/build.stderr",
+      1891,
+      "ff0722e69b0f6668b4b56efc70fd8ebcd0345c7692d2ba68429a89e6faf3f12b"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/summary.json",
+      878,
+      "a64c89c484a3819362ba77c5e9256e40538446e5308680ae8df29fd270fab3b4"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-runfile.O6EgQo/summary.json",
+      1002,
+      "fc39ccaf28d59ed9ad16fe124d9573432dfe37b6d16efb4025b63aaddec04f5f"
+    ],
+    [
+      "/var/tmp/slug-wp425-owner-mapping-qualified.NWH8ap/runfile-verified.json",
+      423,
+      "0d1541e9381cc65f5d95b194d41ae2d9263047c21a544a7b37cf3680173192da"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/runfile-bazel.json",
+      423,
+      "9b9836edf582e10ead1219fd41a37c1262168fdcbf0e96d05511609349f63109"
+    ]
+  ]
+}

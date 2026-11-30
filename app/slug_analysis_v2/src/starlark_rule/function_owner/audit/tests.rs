@@ -33,3 +33,84 @@ fn configured_owner_label_audit_covers_complete_mapping_id_before_retention() {
     assert!(bounded.label(&long).unwrap_err().contains("bytes"));
     assert!(bounded.native.charge_visit().is_err());
 }
+
+fn mapping_entries() -> MappingEntries {
+    Arc::from([(
+        ApparentRepoName::new("dependency").unwrap(),
+        CanonicalRepoName::new("dependency+").unwrap(),
+    )])
+}
+
+#[test]
+fn runfiles_mapping_audit_shares_only_the_exact_entry_backing() {
+    let entries = mapping_entries();
+    let weak = Arc::downgrade(&entries);
+    let mapping = RunfilesRepositoryMapping::new(entries.clone(), Some("group".into()));
+    let shared = RunfilesRepositoryMapping::new(entries, Some("longer-group".into()));
+    let mut reserved_name = String::with_capacity(1024);
+    reserved_name.push_str("dependency");
+    let separate = RunfilesRepositoryMapping::new(
+        Arc::from([(
+            ApparentRepoName::new(reserved_name).unwrap(),
+            mapping.entries()[0].1.clone(),
+        )]),
+        Some("group".into()),
+    );
+    assert_eq!(mapping, separate);
+    assert_ne!(mapping, shared);
+
+    let mut audit = Audit::default();
+    audit.runfiles_mapping(&mapping).unwrap();
+    let first = audit.intrinsic_shape();
+    assert_eq!(
+        audit.native.intrinsic_shape().bytes - first.bytes,
+        mapping_memo_bytes(1)
+    );
+
+    audit.runfiles_mapping(&shared).unwrap();
+    let second = audit.intrinsic_shape();
+    assert_eq!(second.visits - first.visits, 2);
+    assert_eq!(second.edges, first.edges);
+    assert_eq!(audit.runfiles_mappings.len(), 1);
+
+    audit.runfiles_mapping(&separate).unwrap();
+    let third = audit.intrinsic_shape();
+    assert_eq!(third.visits - second.visits, first.visits);
+    let extra_capacity = separate.entries()[0].0.retained_capacity_bytes()
+        - mapping.entries()[0].0.retained_capacity_bytes();
+    assert_eq!(third.bytes - second.bytes, first.bytes + extra_capacity);
+    assert_eq!(third.edges - second.edges, first.edges);
+    assert_eq!(audit.runfiles_mappings.len(), 2);
+
+    drop((mapping, shared));
+    assert!(weak.upgrade().is_some());
+    drop(audit);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn runfiles_mapping_audit_prepays_its_memo_before_cloning_a_guard() {
+    let mapping = RunfilesRepositoryMapping::new(mapping_entries(), None);
+    let mut first = Audit::default();
+    first.runfiles_mapping(&mapping).unwrap();
+    let required = first.native.charged_bytes();
+    drop(first);
+
+    let limit = slug_build_api_v2::published_value::BYTE_LIMIT;
+    let mut exact = Audit::default();
+    exact.native.charge_bytes(limit - required).unwrap();
+    exact.runfiles_mapping(&mapping).unwrap();
+    assert_eq!(exact.native.charged_bytes(), limit);
+    drop(exact);
+
+    let mut over = Audit::default();
+    over.native.charge_bytes(limit - required + 1).unwrap();
+    assert!(
+        over.runfiles_mapping(&mapping)
+            .unwrap_err()
+            .contains("bytes")
+    );
+    assert!(over.runfiles_mappings.is_empty());
+    assert_eq!(Arc::strong_count(mapping.entries_owner()), 1);
+    assert!(over.native.charge_visit().is_err());
+}
