@@ -126,6 +126,7 @@ impl RepositoryRuleInvocationInput {
                     format!("repository-rule attribute '{name}' has the wrong kind").into(),
                 );
             }
+            attribute.validate_supplied_value(value)?;
         }
         for attribute in declaration.iter() {
             let supplied = attributes
@@ -1695,6 +1696,7 @@ mod tests {
             mandatory,
             default,
             file_admissibility: crate::attrs::FileAdmissibility::default(),
+            allowed_values: crate::attrs::AllowedAttributeValues::None,
         }
     }
 
@@ -2157,6 +2159,46 @@ def implementation(ctx):
             input,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn repository_attribute_preflight_rechecks_allowed_values_for_stored_specs() {
+        let declaration: Arc<[RepositoryRuleAttribute]> = [RepositoryRuleAttribute {
+            allowed_values: crate::attrs::AllowedAttributeValues::Integer([3, 5].into()),
+            ..schema(
+                "level",
+                AttributeKind::Integer,
+                false,
+                Some(CoercedAttributeValue::Integer(0)),
+            )
+        }]
+        .into();
+        let checked = |value| {
+            RepositoryRuleInvocationInput::new(
+                "repo".into(),
+                None,
+                attributes([("level".into(), value)]),
+                declaration.clone(),
+            )
+        };
+        for (value, expected) in [
+            (OverrideAttributeValue::Int(3), 3),
+            (OverrideAttributeValue::None, 0),
+        ] {
+            invoke_input(
+                &format!("def implementation(ctx):\n    if ctx.attr.level != {expected}: fail('wrong value')\n"),
+                checked(value).unwrap(),
+            ).unwrap();
+        }
+        assert_eq!(
+            checked(OverrideAttributeValue::Int(4)).unwrap_err(),
+            "invalid value in `level` attribute: 4 is not allowed",
+        );
+        assert!(
+            checked(OverrideAttributeValue::String("3".into()))
+                .unwrap_err()
+                .contains("wrong kind")
+        );
     }
 
     #[test]

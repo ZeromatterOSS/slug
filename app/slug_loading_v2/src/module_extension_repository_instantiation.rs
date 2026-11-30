@@ -699,7 +699,9 @@ fn convert_supplied(
     defining_label: &CanonicalLabel,
     mapping: &SmallMap<ApparentRepoName, CanonicalRepoName>,
 ) -> Result<OverrideAttributeValue, CompactString> {
-    coerce_value(attribute.kind, raw, defining_label, mapping)
+    let value = coerce_value(attribute.kind, raw, defining_label, mapping)?;
+    attribute.validate_supplied_value(&value)?;
+    Ok(value)
 }
 
 fn coerce_value(
@@ -1078,6 +1080,7 @@ pub(crate) mod tests {
             mandatory,
             default,
             file_admissibility: crate::attrs::FileAdmissibility::default(),
+            allowed_values: crate::attrs::AllowedAttributeValues::None,
         }
     }
 
@@ -1128,6 +1131,65 @@ pub(crate) mod tests {
                 ),
             ])),
         )
+    }
+
+    #[test]
+    fn allowed_values_apply_after_coercion_to_explicit_repository_rule_values() {
+        use crate::attrs::AllowedAttributeValues;
+
+        let mode = RepositoryRuleAttribute {
+            allowed_values: AllowedAttributeValues::String(
+                ["debug".into(), "release".into()].into(),
+            ),
+            ..schema(
+                "mode",
+                AttributeKind::String,
+                false,
+                Some(CoercedAttributeValue::String("fallback".into())),
+            )
+        };
+        let level = RepositoryRuleAttribute {
+            allowed_values: AllowedAttributeValues::Integer([3, 5].into()),
+            ..schema(
+                "level",
+                AttributeKind::Integer,
+                false,
+                Some(CoercedAttributeValue::Integer(0)),
+            )
+        };
+        let instantiate =
+            |kwargs| instantiate_call(&call([mode.clone(), level.clone()], kwargs), &mapping());
+        assert!(
+            instantiate([("mode", RepositoryRuleCallValue::None)])
+                .unwrap()
+                .attributes
+                .is_empty()
+        );
+        let allowed =
+            instantiate([("mode", RepositoryRuleCallValue::String("debug".into()))]).unwrap();
+        assert_eq!(
+            allowed.attributes.get("mode"),
+            Some(&OverrideAttributeValue::String("debug".into()))
+        );
+        for (name, raw, message) in [
+            (
+                "mode",
+                RepositoryRuleCallValue::String("fast".into()),
+                "invalid value in `mode` attribute: fast is not allowed",
+            ),
+            (
+                "level",
+                RepositoryRuleCallValue::Int(4),
+                "invalid value in `level` attribute: 4 is not allowed",
+            ),
+            (
+                "mode",
+                RepositoryRuleCallValue::Int(3),
+                "unsupported value for repository-rule attribute",
+            ),
+        ] {
+            assert_eq!(instantiate([(name, raw)]).unwrap_err(), message);
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ Packet: WP-7-425-m7a-general-repository-process
 
 Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled.
 
-## Current result and next step
+## Current result
 
 [Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
 [Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
@@ -14,11 +14,11 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Restore][source-restore] 107 MiB. [Hello][bootstrap-launch] 138 ms.
 [Helper bundle][confined-helper] saves 33 ms over 57 launches.
-[O3 Core sweep][installed-sweep] covered 1,222 ordinary cases.
+[O3 Core][installed-sweep] covered 1,222 cases.
 [Source scratch][source-archive-phases] queues 8–228 ms earlier.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-CLI `21f271d4b`. Keep Source rechecks, Loading order and rooted checks.
+[Repo values][repo-values] passed. CLI `21f271d4b`.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -37,9 +37,8 @@ capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71)
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
-[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed cells. [Preparation][first-execute]
-takes ~3.46 s before upload. Its resolver trial missed the timing gate. [Digest window][source-digest-window] saved 276 ms.
-[Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
+[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed cells. [Preparation][first-execute] takes ~3.46 s before upload. The resolver trial missed timing. [Digest window][source-digest-window] saved 276 ms.
+[Grouped Archive digests][native-retry-cohorts] model up to 54 ms overlap.
 [Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
@@ -176,6 +175,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
 [macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
+[repo-values]: wp1225-repository-allowed-values-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

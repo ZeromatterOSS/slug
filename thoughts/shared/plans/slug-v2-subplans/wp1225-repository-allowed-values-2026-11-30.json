@@ -1,0 +1,148 @@
+{
+  "source": "f8bbeab23770f5d8edf7f06f6d469edf7d04d59c",
+  "prior": [
+    "wp1225-rust-proc-macro-replay-2026-11-30.json",
+    "wp1225-current-public-rust-analysis-2026-11-29.json"
+  ],
+  "evidence": {
+    "rules_rust": "0.73.0 cargo/private/cargo_bootstrap.bzl:250 declares attr.string values for build_mode. The public cargo:defs.bzl load demands this declaration.",
+    "bazel": "9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a",
+    "source_anchors": [
+      "bazel/repository/starlark/StarlarkRepositoryModule.java:78",
+      "bazel/repository/AttributeUtils.java:91",
+      "bazel/repository/RepoDefinitionFunction.java:245"
+    ]
+  },
+  "ownership": "Reuse Loading's immutable string and integer allowed-value sets in the declared and frozen repository attribute. Ordinary and innate RepoSpec conversion check supplied values after coercion. The authentic invocation checks a stored typed RepoSpec against the current declaration. Schema equality and Allocative retain the shared data.",
+  "compatibility": "Exact typed acceptance, refusal and default semantics. An omitted value or None still uses the declared default. Slug retains its existing diagnostic wording and exit status.",
+  "oracle": {
+    "invocation": "cquery //:probe --output=starlark --starlark:file=show.bzl through a main-repository filegroup and an actual use_repo_rule declaration in four fresh cases. Both tools use the same file registry.",
+    "declaration": "def _impl(ctx):\n    name = \"{}_{}.txt\".format(ctx.attr.mode, ctx.attr.level)\n    ctx.file(name, \"\")\n    ctx.file(\"BUILD.bazel\", \"exports_files([%r])\\n\" % name)\n\nemit = repository_rule(\n    implementation = _impl,\n    attrs = {\n        \"mode\": attr.string(values = [\"debug\", \"release\"], default = \"fallback\"),\n        \"level\": attr.int(values = [3, 5], default = 0),\n    },\n)\n",
+    "row_columns": [
+      "case",
+      "Bazel exit",
+      "Slug exit",
+      "matching short path or rejected value"
+    ],
+    "rows": [
+      [
+        "supplied",
+        0,
+        0,
+        "../+emit+managed/debug_3.txt"
+      ],
+      [
+        "implicit",
+        0,
+        0,
+        "../+emit+managed/fallback_0.txt"
+      ],
+      [
+        "invalid_string",
+        1,
+        2,
+        "mode=fast"
+      ],
+      [
+        "invalid_int",
+        1,
+        2,
+        "level=4"
+      ]
+    ]
+  },
+  "validation": {
+    "test_sha256": "346810787320e1b7b3fa8c3ee7876b47640d22f969b676946ab3e9e15fbd8621",
+    "installed_sha256": "99aba392360a98372983db657511bb9d27e114c5bad23b129a5c1570c7c834f8",
+    "toolchain": "Pinned nightly-2025-09-14, locked offline release O3. Native unprivileged host.",
+    "loading_tests": 20,
+    "reviews": "Independent design and final review accepted."
+  },
+  "cargo_build_script": {
+    "probe": "Public cargo_build_script generates Rust under OUT_DIR and supplies a rustc-env value consumed by a public rust_binary. Bazel's pinned NativeLink route builds and the binary prints both values.",
+    "installed_replay": "The candidate loads rules_rust's constrained repository schema. It reaches cargo_build_script_wrapper.bzl:207, where the wrapper forwards None from omitted exec_compatible_with into the build script binary's target_compatible_with. Slug currently expects a list during rule recording.",
+    "remaining": "Resolve ordinary optional attribute omission through the existing Starlark rule binder and rerun the original Cargo script probe. Generated-source and full Slug bootstrap closure remain open."
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/repo.bzl",
+      375,
+      "ff0140c018ee4ad09d7087421a89a55fb3d481ee7ba1d6de609b26c1954ee313"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/tests.tail",
+      2531,
+      "1438ca8a75a659cbd44e4c596b5e424bb2f109c38d5cdd8c36a11848f5a366ca"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/selectors",
+      2173,
+      "b8df7e11e5e37be563f9d0724a705fdff0fd7730f7c93bf961c6d9417cfff35d"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/build-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/supplied/bazel-cquery.log",
+      395,
+      "52d5bc864dc929122462819d578a8a02fa80fde7336cd1f39b4ee4e7248a48f5"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/supplied/slug.log",
+      33,
+      "6bdaab06a319c2e36ae5df63105b2305a6be1451e94053a36581cbb944aa3d55"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/implicit/bazel-cquery.log",
+      398,
+      "becbad6845a6d505606ff6bb2ccd3a7e2acf3498e547e3994405dc26cc52152e"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/implicit/slug.log",
+      36,
+      "735a97341e18dacaf54adeec5b6b14748235c4c0552b401436faa28f23882fe1"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/invalid_string/bazel-cquery.log",
+      1027,
+      "88bbf5e296d84e522b86f5deb9ea751e9217e0762b6d8735972a36f68df9a571"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/invalid_string/slug.log",
+      8192,
+      "621c430a0f7df9c42f696def2b1507d6243a6aa15a99cdc53e018261c552f8ae"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/invalid_int/bazel-cquery.log",
+      986,
+      "ab6386e045a236f70e88214c8609cffc94edbf39e3a7fba31d2562135ee3e8f3"
+    ],
+    [
+      "/var/tmp/slug-wp425-repo-allowed.VzMaiC/invalid_int/slug.log",
+      8192,
+      "50b8ddee0872ddb55115e2d5f13d6c4523c52c7f508418ee1dad7625524fc366"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script.Wds5l6/slug/cquery.stderr",
+      5275,
+      "63227095d1349cf7f7793e8c7e8628dbdca7d7f841107b9c786a7b8f49789a40"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.6GbwB3/slug/cquery.stderr",
+      1351,
+      "01f15f75b145f9cdb3eff0d5ae4f21aa56af85aac3983b65f0cc50461db7c6fe"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.6GbwB3/summary.json",
+      1415,
+      "f01999ce5c4abfe5902778c2b9411faf61a9e4f56fbe883caeeb528eaa520d91"
+    ]
+  ]
+}

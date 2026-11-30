@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use allocative::Allocative;
 use compact_str::CompactString;
+use slug_bzlmod_v2::OverrideAttributeValue;
 use slug_identity_v2::CanonicalLabel;
 use starlark::any::ProvidesStaticType;
 use starlark::eval::Arguments;
@@ -34,6 +35,7 @@ use starlark::values::starlark_value;
 use starlark::values::tuple::TupleRef;
 use starlark_map::small_set::SmallSet;
 
+use crate::attrs::AllowedAttributeValues;
 use crate::attrs::AttributeKind;
 use crate::attrs::CoercedAttributeValue;
 use crate::attrs::FileAdmissibility;
@@ -49,6 +51,41 @@ pub(crate) struct RepositoryRuleAttribute {
     pub(crate) mandatory: bool,
     pub(crate) default: Option<CoercedAttributeValue>,
     pub(crate) file_admissibility: FileAdmissibility,
+    pub(crate) allowed_values: AllowedAttributeValues,
+}
+
+impl RepositoryRuleAttribute {
+    pub(crate) fn validate_supplied_value(
+        &self,
+        value: &OverrideAttributeValue,
+    ) -> Result<(), CompactString> {
+        let invalid = match (&self.allowed_values, value) {
+            (AllowedAttributeValues::None, _) => None,
+            (AllowedAttributeValues::String(allowed), OverrideAttributeValue::String(value)) => {
+                allowed
+                    .binary_search(value)
+                    .err()
+                    .map(|_| value.to_string())
+            }
+            (AllowedAttributeValues::Integer(allowed), OverrideAttributeValue::Int(value)) => {
+                allowed
+                    .binary_search(value)
+                    .err()
+                    .map(|_| value.to_string())
+            }
+            _ => {
+                return Err(format!("invalid allowed values for attribute '{}'", self.name).into());
+            }
+        };
+        if let Some(value) = invalid {
+            return Err(format!(
+                "invalid value in `{}` attribute: {value} is not allowed",
+                self.name
+            )
+            .into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -886,6 +923,38 @@ _repo = repository_rule(
         ] {
             assert_ne!(projection(&load(source).unwrap(), "r"), full_projection);
         }
+    }
+
+    #[test]
+    fn allowed_values_survive_freeze_and_participate_in_projection_equality() {
+        let source = r#"
+def impl(ctx): pass
+r = repository_rule(impl, attrs = {
+    "mode": attr.string(values = ["release", "debug"], default = "fallback"),
+    "level": attr.int(values = [5, 3], default = 0),
+})
+def run():
+    r(name = "one", mode = "debug")
+"#;
+        let loaded = load(source).unwrap();
+        let initial = projection(&loaded, "r");
+        assert_eq!(
+            initial.attributes[0].allowed_values,
+            AllowedAttributeValues::String(["debug".into(), "release".into()].into()),
+        );
+        assert_eq!(
+            initial.attributes[1].allowed_values,
+            AllowedAttributeValues::Integer([3, 5].into()),
+        );
+        let (result, calls) = invoke(&loaded, "run", |_| Vec::new());
+        assert_eq!(result.unwrap(), "None");
+        assert!(Arc::ptr_eq(
+            &initial.attributes,
+            &calls[0].definition.attributes
+        ));
+        let edited = load(&source.replace("\"debug\"],", "\"fast\"],")).unwrap();
+        assert_ne!(initial, projection(&edited, "r"));
+        assert_eq!(initial, projection(&load(source).unwrap(), "r"));
     }
 
     #[test]

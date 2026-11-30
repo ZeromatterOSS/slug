@@ -9590,7 +9590,6 @@ fn package_globals_impl(builder: &mut GlobalsBuilder) {
                 ])
                 || definition.rule_class_admissibility.classes().is_some()
                 || !definition.required_providers.is_empty()
-                || !matches!(definition.allowed_values, AllowedAttributeValues::None)
                 || definition
                     .default
                     .as_ref()
@@ -9604,6 +9603,7 @@ fn package_globals_impl(builder: &mut GlobalsBuilder) {
                 mandatory: definition.mandatory,
                 default: definition.default.clone(),
                 file_admissibility: definition.file_admissibility.clone(),
+                allowed_values: definition.allowed_values.clone(),
             });
         }
         Ok(RepositoryRuleDefinition::new(
