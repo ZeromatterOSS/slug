@@ -55,7 +55,7 @@ retirement and both manifests.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
 [Execute][execute-phases] spends 146–147 ms of child CPU before Done.
-[256 KiB][bytestream-width] regressed. [Reader scheduling][reader-jobs] is 40–41 ms.
+[256 KiB][bytestream-width] and [reader frames][reader-jobs] missed timing.
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
@@ -217,7 +217,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
 [bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
-[reader-jobs]: wp1225-rooted-reader-jobs-2026-11-29.json
+[reader-jobs]: wp1225-rooted-reader-frame-reuse-2026-11-30.json
 [archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
 [archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
 [archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json

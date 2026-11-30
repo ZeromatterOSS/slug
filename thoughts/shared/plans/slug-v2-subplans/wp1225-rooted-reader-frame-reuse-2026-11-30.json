@@ -1,0 +1,184 @@
+{
+  "source": "147e1447673ac617d1e056f75a521477d4482e62",
+  "prior": [
+    "wp1225-rooted-reader-jobs-2026-11-29.json",
+    "wp1225-rooted-upload-payload-handoff-2026-11-29.json",
+    "wp1225-retained-gate-after-upload-body-sha-2026-11-30.json",
+    "wp1225-current-protected-correctness-2026-11-29.json"
+  ],
+  "profile": "The previous payload profile attributes 94–96 ms to rooted frame checks and about 69 ms to fresh named lookups. Payload copies and allocations account for under 15 ms.",
+  "trial": "Direct Archive and Source readers keep the admitted root device, inode and immutable bounds with their owned descriptor. Each current lookup still checks scope, backing, descriptor, no-follow path and leaf identity. Each rooted walk validates the raw relative path once. EOF, route and resource checks use the existing protocols.",
+  "correctness": {
+    "review": "Independent design and final review accepted. A retained frame follows a renamed open root, rejects a foreign directory with ESTALE and observes a removed leaf.",
+    "ordinary_core": 15,
+    "native_core": 12,
+    "fresh_nativelink_refusals": 2,
+    "ignored_core_cases": [
+      "native_claimed_registry_sources_keep_same_display_instances_separate_and_readers_alive",
+      "native_selected_direct_archive_reader_reuses_packed_frame_and_probes_real_eof",
+      "native_archive_and_process_roots_seal_same_backing_and_readers_own_last_release",
+      "native_reader_cancellation_is_nonretryable_and_last_drop_releases_all_credits",
+      "native_deleted_archive_body_retires_with_history_while_final_reader_survives",
+      "native_small_source_contraction_keeps_original_identity_old_debit_until_reap_and_last_reader",
+      "native_source_link_reads_charge_content_only_and_refuse_changed_own_route_before_source_io",
+      "native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_data_after_retirement"
+    ],
+    "negative_outcome": "Post-miss Host drift and holding a Source reader both refuse with an empty Action Cache.",
+    "bench_correctness": "Eight retained Build lanes with exact CrateInfo, four worker and published output digests per lane, runnable probe, 32 verified CAS closures, stable Archive and packed Source frames, and four unchanged AC rows on repeats."
+  },
+  "toolchain": "Pinned nightly-2025-09-14 locked offline release O3 on the native unprivileged host.",
+  "sha256": {
+    "stock": "d69adb12d4a567e4545e04f8b11d7dd0df6e57247f03c44a9329cf690aa2ab39",
+    "candidate": "54381421a1ad0243e94baf0fed945e4c927c3231a5e88b78bffe863f6d5c8945",
+    "core_tests": "c26d9dd86316acbb76cf4e3db6596038a1b3147515610f7ecc0d8804aac51284",
+    "reapi_tests": "939b60fb23163309ddbdcd033a0e0c065177425eb96ea585e3bda588e37ea071",
+    "restored_stock": "2edfb7205255d5974fdd8baa63cf3538ba5dd87cdb9d462209387fdbd5f19af7"
+  },
+  "contract": "Retained daemons after exact CrateInfo. First Build uses fresh NativeLink CAS/AC. Both order means must improve first queue. Combined mean first Build must improve with no first wall regression in both orders. Combined verified peak RSS at most 1.02× stock.",
+  "measurement": {
+    "columns": [
+      "prime_ns",
+      "first_wall_ns",
+      "first_queue_ns",
+      "first_peak_verified_kib",
+      "repeat_wall_ns"
+    ],
+    "abba": {
+      "baseline": [
+        [
+          11042642228,
+          6308616035,
+          4612316186,
+          654892,
+          4304749604
+        ],
+        [
+          11075271915,
+          6546097393,
+          4808054461,
+          653636,
+          4314147541
+        ]
+      ],
+      "candidate": [
+        [
+          11071154699,
+          6464268204,
+          4756366249,
+          654440,
+          4371470315
+        ],
+        [
+          11128439083,
+          6521982649,
+          4830880930,
+          657820,
+          4359956420
+        ]
+      ],
+      "queue_ms_saved": -83.438266,
+      "first_wall_ms_saved": -65.7687125
+    },
+    "baab": {
+      "baseline": [
+        [
+          11101359846,
+          6338588192,
+          4647164792,
+          652496,
+          4330216913
+        ],
+        [
+          11085632055,
+          6334651837,
+          4648019046,
+          651212,
+          4345416882
+        ]
+      ],
+      "candidate": [
+        [
+          11127989391,
+          6334531887,
+          4648528348,
+          650208,
+          4326248238
+        ],
+        [
+          11082360103,
+          6357115165,
+          4655321854,
+          648872,
+          4390198058
+        ]
+      ],
+      "queue_ms_saved": -4.333182,
+      "first_wall_ms_saved": -9.2035115
+    },
+    "combined": {
+      "first_wall_ms_saved": -37.486112,
+      "repeat_wall_ms_saved": -38.33552275,
+      "queue_ms_saved": -43.885724,
+      "peak_rss_ratio": 0.9996569988316523
+    },
+    "passes": false
+  },
+  "decision": "Retire the candidate. Restore the existing rooted reader source and rebuild the CLI and qualification image. Restored program headers, instructions and read-only data match the comparison control.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/contract.txt",
+      504,
+      "ac1f2cd0cf49247d5f4a7e904a339e1bec9bcefd66d584d0565e84681192980c"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/candidate.patch.gz",
+      4632,
+      "638b1ca04ab87e868f3ffa67e9d918b10caf578e19fd7818412d3afbfab7f0d6"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/test-selectors",
+      1518,
+      "b4c254f05b903d3114858fc2357e26efc1ac6addbce637c577d44f11aac589af"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/native-gates.json",
+      2477,
+      "0346348a5cd4a9aaacb04690c385a96f9660852b49f584328726aa1d28d822f3"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/reapi-gates.json",
+      285,
+      "f92409458bdc6bb98ae4470acd56eb9ff2d9c19718e2a72b03bb9562310fd82d"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/abba-verified-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/baab-verified-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/.rg.Ix1ECI/summary.json",
+      2391,
+      "1e5d312bb70b6d2e14ec3d798877e21d46e063e44d90bc3925d896239bec7eb4"
+    ],
+    [
+      "/var/tmp/.rg.7gVfXh/summary.json",
+      2391,
+      "d5ed69de8719042490d8c479498c830a9305282cd2e5d2a5e0ee0a17029696ce"
+    ],
+    [
+      "/var/tmp/slug-wp425-root-lstat.yzIJwA/restoration.txt",
+      56,
+      "0d373e7d72d976713a792c60edda1d2d6a7717269ff32a1708cdc6116ff54e60"
+    ]
+  ]
+}
