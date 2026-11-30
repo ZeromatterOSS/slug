@@ -9,6 +9,7 @@ use slug_bzlmod_v2::SelectedScratchProcessCall;
 use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
+use slug_loading_v2::GuestNamespaceOperation;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
 use slug_workspace_v2::ElfMetadataOutcome;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -82,8 +83,7 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     // Process-owned proc observations and catalogue paths cannot share the
     // same namespace. A declared descendant would also create /proc.
     if !matches!(
-        view.facts()
-            .lookup("/proc", slug_loading_v2::GuestNamespaceOperation::Stat),
+        view.facts().lookup("/proc", GuestNamespaceOperation::Stat),
         Err(slug_loading_v2::GuestLookupError::Unowned)
     ) {
         return Err(PhysicalRootError::Mode);
@@ -221,10 +221,26 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     {
         return Err(PhysicalRootError::Reservation);
     }
-    if !tools.sources().any(|source| {
-        source.operand().role == SelectedToolRole::Generator && source.scratch_result().is_some()
-    }) {
-        return Err(PhysicalRootError::Mode);
+    let program = tools
+        .sources()
+        .find(|source| source.operand().role == SelectedToolRole::Generator)
+        .ok_or(PhysicalRootError::Mode)?;
+    if let Some(selected) = program.label_selection() {
+        let spelling = program.selection().spelling();
+        let node = runtime
+            .facts
+            .lookup(spelling, GuestNamespaceOperation::ReadRegular)
+            .map_err(|_| PhysicalRootError::Snapshot)?;
+        if selected.selected_file().as_path() != Path::new(spelling)
+            || node.path() != spelling
+            || !node.read_only()
+            || node.mode() & 0o111 == 0
+            || !matches!(node.binding(), GuestNamespaceBinding::ToolImage { .. })
+            || node.kind()
+                != GuestNamespaceNodeKind::RegularFile(program.metadata().digest().digest())
+        {
+            return Err(PhysicalRootError::Snapshot);
+        }
     }
     let overlay_paths = runtime.facts.nodes().iter().filter(|node| {
         node.read_only() && matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })

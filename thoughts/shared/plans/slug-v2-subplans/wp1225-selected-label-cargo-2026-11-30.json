@@ -1,0 +1,94 @@
+{
+  "base": "a70e261e27d9d0c52e6a4f98ac9704690682abef",
+  "prior": "wp1225-selected-proc-maps-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 Label program launch and Cargo startup.",
+  "cargo_sha256": "6d3e324c36d9e908a21584f2bbf76a560fa87778fa7bbabc8042b8fa16da031c",
+  "owner": "The selected Label role binds the exact read-only executable and ELF digest. The helper checks its inode across assembly and launches that descriptor. Native statx uses certified descriptors. The trace tracks droppable pages across birth, unmap and fixed replacement.",
+  "proof": "Pinned cargo --version returns exact stdout and exit zero with marker-owned library search and scratch config. A bin-only image and uncertified root config lookup refuse. The GNU control checks statx path/FD equality and rejects a pathname in droppable memory.",
+  "abi": [
+    "https://raw.githubusercontent.com/torvalds/linux/v7.2/fs/stat.c",
+    "https://raw.githubusercontent.com/torvalds/linux/v7.2/mm/mmap.c"
+  ],
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 27,
+    "installed_build_seconds": 8,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 93,
+      "elapsed_ms": 5387,
+      "executable_sha256": "e0e554f671c34c25a7ce0f1e5e5a304dbcb475923e983372459f86a26c738322"
+    },
+    "native_trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 42,
+      "guards_shared_path_through_kernel_open": 25,
+      "proves_stopped_robust_futex_targets": 117,
+      "refuses_shared_kernel_writer_ranges": 36,
+      "stops_fork_clone_and_vfork_before_create": 116
+    },
+    "protected_control_ms": {
+      "runtime": 445,
+      "execute": 1434,
+      "scratch": 94,
+      "archive": 1024,
+      "dynamic": 1406,
+      "rust": 977,
+      "cargo": 2739
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "521a70e40927314994b766c90f17c49b0eca4b1e049c93475dc85c36f7375743",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7591,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "023802cad6ad2696b4334c72e8598f98b4ddeabfa00c9fd9a1ef010a39d35d98",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path lacks get_child"
+  },
+  "open": "Cargo as a descendant, rustc, generator query and locked generate, and publication remain open. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/native/cargo-native.stdout",
+      245,
+      "bbbe758b09e6c87c9146cbfe5aab9567a3c96de1e81e55fcfb69bb1d80d434b6"
+    ],
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/core.stdout",
+      11836,
+      "de6a086ccbe2d5de0a43c7c618cf7cd61fca17ff3ceff6fa6f0d4532b348b82a"
+    ],
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/host-cargo-abi.stdout",
+      11493,
+      "6f8997109563ce1fe05251c1e43d9de10cc42f07d09fce25523273915b1e83ee"
+    ],
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/cargo-diagnostic.stderr",
+      4538,
+      "b9de3e6cc46155325bb0028153fd9f86020d410eecce0ae982d5f8a69bade002"
+    ],
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/self/source-agreement.sha256",
+      1350,
+      "ac7009fe1676b750a12b57057543a12b75c9c8187adaebe6190b5142c661064f"
+    ],
+    [
+      "/var/tmp/slug-wp425-label-cargo.qGzR6y/self/cquery.stderr",
+      814,
+      "023802cad6ad2696b4334c72e8598f98b4ddeabfa00c9fd9a1ef010a39d35d98"
+    ]
+  ]
+}

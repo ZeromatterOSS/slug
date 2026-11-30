@@ -7,6 +7,8 @@ use crate::runtime::repository_process_policy::CLONE_MASK;
 // Linux UAPI linux/ptrace.h. Read back inherited registration at actual stops.
 const GET_RSEQ_CONFIGURATION: u32 = 0x420f;
 pub(super) const ROBUST_HEAD_BYTES: u64 = 24;
+const PAGE: u64 = 4096;
+const MAX_DROPPABLE_RANGES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WriteRange {
@@ -27,8 +29,61 @@ impl WriteRange {
         (address != 0).then(|| Self::new(address, 4)).transpose()
     }
 
+    pub(super) fn pages(address: u64, bytes: u64) -> io::Result<Self> {
+        if address % PAGE != 0 {
+            return Err(invalid());
+        }
+        let rounded = bytes.checked_add(PAGE - 1).ok_or_else(invalid)? & !(PAGE - 1);
+        Self::new(address, rounded)
+    }
+
     pub(super) fn overlaps(self, other: Self) -> bool {
         self.start < other.end && other.start < self.end
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct DroppableRanges([Option<WriteRange>; MAX_DROPPABLE_RANGES]);
+
+impl DroppableRanges {
+    fn insert(&mut self, range: WriteRange) -> io::Result<()> {
+        *self
+            .0
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or_else(invalid)? = Some(range);
+        Ok(())
+    }
+
+    fn remove(&mut self, removed: WriteRange) -> io::Result<()> {
+        let mut next = Self::default();
+        for range in self.0.into_iter().flatten() {
+            if !range.overlaps(removed) {
+                next.insert(range)?;
+                continue;
+            }
+            if range.start < removed.start {
+                next.insert(WriteRange {
+                    start: range.start,
+                    end: removed.start,
+                })?;
+            }
+            if range.end > removed.end {
+                next.insert(WriteRange {
+                    start: removed.end,
+                    end: range.end,
+                })?;
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
+    fn overlaps(&self, range: WriteRange) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .any(|current| current.overlaps(range))
     }
 }
 
@@ -37,6 +92,7 @@ pub(super) struct Writers {
     pub(super) clear_tid: Option<WriteRange>,
     pub(super) rseq: Option<WriteRange>,
     pub(super) robust_list: Option<NonZeroU64>,
+    pub(super) droppable: DroppableRanges,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +108,9 @@ pub(super) enum Effect {
     ClearTid(Option<WriteRange>),
     Rseq,
     RobustList(Option<NonZeroU64>),
+    DroppableMap(u64),
+    FixedMap(u64),
+    Unmap(u64, u64),
     BrokerReply(i64),
 }
 
@@ -83,9 +142,12 @@ impl Effect {
             libc::SYS_set_robust_list if second == ROBUST_HEAD_BYTES => {
                 Ok(Self::RobustList(NonZeroU64::new(first)))
             }
+            libc::SYS_mmap if admits_droppable(call) => Ok(Self::DroppableMap(second)),
             libc::SYS_mmap if fourth & libc::MAP_TYPE as u64 != libc::MAP_PRIVATE as u64 => {
                 Err(invalid())
             }
+            libc::SYS_mmap if fourth & libc::MAP_FIXED as u64 != 0 => Ok(Self::FixedMap(second)),
+            libc::SYS_munmap => Ok(Self::Unmap(first, second)),
             // These entry points can introduce untracked task, mapping or
             // asynchronous writer authority. A separate selected policy still
             // owns the full syscall and FD allowlist.
@@ -106,6 +168,16 @@ impl Effect {
             _ => Ok(Self::None),
         }
     }
+}
+
+pub(in super::super) fn admits_droppable(call: SyscallEntry) -> bool {
+    let [address, bytes, protection, flags, fd, offset] = call.args;
+    flags == (libc::MAP_DROPPABLE | libc::MAP_ANONYMOUS) as u64
+        && address == 0
+        && (1..=64 * 1024).contains(&bytes)
+        && protection == (libc::PROT_READ | libc::PROT_WRITE) as u64
+        && matches!(fd, 0xffff_ffff | u64::MAX)
+        && offset == 0
 }
 
 pub(super) fn observed_rseq(tid: libc::pid_t) -> io::Result<Option<WriteRange>> {
@@ -129,23 +201,63 @@ pub(super) fn observed_rseq(tid: libc::pid_t) -> io::Result<Option<WriteRange>> 
 }
 
 impl TraceGroup {
+    pub(super) fn update_droppable(
+        &mut self,
+        address_space: u64,
+        range: WriteRange,
+        add: bool,
+    ) -> io::Result<()> {
+        // All tasks sharing an address space carry the same bounded writer
+        // regions so a thread's exit cannot retire a live mapping.
+        for task in self
+            .tasks
+            .iter_mut()
+            .flatten()
+            .filter(|task| task.address_space == address_space)
+        {
+            let mappings = &mut task.writers.droppable;
+            if add {
+                mappings.insert(range)?;
+            } else {
+                mappings.remove(range)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn overlaps_direct_write(&self, address_space: u64, range: WriteRange) -> bool {
         self.tasks
             .iter()
             .flatten()
             .filter(|task| task.address_space == address_space)
-            .flat_map(|task| {
-                [task.writers.clear_tid, task.writers.rseq]
-                    .into_iter()
-                    .flatten()
+            .any(|task| {
+                task.writers.droppable.overlaps(range)
+                    || [task.writers.clear_tid, task.writers.rseq]
+                        .into_iter()
+                        .flatten()
+                        .any(|writer| writer.overlaps(range))
             })
-            .any(|writer| writer.overlaps(range))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_droppable_writers_track_page_rounding_and_partial_removal() {
+        let mut ranges = DroppableRanges::default();
+        ranges
+            .insert(WriteRange::pages(0x1000, 0x2001).unwrap())
+            .unwrap();
+        ranges
+            .remove(WriteRange::pages(0x2000, 1).unwrap())
+            .unwrap();
+        assert!(ranges.overlaps(WriteRange::new(0x1fff, 1).unwrap()));
+        assert!(!ranges.overlaps(WriteRange::new(0x2000, 0x1000).unwrap()));
+        assert!(ranges.overlaps(WriteRange::new(0x3fff, 1).unwrap()));
+        assert!(!ranges.overlaps(WriteRange::new(0x4000, 1).unwrap()));
+    }
 
     #[test]
     fn selected_writer_admission_refuses_untraced_birth_and_shared_mapping() {

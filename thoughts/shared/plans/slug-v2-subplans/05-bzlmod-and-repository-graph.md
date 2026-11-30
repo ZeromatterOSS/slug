@@ -105,6 +105,7 @@ query plus locked generate remain open.
 [selected-path-stat]: wp1225-selected-path-stat-2026-11-30.json
 [selected-executable-link]: wp1225-selected-executable-link-2026-11-30.json
 [selected-proc-maps]: wp1225-selected-proc-maps-2026-11-30.json
+[selected-label-cargo]: wp1225-selected-label-cargo-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -380,6 +381,13 @@ private proc pin. The runtime catalogue reserves `/proc` for process facts.
 Finite zero-time poll, self affinity and alternate-stack calls let GNU Rust
 reach `main`. Foreign and writable map opens refuse.
 [Rust startup receipt][selected-proc-maps].
+
+The sealed Label program retains its source-tree spelling through descriptor
+launch. Pinned `cargo --version` consumes marker-owned `$ORIGIN` search and
+command-owned config. A `bin`-only Label or uncertified root config search
+refuses. Descriptor `statx` and bounded process-local calls cover startup.
+Native droppable mappings retain writer exclusions through birth, unmap and
+fixed replacement. [Cargo startup receipt][selected-label-cargo].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

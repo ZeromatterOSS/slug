@@ -223,7 +223,7 @@ overlay_dir: .asciz "bin"
 "#;
 
 #[test]
-#[ignore = "requires installed native helper, real GNU loader assets and host gcc"]
+#[ignore = "requires installed native helper, GNU loader assets, host gcc and MAP_DROPPABLE"]
 fn installed_selected_dynamic_startup_certifies_pathname_metadata() {
     let input = tempfile::tempdir().unwrap();
     let source = input.path().join("probe.c");
@@ -236,6 +236,7 @@ fn installed_selected_dynamic_startup_certifies_pathname_metadata() {
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -258,7 +259,13 @@ int main(int argc, char **argv) {
     if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &named, 0) ||
         !S_ISREG(named.st_mode) || named.st_size <= 0 ||
         named.st_ino != descriptor.st_ino || named.st_dev != descriptor.st_dev ||
-        named.st_size != descriptor.st_size || close(cache)) return 42;
+        named.st_size != descriptor.st_size) return 42;
+    struct statx pathx, fdx;
+    const unsigned mask = STATX_BASIC_STATS | STATX_BTIME;
+    if (statx(AT_FDCWD, "/etc/ld.so.cache", 0, mask, &pathx) ||
+        statx(cache, "", AT_EMPTY_PATH, mask, &fdx) ||
+        pathx.stx_ino != fdx.stx_ino || pathx.stx_size != fdx.stx_size ||
+        pathx.stx_mnt_id != fdx.stx_mnt_id || close(cache)) return 58;
     if (syscall(SYS_newfstatat, AT_FDCWD, "/lib64/../lib64/", &named, 0) ||
         !S_ISDIR(named.st_mode)) return 43;
     if (syscall(SYS_newfstatat, AT_FDCWD, ".", &named, 0) || !S_ISDIR(named.st_mode)) return 44;
@@ -286,6 +293,15 @@ int main(int argc, char **argv) {
     if (argv[1][0] == 'f') {
         open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         return 55;
+    }
+    if (argv[1][0] == 'z') {
+        /* MAP_DROPPABLE can be zeroed independently of the trace stop. */
+        const int droppable = 0x08;
+        char *mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, droppable | MAP_ANONYMOUS, -1, 0);
+        if (mapped == MAP_FAILED) return 56;
+        strcpy(mapped, "/etc/ld.so.cache");
+        open(mapped, O_RDONLY | O_CLOEXEC);
+        return 57;
     }
     puts("GNU dynamic output");
     return 37;
@@ -319,6 +335,7 @@ int main(int argc, char **argv) {
         (true, "writer"),
         (true, "proc"),
         (true, "follow"),
+        (true, "zero"),
     ] {
         let fixture = Fixture::new(&format!(
             r#"
@@ -344,7 +361,7 @@ ext=module_extension(implementation=impl)
                     "selected runtime path lacks certified metadata"
                 )
             }
-            (true, "writer", Err(PhysicalRootError::Io(error))) => {
+            (true, "writer" | "zero", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
             }
             (true, "proc", Err(PhysicalRootError::Io(error))) => {
@@ -534,6 +551,99 @@ ext=module_extension(implementation=impl)
     run(&asset, "move");
     run(&asset, "target");
     run(&unowned, "unowned");
+}
+
+#[test]
+#[ignore = "requires installed native helper, GNU loader assets and pinned host Cargo"]
+fn installed_selected_label_cargo_uses_certified_search_and_config() {
+    const CARGO_SHA: &str = "6d3e324c36d9e908a21584f2bbf76a560fa87778fa7bbabc8042b8fa16da031c";
+    let cargo = std::env::var_os("SLUG_RUNTIME_CARGO").expect("select pinned Cargo");
+    let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
+    let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let mut files = vec![loader.clone(), Path::new("/etc/ld.so.cache").to_owned()];
+    let mut aliases = vec![alias];
+    let local = Path::new("/usr/local");
+    if fs::symlink_metadata(local).unwrap().is_symlink() {
+        aliases.push(local.to_owned());
+    }
+    let openssl_absence = fs::canonicalize(local).unwrap().join("ssl");
+    for name in [
+        "libc.so.6",
+        "libgcc_s.so.1",
+        "libdl.so.2",
+        "libm.so.6",
+        "libpthread.so.0",
+        "librt.so.1",
+    ] {
+        add_host_library(&loader.with_file_name(name), &mut files, &mut aliases);
+    }
+    let files: Vec<_> = files.iter().map(|path| path.as_path()).collect();
+    let aliases: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
+    for (certify_tree, certify_root) in [(true, true), (true, false), (false, true)] {
+        let program = if certify_tree {
+            "ctx.path(Label('//:marker')).dirname.get_child('bin/cargo')"
+        } else {
+            "ctx.path(Label('//:bin/cargo'))"
+        };
+        let fixture = Fixture::new(&format!(
+            r#"
+def impl(ctx):
+    ctx.file('.cargo/config.toml', '[net]\noffline = true\n', executable=False)
+    ctx.file('cargo-home/config.toml', '[term]\ncolor = "never"\n', executable=False)
+    ctx.file('home/.keep', '', executable=False)
+    ctx.execute([{program}, '--version'], environment={{
+        'CARGO_HOME':str(ctx.path('cargo-home')),
+        'HOME':str(ctx.path('home')),
+        'LC_ALL':'C',
+    }})
+ext=module_extension(implementation=impl)
+"#,
+        ));
+        let root = fixture.workspace.path();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::create_dir(root.join("lib")).unwrap();
+        fs::write(
+            root.join("BUILD.bazel"),
+            "exports_files(['marker', 'bin/cargo'])\n",
+        )
+        .unwrap();
+        let tool = root.join("bin/cargo");
+        fs::copy(&cargo, &tool).unwrap();
+        let mut digest = sha2::Sha256::new();
+        std::io::copy(&mut fs::File::open(&tool).unwrap(), &mut digest).unwrap();
+        assert_eq!(hex::encode(digest.finalize()), CARGO_SHA);
+        let missing = [
+            Path::new("/etc/ld.so.preload"),
+            &openssl_absence,
+            Path::new("/.cargo"),
+        ];
+        let policy = host_leaf_policy(
+            &fixture,
+            &files,
+            &aliases,
+            &missing[..if certify_root { 3 } else { 2 }],
+        );
+        run_selected(&fixture, &policy, |result| {
+            match (certify_tree && certify_root, result) {
+                (true, Ok(workspace)) => assert_eq!(
+                    workspace.output_for_test(),
+                    (
+                        0,
+                        b"cargo 1.91.0-nightly (24bb93c38 2025-09-10)\n".as_slice(),
+                        b"".as_slice(),
+                    )
+                ),
+                (false, Err(PhysicalRootError::Io(error))) => {
+                    assert_eq!(
+                        error.to_string(),
+                        "selected runtime path lacks a certified read"
+                    );
+                }
+                (_, Err(error)) => panic!("selected Cargo startup: {error:?}"),
+                _ => panic!("selected Cargo accepted an uncertified lookup"),
+            }
+        });
+    }
 }
 
 fn run_selected(

@@ -43,6 +43,22 @@ pub(super) fn attach(
     let check_readonly = |file: &File| readonly::check_readonly(file).map_err(|e| native(STAGE, e));
     check_readonly(runtime)?;
     let root = RootIo::new(runtime, LEAF_IO).map_err(at)?;
+    // A Label program keeps its original spelling in the sealed image. Pin
+    // its identity before assembly, just as for a scratch overlay.
+    let mut executable = None;
+    if let Some(program) = plan.argv.first() {
+        let path = Path::new(std::ffi::OsStr::from_bytes(program.as_bytes()));
+        if !path.starts_with(wire::SELECTED_SCRATCH_ROOT) {
+            let relative = path.strip_prefix("/").map_err(|_| invalid(STAGE))?;
+            let source = root.open_read_regular(relative).map_err(at)?;
+            check_readonly(&source)?;
+            let metadata = source.metadata().map_err(at)?;
+            if metadata.mode() & 0o111 == 0 {
+                return Err(invalid(STAGE));
+            }
+            executable = Some((metadata.dev(), metadata.ino()));
+        }
+    }
     // Resolve sealed sources before the writable mount hides their directory.
     let mut leaves = Vec::new();
     leaves
@@ -87,7 +103,6 @@ pub(super) fn attach(
         return Err(invalid(STAGE));
     }
     let root = RootIo::new(&scratch.file, LEAF_IO).map_err(at)?;
-    let mut executable = None;
     for (path, sealed, token) in leaves {
         scope.check().map_err(|_| invalid(STAGE))?;
         let target = root.open_read_regular(path).map_err(at)?;

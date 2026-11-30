@@ -220,8 +220,7 @@ impl RunPlan {
             return Err(invalid());
         }
         if self.mode.selected_workspace() {
-            if self.selected_overlays.is_empty()
-                || self.selected_overlays.len() > MAX_SELECTED_OVERLAYS
+            if self.selected_overlays.len() > MAX_SELECTED_OVERLAYS
                 || self.selected_interpreters.len() > MAX_SELECTED_INTERPRETERS
             {
                 return Err(invalid());
@@ -239,8 +238,15 @@ impl RunPlan {
                     return Err(invalid());
                 }
             }
-            if selected_exec && !self.selected_overlays.contains(&self.argv[0]) {
-                return Err(invalid());
+            if selected_exec {
+                let program = &self.argv[0];
+                let path = program.as_bytes();
+                if path == b"/"
+                    || !absolute(path)
+                    || (beneath(path, scratch) && !self.selected_overlays.contains(program))
+                {
+                    return Err(invalid());
+                }
             }
             for (index, interpreter) in self.selected_interpreters.iter().enumerate() {
                 let path = interpreter.as_bytes();

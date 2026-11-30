@@ -21,6 +21,8 @@ use super::*;
 const STAGE: u64 = 21;
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
 
+const STATX_MASK: u64 = (libc::STATX_BASIC_STATS | libc::STATX_BTIME) as u64;
+
 fn child(
     executable: File,
     channel: OwnedFd,
@@ -222,6 +224,9 @@ fn admit(
             return entry.broker_executable_link(executable_path);
         }
         libc::SYS_newfstatat if arg3 == 0 => return stat(entry, broker, scratch),
+        libc::SYS_statx if arg2 == 0 && arg3 & !STATX_MASK == 0 => {
+            return stat(entry, broker, scratch);
+        }
         _ if trace::requires_broker(call) => {
             return selected_scratch::mutation::admit(entry, scratch);
         }
@@ -246,6 +251,13 @@ fn admit(
                 return Err(denied());
             }
         }
+        libc::SYS_statx
+            if arg0 < FD_LIMIT && arg2 == libc::AT_EMPTY_PATH as u64 && arg3 & !STATX_MASK == 0 =>
+        {
+            if !entry.read_c_string(1, &mut [0])?.is_empty() {
+                return Err(denied());
+            }
+        }
         libc::SYS_fcntl
             if arg0 < FD_LIMIT
                 && matches!(arg2, 0 | 1)
@@ -256,6 +268,7 @@ fn admit(
         libc::SYS_mmap
             if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
                 && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
+        libc::SYS_mmap if trace::admits_droppable(call) => {}
         libc::SYS_prlimit64
             if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
         libc::SYS_getrandom
@@ -265,6 +278,13 @@ fn admit(
         libc::SYS_poll if arg1 <= 3 && arg2 == 0 => {}
         libc::SYS_sched_getaffinity if entry.targets_self(arg0) && (1..=4096).contains(&arg1) => {}
         libc::SYS_sigaltstack if arg0 == 0 || arg1 == 0 => {}
+        libc::SYS_getcwd if (1..=OPEN_PATH_BYTES as u64).contains(&arg1) => {}
+        // The two captured streams are pipes. Terminal probes on them
+        // return the kernel's ENOTTY without exposing an ambient terminal.
+        libc::SYS_ioctl if matches!(arg0, 1 | 2) && arg1 == libc::TCGETS2 as u64 => {}
+        libc::SYS_futex
+            if arg1 == (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as u64
+                && arg2 <= i32::MAX as u64 => {}
         libc::SYS_brk
         | libc::SYS_mprotect
         | libc::SYS_munmap
@@ -331,28 +351,36 @@ fn stat(
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
 ) -> io::Result<()> {
-    let dirfd = entry.call().args[0];
+    let call = entry.call();
+    let dirfd = call.args[0];
     let mut bytes = [0; OPEN_PATH_BYTES];
     let path = entry.read_c_string(1, &mut bytes)?;
-    entry.broker_stat(|| {
+    entry.broker_stat(|output| {
         let file = match metadata(dirfd, path, broker, scratch)? {
             OpenResult::File(file) => file,
             OpenResult::Error(error) => return Ok(Err(Errno::from_raw(error.errno()))),
         };
-        // fstat and newfstatat use the same x86_64 kernel ABI. Raw byte
-        // storage preserves initialized padding in the kernel's reply.
-        let mut output = [0; size_of::<libc::stat>()];
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_fstat,
-                file.as_raw_fd() as libc::c_long,
-                output.as_mut_ptr(),
-            )
+        // Raw byte storage preserves initialized padding in the native reply.
+        let fd = file.as_raw_fd() as libc::c_long;
+        let result = if i64::from(call.number) == libc::SYS_statx {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_statx,
+                    fd,
+                    c"".as_ptr(),
+                    libc::AT_EMPTY_PATH as libc::c_long,
+                    call.args[3] as libc::c_ulong,
+                    output.as_mut_ptr(),
+                )
+            }
+        } else {
+            // fstat and newfstatat use the same x86_64 kernel ABI.
+            unsafe { libc::syscall(libc::SYS_fstat, fd, output.as_mut_ptr()) }
         };
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Ok(output))
+        Ok(Ok(()))
     })
 }
 

@@ -31,6 +31,7 @@ mod writers;
 use writers::BirthMemory;
 use writers::Effect;
 use writers::Writers;
+pub(super) use writers::admits_droppable;
 
 const TRACE_OPTIONS: usize = (libc::PTRACE_O_EXITKILL
     | libc::PTRACE_O_TRACESYSGOOD
@@ -424,6 +425,7 @@ impl TraceGroup {
             newborn.address_space = parent.address_space;
         }
         newborn.writers.clear_tid = clear_tid;
+        newborn.writers.droppable = parent.writers.droppable;
         Ok(TraceEvent::Spawn {
             parent: parent.id,
             child,
@@ -537,7 +539,11 @@ impl TraceGroup {
                 executed.writers = Writers::default();
                 self.refresh_rseq(id, tid)?;
             }
-            TraceEvent::SyscallExit { failed: false, .. } => {
+            TraceEvent::SyscallExit {
+                value,
+                failed: false,
+                ..
+            } => {
                 if let Step::Syscall { effect, .. } = step {
                     match effect {
                         Effect::ClearTid(range) => {
@@ -555,6 +561,21 @@ impl TraceGroup {
                                 .robust_list = head
                         }
                         Effect::Rseq => self.refresh_rseq(id, tid)?,
+                        Effect::DroppableMap(bytes) | Effect::FixedMap(bytes) => {
+                            let address = u64::try_from(value).map_err(|_| invalid())?;
+                            self.update_droppable(
+                                task.address_space,
+                                writers::WriteRange::pages(address, bytes)?,
+                                matches!(effect, Effect::DroppableMap(_)),
+                            )?;
+                        }
+                        Effect::Unmap(address, bytes) => {
+                            self.update_droppable(
+                                task.address_space,
+                                writers::WriteRange::pages(address, bytes)?,
+                                false,
+                            )?;
+                        }
                         _ => {}
                     }
                 }

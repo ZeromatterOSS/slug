@@ -181,15 +181,19 @@ impl ExclusiveEntry<'_> {
     /// and the kernel both confirm its authority. The trace slot stays held.
     pub(in super::super) fn broker_stat(
         mut self,
-        effect: impl FnOnce() -> io::Result<Result<[u8; size_of::<libc::stat>()], Errno>>,
+        effect: impl FnOnce(&mut [u8]) -> io::Result<Result<(), Errno>>,
     ) -> io::Result<()> {
-        if self.call.number != libc::SYS_newfstatat as u32 {
-            return Err(invalid());
-        }
-        let address = self.call.args[2];
+        let (arg, size) = match libc::c_long::from(self.call.number) {
+            libc::SYS_newfstatat => (2, size_of::<libc::stat>()),
+            libc::SYS_statx => (4, size_of::<libc::statx>()),
+            _ => return Err(invalid()),
+        };
+        let address = self.call.args[arg];
+        let mut bytes = [0; size_of::<libc::statx>()];
+        let output = &mut bytes[..size];
         let id = self.begin_broker()?;
-        let result = match effect()? {
-            Ok(bytes) => self.write_output(id, address, &bytes)?.map(|()| 0),
+        let result = match effect(output)? {
+            Ok(()) => self.write_output(id, address, output)?.map(|()| 0),
             Err(errno) => Err(errno),
         };
         self.send_result(id, result)

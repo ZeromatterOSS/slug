@@ -28,10 +28,14 @@ const BROKERED: [libc::c_long; 14] = [
     libc::SYS_renameat,
     libc::SYS_renameat2,
 ];
+const PATH_STATS: [(libc::c_long, usize); 2] = [(libc::SYS_newfstatat, 3), (libc::SYS_statx, 2)];
 
 pub(in super::super) fn intercepts(call: SyscallEntry) -> bool {
     let number = libc::c_long::from(call.number);
-    BROKERED.contains(&number) || (number == libc::SYS_newfstatat && call.args[3] as u32 == 0)
+    BROKERED.contains(&number)
+        || PATH_STATS
+            .iter()
+            .any(|&(nr, flag)| nr == number && call.args[flag] as u32 == 0)
 }
 
 impl AsFd for SyscallListener {
@@ -49,8 +53,11 @@ impl SyscallListener {
         const JGE: u16 = 0x35;
         const RET: u16 = 0x06;
         let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-        const HEADER: usize = 11;
-        let mut filter = [ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW); HEADER + 2 * BROKERED.len() + 1];
+        const HEADER: usize = 6;
+        const PATH_FILTERS: usize = 5 * PATH_STATS.len();
+        const REGULAR: usize = HEADER + PATH_FILTERS;
+        let mut filter =
+            [ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW); REGULAR + 2 * BROKERED.len() + 1];
         filter[..HEADER].copy_from_slice(&[
             ins(LD_WORD, 0, 0, 4),
             ins(JEQ, 1, 0, AUDIT_ARCH_X86_64),
@@ -58,17 +65,24 @@ impl SyscallListener {
             ins(LD_WORD, 0, 0, 0),
             ins(JGE, 0, 1, X32_SYSCALL_BIT),
             ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
-            // newfstatat's fourth arg is an int. Descriptor-only calls
-            // bypass the listener and still require ptrace admission.
-            ins(JEQ, 0, 4, libc::SYS_newfstatat as u32),
-            ins(LD_WORD, 0, 0, 16 + 3 * 8),
-            ins(JEQ, 0, 1, 0),
-            ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
-            ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
         ]);
+        for ((number, flag), code) in PATH_STATS
+            .into_iter()
+            .zip(filter[HEADER..REGULAR].chunks_exact_mut(5))
+        {
+            // Flags are an int. Descriptor-only calls bypass this listener
+            // and still require ptrace admission.
+            code.copy_from_slice(&[
+                ins(JEQ, 0, 4, number as u32),
+                ins(LD_WORD, 0, 0, (16 + flag * 8) as u32),
+                ins(JEQ, 0, 1, 0),
+                ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
+                ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+            ]);
+        }
         for (number, pair) in BROKERED
             .into_iter()
-            .zip(filter[HEADER..].chunks_exact_mut(2))
+            .zip(filter[REGULAR..].chunks_exact_mut(2))
         {
             pair[0] = ins(JEQ, 0, 1, number as u32);
             pair[1] = ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF);

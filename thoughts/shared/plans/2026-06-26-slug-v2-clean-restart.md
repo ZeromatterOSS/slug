@@ -47,13 +47,13 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner reaches Rust `main` through GNU startup using the
-traced task's read-only process map, certified loader and libraries.
+The installed O3 runner completes pinned `cargo --version` from a certified
+Label tool tree with owned Cargo config searches.
 The self-query still stops at crate-universe's scratch path `get_child`.
 Cargo runtime closure, descendant mediation, publication, broader Rust coverage,
 Stage 10 and whole-goal memory fit remain open. Finish correctness before
 resuming broader performance work.
-[Rust startup receipt](./slug-v2-subplans/wp1225-selected-proc-maps-2026-11-30.json).
+[Cargo startup receipt](./slug-v2-subplans/wp1225-selected-label-cargo-2026-11-30.json).
 
 ### Bootstrap command queue
 
