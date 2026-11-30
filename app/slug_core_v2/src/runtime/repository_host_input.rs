@@ -45,19 +45,7 @@ pub(super) fn inject_repository_host_inputs(
     desired_frontier: &RepositoryEnvironmentNameFrontier,
     replaced_frontier: &RepositoryEnvironmentNameFrontier,
 ) -> Result<(), String> {
-    updater
-        .changed_to([(RepositoryPlatformKey::new(workspace.clone()), platform)])
-        .map_err(|error| format!("injecting repository Host platform: {error}"))?;
-
-    // Every request or revision installs the complete snapshot, including an
-    // empty one. Eager `repository_ctx.os.environ` projections must never
-    // inherit a prior request's environment through DICE.
-    updater
-        .changed_to([(
-            RepositoryEnvironmentSnapshotKey::new(workspace.clone()),
-            snapshot.dupe(),
-        )])
-        .map_err(|error| format!("injecting repository environment snapshot: {error}"))?;
+    inject_repository_host_snapshot(updater, workspace, platform, snapshot)?;
 
     let observed = desired_frontier
         .iter()
@@ -85,4 +73,25 @@ pub(super) fn inject_repository_host_inputs(
         .changed_to(revoked)
         .map_err(|error| format!("revoking repository environment cells: {error}"))?;
     Ok(())
+}
+
+pub(super) fn inject_repository_host_snapshot(
+    updater: &mut DiceTransactionUpdater,
+    workspace: &NormalizedAbsolutePath,
+    platform: RepositoryPlatform,
+    snapshot: &RepositoryEnvironmentSnapshot,
+) -> Result<(), String> {
+    updater
+        .changed_to([(RepositoryPlatformKey::new(workspace.clone()), platform)])
+        .map_err(|error| format!("injecting repository Host platform: {error}"))?;
+
+    // Every request or revision installs the complete snapshot, including an
+    // empty one. Eager `repository_ctx.os.environ` projections must never
+    // inherit a prior request's environment through DICE.
+    updater
+        .changed_to([(
+            RepositoryEnvironmentSnapshotKey::new(workspace.clone()),
+            snapshot.dupe(),
+        )])
+        .map_err(|error| format!("injecting repository environment snapshot: {error}"))
 }

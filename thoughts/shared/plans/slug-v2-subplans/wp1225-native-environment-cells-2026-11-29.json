@@ -1,0 +1,232 @@
+{
+  "source": "4f09f4b78033b02533cd63accb599b354a51cbfc",
+  "change": "A native command stages individual repository environment cells on its first attempt and after frontier growth or a revision retry. Confirm reuse only after commit. Platform and full eager environment snapshot still publish per attempt. Acceptance and restoration stage the exact cells and revocations.",
+  "scope": "Installed release at Rust O3. Fresh authenticated daemon per lane and exact CrateInfo followed by Build on fresh NativeLink 1.7.1. Compare both alternating orders on the same Host volume.",
+  "prior": [
+    "wp1225-current-retained-recheck-2026-11-29.json",
+    "wp1225-injected-input-fanout-2026-11-28.json",
+    "wp1225-path-append-publication-2026-11-29.json"
+  ],
+  "images": {
+    "baseline": "5ad3e01f29f574768cb2249024208771bc61fa9d3e2ccc57a0b130c93fc7e550",
+    "candidate": "ff12f81152c78340e49928b39b0d5f1941af06994d85e8defb4b92082275f5c3"
+  },
+  "lane_columns": [
+    "mode",
+    "CrateInfo_ns",
+    "Build_ns",
+    "first_queue_ns",
+    "verified_RSS_KiB"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        10920305087,
+        6636624056,
+        4708686212,
+        651368
+      ],
+      [
+        "candidate",
+        10822549723,
+        6628088511,
+        4716060892,
+        652212
+      ],
+      [
+        "candidate",
+        10829376691,
+        6619027803,
+        4694096061,
+        656096
+      ],
+      [
+        "baseline",
+        10916195501,
+        6629919338,
+        4714961537,
+        654920
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        10840630178,
+        6599156232,
+        4690204505,
+        656168
+      ],
+      [
+        "baseline",
+        10923008209,
+        6668606968,
+        4735849524,
+        650948
+      ],
+      [
+        "baseline",
+        10896231207,
+        6620634940,
+        4716094392,
+        656792
+      ],
+      [
+        "candidate",
+        10883146704,
+        6598813420,
+        4687066712,
+        654068
+      ]
+    ]
+  },
+  "pair_columns": [
+    "CrateInfo_savings_ns",
+    "Build_savings_ns",
+    "first_queue_savings_ns",
+    "combined_savings_ns",
+    "RSS_ratio"
+  ],
+  "pairs": [
+    [
+      97755364,
+      8535545,
+      -7374680,
+      106290909,
+      1.001296
+    ],
+    [
+      86818810,
+      10891535,
+      20865476,
+      97710345,
+      1.001796
+    ],
+    [
+      82378031,
+      69450736,
+      45645019,
+      151828767,
+      1.008019
+    ],
+    [
+      13084503,
+      21821520,
+      29027680,
+      34906023,
+      0.995853
+    ]
+  ],
+  "medians": [
+    84598420.5,
+    16356527.5,
+    24946578.0,
+    102000627.0,
+    1.001546
+  ],
+  "validation": "Eight lanes match exact CrateInfo, four ordered worker outputs, 32 required closures, six unchanged sealed XZ backings per daemon and the published probe. The focused test observes the skipped writes, growth restaging and restoration with a discarded updater. Protected one-shot, retained and contended startup, default Execute refusal and current distinct Host proc confinement also pass.",
+  "focused_tests": {
+    "slug_workspace_v2": 31,
+    "slug_core_v2": 17,
+    "default_execute_policy": 1
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.pa.lXNmi1/summary.json",
+      7847,
+      "efde28cd79d7edbc250191c069e74ae5e6999bd82605960520f78e2b04463f45"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.pb.PFrlFD/summary.json",
+      7849,
+      "f5edaf8047372c353eb2a879ea7a5ac9aa8a043052461ef7690f7efd2888bd60"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/slug_workspace_v2-tests.tail",
+      3413,
+      "e9acb6a86b72eee1401806187105dc89c2c6d2b2f0d22b1adb46d77ecfddf0b0"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/slug_core_v2-tests.tail",
+      2122,
+      "4355c1e0ff3923627e7fb1183770bedcf14c8388f4f73583ae3cba3ca5d2c65a"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/default-execute-policy.tail",
+      189,
+      "00c122abf399e954f4739ecc2dae8e51927610b17e327f1dbac1fec02efeb18b"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/qualification.tail",
+      156,
+      "4a1f03f579b8f66ae979474a6625e21cb9c31bd70d2eb167637a8619610cc564"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/retained-explicit-order.py",
+      12282,
+      "8df93b214a1909120c42e67059d27be7be1daa25c680563f30bd615de980a2fa"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/profile.json",
+      152,
+      "5146eae3bd6dbb2473820f9e01073c0c907762ac68feee3595d5d7457582f364"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/confinement/core.tail",
+      852,
+      "a355e6da9dbdd2e6eea3b8b5adc2a90e32e280d3612dc6f2212e74853cd4eebd"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/confinement/installed.stdout",
+      105,
+      "6d3a1a5d8a71f7667122e938f1d2073a029e79245a99ab4322c8da19bbb82bb4"
+    ],
+    [
+      "/var/tmp/slug-wp425-environment-cells.VarDOg/confinement/installed.stderr",
+      15,
+      "3cd317cec612fc37967ce58f87e0a1c1e763ca260e78d1b3903508cc643ccefd"
+    ]
+  ],
+  "profile": {
+    "channel": "nightly-2025-09-14",
+    "cargo": "release",
+    "units": [
+      [
+        "installed_repository_qualification",
+        "3"
+      ],
+      [
+        "slug_cli_v2",
+        "3"
+      ],
+      [
+        "slug_core_v2",
+        "3"
+      ],
+      [
+        "slug_repository_helper_v2",
+        "3"
+      ],
+      [
+        "slug_server_v2",
+        "3"
+      ]
+    ]
+  },
+  "decision": "Retain the confirmed-cell reuse. Build and combined CrateInfo plus Build improve in all four pairs. One pair queues 7 ms later, and verified RSS stays within one percent. The separately measured 1.25x Bazel retained Build gate remains open."
+}

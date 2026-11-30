@@ -407,6 +407,7 @@ fn repository_environment_need_retry_and_rejection_restore_the_accepted_snapshot
         let mut updater = runtime.dice.updater_with_data(data);
         guard.inject_attempt(&mut updater).unwrap();
         let mut transaction = updater.commit().await;
+        guard.command.as_mut().unwrap().confirm_attempt_inputs();
         runtime.request_revision.bind_cycle_detector(&transaction);
         assert_eq!(
             transaction
@@ -428,6 +429,34 @@ fn repository_environment_need_retry_and_rejection_restore_the_accepted_snapshot
         );
     });
     assert_eq!(cold_evaluations.load(Ordering::SeqCst), 1);
+    let stages_cell = |guard: &NativeDemandAbortGuard<'_>, name| {
+        let mut updater = runtime.dice.updater();
+        guard.inject_attempt(&mut updater).unwrap();
+        // A second write to an already staged key is rejected. This updater
+        // is discarded so the check cannot publish any environment input.
+        updater
+            .changed_to([(
+                RepositoryEnvironmentCellKey::new(normalized.clone(), name),
+                RepositoryEnvironmentCell::observed(None),
+            )])
+            .is_err()
+    };
+    guard.seal_retry().unwrap();
+    guard.begin_attempt().unwrap();
+    assert!(!stages_cell(&guard, "A"));
+    assert!(!stages_cell(&guard, "C"));
+    guard.seal_retry().unwrap();
+    let growth = SourcePreparationNeeds::environment(
+        NeedRepositoryEnvironmentNames::new(normalized.clone(), environment_frontier(&["D"]))
+            .unwrap(),
+    );
+    assert_eq!(
+        guard.progress(&growth).unwrap(),
+        NativeDemandProgress::Environment
+    );
+    guard.begin_attempt().unwrap();
+    assert!(stages_cell(&guard, "A"));
+    assert!(stages_cell(&guard, "D"));
     let restored_host_inputs = guard.discard().unwrap();
     assert_eq!(restored_host_inputs.snapshot(), &accepted_environment);
     assert_eq!(

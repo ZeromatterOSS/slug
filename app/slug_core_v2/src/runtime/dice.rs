@@ -1191,6 +1191,7 @@ struct NativeDemandCommand<'a> {
     materialization_input_ledger: materialization_inputs::NativeMaterializationInputLedger,
     workspace_input_ledger: repository_workspace_inputs::NativeWorkspaceInputLedger,
     repository_environment_frontier: slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
+    repository_environment_cells_committed: bool,
     download_results:
         SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
     issued_downloads:
@@ -6993,6 +6994,7 @@ impl WorkspaceRuntime {
                 filesystem_progress: Default::default(),
                 path_observations,
                 repository_environment_frontier,
+                repository_environment_cells_committed: false,
                 download_results,
                 issued_downloads: SmallMap::new(),
                 #[cfg(test)]
@@ -7091,18 +7093,7 @@ impl WorkspaceRuntime {
                 } else {
                     self.request_revision.commit(updater).await
                 };
-                guard
-                    .command()
-                    .path_input_ledger
-                    .confirm_attempt(&guard.command().path_observations);
-                guard
-                    .command()
-                    .materialization_input_ledger
-                    .confirm_attempt(&guard.command().repository_results);
-                guard
-                    .command()
-                    .workspace_input_ledger
-                    .confirm_attempt(guard.command().current_workspace_epoch());
+                guard.command.as_mut().unwrap().confirm_attempt_inputs();
                 finish_probe_phase!(attempt_phase);
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
@@ -7337,18 +7328,10 @@ impl WorkspaceRuntime {
                     }
                 }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
-                    guard.command().path_input_ledger.forget_attempt();
-                    guard
-                        .command()
-                        .materialization_input_ledger
-                        .forget_attempt();
-                    guard.command().workspace_input_ledger.forget_attempt();
+                    let command = guard.command.as_mut().unwrap();
+                    command.forget_attempt_inputs();
                     if let Some(epoch) = epoch {
-                        guard
-                            .command
-                            .as_mut()
-                            .expect("revision retry retains its native command")
-                            .path_observations = *epoch;
+                        command.path_observations = *epoch;
                     }
                     revision_events = Some(events);
                     revision_retries += 1;
@@ -8480,10 +8463,33 @@ impl NativeDemandCommand<'_> {
         Ok(data)
     }
 
+    fn confirm_attempt_inputs(&mut self) {
+        self.path_input_ledger
+            .confirm_attempt(&self.path_observations);
+        self.materialization_input_ledger
+            .confirm_attempt(&self.repository_results);
+        self.workspace_input_ledger
+            .confirm_attempt(self.current_workspace_epoch());
+        self.repository_environment_cells_committed = true;
+    }
+
+    fn forget_attempt_inputs(&mut self) {
+        self.path_input_ledger.forget_attempt();
+        self.materialization_input_ledger.forget_attempt();
+        self.workspace_input_ledger.forget_attempt();
+        self.repository_environment_cells_committed = false;
+    }
+
     fn inject_attempt(
         &self,
         updater: &mut DiceTransactionUpdater,
     ) -> Result<(), NativeDemandSessionError> {
+        // The snapshot is fixed for this leased command. Only another
+        // environment Need grows the frontier between committed attempts.
+        let environment_frontiers = (!self.repository_environment_cells_committed).then_some((
+            &self.repository_environment_frontier,
+            &self.prior.repository_environment_frontier,
+        ));
         inject_native_demand_snapshot(
             updater,
             self.runtime,
@@ -8492,8 +8498,7 @@ impl NativeDemandCommand<'_> {
             self.repository_results.clone(),
             &self.materialization_input_ledger,
             materialization_inputs::MaterializationInputUpdate::Attempt,
-            &self.repository_environment_frontier,
-            &self.prior.repository_environment_frontier,
+            environment_frontiers,
         )
         .map_err(NativeDemandSessionError::Injection)?;
         self.path_input_ledger
@@ -8685,6 +8690,7 @@ impl NativeDemandCommand<'_> {
             self.repository_environment_frontier = self
                 .repository_environment_frontier
                 .union(environment_need.names());
+            self.repository_environment_cells_committed = false;
             finish_probe_phase!(need_phase);
             return Ok(NativeDemandProgress::Environment);
         }
@@ -8921,8 +8927,10 @@ impl NativeDemandCommand<'_> {
                         prior.repository_results,
                         &self.materialization_input_ledger,
                         materialization_inputs::MaterializationInputUpdate::Full,
-                        &prior.repository_environment_frontier,
-                        &self.repository_environment_frontier,
+                        Some((
+                            &prior.repository_environment_frontier,
+                            &self.repository_environment_frontier,
+                        )),
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
                     self.path_input_ledger
@@ -9811,8 +9819,10 @@ fn prepare_selected_native_demand_snapshot(
         snapshot.repository_results.clone(),
         &command.materialization_input_ledger,
         materialization_inputs::MaterializationInputUpdate::Full,
-        &snapshot.repository_environment_frontier,
-        &command.prior.repository_environment_frontier,
+        Some((
+            &snapshot.repository_environment_frontier,
+            &command.prior.repository_environment_frontier,
+        )),
     )
     .map_err(NativeDemandSessionError::Injection)?;
     command
@@ -9972,8 +9982,10 @@ fn inject_native_demand_snapshot(
     repository_results: RepositoryMaterializationResultEpoch,
     materialization_input_ledger: &materialization_inputs::NativeMaterializationInputLedger,
     materialization_update: materialization_inputs::MaterializationInputUpdate,
-    repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
-    replaced_repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
+    environment_frontiers: Option<(
+        &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
+        &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
+    )>,
 ) -> anyhow::Result<()> {
     let workspace = NormalizedAbsolutePath::new(runtime.workspace.clone())
         .context("normalizing native-demand workspace")?;
@@ -10011,17 +10023,27 @@ fn inject_native_demand_snapshot(
         inputs.generations.registry,
     )
     .context("injecting fixed registry request inputs")?;
-    super::repository_host_input::inject_repository_host_inputs(
-        updater,
-        &workspace,
-        runtime
-            .process_host
-            .repository_platform()
-            .map_err(anyhow::Error::msg)?,
-        &inputs.request.repository_environment,
-        repository_environment_frontier,
-        replaced_repository_environment_frontier,
-    )
+    let platform = runtime
+        .process_host
+        .repository_platform()
+        .map_err(anyhow::Error::msg)?;
+    let environment = &inputs.request.repository_environment;
+    match environment_frontiers {
+        Some((desired, replaced)) => super::repository_host_input::inject_repository_host_inputs(
+            updater,
+            &workspace,
+            platform,
+            environment,
+            desired,
+            replaced,
+        ),
+        None => super::repository_host_input::inject_repository_host_snapshot(
+            updater,
+            &workspace,
+            platform,
+            environment,
+        ),
+    }
     .map_err(anyhow::Error::msg)
     .context("injecting fixed repository Host inputs")?;
     updater
