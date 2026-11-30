@@ -164,7 +164,11 @@ impl NativeDemandCommand<'_> {
     ) -> Result<(), NativeDemandSessionError> {
         use crate::runtime::registry_io::pooled_epoch::RegistryPoolEpoch;
 
-        if !self.owns_command_scope || self.workspace_progress.is_none() {
+        let (Some(scope), Some(tls)) = (self.command_source_scope(), &self.runtime.registry_tls)
+        else {
+            return Ok(());
+        };
+        if scope.command_resources().is_none() {
             return Ok(());
         }
         let mut current = self.registry_epoch.lock().unwrap();
@@ -177,14 +181,6 @@ impl NativeDemandCommand<'_> {
             ));
         }
         if current.as_ref().is_none_or(|epoch| epoch.is_retired()) {
-            let scope = self
-                .command_source_scope()
-                .expect("owned General Source scope");
-            let tls = self
-                .runtime
-                .registry_tls
-                .as_ref()
-                .expect("native Registry configuration");
             *current = Some(
                 RegistryPoolEpoch::new(scope, tls.clone())
                     .map_err(NativeDemandSessionError::SourceService)?,
@@ -232,7 +228,7 @@ impl NativeDemandCommand<'_> {
         };
         let scope = self
             .command_source_scope()
-            .expect("owned General Source scope");
+            .expect("registry epoch requires a command Source scope");
         command_source_work(Some(scope), async {
             epoch.wait_retired().await;
             let _dns = scope
@@ -255,16 +251,16 @@ impl NativeDemandCommand<'_> {
                     target_arch = "x86_64",
                     target_pointer_width = "64"
                 ))]
-                if self.workspace_progress.is_some() {
+                if let Some(scope) = self
+                    .command_source_scope()
+                    .filter(|scope| scope.command_resources().is_some())
+                {
                     if let Some(epoch) = self
                         .current_registry_epoch()
                         .filter(|epoch| epoch.is_closed())
                     {
                         epoch.wait_retired().await;
                     }
-                    let scope = self
-                        .command_source_scope()
-                        .expect("native workspace admission requires the original Source scope");
                     let _registry = self.close_local_registry_jobs().await?;
                     let _dns = scope
                         .close_dns_jobs()

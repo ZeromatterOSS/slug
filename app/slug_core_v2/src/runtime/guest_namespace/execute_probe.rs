@@ -606,6 +606,11 @@ fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_o
     }
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
     let run = |path: &Path, kind: &str| {
+        let url = if kind == "good" {
+            "https://selected-generator.invalid/generator".to_owned()
+        } else {
+            format!("file://{}", elf.display())
+        };
         let source = format!(
             r#"
 def write_proof(ctx):
@@ -613,10 +618,11 @@ def write_proof(ctx):
     ctx.file('value', ctx.attr.value, executable=False)
 proof = repository_rule(implementation=write_proof, attrs={{'value':attr.string()}})
 def impl(ctx):
+    ctx.watch(Label('//:marker'))
     tool=ctx.path('bin/generator')
-    ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
+    ctx.download(url='{url}',output=tool,sha256='{sha}',executable=True)
     result = ctx.path('result')
-    ctx.file(result,'overwritten-prior-bytes')
+    ctx.file(result,ctx.getenv('SLUG_SELECTED_SEED', 'default-seed'))
     ctx.file('discard','removed-before-capture')
     execution = ctx.execute([tool,'{}','{kind}', 'result', '/__slug_module/fresh'])
     if execution.return_code != 37 or execution.stdout != 'certified' or execution.stderr != 'certified':
@@ -631,12 +637,34 @@ def impl(ctx):
     print('selected-replay-completed')
 ext=module_extension(implementation=impl)
 "#,
-            elf.display(),
             path.display()
         );
         let fixture = Fixture::new(&source);
         let policy = host_leaf_policy(&fixture, &[&asset], &[], &[]);
-        let view = prepare(&fixture, &policy, guest(11));
+        let mut request = NativeDemandRequestInputBundle::normalized_initial();
+        request.runtime_sources = Some(policy.dupe());
+        request.guest_namespace = Some(guest(11));
+        request.lockfile_mode = LockfileMode::Off;
+        request.archive_distdirs = crate::runtime::ArchiveDistdirPolicy::from_request(
+            fixture.workspace.path(),
+            &[input.path().to_str().unwrap().to_owned()],
+        )
+        .unwrap();
+        request.repository_environment =
+            slug_bzlmod_v2::RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
+                slug_bzlmod_v2::RepositoryEnvironmentEntry::new(
+                    "SLUG_SELECTED_SEED",
+                    Arc::<str>::from("command-seed"),
+                ),
+            ]))
+            .unwrap();
+        let view = |scope: &Arc<SourceServiceScope>| {
+            if kind == "good" {
+                prepare_first_from_query(&fixture, &request, scope)
+            } else {
+                prepare(&fixture, &policy, guest(11))
+            }
+        };
         run_selected_command(&fixture, view, |command, result| match (kind, result) {
             ("good", Ok(workspace)) => {
                 assert_eq!(
@@ -692,8 +720,7 @@ ext=module_extension(implementation=impl)
                 let prepare = || {
                     fixture.runtime.prepare_selected_guest_namespace_replay(
                         next_key.clone(),
-                        policy.dupe(),
-                        guest(11),
+                        request.clone(),
                         &replay,
                     )
                 };
@@ -777,7 +804,7 @@ ext=module_extension(implementation=impl)
                         .is_err()
                 );
                 fixture.restored();
-                verify_selected_publication(&fixture, &replay, &completed);
+                verify_selected_publication(&fixture, &request, &replay, &completed);
                 fixture.replace(&source.replace("replacement", "changed-next-bytes"));
                 assert!(prepare().is_err());
                 fixture.replace(&source);
@@ -1357,23 +1384,104 @@ ext=module_extension(implementation=impl)
     });
 }
 
-/// Drive the normal query, certificate and materializer with the just-reaped
-/// records. The generated file is read only after native command acceptance.
-fn verify_selected_publication(
-    fixture: &Fixture,
-    incomplete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
-    complete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
-) {
-    let runtime = &fixture.runtime;
-    let key = RootQueryCommandObservationKey::new(
+fn proof_query(fixture: &Fixture) -> RootQueryCommandObservationKey {
+    RootQueryCommandObservationKey::new(
         fixture.key.workspace().dupe(),
         "@proof//:value",
         QueryOrder::Auto,
         QueryPolicy::default(),
         QueryOutputCompletion::Standard,
     )
+    .unwrap()
+}
+
+fn prepare_first_from_query(
+    fixture: &Fixture,
+    request: &NativeDemandRequestInputBundle,
+    scope: &Arc<SourceServiceScope>,
+) -> PreparedGuestNamespaceViewLease {
+    let runtime = &fixture.runtime;
+    let discover = || {
+        let checkpoint = runtime
+            .discover_selected_extension_checkpoint(
+                request.clone(),
+                proof_query(fixture),
+                fixture.key.clone(),
+                scope,
+            )
+            .unwrap();
+        assert_selected_process_input_revoked(fixture);
+        checkpoint
+    };
+    let observed = discover();
+    assert_eq!(
+        observed.observed.inherited_environment(),
+        &request.repository_environment
+    );
+    fixture.restored();
+    let marker = fixture.workspace.path().join("marker");
+    fs::write(&marker, "changed").unwrap();
+    let changed = discover();
+    assert_eq!(changed.observed.prefix(), observed.observed.prefix());
+    assert_ne!(changed.observed, observed.observed);
+    assert!(matches!(
+        runtime.prepare_selected_guest_namespace_checkpoint(key(fixture), &observed),
+        Err(NativeDemandSessionError::SelectedExtensionProcessRefused)
+    ));
+    fs::write(&marker, "marker").unwrap();
+    let restored = discover();
+    assert_eq!(restored.observed.prefix(), observed.observed.prefix());
+    let view = runtime
+        .prepare_selected_guest_namespace_checkpoint(key(fixture), &restored)
+        .expect("fresh post-restoration checkpoint");
+    assert_eq!(
+        view.facts().profile().tool_sources().prefix(),
+        &restored.observed,
+    );
+    let workspace = fixture.key.workspace().dupe();
+    let resources = scope.command_resources().unwrap();
+    let foreign_scope = SourceServiceScope::new_command(
+        workspace.dupe(),
+        scope.work_deadline(),
+        scope.cleanup_deadline(),
+        SourceServiceLimits::default(),
+        resources.clone(),
+    )
     .unwrap();
-    let request = NativeDemandRequestInputBundle::normalized_initial();
+    let foreign = RepositoryWorkspaceCommand::new(
+        workspace,
+        2,
+        slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        resources.clone(),
+        foreign_scope,
+        &|| true,
+    )
+    .unwrap();
+    runtime.runtime.block_on(async {
+        let scratch = foreign
+            .initialize_selected_scratch(restored.observed.dupe(), &|| true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            foreign
+                .install_selected_runtime(&scratch, view.dupe(), &|| true)
+                .await,
+            Err(PhysicalRootError::Reservation)
+        ));
+    });
+    view
+}
+
+/// Drive the normal query, certificate and materializer with the just-reaped
+/// records. The generated file is read only after native command acceptance.
+fn verify_selected_publication(
+    fixture: &Fixture,
+    request: &NativeDemandRequestInputBundle,
+    incomplete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+    complete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+) {
+    let runtime = &fixture.runtime;
+    let key = proof_query(fixture);
     let ordinary = || runtime.drive_command(request.clone(), key.clone()).unwrap();
     let completion_count = |query: &DrivenCommand<ObservedRootQueryCommand>| {
         query.accepted.batches_for_test().iter()
@@ -1403,27 +1511,9 @@ fn verify_selected_publication(
     let warm = ordinary();
     assert!(warm.accepted.terminal_for_test().result().as_ref().is_err());
     assert!(generated().is_empty());
-    let accepted = || {
-        runtime
-            .native_demand_sessions
-            .state
-            .lock()
-            .unwrap()
-            .accepted
-            .clone()
-    };
-    let prior = accepted();
-    let next = runtime.drive_selected_extension_checkpoint(
-        request.clone(),
-        key.clone(),
-        fixture.key.clone(),
-        incomplete.command_scope(),
+    let first = slug_bzlmod_v2::SourcePreparationNeeds::selected_extension_process(
+        incomplete.records().unwrap().result().prefix().dupe(),
     );
-    let Err(NativeDemandSessionError::SelectedExtensionProcessPending(prefix)) = next else {
-        panic!("expected a typed first-process handoff, got {next:?}");
-    };
-    assert_eq!(&prefix, incomplete.records().unwrap().result().prefix());
-    let first = slug_bzlmod_v2::SourcePreparationNeeds::selected_extension_process(prefix);
     let second = slug_bzlmod_v2::SourcePreparationNeeds::selected_extension_process(
         complete.records().unwrap().result().prefix().dupe(),
     );
@@ -1432,22 +1522,8 @@ fn verify_selected_publication(
         first.try_union(&second),
         Err(slug_bzlmod_v2::SourcePreparationNeedsError::ConflictingSelectedExtensionProcess)
     ));
-    let restored = accepted();
-    assert_eq!(restored.path_observations, prior.path_observations);
-    assert_eq!(restored.download_results, prior.download_results);
-    assert_selected_process_input_revoked(fixture);
-    let ordinary_after_checkpoint = ordinary();
-    assert!(
-        ordinary_after_checkpoint
-            .accepted
-            .terminal_for_test()
-            .result()
-            .as_ref()
-            .is_err()
-    );
-    assert!(generated().is_empty());
     assert!(matches!(
-        runtime.drive_selected_extension_checkpoint(
+        runtime.discover_selected_extension_checkpoint(
             request.clone(),
             key.clone(),
             fixture.key.after_process().unwrap(),
@@ -1542,12 +1618,12 @@ fn run_selected_view(
         >,
     ),
 ) {
-    run_selected_command(fixture, view, |_, result| verify(result))
+    run_selected_command(fixture, |_| view, |_, result| verify(result))
 }
 
 fn run_selected_command(
     fixture: &Fixture,
-    view: PreparedGuestNamespaceViewLease,
+    prepare: impl FnOnce(&Arc<SourceServiceScope>) -> PreparedGuestNamespaceViewLease,
     verify: impl FnOnce(
         &RepositoryWorkspaceCommand,
         Result<
@@ -1566,7 +1642,10 @@ fn run_selected_command(
         workspace.clone(),
         deadline,
         deadline + Duration::from_secs(3),
-        SourceServiceLimits::default(),
+        SourceServiceLimits {
+            allow_network: false,
+            ..SourceServiceLimits::default()
+        },
         resources.clone(),
     )
     .unwrap();
@@ -1575,10 +1654,11 @@ fn run_selected_command(
         1,
         slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
         resources.clone(),
-        scope,
+        scope.clone(),
         &|| true,
     )
     .unwrap();
+    let view = prepare(&scope);
     let base = resources.snapshot();
     let result = execute_selected_view(fixture, &command, view, None);
     let released = resources.snapshot();

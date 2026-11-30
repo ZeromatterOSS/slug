@@ -17,7 +17,7 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
-[private first-process handoff][scratch-handoff] passed. Pinned extension
+[private native preparation][scratch-handoff] passed. Pinned extension
 orchestration and production self-query remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -180,7 +180,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [selected-trace]: wp1225-selected-generator-stat-2026-11-30.json
 [scratch-replay]: wp1225-selected-terminal-publication-2026-11-30.json
-[scratch-handoff]: wp1225-selected-command-handoff-2026-11-30.json
+[scratch-handoff]: wp1225-selected-command-preparation-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

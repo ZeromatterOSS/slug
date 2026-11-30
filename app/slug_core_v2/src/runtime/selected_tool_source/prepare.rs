@@ -26,12 +26,24 @@ pub(in crate::runtime::dice) enum PreparedLease {
     Namespace(guest_namespace::PreparedGuestNamespaceViewLease),
     Runtime(runtime_sources::CertifiedRuntimeSourcesLease),
 }
+
+pub(in crate::runtime::dice) enum SelectedSourceContinuation<'a> {
+    First(&'a slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
+    Replay(&'a slug_loading_v2::SelectedExtensionReplay),
+}
+
+pub(in crate::runtime::dice) struct ScopedSelectedSources<'a> {
+    pub request: NativeDemandRequestInputBundle,
+    pub scope: &'a Arc<source_service::SourceServiceScope>,
+    pub continuation: SelectedSourceContinuation<'a>,
+}
+
 impl WorkspaceRuntime {
     pub(in crate::runtime::dice) fn prepare_selected_sources_inner(
         &self,
         key: SelectedExtensionToolSourcesKey,
         mode: PreparationMode,
-        replay: Option<slug_loading_v2::SelectedExtensionReplay>,
+        scoped: Option<ScopedSelectedSources<'_>>,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
         if key.checkpoint().workspace().as_path() != self.workspace {
@@ -43,7 +55,7 @@ impl WorkspaceRuntime {
                 input_image::InputImageCaptureError::UnsupportedPlatform,
             ));
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut deadline = self.source_work_deadline(Instant::now() + Duration::from_secs(60))?;
         let (runtime_policy, guest_policy) = match &mode {
             PreparationMode::Tools => (None, None),
             PreparationMode::Runtime { policy, .. } => (Some(policy), None),
@@ -53,26 +65,39 @@ impl WorkspaceRuntime {
                 ..
             } => (Some(runtime_policy), Some(*guest_policy)),
         };
-        let stages = setup::Stages::new(
+        let (inputs, scope, replay, expected) = match scoped {
+            None => {
+                let mut inputs = NativeDemandRequestInputBundle::normalized_initial();
+                inputs.guest_namespace = guest_policy;
+                inputs.runtime_sources = runtime_policy.map(Dupe::dupe);
+                (inputs, None, None, None)
+            }
+            Some(scoped) => {
+                self.validate_selected_command_scope(scoped.scope)?;
+                if scoped.request.runtime_sources.as_ref() != runtime_policy
+                    || scoped.request.guest_namespace != guest_policy
+                {
+                    return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                }
+                deadline = deadline.min(scoped.scope.work_deadline());
+                let (replay, expected) = match scoped.continuation {
+                    SelectedSourceContinuation::First(expected) => (None, Some(expected)),
+                    SelectedSourceContinuation::Replay(replay) => (Some(replay.dupe()), None),
+                };
+                (scoped.request, Some(scoped.scope), replay, expected)
+            }
+        };
+        let mut stages = setup::Stages::new(
             self,
             *key.checkpoint().policy(),
             runtime_policy,
             guest_policy,
         )?;
-        let mut inputs = NativeDemandRequestInputBundle::normalized_initial();
-        if let PreparationMode::Namespace { guest_policy, .. } = &mode {
-            inputs.guest_namespace = Some(*guest_policy);
-        }
-        if let PreparationMode::Runtime { policy, .. }
-        | PreparationMode::Namespace {
-            runtime_policy: policy,
-            ..
-        } = &mode
-        {
-            inputs.runtime_sources = Some(policy.dupe());
+        if let (Some(scope), Some(capture)) = (scope, stages.namespace_capture.as_mut()) {
+            capture.bind_command_scope(scope);
         }
         let mut command = self
-            .begin_native_demand_command_with_inputs(inputs)?
+            .begin_native_demand_command_with_scope(inputs, scope)?
             .into_command();
         command.selected_extension_process =
             replay.map(slug_loading_v2::SelectedExtensionProcessInput::Replay);
@@ -83,6 +108,7 @@ impl WorkspaceRuntime {
             stages,
             guard,
             None,
+            expected,
             deadline,
             #[cfg(test)]
             hook,
@@ -96,6 +122,7 @@ impl WorkspaceRuntime {
         mut stages: setup::Stages,
         mut guard: NativeDemandAbortGuard<'_>,
         mut owner: Option<&mut super::super::source_preparation::OwnerAuthorization<'_>>,
+        expected: Option<&slug_loading_v2::ObservedSelectedExtensionScratchPrefix>,
         deadline: Instant,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
@@ -193,6 +220,9 @@ impl WorkspaceRuntime {
                         continue;
                     }
                     attempt::Attempt::Complete(plan, selected) => {
+                        if expected.is_some_and(|expected| plan.prefix() != expected) {
+                            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                        }
                         validate_plan(
                             guard.command(),
                             &key,

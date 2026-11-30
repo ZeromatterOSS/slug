@@ -1,0 +1,96 @@
+{
+  "base": "c094aae2aa5b2c182d59bd1d92338552da004464",
+  "prior": "wp1225-selected-command-handoff-2026-11-30.json",
+  "compatibility": "Inactive Slug-native command preparation. General remains Disabled.",
+  "proof": "Query preserves the full Loading checkpoint and original command inputs. Native preparation uses the supplied distdir with network denied and preserves the repository environment. A watched file changes the full witness while the scratch prefix matches. Restored bytes are rediscovered before launch. A foreign command with the same workspace, bank and scratch checkpoint cannot install the scoped image. The original command runs both processes and publishes the exact generated file and one print.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "build_seconds": {
+      "core": 32,
+      "installed": 10
+    },
+    "core": {
+      "passed": 106,
+      "executable_sha256": "544793bf5f6def814cd7d7a20ea89d629b4a4f470c0c20cc60e90e748c686566",
+      "gates": {
+        "core": {
+          "passed": 95,
+          "elapsed_ms": 5735
+        },
+        "scope": {
+          "passed": 5,
+          "elapsed_ms": 44
+        },
+        "generated-0": {
+          "passed": 2,
+          "elapsed_ms": 8653
+        },
+        "generated-1": {
+          "passed": 2,
+          "elapsed_ms": 17193
+        },
+        "generated-2": {
+          "passed": 2,
+          "elapsed_ms": 11842
+        }
+      }
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "installed_ms": {
+      "archive": 1022,
+      "cargo": 2753,
+      "descendant": 3654,
+      "dynamic": 2426,
+      "execute": 1687,
+      "generator": 9742,
+      "runtime": 451,
+      "rust": 2264,
+      "scratch": 89
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "c094aae2aa5b2c182d59bd1d92338552da004464",
+    "image_sha256": "d287a84092fc5b6010b953daa7905eb5ac018d208fb6a91bfad09e21bd581018",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7607,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "b0b3b0232be65a0d4af92a04a297a1fe05df861054e8b013f62231bbd61ae028",
+    "terminal": "Pinned rules_rust 0.73.0 scratch path lacks get_child in ordinary Pure."
+  },
+  "open": "Drive the actual pinned crate extension through scoped discovery, locked query and generation, then verify publication and production self-query.",
+  "raw_root": "/var/tmp/slug-wp425-bound-preparation.YaytRn",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "self/source-agreement.sha256": [
+      862,
+      "8ff8da2b78f749219e5cd1dd979a5f5a08ee6a782776066bc18052b11f30733b"
+    ],
+    "native/execute-native.stdout": [
+      268,
+      "336c0f4f64a15176a98ae3fad50734a96b01f2b2763946d8f9f0097b47351491"
+    ],
+    "core/preflight.stdout": [
+      58,
+      "1ceda0c3552efa3ff1b2073071979c8a6917a22c00778a45b039304ce335a4e7"
+    ],
+    "core/covered.json": [
+      476,
+      "35a50fe5a791f46fb9311f4399cc02987c8cb50c4f29366f78b313c43f5587ec"
+    ],
+    "verify.tail": [
+      3805,
+      "dbdaa600c95b13eab44a170537d86407a254d350531ecc51254e51c0d71f29e0"
+    ]
+  }
+}

@@ -951,7 +951,7 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     PathInternalNonProgress,
     LegacyRepositoryExecuteUnsupported,
     SelectedExtensionProcessRefused,
-    SelectedExtensionProcessPending(slug_bzlmod_v2::SelectedScratchPrefix),
+    SelectedExtensionProcessPending(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     ArchiveInternalNonProgress,
     RepositoryFilesystem(super::repository_io::ArchiveMaterializationError),
     ArchiveTranscript(slug_bzlmod_v2::RepositoryFilesystemTranscriptError),
@@ -6850,8 +6850,23 @@ impl WorkspaceRuntime {
         &self,
         request: NativeDemandRequestInputBundle,
     ) -> Result<NativeDemandPreflight<'_>, NativeDemandSessionError> {
+        self.begin_native_demand_command_with_scope(request, None)
+    }
+
+    fn begin_native_demand_command_with_scope(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        shared_scope: Option<&Arc<source_service::SourceServiceScope>>,
+    ) -> Result<NativeDemandPreflight<'_>, NativeDemandSessionError> {
+        if let Some(scope) = shared_scope {
+            self.validate_selected_command_scope(scope)?;
+        }
         let (lease, prior) = self.native_demand_sessions.acquire()?;
-        let (command_scope, owns_command_scope) = match self.new_command_source_scope() {
+        let scope = match shared_scope {
+            Some(scope) => Ok((Some(scope.clone()), false)),
+            None => self.new_command_source_scope(),
+        };
+        let (command_scope, owns_command_scope) = match scope {
             Ok(scope) => scope,
             Err(error) => {
                 self.native_demand_sessions.close(lease)?;
@@ -6876,13 +6891,18 @@ impl WorkspaceRuntime {
                 ),
             },
         };
-        let repository_session = match if owns_command_scope {
+        let repository_session = match if owns_command_scope || shared_scope.is_some() {
             self.repository_materializer
                 .begin_with_command_scope(command_scope.clone())
         } else {
             self.repository_materializer.begin()
         } {
             Ok(token) => token,
+            Err(error @ super::repository_io::RepositorySessionError::SourceService(_)) => {
+                // The materializer refused the scope before opening a session.
+                self.native_demand_sessions.close(lease)?;
+                return Err(NativeDemandSessionError::Repository(error));
+            }
             Err(error) => {
                 // Once the workspace lease is Open, an unexpected materializer
                 // owner is evidence of incoherent state. Fail closed rather
@@ -7045,7 +7065,7 @@ impl WorkspaceRuntime {
         root: R,
         selected_process: Option<(
             slug_loading_v2::SelectedExtensionProcessInput,
-            &source_service::SourceServiceScope,
+            &Arc<source_service::SourceServiceScope>,
         )>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError>
@@ -7053,7 +7073,10 @@ impl WorkspaceRuntime {
         R: NativeCommandRoot,
     {
         begin_probe_phase!(preflight_phase, self, CommandPreflight);
-        let preflight = self.begin_native_demand_command_with_inputs(request)?;
+        let preflight = self.begin_native_demand_command_with_scope(
+            request,
+            selected_process.as_ref().map(|(_, scope)| *scope),
+        )?;
         finish_probe_phase!(preflight_phase);
         let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
         if let Some((input, scope)) = &selected_process {
@@ -7101,12 +7124,9 @@ impl WorkspaceRuntime {
                 return guard.abort(error);
             }
             let attempt_root = root.clone();
-            // Fixed Diagnostic acquisition already owns its scoped waits and
-            // timeout provenance. Only the new owned Native command adds this
-            // outer work clock; its scope stays identical across all retries.
-            let command_scope = guard
-                .command()
-                .owns_command_scope
+            // Fixed Diagnostic acquisition owns its own scoped waits. Use the
+            // command clock for fresh and shared native scopes across retries.
+            let command_scope = (guard.command().owns_command_scope || selected_process.is_some())
                 .then(|| guard.command().command_scope.clone())
                 .flatten();
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
@@ -7131,6 +7151,16 @@ impl WorkspaceRuntime {
                 finish_probe_phase!(root_phase);
                 match &root_outcome {
                     slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) => {
+                        if let Some(prefix) = needs.selected_extension_process_request() {
+                            if !needs.repository_executes().is_empty() {
+                                return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
+                            }
+                            let observed = guard
+                                .command()
+                                .observe_selected_extension_handoff(&mut transaction, prefix)
+                                .await?;
+                            return Err(NativeDemandSessionError::SelectedExtensionProcessPending(observed));
+                        }
                         let needs = needs.clone();
                         guard.seal_retry()?;
                         drop(root_outcome);
@@ -8621,8 +8651,8 @@ impl NativeDemandCommand<'_> {
         if !needs.repository_executes().is_empty() {
             return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
         }
-        if let Some(prefix) = needs.selected_extension_process_request() {
-            return Err(self.selected_extension_process_handoff(prefix));
+        if needs.selected_extension_process_request().is_some() {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
         self.validate_source_progress(needs)?;
         if let Some(progress) = self.progress_general_workspace(needs)? {

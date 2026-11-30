@@ -459,9 +459,15 @@ An explicitly scoped private query can request the first process through the
 ordinary Pure owner. Loading shares the bounded prefix with Bzlmod's transient
 Need. Core checks scope, owner, policy, ordinal and resource bank, drains the
 DICE attempt, then restores accepted inputs before returning the handoff.
-General execution remains Disabled. Native preparation must re-observe the full
-checkpoint under the original command's registry, distdir and environment.
 [Command handoff receipt](wp1225-selected-command-handoff-2026-11-30.json).
+
+The private checkpoint carries its original request and command Source scope.
+Native preparation re-observes the full Loading checkpoint before capture.
+The original scope covers download and registry acquisition across provisional
+restores. The budgeted image retains that scope and installation verifies its
+identity. A changed watch invalidates the handoff even when the scratch
+transcript matches. General execution remains Disabled.
+[Command preparation receipt](wp1225-selected-command-preparation-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

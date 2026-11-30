@@ -5,6 +5,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use selected_tool_source::prepare::ScopedSelectedSources;
+use selected_tool_source::prepare::SelectedSourceContinuation;
 use slug_bzlmod_v2::GuestNamespacePolicy;
 use slug_bzlmod_v2::GuestNamespaceTransaction;
 use slug_loading_v2::GuestNamespaceBinding;
@@ -88,6 +90,7 @@ struct ViewOwner {
     facts: ObservedGuestNamespaceFacts,
     sources: runtime_sources::CertifiedRuntimeSourcesLease,
     data: Option<selected_label_data::prepare::Lease>,
+    command_scope: Option<Arc<source_service::SourceServiceScope>>,
     invalid: AtomicBool,
     budget: slug_workspace_v2::ImageDescriptorBudget,
 }
@@ -99,6 +102,13 @@ impl fmt::Debug for PreparedGuestNamespaceViewLease {
             .field("valid", &self.is_valid())
             .finish_non_exhaustive()
     }
+}
+
+/// Command-local discovery evidence and the immutable inputs that produced it.
+pub(super) struct SelectedExtensionCheckpoint<'scope> {
+    observed: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+    request: NativeDemandRequestInputBundle,
+    scope: &'scope Arc<source_service::SourceServiceScope>,
 }
 #[cfg(test)]
 impl PreparedGuestNamespaceViewLease {
@@ -120,6 +130,35 @@ impl PreparedGuestNamespaceViewLease {
     }
 }
 impl WorkspaceRuntime {
+    pub(super) fn validate_selected_command_scope(
+        &self,
+        scope: &Arc<source_service::SourceServiceScope>,
+    ) -> Result<(), NativeDemandSessionError> {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let command = scope.command_resources().is_some();
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let command = false;
+        if !command
+            || scope.workspace() != self.repository_materializer.workspace()
+            || self
+                .source_scope()
+                .is_some_and(|installed| !Arc::ptr_eq(installed, scope))
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        scope
+            .check()
+            .map_err(NativeDemandSessionError::SourceService)
+    }
+
     pub(super) fn prepare_selected_guest_namespace_view(
         &self,
         key: SelectedGuestNamespaceFactsKey,
@@ -157,8 +196,7 @@ impl WorkspaceRuntime {
     pub(super) fn prepare_selected_guest_namespace_replay(
         &self,
         key: SelectedGuestNamespaceFactsKey,
-        runtime_policy: slug_bzlmod_v2::RuntimeSourceDeclarationPolicy,
-        guest_policy: GuestNamespacePolicy,
+        request: NativeDemandRequestInputBundle,
         replay: &crate::runtime::repository_physical_root::SelectedProcessReplay,
     ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
         let records = replay
@@ -173,18 +211,14 @@ impl WorkspaceRuntime {
         {
             return Err(failure("selected process replay call index"));
         }
-        let view = self.prepare_selected_guest_namespace(
+        self.prepare_scoped_selected_guest_namespace(
             key,
-            Some(runtime_policy),
-            Some(guest_policy),
-            Some(records.dupe()),
-            #[cfg(test)]
-            None,
-        )?;
-        replay
-            .records()
-            .map_err(|_| failure("inactive selected process replay"))?;
-        Ok(view)
+            ScopedSelectedSources {
+                request,
+                scope: replay.command_scope(),
+                continuation: SelectedSourceContinuation::Replay(records),
+            },
+        )
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -213,29 +247,81 @@ impl WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn drive_selected_extension_checkpoint<R: NativeCommandRoot>(
+    pub(super) fn discover_selected_extension_checkpoint<'scope, R: NativeCommandRoot>(
         &self,
         request: NativeDemandRequestInputBundle,
         root: R,
         key: slug_loading_v2::HostSelectedExtensionScratchPrefixKey,
-        scope: &source_service::SourceServiceScope,
-    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
-        if key.workspace() != self.repository_materializer.workspace()
-            || key.workspace() != scope.workspace()
-            || scope.command_resources().is_none()
-            || key.process_index() != 0
-        {
+        scope: &'scope Arc<source_service::SourceServiceScope>,
+    ) -> Result<SelectedExtensionCheckpoint<'scope>, NativeDemandSessionError> {
+        if key.workspace() != self.repository_materializer.workspace() || key.process_index() != 0 {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
-        self.drive_command_inner(
-            request,
+        let outcome = self.drive_command_inner(
+            request.clone(),
             root,
             Some((
                 slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(key)),
                 scope,
             )),
             None,
+        );
+        // The driver drains and restores before exposing the observation.
+        match outcome {
+            Err(NativeDemandSessionError::SelectedExtensionProcessPending(observed)) => {
+                Ok(SelectedExtensionCheckpoint {
+                    observed,
+                    request,
+                    scope,
+                })
+            }
+            Err(error) => Err(error),
+            Ok(_) => Err(NativeDemandSessionError::SelectedExtensionProcessRefused),
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn prepare_selected_guest_namespace_checkpoint(
+        &self,
+        key: SelectedGuestNamespaceFactsKey,
+        checkpoint: &SelectedExtensionCheckpoint<'_>,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        let expected = &checkpoint.observed;
+        if !expected.matches_key(key.profile_key().tool_sources_key().checkpoint())
+            || !expected.same_resources(&self.scratch_resources)
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        self.prepare_scoped_selected_guest_namespace(
+            key,
+            ScopedSelectedSources {
+                request: checkpoint.request.clone(),
+                scope: checkpoint.scope,
+                continuation: SelectedSourceContinuation::First(expected),
+            },
         )
+    }
+
+    fn prepare_scoped_selected_guest_namespace(
+        &self,
+        key: SelectedGuestNamespaceFactsKey,
+        scoped: ScopedSelectedSources<'_>,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        let scope = scoped.scope;
+        let view = self.prepare_selected_guest_namespace(
+            key,
+            scoped.request.runtime_sources.as_ref().map(Dupe::dupe),
+            scoped.request.guest_namespace,
+            Some(scoped),
+            #[cfg(test)]
+            None,
+        )?;
+        self.validate_selected_command_scope(scope)?;
+        Ok(view)
     }
 
     fn prepare_selected_guest_namespace(
@@ -243,7 +329,7 @@ impl WorkspaceRuntime {
         key: SelectedGuestNamespaceFactsKey,
         runtime_policy: Option<slug_bzlmod_v2::RuntimeSourceDeclarationPolicy>,
         guest_policy: Option<GuestNamespacePolicy>,
-        replay: Option<slug_loading_v2::SelectedExtensionReplay>,
+        scoped: Option<ScopedSelectedSources<'_>>,
         #[cfg(test)] hook: Option<
             &dyn Fn(selected_tool_source::ToolPhase<'_>) -> Result<(), NativeDemandSessionError>,
         >,
@@ -265,7 +351,7 @@ impl WorkspaceRuntime {
                 runtime_policy,
                 guest_policy,
             },
-            replay,
+            scoped,
             #[cfg(test)]
             hook,
         )? {
@@ -276,14 +362,16 @@ impl WorkspaceRuntime {
 }
 
 impl NativeDemandCommand<'_> {
-    pub(super) fn selected_extension_process_handoff(
+    pub(super) async fn observe_selected_extension_handoff(
         &self,
+        transaction: &mut dice::DiceComputations<'_>,
         prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
-    ) -> NativeDemandSessionError {
+    ) -> Result<slug_loading_v2::ObservedSelectedExtensionScratchPrefix, NativeDemandSessionError>
+    {
         let Some(slug_loading_v2::SelectedExtensionProcessInput::First(key)) =
             &self.selected_extension_process
         else {
-            return NativeDemandSessionError::SelectedExtensionProcessRefused;
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         };
         if prefix.workspace().normalized_ref() != key.workspace()
             || prefix.owner() != key.owner()
@@ -291,11 +379,19 @@ impl NativeDemandCommand<'_> {
             || prefix.process_index() != key.process_index()
             || !prefix.same_resources(&self.runtime.scratch_resources)
         {
-            return NativeDemandSessionError::SelectedExtensionProcessRefused;
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
-        // The driver has dropped its DICE attempt. Abort restores the accepted
-        // inputs before this descriptor can leave the provisional command.
-        NativeDemandSessionError::SelectedExtensionProcessPending(prefix.dupe())
+        let observed = slug_loading_v2::compute_selected_scratch_prefix(transaction, key)
+            .await
+            .map_err(|e| NativeDemandSessionError::Computation(anyhow::Error::new(e)))?;
+        match observed {
+            slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(observed))
+                if observed.prefix() == prefix =>
+            {
+                Ok(observed)
+            }
+            _ => Err(NativeDemandSessionError::SelectedExtensionProcessRefused),
+        }
     }
 }
 pub(super) fn reserve_owner(
@@ -311,6 +407,7 @@ pub(in crate::runtime::dice) struct ViewCapture {
     partial: Option<ViewOwner>,
     complete: Option<PreparedGuestNamespaceViewLease>,
     credit: Option<ImageDescriptorReservation>,
+    command_scope: Option<Arc<source_service::SourceServiceScope>>,
 }
 impl ViewCapture {
     pub(in crate::runtime::dice) fn new(credit: ImageDescriptorReservation) -> Self {
@@ -318,7 +415,15 @@ impl ViewCapture {
             partial: None,
             complete: None,
             credit: Some(credit),
+            command_scope: None,
         }
+    }
+
+    pub(in crate::runtime::dice) fn bind_command_scope(
+        &mut self,
+        scope: &Arc<source_service::SourceServiceScope>,
+    ) {
+        self.command_scope = Some(scope.clone());
     }
 }
 pub(super) fn finish(
@@ -344,6 +449,7 @@ pub(super) fn finish_retaining(
         facts,
         sources,
         data,
+        command_scope: capture.command_scope.take(),
         invalid: AtomicBool::new(false),
         budget: budget.dupe(),
     });
@@ -394,6 +500,16 @@ impl PreparedGuestNamespaceViewLease {
     }
     pub(in crate::runtime) fn facts(&self) -> &ObservedGuestNamespaceFacts {
         &self.0.get().facts
+    }
+    pub(in crate::runtime) fn authorizes_command_scope(
+        &self,
+        scope: &Arc<source_service::SourceServiceScope>,
+    ) -> bool {
+        self.0
+            .get()
+            .command_scope
+            .as_ref()
+            .is_none_or(|original| Arc::ptr_eq(original, scope))
     }
     pub(super) fn is_valid(&self) -> bool {
         !self.0.get().invalid.load(Ordering::Acquire)

@@ -77,14 +77,15 @@ pub(in crate::runtime::repository_physical_root) async fn install(
 ) -> Result<SelectedRuntimeVolume, PhysicalRootError> {
     check(scope, active)?;
     check_bank(scope, resources)?;
-    if view
-        .facts()
-        .profile()
-        .requests()
-        .policy()
-        .workspace()
-        .normalized_ref()
-        != scope.workspace()
+    if !view.authorizes_command_scope(scope)
+        || view
+            .facts()
+            .profile()
+            .requests()
+            .policy()
+            .workspace()
+            .normalized_ref()
+            != scope.workspace()
     {
         return Err(PhysicalRootError::Reservation);
     }
@@ -204,7 +205,7 @@ impl SelectedProcessReplay {
         Ok(&self.records)
     }
 
-    pub(in crate::runtime) fn command_scope(&self) -> &SourceServiceScope {
+    pub(in crate::runtime) fn command_scope(&self) -> &Arc<SourceServiceScope> {
         &self.scope
     }
 
