@@ -1,19 +1,21 @@
 //! Kernel writer registrations that survive a ptrace stop.
+use std::num::NonZeroU64;
+
 use super::*;
 use crate::runtime::repository_process_policy::CLONE_MASK;
 
 // Linux UAPI linux/ptrace.h. Read back inherited registration at actual stops.
 const GET_RSEQ_CONFIGURATION: u32 = 0x420f;
-const ROBUST_HEAD_BYTES: u64 = 24;
+pub(super) const ROBUST_HEAD_BYTES: u64 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WriteRange {
-    start: u64,
-    end: u64,
+    pub(super) start: u64,
+    pub(super) end: u64,
 }
 
 impl WriteRange {
-    fn new(start: u64, bytes: u64) -> io::Result<Self> {
+    pub(super) fn new(start: u64, bytes: u64) -> io::Result<Self> {
         let end = start
             .checked_add(bytes)
             .filter(|end| *end > start)
@@ -25,7 +27,7 @@ impl WriteRange {
         (address != 0).then(|| Self::new(address, 4)).transpose()
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub(super) fn overlaps(self, other: Self) -> bool {
         self.start < other.end && other.start < self.end
     }
 }
@@ -34,9 +36,7 @@ impl WriteRange {
 pub(super) struct Writers {
     pub(super) clear_tid: Option<WriteRange>,
     pub(super) rseq: Option<WriteRange>,
-    // Robust cleanup follows user pointers. Address-scoped admission needs its
-    // own proof before this registration can coexist with sibling inspection.
-    pub(super) robust_list: bool,
+    pub(super) robust_list: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub(super) enum Effect {
     Birth(BirthMemory),
     ClearTid(Option<WriteRange>),
     Rseq,
-    RobustList(bool),
+    RobustList(Option<NonZeroU64>),
 }
 
 impl Effect {
@@ -76,10 +76,11 @@ impl Effect {
                     clear_tid,
                 }))
             }
+            libc::SYS_futex if !robust::admits_futex_operation(second) => Err(invalid()),
             libc::SYS_set_tid_address => Ok(Self::ClearTid(WriteRange::tid_word(first)?)),
             libc::SYS_rseq => Ok(Self::Rseq),
             libc::SYS_set_robust_list if second == ROBUST_HEAD_BYTES => {
-                Ok(Self::RobustList(first != 0))
+                Ok(Self::RobustList(NonZeroU64::new(first)))
             }
             libc::SYS_mmap if fourth & libc::MAP_TYPE as u64 != libc::MAP_PRIVATE as u64 => {
                 Err(invalid())
@@ -127,28 +128,17 @@ pub(super) fn observed_rseq(tid: libc::pid_t) -> io::Result<Option<WriteRange>> 
 }
 
 impl TraceGroup {
-    pub(super) fn check_kernel_writes(
-        &self,
-        reader: Task,
-        address: u64,
-        bytes: usize,
-    ) -> io::Result<()> {
-        let argument = WriteRange::new(address, bytes as u64)?;
-        let can_write = |task: &Task| {
-            task.address_space == reader.address_space
-                && ((task.id != reader.id && task.writers.robust_list)
-                    || [task.writers.clear_tid, task.writers.rseq]
-                        .into_iter()
-                        .flatten()
-                        .any(|range| range.overlaps(argument)))
-        };
-        if self.tasks.iter().flatten().any(can_write) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "selected trace argument can overlap a kernel writer",
-            ));
-        }
-        Ok(())
+    pub(super) fn overlaps_direct_write(&self, address_space: u64, range: WriteRange) -> bool {
+        self.tasks
+            .iter()
+            .flatten()
+            .filter(|task| task.address_space == address_space)
+            .flat_map(|task| {
+                [task.writers.clear_tid, task.writers.rseq]
+                    .into_iter()
+                    .flatten()
+            })
+            .any(|writer| writer.overlaps(range))
     }
 }
 

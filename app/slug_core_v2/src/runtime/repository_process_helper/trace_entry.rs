@@ -1,6 +1,7 @@
 //! Holds the traced task set across inspection and kernel argument use.
 use std::ffi::CStr;
 
+use super::writers::WriteRange;
 use super::*;
 
 const MAX_PATH: usize = 4096;
@@ -68,9 +69,16 @@ impl ExclusiveEntry<'_> {
                 .get(arg)
                 .filter(|addr| **addr != 0)
                 .ok_or_else(invalid)?;
+            let indirect = robust::stopped_writers(self.group, self.task, self.call)?;
             let text = read_c_string(self.task.tid, address as usize, output)?;
-            self.group
-                .check_kernel_writes(self.task, address, text.to_bytes_with_nul().len())?;
+            let range = WriteRange::new(address, text.to_bytes_with_nul().len() as u64)?;
+            if self
+                .group
+                .overlaps_direct_write(self.task.address_space, range)
+                || indirect.overlaps(range)
+            {
+                return Err(robust::unproved_writer());
+            }
             Ok(text)
         });
         if result.is_err() {
@@ -126,15 +134,7 @@ fn read_c_string(tid: libc::pid_t, mut address: usize, output: &mut [u8]) -> io:
     let mut filled = 0;
     while filled < limit {
         let aligned = address & !(WORD - 1);
-        let mut word: libc::c_ulong = 0;
-        // The Linux raw ptrace syscall writes PEEKDATA through its data pointer.
-        ptrace(
-            libc::PTRACE_PEEKDATA as u32,
-            tid,
-            aligned,
-            &mut word as *mut _ as usize,
-        )?;
-        let bytes = word.to_ne_bytes();
+        let bytes = peek_word(tid, aligned)?.to_ne_bytes();
         let start = address - aligned;
         let take = (WORD - start).min(limit - filled);
         let remaining = &bytes[start..start + take];
@@ -147,4 +147,16 @@ fn read_c_string(tid: libc::pid_t, mut address: usize, output: &mut [u8]) -> io:
         address = address.checked_add(take).ok_or_else(invalid)?;
     }
     Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG))
+}
+
+pub(super) fn peek_word(tid: libc::pid_t, address: usize) -> io::Result<u64> {
+    let mut word: libc::c_ulong = 0;
+    // The raw Linux PEEKDATA request writes through its local data pointer.
+    ptrace(
+        libc::PTRACE_PEEKDATA as u32,
+        tid,
+        address,
+        &mut word as *mut _ as usize,
+    )?;
+    Ok(word as u64)
 }

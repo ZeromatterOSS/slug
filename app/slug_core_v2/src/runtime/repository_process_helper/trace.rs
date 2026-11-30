@@ -13,6 +13,8 @@ use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 #[path = "trace_entry.rs"]
 mod entry;
 
+#[path = "trace_robust.rs"]
+mod robust;
 #[path = "trace_writers.rs"]
 mod writers;
 use writers::BirthMemory;
@@ -501,12 +503,12 @@ impl TraceGroup {
                                 .writers
                                 .clear_tid = range
                         }
-                        Effect::RobustList(present) => {
+                        Effect::RobustList(head) => {
                             self.tasks[id.slot]
                                 .as_mut()
                                 .expect("owned trace task")
                                 .writers
-                                .robust_list = present
+                                .robust_list = head
                         }
                         Effect::Rseq => self.refresh_rseq(id, tid)?,
                         _ => {}

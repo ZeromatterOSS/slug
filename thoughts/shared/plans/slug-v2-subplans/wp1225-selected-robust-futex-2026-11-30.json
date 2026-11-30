@@ -1,0 +1,78 @@
+{
+  "base": "293c49ae33d433c1d4c696dc0fcc48d48ddba06b",
+  "prior": "wp1225-selected-kernel-writers-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 OPENAT writer proof.",
+  "owner": "Re-attest registered owners at actual ptrace stops, then walk native untagged non-PI links and pending targets within the kernel limit. Reject OWNER_DIED metadata and prove direct and indirect writes cannot alter the walk or pathname. The admitted OPENAT has only input buffers.",
+  "proof": "Empty and nonempty disjoint lists permit file creation. Pending overlap, cleanup writes into links, direct head writes and cyclic lists refuse. The prior parked-owner test still refuses.",
+  "kernel": "https://github.com/torvalds/linux/blob/v7.2/kernel/futex/core.c#L912-L1132",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "core": {
+      "passed": 88,
+      "elapsed_ms": 5531,
+      "executable_sha256": "c22bc43b651f247a5dd33ea8c253497b8d2eac3e91e7e80adf1e5d36a3cabf7d"
+    },
+    "core_rerun": "Three fixture StaleSource errors during concurrent setup. Same binary and all 88 selectors passed serially.",
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "native_trace_ms": {
+      "native_selected_trace_proves_stopped_robust_futex_targets": 118,
+      "native_selected_trace_refuses_shared_kernel_writer_ranges": 55,
+      "native_selected_trace_guards_shared_path_through_kernel_open": 25,
+      "native_selected_trace_stops_fork_clone_and_vfork_before_create": 117
+    },
+    "protected_control_ms": {
+      "runtime": 111,
+      "scratch": 89,
+      "archive": 1025
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "cdad1a300cac5dec8f4198d820cb0a86a9509f6f2edd2d1e4bfe8645e33f058a",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7570,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "8d07643be324f9d22b1cdb26f394c429b85f6ae3c58b146caf47a27f77b7b02c",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, scratch path lacks get_child"
+  },
+  "open": "Parked robust owners, external writers and other syscall shapes. Complete FD admission, runtime closure, execution/capture and query plus locked generate. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-robust-writers.SKa2Mq/native_selected_trace_proves_stopped_robust_futex_targets.stdout",
+      255,
+      "87eb53dac54506ed4c5270a6e80450157f28b04da2136cffdcde37e00d9fc857"
+    ],
+    [
+      "/var/tmp/slug-wp425-robust-writers.SKa2Mq/core.stdout",
+      11034,
+      "72e962b6c26f3afdafaf2f01321d9f3a9175803e4d617fbe95efa26ca25db71e"
+    ],
+    [
+      "/var/tmp/slug-wp425-robust-writers.SKa2Mq/core-concurrent.stdout",
+      12895,
+      "de75bb3de87da91e5296387c1e58944dd3237c1addc7d8e9272ad5a4a9e45d32"
+    ],
+    [
+      "/var/tmp/slug-wp425-robust-writers.SKa2Mq/self/source-agreement.sha256",
+      677,
+      "27da5613bd4a48bb5d94b35ee5ec357fe35f01be877de89c78a3405c70bf95f7"
+    ],
+    [
+      "/var/tmp/slug-wp425-robust-writers.SKa2Mq/self/cquery.stderr",
+      820,
+      "8d07643be324f9d22b1cdb26f394c429b85f6ae3c58b146caf47a27f77b7b02c"
+    ]
+  ]
+}

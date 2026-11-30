@@ -95,6 +95,7 @@ query plus locked generate remain open.
 [selected-trace]: wp1225-selected-trace-admission-2026-11-30.json
 [selected-trace-guard]: wp1225-selected-trace-guard-2026-11-30.json
 [kernel-writers]: wp1225-selected-kernel-writers-2026-11-30.json
+[robust-futex]: wp1225-selected-robust-futex-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -310,7 +311,13 @@ points. A sibling robust-list registration requires proof of its indirect
 targets. Native checks cover overlapping clone and set_tid_address ranges,
 a disjoint range and sticky refusal. [Kernel writer receipt][kernel-writers].
 
-Indirect and external writer proofs, finite syscall/FD/ABI coverage and
+For openat, stopped robust-list owners are re-attested before walking native
+links and the pending operation. Aligned owner-death stores cannot forge the
+metadata that survives the checks. Direct writes and robust targets must be
+disjoint from list metadata and pathname bytes. Native empty and nonempty lists
+pass. Overlaps and cycles refuse. [Robust futex receipt][robust-futex].
+
+Parked robust owners, external writers, finite syscall/FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their
 real errno. Unowned access invalidates the attempt even if a child handles
