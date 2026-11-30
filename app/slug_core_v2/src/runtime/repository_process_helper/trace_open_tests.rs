@@ -79,7 +79,7 @@ fn trusted_child(socket: OwnedFd, fixture: Fixture, probe: &Probe<'_>) -> ! {
         unsafe { libc::_exit(74) };
     }
     let report = || -> io::Result<()> {
-        let listener = OpenListener::install()?;
+        let listener = SyscallListener::install()?;
         wire::send(socket.as_fd(), &listener_frame(), &[listener.as_fd()])?;
         Ok(())
     };
@@ -133,13 +133,13 @@ fn trusted_child(socket: OwnedFd, fixture: Fixture, probe: &Probe<'_>) -> ! {
     unsafe { libc::_exit(0) }
 }
 
-fn receive_listener(socket: OwnedFd, deadline: Instant) -> OpenListener {
+fn receive_listener(socket: OwnedFd, deadline: Instant) -> SyscallListener {
     loop {
         match wire::receive(socket.as_fd()) {
             Ok((frame, files)) => {
                 assert_eq!(frame, listener_frame());
                 let [file] = files.try_into().expect("one listener");
-                return OpenListener::received(file).unwrap();
+                return SyscallListener::received(file).unwrap();
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline);
@@ -162,7 +162,7 @@ fn run(fixture: Fixture, probe: &Probe<'_>) {
     };
     drop(child);
     group
-        .bind_open_listener(receive_listener(parent, deadline))
+        .bind_listener(receive_listener(parent, deadline))
         .unwrap();
     let mut relay = probe.relay.then(|| {
         let socket = unsafe { BorrowedFd::borrow_raw(0) };

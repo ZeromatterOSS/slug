@@ -1,4 +1,4 @@
-//! Descriptor-relative regular-file access for the selected writable mount.
+//! Descriptor-relative access for the selected writable mount.
 use std::os::unix::fs::MetadataExt;
 
 use nix::errno::Errno;
@@ -14,21 +14,35 @@ use super::trace::OpenCall;
 use super::*;
 use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 
+#[path = "scratch_mutation.rs"]
+pub(super) mod mutation;
+
 const STAGE: u64 = 22;
 const MOUNT_FLAGS: u64 = (libc::ST_NOEXEC | libc::ST_NOSUID | libc::ST_NODEV) as u64;
+const RESOLVE: ResolveFlag = ResolveFlag::RESOLVE_BENEATH
+    .union(ResolveFlag::RESOLVE_NO_XDEV)
+    .union(ResolveFlag::RESOLVE_NO_SYMLINKS);
+const AT_CWD: u64 = libc::AT_FDCWD as i64 as u64;
 
-pub(super) struct Access {
+pub(super) struct Access<'plan> {
     root: File,
     cwd: File,
     device: u64,
+    plan: &'plan RunPlan,
+}
+
+struct Target<'anchor, 'path> {
+    anchor: &'anchor File,
+    base: &'anchor [u8],
+    relative: &'path CStr,
 }
 
 fn denied() -> io::Error {
     io::Error::from_raw_os_error(libc::EPERM)
 }
 
-impl Access {
-    pub(super) fn pin(expected: RootIdentity) -> Result<Self> {
+impl<'plan> Access<'plan> {
+    pub(super) fn pin(expected: RootIdentity, plan: &'plan RunPlan) -> Result<Self> {
         // Trusted setup attached this exact mount. open_executable has
         // already entered the sealed plan's scratch-relative cwd.
         let root = File::open(wire::SELECTED_SCRATCH_ROOT).map_err(|err| failure(STAGE, err))?;
@@ -49,16 +63,17 @@ impl Access {
             root,
             cwd,
             device: actual.device,
+            plan,
         })
     }
 
-    pub(super) fn open(
-        &self,
-        call: OpenCall,
-        path: &CStr,
-    ) -> io::Result<Option<(OpenResult<File>, bool)>> {
+    fn target<'anchor, 'path>(
+        &'anchor self,
+        dirfd: u64,
+        path: &'path CStr,
+    ) -> io::Result<Option<Target<'anchor, 'path>>> {
         let spelling = path.to_bytes_with_nul();
-        let (anchor, relative) = if spelling.starts_with(b"/") {
+        let (anchor, base, relative) = if spelling.starts_with(b"/") {
             let Some(suffix) = spelling
                 .strip_prefix(wire::SELECTED_SCRATCH_ROOT.as_bytes())
                 .and_then(|suffix| suffix.strip_prefix(b"/"))
@@ -67,15 +82,14 @@ impl Access {
             };
             (
                 &self.root,
+                wire::SELECTED_SCRATCH_ROOT.as_bytes(),
                 CStr::from_bytes_with_nul(suffix).map_err(|_| denied())?,
             )
         } else {
-            if call.dirfd != (libc::AT_FDCWD as u32) as u64
-                && call.dirfd != libc::AT_FDCWD as i64 as u64
-            {
+            if dirfd != (libc::AT_FDCWD as u32) as u64 && dirfd != AT_CWD {
                 return Err(denied());
             }
-            (&self.cwd, path)
+            (&self.cwd, self.plan.cwd.as_bytes(), path)
         };
         if relative.to_str().is_err()
             || relative.to_bytes().split(|c| *c == b'/').any(|component| {
@@ -87,6 +101,21 @@ impl Access {
         {
             return Err(denied());
         }
+        Ok(Some(Target {
+            anchor,
+            base,
+            relative,
+        }))
+    }
+
+    pub(super) fn open(
+        &self,
+        call: OpenCall,
+        path: &CStr,
+    ) -> io::Result<Option<(OpenResult<File>, bool)>> {
+        let Some(target) = self.target(call.dirfd, path)? else {
+            return Ok(None);
+        };
         let flags = call.flags;
         let access = flags & libc::O_ACCMODE as u32;
         let writable = access != libc::O_RDONLY as u32;
@@ -110,16 +139,12 @@ impl Access {
         }
         let mode = if create { call.mode as libc::mode_t } else { 0 };
         let opened = openat2(
-            anchor,
-            relative,
+            target.anchor,
+            target.relative,
             OpenHow::new()
                 .flags(OFlag::from_bits_retain(flags as i32) | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
                 .mode(Mode::from_bits_retain(mode))
-                .resolve(
-                    ResolveFlag::RESOLVE_BENEATH
-                        | ResolveFlag::RESOLVE_NO_XDEV
-                        | ResolveFlag::RESOLVE_NO_SYMLINKS,
-                ),
+                .resolve(RESOLVE),
         );
         let file = match opened {
             Ok(fd) => File::from(fd),

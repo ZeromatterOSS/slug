@@ -178,8 +178,11 @@ impl SelectedWorkspace {
         (capture.return_code(), capture.stdout(), capture.stderr())
     }
 
-    pub(in crate::runtime) fn scratch_file_for_test(&self, path: &str) -> Option<(u32, &[u8])> {
-        self.volume.post_scratch.as_ref()?.file_for_test(path)
+    pub(in crate::runtime) fn scratch_entry_for_test(
+        &self,
+        path: &str,
+    ) -> Option<(u32, Option<&[u8]>)> {
+        self.volume.post_scratch.as_ref()?.entry_for_test(path)
     }
 }
 

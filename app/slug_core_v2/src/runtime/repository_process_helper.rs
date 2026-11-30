@@ -376,7 +376,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
                 plan,
                 selected.executable.ok_or_else(|| invalid(20))?,
             )?;
-            let scratch = selected_scratch::Access::pin(selected.scratch)?;
+            let scratch = selected_scratch::Access::pin(selected.scratch, plan)?;
             let status = selected_execute::run(plan, executable, proc, broker, scratch, deadline)?;
             send(plan, Kind::Done, [status as u64, 1, 0, 0, 0, 0, 0, 0], &[])?;
             return Ok(());

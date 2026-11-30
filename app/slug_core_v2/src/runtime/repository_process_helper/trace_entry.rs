@@ -2,6 +2,8 @@
 use std::ffi::CStr;
 use std::os::fd::AsFd;
 
+use nix::errno::Errno;
+
 use super::super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::super::selected_runtime_volume::OpenResult;
 use super::writers::WriteRange;
@@ -104,7 +106,7 @@ impl ExclusiveEntry<'_> {
     }
 
     pub(in super::super) fn allow(mut self) -> io::Result<()> {
-        if self.call.number == libc::SYS_openat as u32 && self.group.open_listener.is_some() {
+        if notify::intercepts(self.call.number) && self.group.listener.is_some() {
             return Err(invalid());
         }
         let effect = Effect::admit(self.call)?;
@@ -141,36 +143,70 @@ impl ExclusiveEntry<'_> {
         resolve: impl FnOnce(OpenCall, &CStr) -> io::Result<OpenResult<T>>,
     ) -> io::Result<Option<i32>> {
         let [dirfd, _, flags, mode, _, _] = self.call.args;
-        if self.group.open_listener.is_none() || self.call.number != libc::SYS_openat as u32 {
+        if self.group.listener.is_none() || self.call.number != libc::SYS_openat as u32 {
             return Err(invalid());
         }
         let flags = u32::try_from(flags).map_err(|_| invalid())?;
         let mut bytes = [0u8; OPEN_PATH_BYTES];
         let path = self.read_c_string(1, &mut bytes)?;
+        let id = self.begin_broker()?;
         let result = resolve(OpenCall { dirfd, flags, mode }, path)?;
-        let step = |effect| Step::Syscall {
-            number: self.call.number,
-            effect,
-        };
-        self.group.start_step(self.task, step(Effect::None), 0)?;
+        self.group.check_active()?;
         let returned = self
             .group
-            .open_listener
+            .listener
             .as_ref()
-            .expect("bound open listener")
-            .reply(
-                self.group,
-                self.task.tid,
-                self.call,
-                flags & libc::O_CLOEXEC as u32 != 0,
-                result,
-            )?;
+            .expect("bound listener")
+            .reply_open(id, flags & libc::O_CLOEXEC as u32 != 0, result)?;
+        self.finish_broker(returned);
+        Ok(i32::try_from(returned).ok().filter(|fd| *fd >= 0))
+    }
+
+    pub(in super::super) fn broker_status(
+        mut self,
+        effect: impl FnOnce() -> io::Result<Result<(), Errno>>,
+    ) -> io::Result<()> {
+        if self.call.number == libc::SYS_openat as u32 {
+            return Err(invalid());
+        }
+        let id = self.begin_broker()?;
+        let result = effect()?;
+        self.group.check_active()?;
+        let returned = self
+            .group
+            .listener
+            .as_ref()
+            .expect("bound listener")
+            .reply_status(id, result)?;
+        self.finish_broker(returned);
+        Ok(())
+    }
+
+    fn begin_broker(&mut self) -> io::Result<u64> {
+        if !notify::intercepts(self.call.number) || self.group.listener.is_none() {
+            return Err(invalid());
+        }
+        let step = Step::Syscall {
+            number: self.call.number,
+            effect: Effect::None,
+        };
+        self.group.start_step(self.task, step, 0)?;
+        self.group
+            .listener
+            .as_ref()
+            .expect("bound listener")
+            .match_request(self.group, self.task.tid, self.call)
+    }
+
+    fn finish_broker(&mut self, returned: i64) {
         self.group.set_state(
             self.task.id,
-            TaskState::Running(step(Effect::OpenReply(returned))),
+            TaskState::Running(Step::Syscall {
+                number: self.call.number,
+                effect: Effect::BrokerReply(returned),
+            }),
         );
         self.decided = true;
-        Ok(i32::try_from(returned).ok().filter(|fd| *fd >= 0))
     }
 
     /// Private, untimed FUTEX_WAIT reads a word and produces no user-memory,

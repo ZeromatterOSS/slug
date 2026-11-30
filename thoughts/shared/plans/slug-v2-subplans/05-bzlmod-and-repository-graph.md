@@ -100,6 +100,7 @@ query plus locked generate remain open.
 [broker-open]: wp1225-selected-interpreters-2026-11-30.json
 [selected-execute]: wp1225-selected-execute-2026-11-30.json
 [scratch-capture]: wp1225-selected-scratch-capture-2026-11-30.json
+[scratch-namespace]: wp1225-scratch-namespace-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -339,7 +340,7 @@ The installed selected runner projects the observed scratch call. PID 1 enters
 the guest cwd and verifies the sealed generator overlay's identity, then permits
 one descriptor-bound exec. Its finite syscall policy brokers immutable reads.
 Normal nonzero status and both streams are retained after namespace reap.
-Unowned reads, mkdir and a second exec refuse and reap the attempt.
+Unowned reads and a second exec refuse and reap the attempt.
 [Selected execute receipt][selected-execute].
 
 PID 1 brokers regular-file opens beneath pinned scratch and cwd directories.
@@ -349,6 +350,14 @@ after reap and rechecks metadata. Streaming comparison with certified content
 and mode lets the capture retain the shared sealed bytes. The installed
 fixture covers overwrite, creation, mode change and exact EEXIST.
 [Scratch capture receipt][scratch-capture].
+
+PID 1 brokers mkdir, unlink, rmdir and rename through pinned scratch parents.
+Both rename operands are checked before lookup can return an ordinary errno.
+The sealed overlay paths, cwd and their ancestors are protected from deletion
+and movement. The tracer correlates the pending notification before applying an
+operation and checks the actual syscall exit. Reaped capture preserves new
+directories, renamed bytes and absence of deleted names.
+[Scratch namespace receipt][scratch-namespace].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

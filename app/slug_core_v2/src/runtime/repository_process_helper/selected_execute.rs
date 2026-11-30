@@ -9,7 +9,7 @@ use nix::sys::socket::socketpair;
 
 use super::super::selected_runtime_volume::OpenChannel;
 use super::trace::ForkedTrace;
-use super::trace::OpenListener;
+use super::trace::SyscallListener;
 use super::trace::TraceEvent;
 use super::trace::TraceGroup;
 use super::trace::TraceProc;
@@ -26,7 +26,7 @@ fn child(
     env: &[*const libc::c_char],
 ) -> ! {
     let prepare = || -> io::Result<()> {
-        let listener = OpenListener::install()?;
+        let listener = SyscallListener::install()?;
         wire::send(channel.as_fd(), handoff, &[listener.as_fd()])
     };
     let result = prepare();
@@ -51,7 +51,7 @@ fn child(
     unsafe { libc::_exit(125) }
 }
 
-fn listener(socket: OwnedFd, frame: &Frame, deadline: Instant) -> io::Result<OpenListener> {
+fn listener(socket: OwnedFd, frame: &Frame, deadline: Instant) -> io::Result<SyscallListener> {
     loop {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
@@ -59,7 +59,7 @@ fn listener(socket: OwnedFd, frame: &Frame, deadline: Instant) -> io::Result<Ope
         match wire::receive(socket.as_fd()) {
             Ok((actual, files)) if actual == *frame => {
                 let [file] = files.try_into().map_err(|_| io::ErrorKind::InvalidData)?;
-                return OpenListener::received(file);
+                return SyscallListener::received(file);
             }
             Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -75,7 +75,7 @@ pub(super) fn run(
     executable: File,
     proc: TraceProc,
     mut broker: OpenChannel,
-    scratch: selected_scratch::Access,
+    scratch: selected_scratch::Access<'_>,
     deadline: Instant,
 ) -> Result<i32> {
     let at = |error| failure(STAGE, error);
@@ -114,7 +114,7 @@ pub(super) fn run(
         libc::close(2);
     }
     group
-        .bind_open_listener(listener(local, &handoff, deadline).map_err(at)?)
+        .bind_listener(listener(local, &handoff, deadline).map_err(at)?)
         .map_err(at)?;
     supervise(group, executable_fd, &mut broker, &scratch).map_err(at)
 }
@@ -127,7 +127,7 @@ fn supervise(
     mut group: TraceGroup,
     executable_fd: u64,
     broker: &mut OpenChannel,
-    scratch: &selected_scratch::Access,
+    scratch: &selected_scratch::Access<'_>,
 ) -> io::Result<i32> {
     let mut exec_entry = false;
     let mut running = false;
@@ -184,7 +184,7 @@ fn supervise(
 fn admit(
     mut entry: trace::ExclusiveEntry<'_>,
     broker: &mut OpenChannel,
-    scratch: &selected_scratch::Access,
+    scratch: &selected_scratch::Access<'_>,
     writable: &mut [bool; FD_LIMIT as usize],
 ) -> io::Result<()> {
     let call = entry.call();
@@ -206,6 +206,9 @@ fn admit(
                 *writable.get_mut(fd as usize).ok_or_else(denied)? = can_write;
             }
             return Ok(());
+        }
+        _ if trace::requires_broker(call.number) => {
+            return selected_scratch::mutation::admit(entry, scratch);
         }
         libc::SYS_write | libc::SYS_writev
             if matches!(arg0, 1 | 2) || writable.get(arg0 as usize) == Some(&true) => {}

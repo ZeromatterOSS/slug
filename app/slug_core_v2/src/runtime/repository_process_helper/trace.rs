@@ -15,9 +15,10 @@ mod entry;
 pub(super) use entry::ExclusiveEntry;
 pub(super) use entry::OpenCall;
 
-#[path = "trace_open.rs"]
-mod open;
-pub(super) use open::OpenListener;
+#[path = "trace_notify.rs"]
+mod notify;
+pub(super) use notify::SyscallListener;
+pub(super) use notify::intercepts as requires_broker;
 
 #[path = "trace_proc.rs"]
 mod procfs;
@@ -208,7 +209,7 @@ impl Step {
             TraceEvent::SyscallEntry(_) | TraceEvent::Signal { .. } => self == Self::Boundary,
             TraceEvent::SyscallExit { value, failed, .. } => {
                 if let Self::Syscall {
-                    effect: Effect::OpenReply(expected),
+                    effect: Effect::BrokerReply(expected),
                     ..
                 } = self
                 {
@@ -284,7 +285,7 @@ pub(super) struct TraceGroup {
     exclusive: Option<TaskId>,
     deadline: Instant,
     proc: TraceProc,
-    open_listener: Option<OpenListener>,
+    listener: Option<SyscallListener>,
     retiring: bool,
     reaped: bool,
     _tracer_thread: PhantomData<*mut ()>,
@@ -308,7 +309,7 @@ impl TraceGroup {
             exclusive: None,
             deadline,
             proc,
-            open_listener: None,
+            listener: None,
             retiring: false,
             reaped: false,
             _tracer_thread: PhantomData,
@@ -339,9 +340,9 @@ impl TraceGroup {
 
     /// The trusted child transfers this listener before TRACEME's initial
     /// stop. Identity and lifetime are bound to this one trace group.
-    pub(super) fn bind_open_listener(&mut self, listener: OpenListener) -> io::Result<()> {
+    pub(super) fn bind_listener(&mut self, listener: SyscallListener) -> io::Result<()> {
         self.check_active()?;
-        if self.open_listener.is_some()
+        if self.listener.is_some()
             || !self
                 .tasks
                 .iter()
@@ -351,7 +352,7 @@ impl TraceGroup {
             self.begin_retirement();
             return Err(invalid());
         }
-        self.open_listener = Some(listener);
+        self.listener = Some(listener);
         Ok(())
     }
 

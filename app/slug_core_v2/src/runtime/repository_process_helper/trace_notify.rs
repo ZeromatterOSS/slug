@@ -1,22 +1,40 @@
-//! Private seccomp reply lane for brokered read-only opens.
+//! Private seccomp reply lane for brokered pathname syscalls.
 use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::BorrowedFd;
 use std::os::fd::FromRawFd;
 
+use nix::errno::Errno;
+
 use super::super::super::selected_runtime_volume::OpenResult;
 use super::*;
 
-pub(in super::super) struct OpenListener(File);
+pub(in super::super) struct SyscallListener(File);
 
-impl AsFd for OpenListener {
+const BROKERED: [libc::c_long; 9] = [
+    libc::SYS_openat,
+    libc::SYS_mkdir,
+    libc::SYS_mkdirat,
+    libc::SYS_unlink,
+    libc::SYS_unlinkat,
+    libc::SYS_rmdir,
+    libc::SYS_rename,
+    libc::SYS_renameat,
+    libc::SYS_renameat2,
+];
+
+pub(in super::super) fn intercepts(number: u32) -> bool {
+    BROKERED.contains(&libc::c_long::from(number))
+}
+
+impl AsFd for SyscallListener {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
 }
 
-impl OpenListener {
+impl SyscallListener {
     /// Install in the trusted child before sending the listener to its tracer.
     /// This interception layer is composed with syscall admission.
     pub(in super::super) fn install() -> io::Result<Self> {
@@ -25,17 +43,19 @@ impl OpenListener {
         const JGE: u16 = 0x35;
         const RET: u16 = 0x06;
         let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-        let mut filter = [
+        let mut filter = [ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW); 6 + 2 * BROKERED.len() + 1];
+        filter[..6].copy_from_slice(&[
             ins(LD_WORD, 0, 0, 4),
             ins(JEQ, 1, 0, AUDIT_ARCH_X86_64),
             ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
             ins(LD_WORD, 0, 0, 0),
             ins(JGE, 0, 1, X32_SYSCALL_BIT),
             ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
-            ins(JEQ, 0, 1, libc::SYS_openat as u32),
-            ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
-            ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-        ];
+        ]);
+        for (number, pair) in BROKERED.into_iter().zip(filter[6..].chunks_exact_mut(2)) {
+            pair[0] = ins(JEQ, 0, 1, number as u32);
+            pair[1] = ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF);
+        }
         let program = libc::sock_fprog {
             len: filter.len() as u16,
             filter: filter.as_mut_ptr(),
@@ -91,15 +111,12 @@ impl OpenListener {
         Ok(Self(file))
     }
 
-    pub(super) fn reply<T: AsFd>(
+    pub(super) fn match_request(
         &self,
         group: &TraceGroup,
         tid: libc::pid_t,
         call: SyscallEntry,
-        close_on_exec: bool,
-        reply: OpenResult<T>,
-    ) -> io::Result<i64> {
-        let fd = self.0.as_raw_fd();
+    ) -> io::Result<u64> {
         let request = self.receive(group)?;
         if request.pid != tid as u32
             || request.flags != 0
@@ -110,10 +127,30 @@ impl OpenListener {
             return Err(invalid());
         }
         group.check_active()?;
+        if unsafe {
+            libc::ioctl(
+                self.0.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
+                &request.id,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(request.id)
+    }
+
+    pub(super) fn reply_open<T: AsFd>(
+        &self,
+        id: u64,
+        close_on_exec: bool,
+        reply: OpenResult<T>,
+    ) -> io::Result<i64> {
+        let fd = self.0.as_raw_fd();
         match reply {
             OpenResult::File(file) => {
                 let add = libc::seccomp_notif_addfd {
-                    id: request.id,
+                    id,
                     flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
                     srcfd: file.as_fd().as_raw_fd() as u32,
                     newfd: 0,
@@ -129,19 +166,32 @@ impl OpenListener {
                 }
                 Ok(i64::from(result))
             }
-            OpenResult::Error(missing) => {
-                let response = libc::seccomp_notif_resp {
-                    id: request.id,
-                    val: 0,
-                    error: -missing.errno(),
-                    flags: 0,
-                };
-                if unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND, &response) } != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(i64::from(response.error))
-            }
+            OpenResult::Error(error) => self.send_status(id, -error.errno()),
         }
+    }
+
+    pub(super) fn reply_status(&self, id: u64, result: Result<(), Errno>) -> io::Result<i64> {
+        self.send_status(id, result.err().map_or(0, |error| -(error as i32)))
+    }
+
+    fn send_status(&self, id: u64, error: i32) -> io::Result<i64> {
+        let response = libc::seccomp_notif_resp {
+            id,
+            val: 0,
+            error,
+            flags: 0,
+        };
+        if unsafe {
+            libc::ioctl(
+                self.0.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                &response,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(i64::from(error))
     }
 
     fn receive(&self, group: &TraceGroup) -> io::Result<libc::seccomp_notif> {

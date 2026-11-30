@@ -48,9 +48,12 @@ impl ScratchTree {
     }
 
     #[cfg(test)]
-    pub(in super::super) fn file_for_test(&self, path: &str) -> Option<(u32, &[u8])> {
+    pub(in super::super) fn entry_for_test(&self, path: &str) -> Option<(u32, Option<&[u8]>)> {
         let entry = self.lookup(path)?;
-        Some((entry.frame.mode & 0o7777, entry.bytes.as_ref()?.as_slice()))
+        Some((
+            entry.frame.mode & 0o7777,
+            entry.bytes.as_ref().map(Contents::as_slice),
+        ))
     }
 }
 

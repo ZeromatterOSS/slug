@@ -33,6 +33,10 @@ check_fds:
     je reexec
     cmpb $111, (%rax)
     je overlay
+    cmpb $109, (%rax)
+    je move_overlay_parent
+    cmpb $116, (%rax)
+    je replace_overlay_parent
     mov $257, %eax
     mov $-100, %edi
     mov 16(%rsp), %rsi
@@ -103,12 +107,77 @@ check_fds:
     syscall
     cmp $9, %eax
     jne failed
+    mov $83, %eax
+    lea output_dir(%rip), %rdi
+    mov $0750, %esi
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $258, %eax
+    mov $-100, %edi
+    lea output_dir(%rip), %rsi
+    mov $0750, %edx
+    syscall
+    cmp $-17, %eax
+    jne failed
+    mov $316, %eax
+    mov $-100, %edi
+    mov 40(%r14), %rsi
+    mov $-100, %edx
+    lea moved_file(%rip), %r10
+    mov $1, %r8d
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $316, %eax
+    mov $-100, %edi
+    mov 32(%r14), %rsi
+    mov $-100, %edx
+    lea moved_file(%rip), %r10
+    mov $1, %r8d
+    syscall
+    cmp $-17, %eax
+    jne failed
+    mov $84, %eax
+    lea output_dir(%rip), %rdi
+    syscall
+    cmp $-39, %eax
+    jne failed
+    mov $263, %eax
+    mov $-100, %edi
+    lea removed_file(%rip), %rsi
+    xor %edx, %edx
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $87, %eax
+    lea removed_file(%rip), %rdi
+    syscall
+    cmp $-2, %eax
+    jne failed
+    mov $83, %eax
+    lea removed_dir(%rip), %rdi
+    mov $0700, %esi
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $84, %eax
+    lea removed_dir(%rip), %rdi
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $83, %eax
+    lea empty_dir(%rip), %rdi
+    mov $0700, %esi
+    syscall
+    test %eax, %eax
+    jne failed
     mov $37, %edi
     jmp finish
 denied:
-    mov $83, %eax
+    mov $88, %eax
     mov 32(%rsp), %rdi
-    mov $493, %esi
+    lea removed_dir(%rip), %rsi
     syscall
     jmp failed
 reexec:
@@ -124,11 +193,32 @@ overlay:
     mov 8(%rsp), %rsi
     mov $513, %edx
     syscall
+    jmp failed
+move_overlay_parent:
+    mov $82, %eax
+    lea overlay_dir(%rip), %rdi
+    lea removed_dir(%rip), %rsi
+    syscall
+    jmp failed
+replace_overlay_parent:
+    mov $264, %eax
+    mov $-100, %edi
+    lea removed_dir(%rip), %rsi
+    mov $-100, %edx
+    lea overlay_dir(%rip), %r10
+    syscall
 failed:
     mov $99, %edi
 finish:
     mov $60, %eax
     syscall
+.section .rodata
+output_dir: .asciz "/__slug_module/output"
+moved_file: .asciz "output/final"
+removed_file: .asciz "discard"
+removed_dir: .asciz "transient"
+empty_dir: .asciz "empty"
+overlay_dir: .asciz "bin"
 .section .note.GNU-stack,"",@progbits
 "#;
 
@@ -173,6 +263,7 @@ def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
     ctx.file('result','overwritten-prior-bytes')
+    ctx.file('discard','removed-before-capture')
     ctx.execute([tool,'{}','{kind}', 'result', '/__slug_module/fresh'])
 ext=module_extension(implementation=impl)
 "#,
@@ -226,19 +317,26 @@ ext=module_extension(implementation=impl)
                     (37, contents.as_slice(), contents.as_slice())
                 );
                 assert_eq!(
-                    workspace.scratch_file_for_test("result"),
-                    Some((0o640, contents.as_slice()))
+                    workspace.scratch_entry_for_test("result"),
+                    Some((0o640, Some(contents.as_slice())))
                 );
                 assert_eq!(
-                    workspace.scratch_file_for_test("fresh"),
-                    Some((0o600, contents.as_slice()))
+                    workspace.scratch_entry_for_test("output/final"),
+                    Some((0o600, Some(contents.as_slice())))
                 );
                 assert_eq!(
-                    workspace.scratch_file_for_test("bin/generator"),
-                    Some((0o755, fs::read(&elf).unwrap().as_slice())),
+                    workspace.scratch_entry_for_test("bin/generator"),
+                    Some((0o755, Some(fs::read(&elf).unwrap().as_slice()))),
                 );
+                assert_eq!(
+                    workspace.scratch_entry_for_test("empty"),
+                    Some((0o700, None))
+                );
+                for removed in ["fresh", "discard", "transient"] {
+                    assert_eq!(workspace.scratch_entry_for_test(removed), None);
+                }
             }
-            ("deny" | "again", Err(PhysicalRootError::Io(error))) => {
+            ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
             }
             ("overlay", Err(PhysicalRootError::Io(error))) => {
@@ -266,5 +364,7 @@ ext=module_extension(implementation=impl)
     run(&asset, "deny");
     run(&asset, "again");
     run(&asset, "overlay");
+    run(&asset, "move");
+    run(&asset, "target");
     run(&unowned, "unowned");
 }
