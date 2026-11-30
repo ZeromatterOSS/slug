@@ -34,14 +34,28 @@ The [authenticated replay][runtime-replay] passed the synthetic stock fixture
 and the pinned write gate with the wakeup candidate. Stock pinned Generate
 still times out. General configured replay reaches a later source write cap.
 
-Qualify the real helper with same-scope addition, changed mode or bytes,
-removed paths, changed symlink, foreign replay and premature scope closure.
-Check metadata and alias/absence agreement through the broker, old scratch
-invisibility and last-owner release after reap. Then rerun the pinned General
-diagnostic on the original cap.
+The [write attribution][runtime-backing] identifies a second materialization
+of the same Rust archive under a different repository identity. Reusing the
+compressed body alone leaves the first repeated extraction over the command
+cap. A complete certified tool projection accounts for 819,839,117 of the first
+selected runtime's 845,040,177 written bytes. Its source root is the original
+sealed repository root. The projection and certificate agree on count and
+file bytes, with no additional bindings under that root.
+
+Qualify placement from the original command's retained read-only view. Require
+every entry's spelling, kind, mode, digest or literal link and source authority
+to agree, and bind the mount to that exact sealed backing and source scope.
+Use existing lease custody and return the lease only after verified reap.
+The broker must enforce rooted resolution and alias and absence checks across
+the explicitly admitted mount boundary. Preserve fresh scratch and the
+full-copy path when exact admission fails. Test changed or missing rows,
+foreign replay, premature scope closure, undeclared sibling mounts, scratch
+invisibility and last-owner release. Then rerun stock Generate and the pinned
+General diagnostic under the original caps.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
+[runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
 
 ## Compatibility and semantic owner
 

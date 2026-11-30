@@ -1,0 +1,35 @@
+{
+  "base": "ec390a062db136efef4b21851cfb39aab7d287f6",
+  "profile": "Locked offline nightly-2025-09-14 release O3 with local wakeup and test diagnostics",
+  "installed_image_sha256": "cb56b93de36ac53536d21551df4b9b3e2e81d7f500d17182345fb530bd8259b0",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "configured_self_cquery": {
+    "general": "Enabled only in the diagnostic",
+    "failure": "RepositoryWorkspace(SourceService(Limit(WrittenBytes)))",
+    "written_cap_bytes": 2147483648,
+    "written_before_cquery_bytes": 1894854910,
+    "written_before_failing_archive_bytes": 1946489277,
+    "written_at_refusal_bytes": 2147475194,
+    "first_repository": "@@rules_rust++rust_host_tools+slug_rust_host_tools",
+    "failing_repository": "@@rules_rust++rust+rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools",
+    "archive_operation": 0,
+    "common_archive_sha256": "0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7",
+    "first_archive_written_bytes": 472859516,
+    "compressed_archive_bytes": 83872880,
+    "shortfall_at_first_archive_cost_bytes": 271865145
+  },
+  "selected_runtime_shape": {
+    "source_root_is_anchor": true,
+    "certificate_entries": 172,
+    "guest_tool_entries_at_anchor": 172,
+    "certificate_and_guest_file_bytes": 819839117,
+    "foreign_guest_bindings_at_anchor": 0,
+    "query_runtime_written_bytes": 845040177
+  },
+  "open": "Stock pinned Generate, per-entry equivalence and read-only view placement, configured cquery under the existing bounds. General production remains Disabled.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/configured-trusted-writes.stderr": [2628, "6f7822d7eac69c2b0d331c3d5b6b1ef4a98fb0368a160fc79d47a708af1c8f5f"],
+    "pinned/configured-readonly-tool-shape.stderr": [245, "334b1920858888006145bbd3243c506216794e9457da5fcc9dbe731d0bb445a9"]
+  }
+}
