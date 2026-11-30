@@ -76,6 +76,9 @@ impl SelectedBroker {
                 _ if purpose == PathUse::Execute => {
                     Err(invalid("selected descendant lacks a certified executable"))
                 }
+                _ if purpose == PathUse::ReadLink => Err(invalid(
+                    "selected runtime path lacks a certified link lookup",
+                )),
                 _ => Err(invalid("selected runtime path lacks a certified read")),
             }
         });

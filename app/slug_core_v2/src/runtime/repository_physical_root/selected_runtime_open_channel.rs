@@ -69,6 +69,10 @@ impl<S: AsFd> OpenChannel<S> {
         self.request_for(path, PathUse::Execute)
     }
 
+    pub(in crate::runtime) fn request_link(&mut self, path: &CStr) -> io::Result<OpenResult<File>> {
+        self.request_for(path, PathUse::ReadLink)
+    }
+
     fn request_for(&mut self, path: &CStr, purpose: PathUse) -> io::Result<OpenResult<File>> {
         let (mut request, mut reply) = self.begin()?;
         request.words[1] = purpose as u64;
@@ -89,6 +93,9 @@ impl<S: AsFd> OpenChannel<S> {
             (error, 0) if error == libc::ENOENT as u64 => OpenResult::Error(OpenError::NoEntry),
             (error, 0) if error == libc::ENOTDIR as u64 => {
                 OpenResult::Error(OpenError::NotDirectory)
+            }
+            (error, 0) if purpose == PathUse::ReadLink && error == libc::EINVAL as u64 => {
+                OpenResult::Error(OpenError::NotSymlink)
             }
             _ => return Err(invalid()),
         };
@@ -138,6 +145,7 @@ impl<S: AsFd> OpenChannel<S> {
             0 => PathUse::Read,
             1 => PathUse::Metadata,
             2 => PathUse::Execute,
+            3 => PathUse::ReadLink,
             _ => return Err(invalid()),
         };
         request.words[1] = purpose as u64;

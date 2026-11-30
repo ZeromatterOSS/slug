@@ -250,9 +250,21 @@ int main(int argc, char **argv) {
     memset(link, '!', sizeof link);
     if (readlink("/proc/self/exe", link, 4) != 4 || memcmp(link, expected, 4) || link[4] != '!') return 52;
     if (syscall(SYS_readlinkat, -1, "/proc/self/exe", link, 0) != -1 || errno != EINVAL) return 53;
+    if (argc != 3) return 48;
+    size_t alias_length = strlen(argv[2]);
+    memset(link, '!', sizeof link);
+    if (alias_length <= 4 || alias_length >= sizeof link ||
+        readlink("/lib64", link, sizeof link) != alias_length ||
+        memcmp(link, argv[2], alias_length) || link[alias_length] != '!') return 64;
+    memset(link, '!', sizeof link);
+    if (readlinkat(-1, "/lib64", link, 4) != 4 || memcmp(link, argv[2], 4)
+        || link[4] != '!') return 65;
+    if (readlink("/etc/ld.so.cache", link, sizeof link) != -1 || errno != EINVAL) return 66;
+    if (readlink("/etc/ld.so.cache/child", link, sizeof link) != -1 || errno != ENOTDIR) return 68;
     struct stat named, descriptor;
     if (access("/etc/ld.so.cache", R_OK) || access("/lib64", X_OK)) return 38;
     if (access("/etc/ld.so.preload", R_OK) != -1 || errno != ENOENT) return 39;
+    if (readlink("/etc/ld.so.preload", link, sizeof link) != -1 || errno != ENOENT) return 67;
     if (faccessat(AT_FDCWD, ".", R_OK | X_OK, AT_EACCESS)) return 40;
     int cache = open("/etc/ld.so.cache", O_RDONLY | O_CLOEXEC);
     if (cache < 0 || syscall(SYS_newfstatat, cache, "", &descriptor, AT_EMPTY_PATH)) return 41;
@@ -276,7 +288,6 @@ int main(int argc, char **argv) {
         errno != ENOTDIR) return 46;
     if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &readonly, 0) != -1 ||
         errno != EFAULT) return 47;
-    if (argc != 2) return 48;
     if (argv[1][0] == 'u') {
         syscall(SYS_newfstatat, AT_FDCWD, "/etc/slug-unowned-stat", &named, 0);
         return 49;
@@ -290,11 +301,15 @@ int main(int argc, char **argv) {
         readlinkat(AT_FDCWD, "/proc/self/cwd", link, sizeof link);
         return 54;
     }
+    if (argv[1][0] == 'l') {
+        readlink("/etc/slug-unowned-link", link, sizeof link);
+        return 69;
+    }
     if (argv[1][0] == 'f') {
         open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         return 55;
     }
-    if (argv[1][0] == 'z' || argv[1][0] == 'r') {
+    if (strchr("zrd", argv[1][0])) {
         /* MAP_DROPPABLE can be zeroed independently of the trace stop. */
         const int droppable = 0x08;
         char *mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, droppable | MAP_ANONYMOUS, -1, 0);
@@ -302,6 +317,10 @@ int main(int argc, char **argv) {
         if (argv[1][0] == 'r') {
             mremap(mapped, 4096, 8192, MREMAP_MAYMOVE);
             return 59;
+        }
+        if (argv[1][0] == 'd') {
+            madvise(mapped, 4096, MADV_DONTNEED);
+            return 70;
         }
         strcpy(mapped, "/etc/ld.so.cache");
         open(mapped, O_RDONLY | O_CLOEXEC);
@@ -315,6 +334,9 @@ int main(int argc, char **argv) {
     memory[4095] = 's';
     char *grown = mremap(memory, 4096, 8192, MREMAP_MAYMOVE);
     if (grown == MAP_FAILED || grown[4095] != 's' || grown[8191] != 0) return 62;
+    if (madvise(grown, 4096, MADV_DONTNEED) || grown[4095] != 0 ||
+        madvise(grown, 4096, MADV_FREE) ||
+        madvise(grown + 4096, 4096, 102 /* MADV_GUARD_INSTALL */)) return 71;
     if (munmap(grown, 8192)) return 63;
     puts("GNU dynamic output");
     return 37;
@@ -334,6 +356,8 @@ int main(int argc, char **argv) {
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
     let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
     let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let alias_literal = fs::read_link(&alias).unwrap();
+    let alias_target = literal(alias_literal.as_os_str().as_encoded_bytes());
     let libc = loader.with_file_name("libc.so.6");
     let cache = Path::new("/etc/ld.so.cache");
     let preload = Path::new("/etc/ld.so.preload");
@@ -350,13 +374,15 @@ int main(int argc, char **argv) {
         (true, "follow"),
         (true, "zero"),
         (true, "remap"),
+        (true, "discard"),
+        (true, "link"),
     ] {
         let fixture = Fixture::new(&format!(
             r#"
 def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
-    ctx.execute([tool, '{case}'])
+    ctx.execute([tool, '{case}', {alias_target}])
 ext=module_extension(implementation=impl)
 "#,
             elf.display()
@@ -375,7 +401,7 @@ ext=module_extension(implementation=impl)
                     "selected runtime path lacks certified metadata"
                 )
             }
-            (true, "writer" | "zero" | "remap", Err(PhysicalRootError::Io(error))) => {
+            (true, "writer" | "zero" | "remap" | "discard", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
             }
             (true, "proc", Err(PhysicalRootError::Io(error))) => {
@@ -385,6 +411,12 @@ ext=module_extension(implementation=impl)
                 assert_eq!(
                     error.to_string(),
                     "selected runtime path lacks a certified read"
+                )
+            }
+            (true, "link", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(
+                    error.to_string(),
+                    "selected runtime path lacks a certified link lookup"
                 )
             }
             (_, _, Err(error)) => panic!("selected dynamic startup {case}: {error:?}"),

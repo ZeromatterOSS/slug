@@ -346,7 +346,7 @@ fn admit(
             return access(entry, broker, scratch);
         }
         libc::SYS_readlink | libc::SYS_readlinkat => {
-            return entry.broker_executable_link(executable_path);
+            return entry.broker_readlink(executable_path, |path| broker.request_link(path));
         }
         libc::SYS_newfstatat if arg3 == 0 => return stat(entry, broker, scratch),
         libc::SYS_statx if arg2 == 0 && arg3 & !STATX_MASK == 0 => {
@@ -383,7 +383,7 @@ fn admit(
             if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
                 && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
         libc::SYS_mmap if trace::admits_droppable(call) => {}
-        libc::SYS_mremap => {}
+        libc::SYS_mremap | libc::SYS_madvise => {}
         libc::SYS_prlimit64
             if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
         libc::SYS_getrandom

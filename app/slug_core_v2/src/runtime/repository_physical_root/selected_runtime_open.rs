@@ -1,5 +1,6 @@
 //! Broker-owned reads from the certified, sealed runtime mount.
 use std::ffi::CStr;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 
 use nix::fcntl::OFlag;
@@ -27,6 +28,7 @@ pub(in crate::runtime) enum PathUse {
     Read = 0,
     Metadata = 1,
     Execute = 2,
+    ReadLink = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,7 @@ pub(in crate::runtime) enum OpenError {
     NotDirectory,
     Exists,
     IsDirectory,
+    NotSymlink,
 }
 
 impl OpenError {
@@ -44,6 +47,7 @@ impl OpenError {
             Self::NotDirectory => libc::ENOTDIR,
             Self::Exists => libc::EEXIST,
             Self::IsDirectory => libc::EISDIR,
+            Self::NotSymlink => libc::EINVAL,
         }
     }
 }
@@ -107,6 +111,7 @@ pub(super) fn open_runtime<'a>(
     let operation = match purpose {
         PathUse::Read | PathUse::Execute => GuestNamespaceOperation::ReadRegular,
         PathUse::Metadata => GuestNamespaceOperation::Stat,
+        PathUse::ReadLink => GuestNamespaceOperation::Lstat,
     };
     let node = facts.lookup_with(spelling, operation, &mut |node, _| {
         node.path() != wire::SELECTED_SCRATCH_ROOT
@@ -117,6 +122,12 @@ pub(super) fn open_runtime<'a>(
         .resources
         .reserve(path.to_bytes_with_nul().len(), 1, 0)?;
     let actual = |flags, resolve| mount_open(&mount.token, path, flags, resolve);
+    let lookup_flags = OFlag::O_PATH
+        | if purpose == PathUse::ReadLink {
+            OFlag::O_NOFOLLOW
+        } else {
+            OFlag::empty()
+        };
     let node = match node {
         Ok(node) => node,
         Err(error) => {
@@ -127,7 +138,7 @@ pub(super) fn open_runtime<'a>(
             };
             // Retain an observed absent errno only if the sealed kernel
             // namespace agrees for the exact original spelling.
-            match actual(OFlag::O_PATH, ResolveFlag::empty()) {
+            match actual(lookup_flags, ResolveFlag::empty()) {
                 Err(error) if error.raw_os_error() == Some(expected.errno()) => {
                     check(scope, active)?;
                     return Ok(OpenResult::Error(expected));
@@ -146,7 +157,7 @@ pub(super) fn open_runtime<'a>(
         &canonical,
         match purpose {
             PathUse::Read => OFlag::O_RDONLY,
-            PathUse::Metadata | PathUse::Execute => OFlag::O_PATH,
+            PathUse::Metadata | PathUse::Execute | PathUse::ReadLink => lookup_flags,
         },
         ResolveFlag::RESOLVE_NO_SYMLINKS,
     )?;
@@ -155,8 +166,12 @@ pub(super) fn open_runtime<'a>(
         GuestNamespaceNodeKind::RegularFile(digest) => {
             metadata.is_file() && metadata.len() == digest.size_bytes()
         }
-        GuestNamespaceNodeKind::Directory => purpose == PathUse::Metadata && metadata.is_dir(),
-        GuestNamespaceNodeKind::Symlink => false,
+        GuestNamespaceNodeKind::Directory => {
+            matches!(purpose, PathUse::Metadata | PathUse::ReadLink) && metadata.is_dir()
+        }
+        GuestNamespaceNodeKind::Symlink => {
+            purpose == PathUse::ReadLink && metadata.file_type().is_symlink()
+        }
     };
     if !shape_matches
         || metadata.dev() != mount.detached.device
@@ -165,8 +180,21 @@ pub(super) fn open_runtime<'a>(
         return Err(PhysicalRootError::Snapshot);
     }
     if canonical.as_c_str() != path {
-        let named = actual(OFlag::O_PATH, ResolveFlag::empty())?.metadata()?;
+        let named = actual(lookup_flags, ResolveFlag::empty())?.metadata()?;
         if (named.dev(), named.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(PhysicalRootError::Snapshot);
+        }
+    }
+    if purpose == PathUse::ReadLink {
+        if node.kind() != GuestNamespaceNodeKind::Symlink {
+            check(scope, active)?;
+            return Ok(OpenResult::Error(OpenError::NotSymlink));
+        }
+        let literal = facts.link_target(node).ok_or(PhysicalRootError::Snapshot)?;
+        let _link_credit = mount.resources.reserve(OPEN_PATH_BYTES, 0, 0)?;
+        let mut bytes = [0; OPEN_PATH_BYTES];
+        let length = read_sealed_link(&file, &mut bytes)?;
+        if &bytes[..length] != literal.as_bytes() {
             return Err(PhysicalRootError::Snapshot);
         }
     }
@@ -176,6 +204,22 @@ pub(super) fn open_runtime<'a>(
         _credit: credit,
         _mount: mount,
     }))
+}
+
+/// The descriptor pins the final symlink on the read-only runtime mount.
+pub(in crate::runtime) fn read_sealed_link(file: &File, bytes: &mut [u8]) -> io::Result<usize> {
+    let length = unsafe {
+        libc::readlinkat(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+        )
+    };
+    if length < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(length as usize)
 }
 
 fn mount_open(root: &File, path: &CStr, flags: OFlag, extra: ResolveFlag) -> io::Result<File> {

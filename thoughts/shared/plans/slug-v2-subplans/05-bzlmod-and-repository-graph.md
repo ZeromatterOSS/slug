@@ -109,6 +109,7 @@ query plus locked generate remain open.
 [selected-descendant]: wp1225-selected-descendant-2026-11-30.json
 [selected-pipe-drain]: wp1225-selected-pipe-drain-2026-11-30.json
 [selected-generator-io]: wp1225-selected-generator-io-2026-11-30.json
+[selected-readlink]: wp1225-selected-readlink-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -409,6 +410,13 @@ getrandom and kernel-placed remapping cover the generator's allocator calls.
 Tracked writer pages refuse remapping. The installed generator reaches child
 readlink. Host rustc probes `/etc/malloc.conf` and starts a thread.
 [Generator I/O receipt][selected-generator-io].
+
+The broker checks sealed final symlink identity and literal text. The tracer
+returns the bounded literal or a certified errno. The same writer guard for
+remap covers discard, free and guard page advice. With certified
+`/etc/malloc.conf` absence the pinned generator reaches Rustc's overcommit
+setting. Kernel setting reads need byte bounds independent of inode size.
+[Link and memory advice receipt][selected-readlink].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

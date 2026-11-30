@@ -35,6 +35,7 @@ pub(in crate::runtime) use read_open::OpenError;
 pub(in crate::runtime) use read_open::OpenResult;
 pub(in crate::runtime) use read_open::PathUse;
 pub(in crate::runtime) use read_open::SealedPath;
+pub(in crate::runtime) use read_open::read_sealed_link;
 
 /// The retained facts travel with the installed image. Scratch writes live
 /// in the separately owned scratch volume.

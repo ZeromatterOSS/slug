@@ -1,16 +1,20 @@
 //! Holds the traced task set across inspection and kernel argument use.
 use std::ffi::CStr;
+use std::fs::File;
 use std::os::fd::AsFd;
 
 use nix::errno::Errno;
 
 use super::super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::super::selected_runtime_volume::OpenResult;
+use super::super::super::selected_runtime_volume::read_sealed_link;
 use super::writers::WriteRange;
 use super::*;
 use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 
 const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
+// Linux UAPI asm-generic/mman-common.h.
+const MADV_GUARD_INSTALL: libc::c_int = 102;
 
 #[derive(Clone, Copy)]
 pub(in super::super) struct OpenCall {
@@ -163,17 +167,34 @@ impl ExclusiveEntry<'_> {
         if notify::intercepts(self.call) && self.group.listener.is_some() {
             return Err(invalid());
         }
-        if self.call.number == libc::SYS_mremap as u32 {
-            let [address, old_size, new_size, flags, _, _] = self.call.args;
-            if address == 0 || flags != libc::MREMAP_MAYMOVE as u64 {
+        let [address, length, arg2, flags, ..] = self.call.args;
+        let altered_pages = match libc::c_long::from(self.call.number) {
+            libc::SYS_mremap => {
+                if flags != libc::MREMAP_MAYMOVE as u64 {
+                    return Err(invalid());
+                }
+                WriteRange::pages(0, arg2)?;
+                Some(WriteRange::pages(address, length)?)
+            }
+            libc::SYS_madvise => {
+                if !matches!(
+                    libc::c_int::try_from(arg2),
+                    Ok(libc::MADV_DONTNEED | libc::MADV_FREE | MADV_GUARD_INSTALL)
+                ) {
+                    return Err(invalid());
+                }
+                Some(WriteRange::pages(address, length)?)
+            }
+            _ => None,
+        };
+        if let Some(pages) = altered_pages {
+            if address == 0 {
                 return Err(invalid());
             }
-            let old = WriteRange::pages(address, old_size)?;
-            WriteRange::pages(0, new_size)?;
-            // The kernel chooses the destination. Moving a droppable mapping
-            // would put its asynchronous writer outside the tracked range.
+            // These operations can discard or move pages. Retain every
+            // registered writer and its backing at the tracked address.
             let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
-            self.check_range(old, &indirect)?;
+            self.check_range(pages, &indirect)?;
         }
         let effect = Effect::admit(self.call)?;
         self.group.start_step(
@@ -275,9 +296,11 @@ impl ExclusiveEntry<'_> {
         self.send_result(id, result)
     }
 
-    /// The selected runner allows this observation only after its bound exec.
-    /// The proc pin stays in the tracer. Return only the attested guest name.
-    pub(in super::super) fn broker_executable_link(mut self, expected: &CStr) -> io::Result<()> {
+    pub(in super::super) fn broker_readlink(
+        mut self,
+        executable_path: &CStr,
+        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<File>>,
+    ) -> io::Result<()> {
         let path_arg = match libc::c_long::from(self.call.number) {
             libc::SYS_readlink => 0,
             libc::SYS_readlinkat => 1,
@@ -286,16 +309,35 @@ impl ExclusiveEntry<'_> {
         let address = self.call.args[path_arg + 1];
         let capacity = self.call.args[path_arg + 2] as libc::c_int;
         let mut path = [0; OPEN_PATH_BYTES];
-        if self.read_c_string(path_arg, &mut path)? != c"/proc/self/exe" {
+        let path = self.read_c_string(path_arg, &mut path)?;
+        let executable = path == c"/proc/self/exe";
+        let spelling = path.to_bytes();
+        if !spelling.starts_with(b"/") || (!executable && spelling.starts_with(b"/proc/")) {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
         let id = self.begin_broker()?;
         if capacity <= 0 {
             return self.send_result(id, Err(Errno::EINVAL));
         }
-        self.group.proc.verify_executable(self.task.tid, expected)?;
-        let bytes = expected.to_bytes();
-        let bytes = &bytes[..bytes.len().min(capacity as usize)];
+        let mut target = [0; OPEN_PATH_BYTES];
+        let bytes = if executable {
+            // The proc pin stays with the tracer. Return the attested guest name.
+            self.group
+                .proc
+                .verify_executable(self.task.tid, executable_path)?;
+            let bytes = executable_path.to_bytes();
+            &bytes[..bytes.len().min(capacity as usize)]
+        } else {
+            let file = match resolve(path)? {
+                OpenResult::File(file) => file,
+                OpenResult::Error(reason) => {
+                    return self.send_result(id, Err(Errno::from_raw(reason.errno())));
+                }
+            };
+            let length =
+                read_sealed_link(&file, &mut target[..OPEN_PATH_BYTES.min(capacity as usize)])?;
+            &target[..length]
+        };
         let result = self
             .write_output(id, address, bytes)?
             .map(|()| bytes.len() as i64);
