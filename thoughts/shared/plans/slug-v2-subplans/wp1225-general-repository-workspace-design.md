@@ -38,9 +38,10 @@ The [write attribution][runtime-backing] identifies a second materialization
 of the same Rust archive under a different repository identity. Reusing the
 compressed body alone leaves the first repeated extraction over the command
 cap. A complete certified tool projection accounts for 819,839,117 of the first
-selected runtime's 845,040,177 written bytes. Its source root is the original
-sealed repository root. The projection and certificate agree on count and
-file bytes, with no additional bindings under that root.
+selected runtime's 845,040,177 written bytes. The original command holds the
+read-only view of that same sealed repository. The pinned preparation probe
+matched all 172 guest rows, certificate rows and sealed state entries by path,
+kind, mode and content. The probe discarded the command before launch.
 
 Qualify placement from the original command's retained read-only view. Require
 every entry's spelling, kind, mode, digest or literal link and source authority

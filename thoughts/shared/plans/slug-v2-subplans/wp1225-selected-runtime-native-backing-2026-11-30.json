@@ -26,10 +26,22 @@
     "foreign_guest_bindings_at_anchor": 0,
     "query_runtime_written_bytes": 845040177
   },
-  "open": "Stock pinned Generate, per-entry equivalence and read-only view placement, configured cquery under the existing bounds. General production remains Disabled.",
+  "retained_view_probe": {
+    "base": "6b4cea4449bec593253bf64184ca7fb5fd109c26",
+    "compile_seconds": 30,
+    "elapsed_ms": 14989,
+    "scope": "Original command, retained read-only view and view data hold the same sealed root and mount domain",
+    "exact_guest_rows": 172,
+    "exact_native_modes": 172,
+    "exact_native_contents": 172,
+    "external_native_bindings": 0,
+    "stopped_after": "Exact row checks and unpublished command discard"
+  },
+  "open": "Stock pinned Generate, read-only view placement and configured cquery under the existing bounds. General production remains Disabled.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
     "pinned/configured-trusted-writes.stderr": [2628, "6f7822d7eac69c2b0d331c3d5b6b1ef4a98fb0368a160fc79d47a708af1c8f5f"],
-    "pinned/configured-readonly-tool-shape.stderr": [245, "334b1920858888006145bbd3243c506216794e9457da5fcc9dbe731d0bb445a9"]
+    "pinned/configured-readonly-tool-shape.stderr": [245, "334b1920858888006145bbd3243c506216794e9457da5fcc9dbe731d0bb445a9"],
+    "pinned/configured-retained-tool-view.stderr": [145, "997178d948fa4207b89659da1a4b19e5339006868fe0c172afd21dde4e30f9b0"]
   }
 }
