@@ -255,21 +255,6 @@
       "22407c244480ca190dc7484a1689d6d4368589249fbdb5f04d9a99ae0cfb5199"
     ],
     [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-0.stderr",
-      0,
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    ],
-    [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-1.stderr",
-      0,
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    ],
-    [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-2.stderr",
-      0,
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    ],
-    [
       "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated.json",
       615,
       "9cdda0bf179c144c833888cff1b192ebd150cf0eeb909f8cfd9facaba7340cbb"
@@ -462,12 +447,28 @@
     "cause": "The test applied the retained-output expectation to a definition edit.",
     "correction": "Compare the full event stream with ordinary Build on edits. Repeat the final conflict without a file write and require no duplicate DEBUG output or action work.",
     "passed": 4,
-    "estimated_remaining_core_failures_after_focused_replays": 56,
     "candidate_sha256": "8fd0e837767d078bff0bf641d618dc608ca5edd2c3d556ea4e18a8ef903a3d61",
     "raw": [
       "/tmp/slug-wp425-build-event-tests.F6Lybi/build-event-tests.json",
       718,
       "3c0b8c4347109e4b12b5c0e35a4fdd834e183dd5ccf4a2a7f9ce2764f87c0af0"
+    ]
+  },
+  "subsequent_fixture_replays": {
+    "placement": "Both configured fixture constructors create a shared fixture parent independent of the Cargo target directory. Five of seven originally failing cases pass.",
+    "source_preparation": "Five of eight originally failing cases pass with the shared builtin fixture changes.",
+    "remaining_original_core_failures": 46,
+    "raw": [
+      [
+        "/tmp/slug-wp425-configured-fixture-placement.2S6MtM/cases.json",
+        578,
+        "3d24d62bcf3d0e24565650eced86001e128435ec9954505fab5cd5ef0bbcf406"
+      ],
+      [
+        "/tmp/slug-wp425-virtual-build-triage.3zV9rK/source-preparation.json",
+        1039,
+        "a2b0628562419bdd6060f3818558d2c9445f33b679a6f57174cbe607b8cbe4ea"
+      ]
     ]
   }
 }

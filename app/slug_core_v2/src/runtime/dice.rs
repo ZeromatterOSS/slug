@@ -10865,6 +10865,14 @@ mod tests {
     mod query_command_tests {
         include!("tests/query_command_tests.rs");
     }
+
+    fn configured_build_fixture_workspace() -> tempfile::TempDir {
+        let parent =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/configured-build-fixtures");
+        fs::create_dir_all(&parent).unwrap();
+        tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap()
+    }
+
     struct RealBuildCommandFixture {
         workspace: tempfile::TempDir,
         command_policy: BzlmodCommandPolicyKey,
@@ -10874,11 +10882,7 @@ mod tests {
 
     impl RealBuildCommandFixture {
         fn new() -> Self {
-            let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug/deps")
-                .canonicalize()
-                .unwrap();
-            let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+            let workspace = configured_build_fixture_workspace();
             let command_policy = configured_test_command_policy(workspace.path());
             fs::write(
                 workspace.path().join("MODULE.bazel"),
@@ -11134,11 +11138,7 @@ mod tests {
 
     impl RetainedConfigurationFixture {
         fn new() -> Self {
-            let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug/build")
-                .canonicalize()
-                .unwrap();
-            let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+            let workspace = configured_build_fixture_workspace();
             let command_policy = configured_test_command_policy(workspace.path());
             fs::write(
                 workspace.path().join("MODULE.bazel"),
