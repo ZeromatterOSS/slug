@@ -1,6 +1,13 @@
 //! Trusted assembly of the sealed image, writable scratch and certified leaves.
 use std::os::unix::fs::MetadataExt;
 
+use nix::fcntl::OFlag;
+use nix::fcntl::OpenHow;
+use nix::fcntl::ResolveFlag;
+use nix::fcntl::openat2;
+
+use super::super::selected_runtime_volume::OpenChannel;
+use super::super::selected_runtime_volume::OpenResult;
 use super::*;
 
 const STAGE: u64 = 17;
@@ -136,4 +143,35 @@ pub(super) fn switch_root(expected: RootIdentity) -> Result<()> {
     })?;
     checked(STAGE, unsafe { libc::chdir(c"/".as_ptr()) })?;
     path_identity(Path::new("/"), expected).map_err(|error| native(STAGE, error))
+}
+
+/// The kernel resolves PT_INTERP itself. Before execute can use this root,
+/// verify that the observed spelling names the same sealed executable here.
+pub(super) fn check_interpreters(plan: &RunPlan, broker: File, deadline: Instant) -> Result<()> {
+    const STAGE: u64 = 19;
+    let io = |error| failure(STAGE, error);
+    let mut broker = OpenChannel::new(broker, plan.nonce, plan.index, deadline).map_err(io)?;
+    let root = File::open("/").map_err(io)?;
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+        .resolve(
+            ResolveFlag::RESOLVE_IN_ROOT
+                | ResolveFlag::RESOLVE_NO_XDEV
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    for path in &plan.selected_interpreters {
+        let OpenResult::File(file) = broker.request(path).map_err(io)? else {
+            return Err(invalid(STAGE));
+        };
+        let admitted = file.metadata().map_err(io)?;
+        let local = File::from(openat2(&root, path.as_c_str(), how).map_err(|e| io(e.into()))?);
+        let actual = local.metadata().map_err(io)?;
+        if !admitted.is_file()
+            || admitted.mode() & 0o111 == 0
+            || (actual.dev(), actual.ino()) != (admitted.dev(), admitted.ino())
+        {
+            return Err(invalid(STAGE));
+        }
+    }
+    Ok(())
 }

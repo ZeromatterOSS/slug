@@ -32,6 +32,7 @@ fn plan() -> RunPlan {
             mount: 72,
         }],
         selected_overlays: Vec::new(),
+        selected_interpreters: Vec::new(),
         nonce: [27; 16],
         index: 45,
         timeout_millis: 27000,
@@ -180,10 +181,18 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
             p.selected_overlays[1] = CString::new("/etc/shadow").unwrap();
             assert!(p.encode().is_err());
             p.selected_overlays.pop();
+            let interpreter = CString::new("/lib/ld.so").unwrap();
+            p.selected_interpreters.push(interpreter.clone());
+            p.selected_interpreters.push(interpreter);
+            assert!(p.encode().is_err());
+            p.selected_interpreters[1] = CString::new("/__slug_module/ld.so").unwrap();
+            assert!(p.encode().is_err());
+            p.selected_interpreters.pop();
         }
         let decoded = RunPlan::decode(&p.encode().unwrap()).unwrap();
         assert_eq!(decoded.mode, mode);
         assert_eq!(decoded.selected_overlays, p.selected_overlays);
+        assert_eq!(decoded.selected_interpreters, p.selected_interpreters);
 
         p.argv.push(CString::new("/bin/sh").unwrap());
         assert!(p.encode().is_err());

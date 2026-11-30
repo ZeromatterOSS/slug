@@ -242,9 +242,12 @@ pub(in crate::runtime::dice) fn literal(bytes: &[u8]) -> String {
     )
 }
 pub(in crate::runtime::dice) fn scratch_program(entry: u8) -> String {
+    scratch_program_bytes(&wire(entry))
+}
+pub(in crate::runtime::dice) fn scratch_program_bytes(bytes: &[u8]) -> String {
     format!(
         "def impl(ctx):\n    tool=ctx.path('bin/generator')\n    ctx.file(tool,{},executable=True)\n    ctx.file('config.json','config',executable=False)\n    ctx.execute([tool,'query',ctx.path('config.json')])\next=module_extension(implementation=impl)\n",
-        literal(&wire(entry))
+        literal(bytes)
     )
 }
 pub(in crate::runtime::dice) fn key(fixture: &Fixture) -> SelectedExtensionToolSourcesKey {

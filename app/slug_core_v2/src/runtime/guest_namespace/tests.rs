@@ -10,6 +10,8 @@ use selected_tool_source::tests::Fixture;
 use selected_tool_source::tests::discover_owner;
 use selected_tool_source::tests::literal;
 use selected_tool_source::tests::scratch_program;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use selected_tool_source::tests::scratch_program_bytes;
 use selected_tool_source::tests::wire;
 use sha2::Digest;
 use slug_bzlmod_v2::GuestNamespaceLimits;
@@ -562,9 +564,22 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     use crate::runtime::repository_root_io::RootIoLimits;
     use crate::runtime::repository_root_io::WriteMode;
 
-    let f = Fixture::new(&scratch_program(1));
     let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
     let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let interpreter = alias.join(loader.file_name().unwrap());
+    let path = CString::new(interpreter.as_os_str().as_encoded_bytes()).unwrap();
+    let mut generator_bytes = wire(1);
+    // One ELF64 PT_INTERP segment with the actual guest alias spelling.
+    generator_bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+    generator_bytes[56] = 1;
+    generator_bytes.resize(64 + 56, 0);
+    generator_bytes[64] = 3;
+    generator_bytes[72..80].copy_from_slice(&120u64.to_le_bytes());
+    let path_len = (path.as_bytes_with_nul().len() as u64).to_le_bytes();
+    generator_bytes[96..104].copy_from_slice(&path_len);
+    generator_bytes[104..112].copy_from_slice(&path_len);
+    generator_bytes.extend_from_slice(path.as_bytes_with_nul());
+    let f = Fixture::new(&scratch_program_bytes(&generator_bytes));
     let positive = fs::read(&loader).unwrap();
     let literal = fs::read_link(&alias).unwrap();
     let host = tempfile::tempdir().unwrap();
@@ -676,7 +691,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
                 .unwrap()
                 .digest
                 .as_slice(),
-            sha2::Sha256::digest(wire(1)).as_slice()
+            sha2::Sha256::digest(&generator_bytes).as_slice()
         );
         for missing in [
             Path::new("__slug_module/config.json"),
@@ -702,7 +717,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     );
     assert_eq!(
         scope.snapshot().written_bytes - written_before,
-        (positive.len() + wire(1).len()) as u64
+        (positive.len() + generator_bytes.len()) as u64
     );
     // The same command and observed prefix can have a second live scratch
     // volume. Its different owning namespace must still refuse pairing.
@@ -792,7 +807,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
         &positive,
     );
 
-    assert_eq!(read(fd, generator), wire(1));
+    assert_eq!(read(fd, generator), generator_bytes);
     assert_eq!(
         open(fd, generator, libc::O_WRONLY)
             .unwrap_err()
@@ -813,6 +828,37 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
         b"writable"
     );
     drop(paired);
+    let released = resources.snapshot();
+    assert_eq!(
+        (
+            released.retained_bytes,
+            released.native_fds,
+            released.backing_bytes
+        ),
+        (
+            unmounted.retained_bytes,
+            unmounted.native_fds,
+            unmounted.backing_bytes
+        )
+    );
+
+    // A sealed canonical loader without its demanded PT_INTERP spelling is
+    // insufficient. The actual worker must refuse and reap the attachment.
+    let incomplete = prepare(
+        &f,
+        &host_leaf_policy(&f, &[&loader], &[], &[&absent]),
+        guest(7),
+    );
+    let scratch = initialize();
+    let partial_runtime = f
+        .runtime
+        .runtime
+        .block_on(command.install_selected_runtime(&scratch, incomplete, &|| true))
+        .unwrap();
+    assert!(matches!(
+        f.runtime.runtime.block_on(command.attach_selected_workspace(scratch, partial_runtime, &|| true)),
+        Err(PhysicalRootError::Io(error)) if error.to_string() == "selected interpreter lacks a sealed executable"
+    ));
     let released = resources.snapshot();
     assert_eq!(
         (

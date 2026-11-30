@@ -344,6 +344,12 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     }
     setup::retire_privileges()?;
     setup::limits(plan.timeout_millis)?;
+    if !plan.selected_interpreters.is_empty() {
+        let [broker]: [File; 1] = receive(plan, Kind::SelectedBroker, 1, deadline)?
+            .try_into()
+            .map_err(|_| invalid(19))?;
+        selected_workspace::check_interpreters(plan, broker, deadline)?;
+    }
     if !plan.mode.has_payload() {
         let mut status = 0;
         let waited = unsafe { libc::waitpid(-1, &mut status, libc::__WALL | libc::WNOHANG) };

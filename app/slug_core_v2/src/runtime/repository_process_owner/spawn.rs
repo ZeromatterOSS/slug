@@ -250,7 +250,7 @@ fn pipe() -> io::Result<(File, File)> {
     }
     Ok(unsafe { (File::from_raw_fd(raw[0]), File::from_raw_fd(raw[1])) })
 }
-fn socket() -> io::Result<(File, File)> {
+pub(super) fn socket() -> io::Result<(File, File)> {
     let mut raw = [-1; 2];
     if unsafe {
         libc::socketpair(

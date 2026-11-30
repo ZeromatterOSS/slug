@@ -97,7 +97,7 @@ query plus locked generate remain open.
 [kernel-writers]: wp1225-selected-kernel-writers-2026-11-30.json
 [robust-futex]: wp1225-selected-robust-futex-2026-11-30.json
 [parked-robust]: wp1225-selected-parked-robust-2026-11-30.json
-[broker-open]: wp1225-selected-read-relay-2026-11-30.json
+[broker-open]: wp1225-selected-interpreters-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -325,12 +325,13 @@ before checking robust targets. A single wake completes the original wait.
 An overlapping pending target and an exited waiter refuse.
 [Parked futex receipt][parked-robust].
 
-The launcher retains the certified mounts while a private seqpacket channel
-pairs each bounded read with one descriptor or certified absence. Operation
-and sequence checks stop a failed exchange, and the tracee inherits neither
-socket. A native fixture joins real loader alias resolution and exact errno
-to seccomp delivery and the observed syscall exit. Worker dispatch and the
-full payload policy remain open. [Broker channel receipt][broker-open].
+The installed worker retains both mounts and brokers only the distinct
+PT_INTERP paths from verified selected ELF metadata. After pivot and
+privilege retirement, PID 1 compares each returned executable's identity with
+its rooted lookup. Acceptance requires all replies, channel EOF and actual
+reap. An undeclared alias fails even when the canonical loader exists. The
+private sequenced channel also passed separate native seccomp delivery checks.
+[Interpreter receipt][broker-open].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

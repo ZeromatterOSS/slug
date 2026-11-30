@@ -39,7 +39,7 @@ impl MissingOpen {
 pub(in crate::runtime) struct SealedRead<'a> {
     file: File,
     _credit: resources::ResourceCredit,
-    _workspace: &'a SelectedWorkspace,
+    _mount: &'a AttachedMountClone,
 }
 
 impl AsFd for SealedRead<'_> {
@@ -49,9 +49,10 @@ impl AsFd for SealedRead<'_> {
 }
 
 impl SelectedWorkspace {
+    #[cfg(test)]
     pub(in crate::runtime) fn serve_runtime_read(
         &self,
-        channel: &mut OpenChannel<'_>,
+        channel: &mut OpenChannel<impl AsFd>,
         active: &dyn Fn() -> bool,
     ) -> io::Result<()> {
         channel.serve(|path| {
@@ -63,83 +64,98 @@ impl SelectedWorkspace {
         })
     }
 
-    /// The returned descriptor and its local credit borrow the paired mounts.
-    /// A caller transferring the descriptor retains the workspace through reap.
+    #[cfg(test)]
     pub(in crate::runtime) fn open_runtime_read(
         &self,
         path: &CStr,
         active: &dyn Fn() -> bool,
     ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
-        check(&self._scope, active)?;
-        let spelling = path.to_str().map_err(|_| PhysicalRootError::Mode)?;
-        let node = self._facts.lookup_with(
-            spelling,
-            GuestNamespaceOperation::ReadRegular,
-            &mut |node, _| {
-                node.path() != wire::SELECTED_SCRATCH_ROOT
-                    && !matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
-            },
-        );
-        let mount = &self.volume.root.mount;
-        readonly::check_readonly(&mount.token).map_err(PhysicalRootError::mount)?;
-        let _request = mount
-            .resources
-            .reserve(path.to_bytes_with_nul().len(), 1, 0)?;
-        let actual = |flags, resolve| mount_open(&mount.token, path, flags, resolve);
-        let node = match node {
-            Ok(node) => node,
-            Err(error) => {
-                let expected = match error {
-                    GuestLookupError::Missing => MissingOpen::Entry,
-                    GuestLookupError::NotDirectory => MissingOpen::Directory,
-                    _ => return Err(PhysicalRootError::Mode),
-                };
-                // Retain an observed absent errno only if the sealed kernel
-                // namespace agrees for the exact original spelling.
-                match actual(OFlag::O_PATH, ResolveFlag::empty()) {
-                    Err(error) if error.raw_os_error() == Some(expected.errno()) => {
-                        check(&self._scope, active)?;
-                        return Ok(OpenResult::Missing(expected));
-                    }
-                    _ => return Err(PhysicalRootError::Snapshot),
+        open_runtime_read(
+            &self.volume.root.mount,
+            &self._facts,
+            &self._scope,
+            path,
+            active,
+        )
+    }
+}
+
+/// The caller retains the certified mount and its workspace through reap.
+pub(super) fn open_runtime_read<'a>(
+    mount: &'a AttachedMountClone,
+    facts: &ObservedGuestNamespaceFacts,
+    scope: &SourceServiceScope,
+    path: &CStr,
+    active: &dyn Fn() -> bool,
+) -> Result<OpenResult<SealedRead<'a>>, PhysicalRootError> {
+    check(scope, active)?;
+    let spelling = path.to_str().map_err(|_| PhysicalRootError::Mode)?;
+    let node = facts.lookup_with(
+        spelling,
+        GuestNamespaceOperation::ReadRegular,
+        &mut |node, _| {
+            node.path() != wire::SELECTED_SCRATCH_ROOT
+                && !matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
+        },
+    );
+    readonly::check_readonly(&mount.token).map_err(PhysicalRootError::mount)?;
+    let _request = mount
+        .resources
+        .reserve(path.to_bytes_with_nul().len(), 1, 0)?;
+    let actual = |flags, resolve| mount_open(&mount.token, path, flags, resolve);
+    let node = match node {
+        Ok(node) => node,
+        Err(error) => {
+            let expected = match error {
+                GuestLookupError::Missing => MissingOpen::Entry,
+                GuestLookupError::NotDirectory => MissingOpen::Directory,
+                _ => return Err(PhysicalRootError::Mode),
+            };
+            // Retain an observed absent errno only if the sealed kernel
+            // namespace agrees for the exact original spelling.
+            match actual(OFlag::O_PATH, ResolveFlag::empty()) {
+                Err(error) if error.raw_os_error() == Some(expected.errno()) => {
+                    check(scope, active)?;
+                    return Ok(OpenResult::Missing(expected));
                 }
+                _ => return Err(PhysicalRootError::Snapshot),
             }
-        };
-        let GuestNamespaceNodeKind::RegularFile(digest) = node.kind() else {
-            return Err(PhysicalRootError::Mode);
-        };
-        if !node.read_only() {
-            return Err(PhysicalRootError::Mode);
         }
-        let credit = mount.resources.reserve(node.path().len() + 1, 1, 0)?;
-        let canonical = CString::new(node.path()).map_err(|_| PhysicalRootError::Snapshot)?;
-        let file = mount_open(
-            &mount.token,
-            &canonical,
-            OFlag::O_RDONLY,
-            ResolveFlag::RESOLVE_NO_SYMLINKS,
-        )?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.dev() != mount.detached.device
-            || metadata.len() != digest.size_bytes()
-            || metadata.mode() & 0o7777 != node.mode() & 0o7777
-        {
+    };
+    let GuestNamespaceNodeKind::RegularFile(digest) = node.kind() else {
+        return Err(PhysicalRootError::Mode);
+    };
+    if !node.read_only() {
+        return Err(PhysicalRootError::Mode);
+    }
+    let credit = mount.resources.reserve(node.path().len() + 1, 1, 0)?;
+    let canonical = CString::new(node.path()).map_err(|_| PhysicalRootError::Snapshot)?;
+    let file = mount_open(
+        &mount.token,
+        &canonical,
+        OFlag::O_RDONLY,
+        ResolveFlag::RESOLVE_NO_SYMLINKS,
+    )?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.dev() != mount.detached.device
+        || metadata.len() != digest.size_bytes()
+        || metadata.mode() & 0o7777 != node.mode() & 0o7777
+    {
+        return Err(PhysicalRootError::Snapshot);
+    }
+    if canonical.as_c_str() != path {
+        let named = actual(OFlag::O_PATH, ResolveFlag::empty())?.metadata()?;
+        if (named.dev(), named.ino()) != (metadata.dev(), metadata.ino()) {
             return Err(PhysicalRootError::Snapshot);
         }
-        if canonical.as_c_str() != path {
-            let named = actual(OFlag::O_PATH, ResolveFlag::empty())?.metadata()?;
-            if (named.dev(), named.ino()) != (metadata.dev(), metadata.ino()) {
-                return Err(PhysicalRootError::Snapshot);
-            }
-        }
-        check(&self._scope, active)?;
-        Ok(OpenResult::File(SealedRead {
-            file,
-            _credit: credit,
-            _workspace: self,
-        }))
     }
+    check(scope, active)?;
+    Ok(OpenResult::File(SealedRead {
+        file,
+        _credit: credit,
+        _mount: mount,
+    }))
 }
 
 fn mount_open(root: &File, path: &CStr, flags: OFlag, extra: ResolveFlag) -> io::Result<File> {

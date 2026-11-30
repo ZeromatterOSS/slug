@@ -38,6 +38,7 @@ fn plan(argv: &[&[u8]], env: &[&[u8]]) -> RunPlan {
         env: env.iter().map(|v| CString::new(*v).unwrap()).collect(),
         mirrors: Vec::new(),
         selected_overlays: Vec::new(),
+        selected_interpreters: Vec::new(),
         nonce: [7; 16],
         index: 3,
         timeout_millis: 1000,

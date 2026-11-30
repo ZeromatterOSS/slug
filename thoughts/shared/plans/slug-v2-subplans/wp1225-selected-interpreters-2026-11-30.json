@@ -1,0 +1,75 @@
+{
+  "base": "a2dfe555bb80241651cd8cf0bfd2d67fee4871d7",
+  "prior": "wp1225-selected-read-relay-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 selected attachment with direct PT_INTERP validation.",
+  "owner": "The worker seals up to three distinct ELF interpreter spellings in attempt order, resolves them from the attested successor, and polls the dedicated broker alongside the ordinary controls. After pivot and privilege retirement PID 1 checks device, inode and executable type. All rounds and socket EOF precede Done. Both mounts and broker credits survive through actual reap.",
+  "proof": "The installed helper accepts a generator ELF fixture naming the real GNU loader alias. A canonical loader without this certified alias makes the same worker refuse and return mount, byte and FD credit after reap. Separate native traces retain the kernel reply and exact errno checks.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 9,
+    "installed_build_seconds": 0,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 91,
+      "elapsed_ms": 5466,
+      "executable_sha256": "d689155e6b6ff5d934c3aef97605b0b7707fd75f7bfa6cf09f033a4cbcb0913f"
+    },
+    "native_trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 41,
+      "guards_shared_path_through_kernel_open": 25,
+      "proves_stopped_robust_futex_targets": 117,
+      "refuses_shared_kernel_writer_ranges": 36,
+      "stops_fork_clone_and_vfork_before_create": 116
+    },
+    "protected_control_ms": {
+      "runtime": 449,
+      "scratch": 90,
+      "archive": 1024
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "a2475ca4a8cf6dd3d25c64bba9a4aa67c7a4ef40741751d9f7b0b4e3d6257c31",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7569,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "131a8a465b66d9a52c246c09f0738287c35e5575203004c5a769e06f04d5b005",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, scratch path lacks get_child"
+  },
+  "open": "Selected payload dispatch, complete syscall and FD policy, external writers, runtime closure, confined execute and capture, self-query and locked generate. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-interpreters.TFmnVt/native/runtime-native.stdout",
+      485,
+      "c8557301f28dd8bfaeb49c5bfa9f462c52c66ca2510d33a5faa8d28c07bf3d17"
+    ],
+    [
+      "/var/tmp/slug-wp425-interpreters.TFmnVt/core.stdout",
+      11510,
+      "0f81b4b1d29c9426e85cafd08c7cafd7341c3d351613e5e77b4970bfd16e1b83"
+    ],
+    [
+      "/var/tmp/slug-wp425-interpreters.TFmnVt/self/source-agreement.sha256",
+      1728,
+      "faa5155213abc71c5263f13b0fcd8465aeccd8f642d77d0830bb1b9b7aded52c"
+    ],
+    [
+      "/var/tmp/slug-wp425-interpreters.TFmnVt/self/cquery.stderr",
+      816,
+      "131a8a465b66d9a52c246c09f0738287c35e5575203004c5a769e06f04d5b005"
+    ]
+  ]
+}

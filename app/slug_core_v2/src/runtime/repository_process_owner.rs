@@ -1,6 +1,7 @@
 //! Inactive consuming native process driver. No DICE transaction, callback,
 //! printer, immutable-result constructor or GCC recipe enters this owner.
 //! One owned thread exists BEFORE native launch and outlives async cancellation.
+use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -30,6 +31,8 @@ use wire::RunMode;
 use wire::RunPlan;
 
 use super::super::repository_process_wire as wire;
+use super::mount_lease::selected_runtime_volume::OpenResult;
+use super::mount_lease::selected_runtime_volume::SealedRead;
 use super::progress::command::RepositoryProcessJob;
 #[cfg(test)]
 use super::progress::command::RepositoryWorkspaceResultDeliveryProbe;
@@ -44,6 +47,8 @@ mod capture;
 mod installation;
 #[path = "repository_process_owner/lifecycle.rs"]
 mod lifecycle;
+#[path = "repository_process_owner/selected_broker.rs"]
+mod selected_broker;
 #[path = "repository_process_owner/spawn.rs"]
 mod spawn;
 pub(super) use capture::ReapedBinding;
@@ -79,6 +84,16 @@ pub(super) trait ProcessLaunch: Send + 'static {
     }
     fn selected_overlays(&self) -> &[CString] {
         &[]
+    }
+    fn selected_interpreters(&self) -> &[CString] {
+        &[]
+    }
+    fn selected_read(
+        &self,
+        _path: &CStr,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
+        Err(PhysicalRootError::Mode)
     }
     fn transfer_view(
         &mut self,
@@ -296,6 +311,16 @@ fn plan<L: ProcessLaunch>(
         forecast.item(view.display.as_bytes().len())?;
         forecast.raw(32)?;
     }
+    if launch.mode() == RunMode::AttachSelectedWorkspace {
+        forecast.raw(8)?;
+        for path in launch
+            .selected_overlays()
+            .iter()
+            .chain(launch.selected_interpreters())
+        {
+            forecast.item(path.as_bytes().len())?;
+        }
+    }
     // Native execution consumes the ORIGINAL source scope's remaining time;
     // the immutable requested timeout (e.g.600) is never rewritten or refreshed.
     launch.scope().check()?;
@@ -369,6 +394,7 @@ fn plan<L: ProcessLaunch>(
         mirrors,
         views,
         selected_overlays: launch.selected_overlays().to_vec(),
+        selected_interpreters: launch.selected_interpreters().to_vec(),
         nonce,
         index: launch.request().map_or(0, |r| r.index() as u64),
         timeout_millis,
@@ -532,6 +558,7 @@ struct Driver<L: ProcessLaunch> {
     mirror: Option<spawn::HostMirror>,
     plan: Option<RunPlan>,
     credit: Option<resources::ResourceCredit>,
+    selected_broker: Option<selected_broker::InterpreterBroker>,
 }
 impl<L: ProcessLaunch> Drop for Driver<L> {
     fn drop(&mut self) {
@@ -607,6 +634,7 @@ fn drive<L: ProcessLaunch>(
         mirror: None,
         plan: None,
         credit: Some(credit),
+        selected_broker: None,
     };
     let attempt_nonce = nonce()?;
     driver
@@ -752,6 +780,11 @@ fn drive<L: ProcessLaunch>(
                                 &Frame::new(Kind::Ack, frame.nonce, frame.index),
                                 &[],
                             )?;
+                            driver.selected_broker = selected_broker::InterpreterBroker::start(
+                                owner,
+                                child.control.as_fd(),
+                                &frame,
+                            )?;
                             phase = Phase::Running;
                         } else {
                             owner.transfer_view(0, child.control.as_fd(), &frame.nonce)?;
@@ -792,6 +825,9 @@ fn drive<L: ProcessLaunch>(
                             && frame.words[1] == 1
                             && zero(&frame.words[2..]) =>
                     {
+                        if let Some(broker) = &driver.selected_broker {
+                            broker.check_done(owner.selected_interpreters().len())?;
+                        }
                         code = Some(normal_status(frame.words)?);
                         life.note_done();
                         phase = Phase::Done;
@@ -806,6 +842,9 @@ fn drive<L: ProcessLaunch>(
                     _ => return Err(failure("unexpected helper phase or rights")),
                 }
             }
+        }
+        if let Some(broker) = &mut driver.selected_broker {
+            broker.service(driver.launch.as_ref().unwrap(), &stop)?;
         }
         let captures = driver.captures.as_ref().unwrap();
         if let Some(proof) = driver
@@ -880,6 +919,13 @@ fn drive<L: ProcessLaunch>(
                 } else {
                     child.stderr.as_raw_fd()
                 },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: driver.selected_broker.as_ref().map_or(-1, |broker| {
+                    broker.pending_fd(driver.plan.as_ref().unwrap().selected_interpreters.len())
+                }),
                 events: libc::POLLIN,
                 revents: 0,
             },

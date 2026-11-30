@@ -1,4 +1,5 @@
 //! Inactive command-owned installation and assembly of a certified runtime.
+use std::ffi::CStr;
 use std::ffi::CString;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
@@ -8,6 +9,7 @@ use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
+use slug_workspace_v2::ElfMetadataOutcome;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::super::process_owner::ProcessLaunch;
@@ -25,9 +27,9 @@ use crate::runtime::repository_process_wire::SELECTED_RUNTIME_ROOT;
 mod read_open;
 pub(in crate::runtime) use read_open::MissingOpen;
 pub(in crate::runtime) use read_open::OPEN_PATH_BYTES;
-#[cfg(test)]
 pub(in crate::runtime) use read_open::OpenChannel;
 pub(in crate::runtime) use read_open::OpenResult;
+pub(in crate::runtime) use read_open::SealedRead;
 
 /// The retained facts travel with the installed image. Scratch writes live
 /// in the separately owned scratch volume.
@@ -95,7 +97,8 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         candidate: None,
         scratch: None,
         overlays: Vec::new(),
-        _overlays_credit: None,
+        interpreters: None,
+        _plan_paths_credit: None,
         display: display.clone(),
         scope: scope.clone(),
         resources: resources.clone(),
@@ -115,7 +118,8 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         candidate: None,
         scratch: None,
         overlays: Vec::new(),
-        _overlays_credit: None,
+        interpreters: None,
+        _plan_paths_credit: None,
         display,
         scope: scope.clone(),
         resources: resources.clone(),
@@ -208,13 +212,41 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
             node.path().len() + 1 + std::mem::size_of::<CString>(),
         )?;
     }
-    let overlays_credit = resources.reserve(bytes, 0, 0)?;
+    let mut interpreters = [&[][..]; wire::MAX_SELECTED_INTERPRETERS];
+    let mut interpreter_count = 0;
+    for tool in tools.sources() {
+        let ElfMetadataOutcome::Parsed(facts) = tool.metadata().outcome() else {
+            return Err(PhysicalRootError::Snapshot);
+        };
+        let Some(path) = facts.interpreter() else {
+            continue;
+        };
+        if interpreters[..interpreter_count].contains(&path) {
+            continue;
+        }
+        if path.len() >= wire::SELECTED_READ_PATH_BYTES {
+            return Err(PhysicalRootError::Snapshot);
+        }
+        *interpreters
+            .get_mut(interpreter_count)
+            .ok_or(PhysicalRootError::Snapshot)? = path;
+        interpreter_count += 1;
+        bytes = add(bytes, path.len() + 1 + std::mem::size_of::<CString>())?;
+    }
+    let plan_paths_credit = resources.reserve(bytes, 0, 0)?;
     let mut overlays = Vec::new();
     overlays
         .try_reserve_exact(count)
         .map_err(|_| PhysicalRootError::Resource)?;
     for node in overlay_paths {
         overlays.push(CString::new(node.path()).map_err(|_| PhysicalRootError::Snapshot)?);
+    }
+    let mut paths: Vec<CString> = Vec::new();
+    paths
+        .try_reserve_exact(interpreter_count)
+        .map_err(|_| PhysicalRootError::Resource)?;
+    for &path in &interpreters[..interpreter_count] {
+        paths.push(CString::new(path).map_err(|_| PhysicalRootError::Snapshot)?);
     }
     let setup = Setup {
         mode: RunMode::AttachSelectedWorkspace,
@@ -223,7 +255,11 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         candidate: None,
         scratch: Some(scratch),
         overlays,
-        _overlays_credit: Some(overlays_credit),
+        interpreters: Some(InterpreterChecks {
+            paths,
+            facts: runtime.facts.clone(),
+        }),
+        _plan_paths_credit: Some(plan_paths_credit),
         display: NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT)
             .expect("fixed selected runtime root"),
         scope: scope.clone(),
@@ -247,13 +283,19 @@ struct Setup {
     candidate: Option<Root>,
     scratch: Option<SelectedScratchVolume>,
     overlays: Vec<CString>,
-    _overlays_credit: Option<resources::ResourceCredit>,
+    interpreters: Option<InterpreterChecks>,
+    _plan_paths_credit: Option<resources::ResourceCredit>,
     display: NormalizedAbsolutePath,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
     credit: resources::ResourceCredit,
     guard: RepositoryWorkspaceRetirementGuard,
+}
+
+struct InterpreterChecks {
+    paths: Vec<CString>,
+    facts: ObservedGuestNamespaceFacts,
 }
 
 struct PinnedNamespace {
@@ -305,6 +347,22 @@ impl ProcessLaunch for Setup {
 
     fn selected_overlays(&self) -> &[CString] {
         &self.overlays
+    }
+
+    fn selected_interpreters(&self) -> &[CString] {
+        self.interpreters
+            .as_ref()
+            .map_or(&[], |checks| &checks.paths)
+    }
+
+    fn selected_read(
+        &self,
+        path: &CStr,
+        active: &dyn Fn() -> bool,
+    ) -> Result<OpenResult<SealedRead<'_>>, PhysicalRootError> {
+        let checked = self.interpreters.as_ref().ok_or(PhysicalRootError::Mode)?;
+        let root = self.candidate.as_ref().ok_or(PhysicalRootError::Mode)?;
+        read_open::open_runtime_read(&root.mount, &checked.facts, &self.scope, path, active)
     }
 
     fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {

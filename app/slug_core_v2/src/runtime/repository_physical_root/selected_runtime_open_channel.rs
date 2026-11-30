@@ -4,17 +4,17 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
-use std::os::fd::BorrowedFd;
+use std::task::Poll;
 use std::time::Instant;
 
 use super::MissingOpen;
 use super::OpenResult;
 use crate::runtime::repository_process_wire as wire;
 
-pub(in crate::runtime) const OPEN_PATH_BYTES: usize = 4096;
+pub(in crate::runtime) const OPEN_PATH_BYTES: usize = wire::SELECTED_READ_PATH_BYTES;
 
-pub(in crate::runtime) struct OpenChannel<'a> {
-    socket: BorrowedFd<'a>,
+pub(in crate::runtime) struct OpenChannel<S = File> {
+    socket: S,
     nonce: [u8; 16],
     operation: u64,
     deadline: Instant,
@@ -25,16 +25,22 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid selected read exchange")
 }
 
-impl<'a> OpenChannel<'a> {
+impl<S: AsFd> AsFd for OpenChannel<S> {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
+}
+
+impl<S: AsFd> OpenChannel<S> {
     /// The caller owns the private socket and prepays one reply FD through
     /// consumption. No tracee can inherit either endpoint.
     pub(in crate::runtime) fn new(
-        socket: BorrowedFd<'a>,
+        socket: S,
         nonce: [u8; 16],
         operation: u64,
         deadline: Instant,
     ) -> io::Result<Self> {
-        wire::check_socket(socket)?;
+        wire::check_socket(socket.as_fd())?;
         Ok(Self {
             socket,
             nonce,
@@ -50,9 +56,9 @@ impl<'a> OpenChannel<'a> {
         if !path.starts_with(b"/") || path.len() > OPEN_PATH_BYTES {
             return Err(invalid());
         }
-        wire::send_body(self.socket, &request, &[], path)?;
+        wire::send_body(self.as_fd(), &request, &[], path)?;
         let (received, mut rights, _) =
-            self.wait(|| wire::receive_body(self.socket, &mut [], 1))?;
+            self.wait(|| wire::receive_body(self.as_fd(), &mut [], 1))?;
         reply.words[1] = received.words[1];
         if received != reply {
             return Err(invalid());
@@ -69,13 +75,39 @@ impl<'a> OpenChannel<'a> {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub(in crate::runtime) fn serve<T: AsFd>(
         &mut self,
         resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
     ) -> io::Result<()> {
+        match self.service(true, resolve)? {
+            Poll::Ready(()) => Ok(()),
+            Poll::Pending => Err(invalid()),
+        }
+    }
+
+    pub(in crate::runtime) fn try_serve<T: AsFd>(
+        &mut self,
+        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
+    ) -> io::Result<Poll<()>> {
+        self.service(false, resolve)
+    }
+
+    fn service<T: AsFd>(
+        &mut self,
+        wait: bool,
+        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
+    ) -> io::Result<Poll<()>> {
         let (request, mut reply) = self.begin()?;
         let mut path = [0u8; OPEN_PATH_BYTES];
-        let (received, _, len) = self.wait(|| wire::receive_body(self.socket, &mut path, 0))?;
+        let mut receive = || wire::receive_body(self.as_fd(), &mut path, 0);
+        let (received, _, len) = match if wait { self.wait(receive) } else { receive() } {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.next = Some(request.words[0]);
+                return Ok(Poll::Pending);
+            }
+            result => result?,
+        };
         if received != request {
             return Err(invalid());
         }
@@ -86,14 +118,14 @@ impl<'a> OpenChannel<'a> {
         let resolved = resolve(path)?;
         self.check_deadline()?;
         match resolved {
-            OpenResult::File(file) => wire::send(self.socket, &reply, &[file.as_fd()])?,
+            OpenResult::File(file) => wire::send(self.as_fd(), &reply, &[file.as_fd()])?,
             OpenResult::Missing(reason) => {
                 reply.words[1] = reason.errno() as u64;
-                wire::send(self.socket, &reply, &[])?;
+                wire::send(self.as_fd(), &reply, &[])?;
             }
         }
         self.complete(request);
-        Ok(())
+        Ok(Poll::Ready(()))
     }
 
     fn begin(&mut self) -> io::Result<(wire::Frame, wire::Frame)> {
@@ -127,7 +159,7 @@ impl<'a> OpenChannel<'a> {
                 result => return result,
             }
             let mut ready = libc::pollfd {
-                fd: self.socket.as_raw_fd(),
+                fd: self.as_fd().as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
@@ -174,16 +206,25 @@ mod tests {
         reply.words[1] = libc::ENOENT as u64;
 
         let mut broker = OpenChannel::new(server.as_fd(), nonce, operation, deadline).unwrap();
+        assert!(
+            broker
+                .try_serve::<File>(|_| unreachable!())
+                .unwrap()
+                .is_pending()
+        );
         let mut path = [b'x'; OPEN_PATH_BYTES];
         path[0] = b'/';
         path[OPEN_PATH_BYTES - 1] = 0;
         wire::send_body(client.as_fd(), &request, &[], &path).unwrap();
-        broker
-            .serve::<File>(|received| {
-                assert_eq!(received.to_bytes_with_nul(), path);
-                Ok(OpenResult::Missing(MissingOpen::Entry))
-            })
-            .unwrap();
+        assert!(
+            broker
+                .try_serve::<File>(|received| {
+                    assert_eq!(received.to_bytes_with_nul(), path);
+                    Ok(OpenResult::Missing(MissingOpen::Entry))
+                })
+                .unwrap()
+                .is_ready()
+        );
         assert_eq!(wire::receive(client.as_fd()).unwrap().0, reply);
         wire::send_body(client.as_fd(), &request, &[], b"/old\0").unwrap();
         assert!(broker.serve::<File>(|_| unreachable!()).is_err());

@@ -106,6 +106,8 @@ pub(super) const MAX_MIRRORS: usize = 128;
 pub(super) const MAX_MIRROR_TEXT: usize = 64 * 1024;
 pub(super) const MAX_VIEWS: usize = 128;
 pub(super) const MAX_SELECTED_OVERLAYS: usize = 3;
+pub(super) const MAX_SELECTED_INTERPRETERS: usize = 3;
+pub(super) const SELECTED_READ_PATH_BYTES: usize = 4096;
 // Includes the scaffold root. Conservative component accounting permits no
 // setup allocation to exceed the existing512-inode private scaffold mount.
 const MAX_SCAFFOLD_COMPONENTS: usize = 511;
@@ -134,6 +136,7 @@ pub(super) struct RunPlan {
     pub mirrors: Vec<MirrorEntry>,
     pub views: Vec<ViewEntry>,
     pub selected_overlays: Vec<CString>,
+    pub selected_interpreters: Vec<CString>,
     pub nonce: [u8; 16],
     pub index: u64,
     pub timeout_millis: u64,
@@ -197,6 +200,7 @@ impl RunPlan {
         if self.mode == RunMode::AttachSelectedWorkspace {
             if self.selected_overlays.is_empty()
                 || self.selected_overlays.len() > MAX_SELECTED_OVERLAYS
+                || self.selected_interpreters.len() > MAX_SELECTED_INTERPRETERS
             {
                 return Err(invalid());
             }
@@ -213,7 +217,18 @@ impl RunPlan {
                     return Err(invalid());
                 }
             }
-        } else if !self.selected_overlays.is_empty() {
+            for (index, interpreter) in self.selected_interpreters.iter().enumerate() {
+                let path = interpreter.as_bytes();
+                if path == b"/"
+                    || !absolute(path)
+                    || interpreter.as_bytes_with_nul().len() > SELECTED_READ_PATH_BYTES
+                    || beneath(path, scratch)
+                    || self.selected_interpreters[..index].contains(interpreter)
+                {
+                    return Err(invalid());
+                }
+            }
+        } else if !self.selected_overlays.is_empty() || !self.selected_interpreters.is_empty() {
             return Err(invalid());
         }
         for (i, row) in self.views.iter().enumerate() {
@@ -359,12 +374,14 @@ impl RunPlan {
             }
         }
         if self.mode == RunMode::AttachSelectedWorkspace {
-            if bytes.len() > MAX_PLAN - 4 {
-                return Err(invalid());
-            }
-            bytes.extend_from_slice(&(self.selected_overlays.len() as u32).to_le_bytes());
-            for path in &self.selected_overlays {
-                item(&mut bytes, path.as_bytes())?;
+            for paths in [&self.selected_overlays, &self.selected_interpreters] {
+                if bytes.len() > MAX_PLAN - 4 {
+                    return Err(invalid());
+                }
+                bytes.extend_from_slice(&(paths.len() as u32).to_le_bytes());
+                for path in paths {
+                    item(&mut bytes, path.as_bytes())?;
+                }
             }
         }
         Ok(bytes)
@@ -461,10 +478,14 @@ impl RunPlan {
                 mount: u64::from_le_bytes(c.take(8)?.try_into().unwrap()),
             });
         }
-        let selected_overlays = if mode == RunMode::AttachSelectedWorkspace {
-            c.array(MAX_SELECTED_OVERLAYS)?
+        let (selected_overlays, selected_interpreters) = if mode == RunMode::AttachSelectedWorkspace
+        {
+            (
+                c.array(MAX_SELECTED_OVERLAYS)?,
+                c.array(MAX_SELECTED_INTERPRETERS)?,
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let plan = Self {
             mode,
@@ -479,6 +500,7 @@ impl RunPlan {
             mirrors,
             views,
             selected_overlays,
+            selected_interpreters,
         };
         if !c.0.is_empty() {
             return Err(invalid());
@@ -544,6 +566,7 @@ pub(super) enum Kind {
     SelectedScratchIncoming = 13,
     SelectedRead = 14,
     SelectedReadReply = 15,
+    SelectedBroker = 16,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -564,6 +587,7 @@ impl TryFrom<u8> for Kind {
             13 => Ok(Self::SelectedScratchIncoming),
             14 => Ok(Self::SelectedRead),
             15 => Ok(Self::SelectedReadReply),
+            16 => Ok(Self::SelectedBroker),
             _ => Err(invalid()),
         }
     }
