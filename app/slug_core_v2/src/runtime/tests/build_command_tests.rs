@@ -3852,18 +3852,33 @@ impl NativeCommandRoot for PointerDistinctNeutralRoot {
     type Terminal = SingletonRootSingleBuildCommandTerminal;
 
     fn initializes_request_revision(&self) -> bool {
-        true
+        self.0.initializes_request_revision()
     }
 
     fn source_certificate<'a>(
         &self,
         terminal: &'a Self::Terminal,
     ) -> Option<&'a SourceCertificate> {
-        terminal.source_certificate()
+        self.0.source_certificate(terminal)
     }
 
     fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
-        terminal.observations.as_ref()
+        self.0.observations(terminal)
+    }
+
+    fn observed_selection_association(&self) -> ObservedSelectionAssociation {
+        self.0.observed_selection_association()
+    }
+
+    fn terminal_observed_selection_association(
+        &self,
+        terminal: &Self::Terminal,
+    ) -> ObservedSelectionAssociation {
+        self.0.terminal_observed_selection_association(terminal)
+    }
+
+    fn allows_unavailable_terminal_roots(&self, terminal: &Self::Terminal) -> bool {
+        self.0.allows_unavailable_terminal_roots(terminal)
     }
 
     async fn compute(

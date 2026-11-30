@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 23,
+  "remaining": 22,
   "raw_columns": [
     "path",
     "bytes",
@@ -96,6 +96,17 @@
     ],
     "candidate_seconds": 0.593,
     "passed": true
+  },
+  "neutral_terminal_association": {
+    "base": "ab21874c9cc4117282f9d6de2283efc10e353102",
+    "fixed": "runtime::dice::tests::build_command_tests::public_neutral_source_preserves_exact_arcs_and_associates_terminal_epoch",
+    "change": "Preserve the real neutral root's terminal policy while substituting distinct observation Arcs in the test wrapper.",
+    "artifact_sha256": "80e58f24c638bfb39e72bb07c45168bb435f56d8b076ac0c86d461d9253e0bc1",
+    "passed": 3,
+    "wall_seconds": 11.522,
+    "raw": [
+      ["/tmp/slug-wp425-neutral-wrapper.supje8/replays.json", 684, "a7481cfe42540653a070379cf00f16b4b55c5daa7e2d2df824f3bfea388d3179"]
+    ]
   },
   "repository_composition": {
     "base": "b5ecffe921522f449d81a335d4bbf5b6d7e1da75",

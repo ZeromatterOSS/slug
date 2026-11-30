@@ -14,7 +14,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
-[Installed sweep][installed-sweep] recovered 77 Core cases and verified one in its required environment. 23 remain.
+[Installed sweep][installed-sweep] recovered 78 Core cases and verified one in its required environment. 22 remain.
 [Packed decode][source-archive-phases] takes 61–62 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
@@ -143,10 +143,10 @@ final review precedes activation.
 
 Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
 closure [remain open][readiness]. Count shared address spaces once.
-CrateInfo RSS was 0.75×–1.12× (`1e87600ed`). [Fresh-daemon Build][cold-build]
-passed at 1.10×–1.12× wall and 0.62×–0.63× RSS. [Retained Build][prequeue-current]
-kept both daemons and matched first-action file digests on empty CAS/AC.
-Wall 2.16×–2.25× vs 1.25×. RSS 0.62×–0.65×. [Query startup][startup-query].
+[Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
+[Retained Build][prequeue-current] keeps both primed daemons with empty CAS/AC.
+Wall 2.16×–2.25× vs 1.25×, RSS 0.62×–0.65×. [Query startup][startup-query]
+medians in ms (first/repeat) are Bazel 784/18, Slug 32/1.8 and Zabel 22/22.
 
 ## Evidence and history
 
