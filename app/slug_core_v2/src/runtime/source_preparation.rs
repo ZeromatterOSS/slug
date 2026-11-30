@@ -12,6 +12,9 @@ use super::*;
 
 #[path = "source_preparation/attempt.rs"]
 pub(super) mod attempt;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[path = "source_preparation/genuine_query_probe.rs"]
+mod genuine_query_probe;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "source_preparation/genuine_root.rs"]
 mod genuine_root;
@@ -67,6 +70,50 @@ fn refusal(text: &'static str) -> NativeDemandSessionError {
 }
 
 impl WorkspaceRuntime {
+    fn resolve_preparation_owner(
+        &self,
+        guard: &mut NativeDemandAbortGuard<'_>,
+        owner_key: &SelectedPreparationOwnerKey,
+        attempts: usize,
+        deadline: std::time::Instant,
+        #[cfg(test)] hook: Option<
+            &dyn Fn(selected_tool_source::ToolPhase<'_>) -> Result<(), NativeDemandSessionError>,
+        >,
+    ) -> Result<ObservedSelectedPreparationOwner, NativeDemandSessionError> {
+        for _ in 0..attempts {
+            selected_scratch_source::active(guard.command(), deadline)?;
+            guard.begin_attempt()?;
+            let outcome = self.runtime.block_on(async {
+                tokio::time::timeout_at(
+                    tokio::time::Instant::from_std(deadline),
+                    attempt::owner(self, guard, owner_key, deadline),
+                )
+                .await
+                .map_err(|_| refusal("source owner preparation cancelled"))?
+            });
+            self.wait_source_idle()?;
+            match outcome? {
+                selected_tool_source::attempt::Attempt::Need(need) => {
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook(selected_tool_source::ToolPhase::ProgressFrom(
+                            selected_tool_source::ProgressOrigin::InitialOwner,
+                        ))?;
+                    }
+                    selected_tool_source::progress_baseline(guard, &need, deadline)?;
+                }
+                selected_tool_source::attempt::Attempt::Complete(observed, selected) => {
+                    let (_, _, terminal) = selected.sidecars.into_parts();
+                    terminal
+                        .reset_to_idle()
+                        .map_err(NativeDemandSessionError::Effect)?;
+                    return Ok(observed);
+                }
+            }
+        }
+        Err(refusal("source owner preparation made no progress"))
+    }
+
     #[cfg(test)]
     pub(super) fn prepare_selected_source_view_observed(
         &self,
@@ -128,52 +175,26 @@ impl WorkspaceRuntime {
             self.begin_native_demand_command_with_inputs(inputs.clone())?
                 .into_command(),
         );
-        let resolved = (|| {
-            for _ in 0..stages.attempts {
-                selected_scratch_source::active(guard.command(), deadline)?;
-                guard.begin_attempt()?;
-                let outcome = self.runtime.block_on(async {
-                    tokio::time::timeout_at(
-                        tokio::time::Instant::from_std(deadline),
-                        attempt::owner(self, &mut guard, &owner_key, deadline),
-                    )
-                    .await
-                    .map_err(|_| refusal("source owner preparation cancelled"))?
-                });
-                self.wait_source_idle()?;
-                match outcome? {
-                    selected_tool_source::attempt::Attempt::Need(need) => {
-                        #[cfg(test)]
-                        if let Some(hook) = hook {
-                            hook(selected_tool_source::ToolPhase::ProgressFrom(
-                                selected_tool_source::ProgressOrigin::InitialOwner,
-                            ))?;
-                        }
-                        selected_tool_source::progress_baseline(&mut guard, &need, deadline)?;
-                    }
-                    selected_tool_source::attempt::Attempt::Complete(observed, selected) => {
-                        let (_, _, terminal) = selected.sidecars.into_parts();
-                        terminal
-                            .reset_to_idle()
-                            .map_err(NativeDemandSessionError::Effect)?;
-                        return Ok(OwnerAuthorization {
-                            key: owner_key,
-                            observed,
-                            #[cfg(test)]
-                            expected_inputs: &inputs,
-                            #[cfg(not(test))]
-                            _request: std::marker::PhantomData,
-                        });
-                    }
-                }
-            }
-            Err(refusal("source owner preparation made no progress"))
-        })();
-        let mut owner = match resolved {
-            Ok(owner) => owner,
+        let observed = match self.resolve_preparation_owner(
+            &mut guard,
+            &owner_key,
+            stages.attempts,
+            deadline,
+            #[cfg(test)]
+            hook,
+        ) {
+            Ok(observed) => observed,
             Err(e) => {
                 return selected_tool_source::prepare::finalize(self, &mut guard, Err(e), deadline);
             }
+        };
+        let mut owner = OwnerAuthorization {
+            key: owner_key,
+            observed,
+            #[cfg(test)]
+            expected_inputs: &inputs,
+            #[cfg(not(test))]
+            _request: std::marker::PhantomData,
         };
         let checkpoint = slug_loading_v2::HostSelectedExtensionScratchPrefixKey::new(
             self.repository_materializer.workspace().dupe(),

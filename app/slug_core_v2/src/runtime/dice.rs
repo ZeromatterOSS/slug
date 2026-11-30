@@ -1348,11 +1348,17 @@ const MAX_NATIVE_REVISION_RETRIES: usize = 8;
 #[allow(dead_code)]
 enum CommandAttemptResult<T> {
     Retry(slug_bzlmod_v2::SourcePreparationNeeds),
+    PrepareSelected(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     RevisionRetry {
         epoch: Option<Box<PathObservationEpoch>>,
         events: ProvisionalEventEpoch,
     },
     Terminal(T, NativeDemandPreparedAcceptance, usize),
+}
+
+enum NativeCommandOutcome<T> {
+    Complete(DrivenCommand<T>),
+    Prepared(guest_namespace::PreparedGuestNamespaceViewLease),
 }
 
 type SyntheticCommandResult = DrivenCommand<Result<SyntheticCommandValue, SyntheticCommandError>>;
@@ -7072,6 +7078,26 @@ impl WorkspaceRuntime {
     where
         R: NativeCommandRoot,
     {
+        match self.drive_command_attempts(request, root, selected_process, None, callback_output)? {
+            NativeCommandOutcome::Complete(command) => Ok(command),
+            NativeCommandOutcome::Prepared(_) => unreachable!("command lacks a preparation plan"),
+        }
+    }
+
+    fn drive_command_attempts<R>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        selected_process: Option<(
+            slug_loading_v2::SelectedExtensionProcessInput,
+            &Arc<source_service::SourceServiceScope>,
+        )>,
+        mut first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
+        callback_output: Option<&NativeCallbackOutput<'_>>,
+    ) -> Result<NativeCommandOutcome<R::Terminal>, NativeDemandSessionError>
+    where
+        R: NativeCommandRoot,
+    {
         begin_probe_phase!(preflight_phase, self, CommandPreflight);
         let preflight = self.begin_native_demand_command_with_scope(
             request,
@@ -7111,6 +7137,7 @@ impl WorkspaceRuntime {
         let mut attempts = 0usize;
         let mut revision_retries = 0usize;
         let mut revision_events = None;
+        let prepares_first = first_preparation.is_some();
         loop {
             attempts += 1;
             if let Some((_, scope)) = &selected_process {
@@ -7159,6 +7186,10 @@ impl WorkspaceRuntime {
                                 .command()
                                 .observe_selected_extension_handoff(&mut transaction, prefix)
                                 .await?;
+                            if prepares_first {
+                                guard.seal_retry()?;
+                                return Ok(CommandAttemptResult::PrepareSelected(observed));
+                            }
                             return Err(NativeDemandSessionError::SelectedExtensionProcessPending(observed));
                         }
                         let needs = needs.clone();
@@ -7169,6 +7200,9 @@ impl WorkspaceRuntime {
                         Ok(CommandAttemptResult::Retry(needs))
                     }
                     slug_bzlmod_v2::SourcePreparationOutcome::Complete(terminal) => {
+                        if prepares_first {
+                            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                        }
                         #[cfg(all(
                             target_os = "linux",
                             target_arch = "x86_64",
@@ -7378,6 +7412,14 @@ impl WorkspaceRuntime {
                 return guard.abort(error);
             }
             match attempt {
+                CommandAttemptResult::PrepareSelected(observed) => {
+                    let preparation = first_preparation
+                        .take()
+                        .expect("selected process requested with an admitted preparation plan");
+                    return preparation
+                        .finish(self, guard, &observed)
+                        .map(NativeCommandOutcome::Prepared);
+                }
                 CommandAttemptResult::Retry(needs) => {
                     if let Some((_, scope)) = &selected_process {
                         if let Err(error) = scope.check() {
@@ -7388,7 +7430,16 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
-                    let progress = guard.progress(&needs);
+                    let progress = guard.progress(&needs).and_then(|progress| {
+                        if prepares_first {
+                            let (_, scope) = selected_process.as_ref()
+                                .expect("selected preparation requires a command scope");
+                            selected_tool_source::refresh_baseline_after_progress(
+                                &mut guard, progress, scope.work_deadline(),
+                            )?;
+                        }
+                        Ok(progress)
+                    });
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, Some(&progress));
                     if let Err(error) = progress {
@@ -7422,11 +7473,11 @@ impl WorkspaceRuntime {
                         }
                     })?;
                     finish_probe_phase!(acceptance_phase);
-                    return Ok(DrivenCommand {
+                    return Ok(NativeCommandOutcome::Complete(DrivenCommand {
                         accepted,
                         attempts,
                         terminal_root_count,
-                    });
+                    }));
                 }
             }
         }

@@ -1432,7 +1432,12 @@ fn prepare_first_from_query(
     let restored = discover();
     assert_eq!(restored.observed.prefix(), observed.observed.prefix());
     let view = runtime
-        .prepare_selected_guest_namespace_checkpoint(key(fixture), &restored)
+        .prepare_selected_extension_first(
+            request.clone(),
+            proof_query(fixture),
+            key(fixture),
+            scope,
+        )
         .expect("fresh post-restoration checkpoint");
     assert_eq!(
         view.facts().profile().tool_sources().prefix(),

@@ -279,6 +279,14 @@ pub(in crate::runtime::dice) fn progress_baseline(
         return Err(refusal("lower plan emitted scratch ELF Need"));
     }
     let progress = guard.progress(need)?;
+    refresh_baseline_after_progress(guard, progress, deadline)
+}
+
+pub(super) fn refresh_baseline_after_progress(
+    guard: &mut NativeDemandAbortGuard<'_>,
+    progress: NativeDemandProgress,
+    deadline: Instant,
+) -> Result<(), NativeDemandSessionError> {
     if matches!(
         progress,
         NativeDemandProgress::Repositories

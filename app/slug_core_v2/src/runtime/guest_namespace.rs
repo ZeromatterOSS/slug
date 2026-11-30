@@ -4,6 +4,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use selected_tool_source::prepare::ScopedSelectedSources;
 use selected_tool_source::prepare::SelectedSourceContinuation;
@@ -109,6 +110,47 @@ pub(super) struct SelectedExtensionCheckpoint<'scope> {
     observed: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
     request: NativeDemandRequestInputBundle,
     scope: &'scope Arc<source_service::SourceServiceScope>,
+}
+
+#[cfg(test)]
+impl SelectedExtensionCheckpoint<'_> {
+    pub(super) fn observed(&self) -> &slug_loading_v2::ObservedSelectedExtensionScratchPrefix {
+        &self.observed
+    }
+}
+
+pub(super) struct FirstSelectedPreparation {
+    work: Option<(
+        slug_loading_v2::SelectedExtensionToolSourcesKey,
+        selected_tool_source::PreparationMode,
+        selected_tool_source::prepare::setup::Stages,
+    )>,
+    deadline: Instant,
+}
+
+impl FirstSelectedPreparation {
+    pub(super) fn finish(
+        &mut self,
+        runtime: &WorkspaceRuntime,
+        guard: NativeDemandAbortGuard<'_>,
+        observed: &slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        let (tools, mode, stages) = self.work.take().expect("one first-process preparation");
+        match runtime.run_selected_sources(
+            tools,
+            mode,
+            stages,
+            guard,
+            None,
+            Some(observed),
+            self.deadline,
+            #[cfg(test)]
+            None,
+        )? {
+            selected_tool_source::PreparedLease::Namespace(view) => Ok(view),
+            _ => unreachable!("namespace preparation mode"),
+        }
+    }
 }
 #[cfg(test)]
 impl PreparedGuestNamespaceViewLease {
@@ -306,6 +348,58 @@ impl WorkspaceRuntime {
         )
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn prepare_selected_extension_first<R: NativeCommandRoot>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        key: SelectedGuestNamespaceFactsKey,
+        scope: &Arc<source_service::SourceServiceScope>,
+    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        self.validate_selected_command_scope(scope)?;
+        let (tools, mode) = self.selected_guest_namespace_mode(
+            key,
+            request.runtime_sources.as_ref().map(Dupe::dupe),
+            request.guest_namespace,
+        )?;
+        let checkpoint = tools.checkpoint();
+        if checkpoint.process_index() != 0 {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        let mut stages = selected_tool_source::prepare::setup::Stages::new(
+            self,
+            *checkpoint.policy(),
+            request.runtime_sources.as_ref(),
+            request.guest_namespace,
+        )?;
+        stages.bind_namespace_scope(scope);
+        let input =
+            slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint.clone()));
+        let mut preparation = FirstSelectedPreparation {
+            work: Some((tools, mode, stages)),
+            deadline: scope.work_deadline(),
+        };
+        match self.drive_command_attempts(
+            request,
+            root,
+            Some((input, scope)),
+            Some(&mut preparation),
+            None,
+        )? {
+            NativeCommandOutcome::Prepared(view) => {
+                self.validate_selected_command_scope(scope)?;
+                Ok(view)
+            }
+            NativeCommandOutcome::Complete(_) => {
+                unreachable!("first process must precede publication")
+            }
+        }
+    }
+
     fn prepare_scoped_selected_guest_namespace(
         &self,
         key: SelectedGuestNamespaceFactsKey,
@@ -334,6 +428,32 @@ impl WorkspaceRuntime {
             &dyn Fn(selected_tool_source::ToolPhase<'_>) -> Result<(), NativeDemandSessionError>,
         >,
     ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+        let (tools, mode) =
+            self.selected_guest_namespace_mode(key, runtime_policy, guest_policy)?;
+        match self.prepare_selected_sources_inner(
+            tools,
+            mode,
+            scoped,
+            #[cfg(test)]
+            hook,
+        )? {
+            selected_tool_source::PreparedLease::Namespace(view) => Ok(view),
+            _ => unreachable!("namespace preparation mode"),
+        }
+    }
+
+    fn selected_guest_namespace_mode(
+        &self,
+        key: SelectedGuestNamespaceFactsKey,
+        runtime_policy: Option<slug_bzlmod_v2::RuntimeSourceDeclarationPolicy>,
+        guest_policy: Option<GuestNamespacePolicy>,
+    ) -> Result<
+        (
+            slug_loading_v2::SelectedExtensionToolSourcesKey,
+            selected_tool_source::PreparationMode,
+        ),
+        NativeDemandSessionError,
+    > {
         let guest_policy = guest_policy.ok_or_else(|| failure("missing guest policy"))?;
         let runtime_policy = runtime_policy.ok_or_else(|| failure("missing runtime policy"))?;
         if key.workspace().as_path() != self.workspace
@@ -343,7 +463,7 @@ impl WorkspaceRuntime {
             return Err(failure("foreign guest workspace or resources"));
         }
         let runtime_key = key.profile_key().clone();
-        match self.prepare_selected_sources_inner(
+        Ok((
             runtime_key.tool_sources_key(),
             selected_tool_source::PreparationMode::Namespace {
                 key,
@@ -351,13 +471,7 @@ impl WorkspaceRuntime {
                 runtime_policy,
                 guest_policy,
             },
-            scoped,
-            #[cfg(test)]
-            hook,
-        )? {
-            selected_tool_source::PreparedLease::Namespace(view) => Ok(view),
-            _ => unreachable!("namespace preparation mode"),
-        }
+        ))
     }
 }
 

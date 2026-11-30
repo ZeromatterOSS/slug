@@ -93,8 +93,8 @@ impl WorkspaceRuntime {
             runtime_policy,
             guest_policy,
         )?;
-        if let (Some(scope), Some(capture)) = (scope, stages.namespace_capture.as_mut()) {
-            capture.bind_command_scope(scope);
+        if let Some(scope) = scope {
+            stages.bind_namespace_scope(scope);
         }
         let mut command = self
             .begin_native_demand_command_with_scope(inputs, scope)?

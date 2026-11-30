@@ -19,6 +19,16 @@ pub(in crate::runtime::dice) struct Stages {
     pub(super) owner_credit: Option<slug_workspace_v2::ImageDescriptorReservation>,
 }
 impl Stages {
+    pub(in crate::runtime::dice) fn bind_namespace_scope(
+        &mut self,
+        scope: &Arc<source_service::SourceServiceScope>,
+    ) {
+        self.namespace_capture
+            .as_mut()
+            .expect("selected namespace staging")
+            .bind_command_scope(scope);
+    }
+
     pub(in crate::runtime::dice) fn new(
         runtime: &WorkspaceRuntime,
         scratch_policy: slug_bzlmod_v2::SelectedScratchPolicy,

@@ -469,6 +469,15 @@ identity. A changed watch invalidates the handoff even when the scratch
 transcript matches. General execution remains Disabled.
 [Command preparation receipt](wp1225-selected-command-preparation-2026-11-30.json).
 
+The pinned Slug workspace reaches the 12-argument locked Query. Its Cargo and
+rustc spellings bind the provisional tool repository, so Query and preparation
+share one repository session. They release the DICE attempt before capture and
+refresh observations after repository mutations. The original host-tools Label
+is a lexical input to `.dirname`. Data admission currently requests a file
+for that absent marker. Keep its lineage and admit runtime file data according
+to observed path use before launching the pinned Query.
+[Pinned Query receipt](wp1225-pinned-query-command-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

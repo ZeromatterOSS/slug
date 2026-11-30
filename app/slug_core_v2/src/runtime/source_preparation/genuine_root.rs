@@ -254,7 +254,7 @@ fn environment() -> Result<RepositoryEnvironmentSnapshot, &'static str> {
     .map_err(|_| "environment canonical refusal")
 }
 
-fn query_shape<'a>(length: usize, mut operand: impl FnMut(usize) -> (u8, &'a str)) -> bool {
+pub(super) fn query_shape<'a>(length: usize, mut operand: impl FnMut(usize) -> (u8, &'a str)) -> bool {
     if length != 12 {
         return false;
     }
@@ -279,7 +279,7 @@ fn query_shape<'a>(length: usize, mut operand: impl FnMut(usize) -> (u8, &'a str
         && operand(9).0 == 2
         && operand(11).0 == 2
 }
-fn operand_kind(operand: &SelectedScratchOperand) -> u8 {
+pub(super) fn operand_kind(operand: &SelectedScratchOperand) -> u8 {
     match operand {
         SelectedScratchOperand::Literal(_) => 0,
         SelectedScratchOperand::Scratch(_) => 1,
@@ -1032,7 +1032,7 @@ fn capture_equivalence(full_images_equal: bool, cargo: (u64, u64), rustc: (u64, 
     full_images_equal == (cargo == rustc)
 }
 
-fn inputs_tool_policy() -> Result<SelectedToolSourcesPolicy, &'static str> {
+pub(super) fn inputs_tool_policy() -> Result<SelectedToolSourcesPolicy, &'static str> {
     SelectedToolSourcesPolicy::new(
         &[
             SelectedToolOperand {

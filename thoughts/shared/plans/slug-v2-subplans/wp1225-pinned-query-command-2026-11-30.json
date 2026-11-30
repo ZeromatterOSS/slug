@@ -1,0 +1,110 @@
+{
+  "base": "57e5acdede5f1f1abe33371b9c5db081c8970636",
+  "prior": "wp1225-selected-command-preparation-2026-11-30.json",
+  "compatibility": "Inactive Slug-native orchestration. General remains Disabled.",
+  "pinned_sources": "Bazel 9.2 at 8220c6198837d5c13d53fea211cf3282aa12408a, LabelParser.java:116 and StarlarkRepositoryContext.java:127. rules_rust 0.73.0 extensions.bzl:866 and repositories.bzl:506.",
+  "discovery": "The unchanged checkout issues the locked 12-argument Query. Separate sessions change Cargo and rustc spellings at positions 9 and 11.",
+  "fix": "Retain one session and refresh observations after repository effects. The installed fixture runs both processes and publishes exact bytes.",
+  "frontier": "The genuine run reaches issued Label data admission. An absent slug_rust_host_tools marker supplies lexical dirname provenance, and the current data planner asks for its file bytes.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "build_seconds": {
+      "core": 43,
+      "installed": 25
+    },
+    "core": {
+      "passed": 106,
+      "executable_sha256": "d08828ce616cd9d5888cd01735d84cfcb3f1f18a0c4bd28b7c8e2858d089c4c3",
+      "gates": {
+        "core": {
+          "passed": 95,
+          "elapsed_ms": 5794
+        },
+        "scope": {
+          "passed": 5,
+          "elapsed_ms": 44
+        },
+        "generated-0": {
+          "passed": 2,
+          "elapsed_ms": 8510
+        },
+        "generated-1": {
+          "passed": 2,
+          "elapsed_ms": 17422
+        },
+        "generated-2": {
+          "passed": 2,
+          "elapsed_ms": 11320
+        }
+      }
+    },
+    "installed_profile": [
+      "installed_repository_qualification",
+      "slug",
+      "slug_core_v2",
+      "slug_repository_helper_v2",
+      "slug_workspace_v2"
+    ],
+    "installed_ms": {
+      "archive": 1025,
+      "cargo": 2769,
+      "descendant": 3690,
+      "dynamic": 2387,
+      "execute": 1678,
+      "generator": 10233,
+      "runtime": 458,
+      "rust": 2272,
+      "scratch": 89
+    }
+  },
+  "pinned_probe": {
+    "exit": 0,
+    "elapsed_ms": 13554,
+    "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656",
+    "stdout_sha256": "3db7a972c473150bc817ac7b75f56e3f3ff38c195636e4abbe68c5635d55ca26",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "57e5acdede5f1f1abe33371b9c5db081c8970636",
+    "image_sha256": "9bc5edc2b3785bed24f4571934180262a652257d46ace05cabbe86c329d2accd",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7580,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "865e286a313edf3913084628f249dacc73622830018c0a17aefbfe059feac24c",
+    "terminal": "Pinned rules_rust 0.73.0 scratch path lacks get_child in ordinary Pure."
+  },
+  "open": "Track Label path use through derivation, typed arguments and text before launching the genuine Query. Locked generation, repository publication and production self-query remain open.",
+  "raw_root": "/var/tmp/slug-wp425-pinned-command.KVsxRD",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "pinned/mismatch.stderr": [
+      552,
+      "31ac075c07267d8dfab9b018c0c23424d538b74936234be0e614b44507d94da1"
+    ],
+    "pinned/absent-label.stderr": [
+      435,
+      "4b08f07b3aba2c568b2fb7361aedc25430429db4af45767f3811cfc69386b39d"
+    ],
+    "pinned/final.stdout": [
+      383,
+      "3db7a972c473150bc817ac7b75f56e3f3ff38c195636e4abbe68c5635d55ca26"
+    ],
+    "self/source-agreement.sha256": [
+      1108,
+      "c046c83c0de04b22601ed8ef0d7ec9aa8c2859ceaab383396c8c00706da811b1"
+    ],
+    "native/execute-native.stdout": [
+      268,
+      "5ddaf6c04e2e2b98f2e356a5a7e82edd34740723a130bca43d93e3a1c1445fec"
+    ],
+    "core/covered.json": [
+      476,
+      "f58f6c68b9e5ce8019b99430812649b497c76203b629d461f80dff341927cd11"
+    ]
+  }
+}
