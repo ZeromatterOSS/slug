@@ -1,0 +1,81 @@
+{
+  "base": "a0bbeed8da565cc974ab1b61bd497002f259b630",
+  "prior": "wp1225-selected-process-result-2026-11-30.json",
+  "compatibility": "Inactive Slug-native sequential scratch state and rooted reconstruction.",
+  "proof": "Bzlmod accepts a structurally matching prior capture in the same resource bank. Already issued paths and Label event indices survive across segments. Cumulative quotas include earlier writes and captures. The installed writer reconstructs exact bytes, file and directory modes, an empty directory and absence from an actual nonzero result and a later write.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "build_seconds": {
+      "bzlmod": 24,
+      "loading": 80,
+      "core": 110,
+      "installed": 73
+    },
+    "owners": {
+      "bzlmod": {
+        "passed": 13,
+        "elapsed_ms": 34,
+        "executable_sha256": "64302efa22d0cd5bd89724f64ee35aee8b841feee9453732c23850ab08f5169c"
+      },
+      "loading": {
+        "passed": 30,
+        "elapsed_ms": 259,
+        "executable_sha256": "e4cf7f654468de2b4b596fdaa4aa0fd40e4840d3c2cfeeb37bb96d1c5a7396a0"
+      },
+      "core": {
+        "passed": 94,
+        "elapsed_ms": 5838,
+        "executable_sha256": "8d25eed23e209f10f3a5cecd5fdab290eabe9fcf37698657e933fbe87478446e"
+      }
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "installed_ms": {
+      "archive": 1025,
+      "cargo": 2781,
+      "descendant": 3652,
+      "dynamic": 2387,
+      "execute": 1430,
+      "generator": 9764,
+      "runtime": 450,
+      "rust": 2260,
+      "scratch": 91
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "a0bbeed8da565cc974ab1b61bd497002f259b630",
+    "image_sha256": "76f478c77c93cc0a8b5a690815a15cf5ff97a858b24e1b001a1edf2b372b6fde",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7681,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "51eac7fc49a499ac88f1b104377dee9ce17b8252214a4e8d31d7f8636751b877",
+    "terminal": "Pinned rules_rust 0.73.0 scratch path lacks get_child"
+  },
+  "open": "Command-authorized Loading replay, subsequent process launch, generated repository publication and success of production self-query.",
+  "raw_root": "/var/tmp/slug-wp425-sequential-scratch.1TRyyK",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "self/source-agreement.sha256": [
+      1197,
+      "4a07ea1091cb1eb4b9d4d46856ab9b5f254e9a741afd48c057edef9c4d82524b"
+    ],
+    "native/execute-native.stdout": [
+      268,
+      "ba7a3f4c336798e26d5a95239d6deadb57e0100372c148bd5a197e4ed03d9d4c"
+    ],
+    "verify.tail": [
+      3807,
+      "787e82d737b42aa1c55e10b4068313a90aff952e771c7d2f74f79f6db7c24cbf"
+    ]
+  }
+}

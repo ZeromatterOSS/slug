@@ -16,8 +16,8 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Locked generation][selected-trace] and [capture transfer][capture-result] passed.
-Sequential replay, publication and self-query remain open.
+[Locked generation][selected-trace], [capture][capture-result] and [next scratch tree][scratch-replay] passed.
+Loading replay, publication and self-query remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -61,7 +61,7 @@ Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
 syntax, global path caches and concurrent Archive batching.
 
-Prior receipts at `124b41411`. [XZ][xz-design], [six archives][xz-receipt],
+[XZ][xz-design], [six archives][xz-receipt],
 [Archive][frontier], [Registration][registration].
 
 ## Outcome and compatibility
@@ -179,6 +179,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [selected-trace]: wp1225-selected-generator-stat-2026-11-30.json
 [capture-result]: wp1225-selected-process-result-2026-11-30.json
+[scratch-replay]: wp1225-selected-sequential-scratch-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

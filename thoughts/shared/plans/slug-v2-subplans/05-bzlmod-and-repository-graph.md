@@ -448,6 +448,13 @@ The result holds actual modes and shared sealed bodies after both native mounts
 retire. Loading replay and publication remain inactive.
 [Capture transfer receipt](wp1225-selected-process-result-2026-11-30.json).
 
+The next scratch segment matches its predecessor structurally and keeps current
+invocation Path tokens valid. It links earlier operations, counts cumulative
+occurrences and restores only the realized files and modes to the new root.
+The installed probe restores a real nonzero capture, including empty directories
+and deletions. Loading's command-authorized replay remains open.
+[Scratch reconstruction receipt](wp1225-selected-sequential-scratch-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

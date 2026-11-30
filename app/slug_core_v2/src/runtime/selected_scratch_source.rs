@@ -536,10 +536,10 @@ pub(super) fn validate(
         let image = selected.image_key();
         if !selected.same_budget(runtime.scratch_resources.descriptor_budget())
             || recipe.workspace().as_path() != runtime.workspace
-            || witness.event_index() >= prefix.operations().len()
+            || witness.event_index() >= prefix.operation_count()
             || index > 0
                 && observed.label_sources()[index - 1].event_index() >= witness.event_index()
-            || !matches!(&prefix.operations()[witness.event_index()], SelectedScratchOperation::ExternalPath { path }
+            || !matches!(prefix.operation_at(witness.event_index()), Some(SelectedScratchOperation::ExternalPath { path })
                 if path.event_index() == witness.event_index()
                     && Some(path.spelling()) == selected.selected_file().as_path().to_str())
         {
@@ -593,7 +593,7 @@ pub(super) fn validate(
             }
         }
     }
-    for (index, operation) in prefix.operations().iter().enumerate() {
+    for (index, operation) in prefix.operations().enumerate() {
         active(command, deadline)?;
         if matches!(operation, SelectedScratchOperation::ExternalPath { .. })
             && !observed
@@ -607,7 +607,7 @@ pub(super) fn validate(
     for operand in prefix.process().arguments() {
         active(command, deadline)?;
         if let Some(path) = operand.external_path() {
-            if !matches!(prefix.operations().get(path.event_index()),
+            if !matches!(prefix.operation_at(path.event_index()),
                 Some(SelectedScratchOperation::ExternalPath { path: issued }) if issued == path)
             {
                 return Err(failure(ScratchSourceFailure::Unauthorized));
@@ -835,31 +835,9 @@ fn write_prefix(
             .descriptor_budget()
             .try_reserve(64 * 1024 + 3 * 4096 + 256)
             .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?;
-        for operation in prefix.operations() {
-            let (path, blob, mode) = match operation {
-                SelectedScratchOperation::File {
-                    path,
-                    blob,
-                    executable,
-                } => (path, blob, if *executable { 0o755 } else { 0o644 }),
-                SelectedScratchOperation::Download { path, blob } => {
-                    let verified = blob
-                        .download()
-                        .ok_or_else(|| failure(ScratchSourceFailure::Unauthorized))?;
-                    (
-                        path,
-                        blob,
-                        if verified.request().executable() {
-                            0o755
-                        } else {
-                            0o644
-                        },
-                    )
-                }
-                _ => continue,
-            };
+        for (path, blob, mode) in prefix.seed_files() {
             active()?;
-            let mut output = fs::file(root, path.relative(), true, active)?;
+            let mut output = fs::file(root, path, true, active)?;
             let mut hash = sha2::Sha256::new();
             for chunk in blob.bytes().chunks(64 * 1024) {
                 active()?;
@@ -894,7 +872,7 @@ fn write_prefix(
         for entry in prefix.entries() {
             active()?;
             match entry {
-                SelectedScratchEntry::Directory { path } => {
+                SelectedScratchEntry::Directory { path, .. } => {
                     fs::directory(root, path.relative(), true, active)?;
                 }
                 SelectedScratchEntry::File { path, blob, .. } => {

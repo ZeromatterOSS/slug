@@ -204,6 +204,17 @@ impl SelectedProcessObservation {
     ) -> Result<(), PhysicalRootError> {
         require_selected_scope(&self.scope, scope, active)
     }
+    #[cfg(test)]
+    pub(in crate::runtime) fn seed_next_for_test(
+        &self,
+        root: &File,
+        prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
+    ) -> Result<(), PhysicalRootError> {
+        if prefix.predecessor() != Some(self.result()) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        super::selected_scratch_volume::seed_root(root, prefix, &self.scope, &|| true)
+    }
 }
 
 fn require_selected_scope(

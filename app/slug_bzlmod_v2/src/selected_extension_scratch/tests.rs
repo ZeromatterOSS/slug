@@ -219,7 +219,6 @@ fn shared_download_pin_counts_occurrences_but_payload_once() {
     assert_eq!(prefix.occurrence_bytes(), 16);
     let writes: Vec<_> = prefix
         .operations()
-        .iter()
         .filter_map(|op| match op {
             SelectedScratchOperation::Download { blob, .. } => Some(blob),
             _ => None,
@@ -478,7 +477,7 @@ fn external_tokens_root_spelling_and_literal_operands_preserve_identity() {
         )
         .unwrap();
     assert!(
-        matches!(&prefix.operations()[index], SelectedScratchOperation::ExternalPath {path} if path == &label)
+        matches!(prefix.operation_at(index), Some(SelectedScratchOperation::ExternalPath {path}) if path == &label)
     );
     let arguments = prefix.process().arguments();
     assert_eq!(arguments[0].spelling(), arguments[1].spelling());
@@ -865,4 +864,167 @@ fn process_capture_rejects_incomplete_trees_and_failed_admission_refunds() {
     assert_eq!(resources.payload_budget().used_bytes(), 0);
     let result = publish([root(), file("a", b"x"), file("b", b"123")]).unwrap();
     assert_eq!(result.occurrence_bytes(), 5);
+}
+
+#[test]
+fn sequential_scratch_replays_a_complete_tree_and_preserves_path_lineage() {
+    let resources = resources(128);
+    let prepare = || {
+        let mut builder = builder(&resources, SelectedScratchPolicy::plain());
+        let discarded = builder.path("discarded").unwrap();
+        let output = builder.path("out/result").unwrap();
+        let label = builder.record_external_path("/workspace/tool").unwrap();
+        builder.file(&discarded, b"removed", false).unwrap();
+        builder.file(&output, b"original", false).unwrap();
+        (finish(builder).unwrap(), discarded, output, label)
+    };
+    let observed = prepare().0;
+    let (current, discarded, output, label) = prepare();
+    let captured = SelectedScratchProcessResult::capture(
+        observed,
+        37,
+        b"output",
+        b"",
+        [
+            captured_entry("", 0o755, None),
+            captured_entry("empty", 0o711, None),
+            captured_entry("out", 0o700, None),
+            captured_entry(
+                "out/result",
+                0o640,
+                Some(SelectedScratchCapturedBytes::Owned(b"first".to_vec())),
+            ),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let mut replay = SelectedScratchPrefixBuilder::resume(&current, captured.dupe()).unwrap();
+    assert_eq!(
+        replay.read(&discarded).unwrap(),
+        SelectedScratchRead::Missing
+    );
+    let SelectedScratchRead::File(blob) = replay.read(&output).unwrap() else {
+        panic!("first process body missing")
+    };
+    assert_eq!(blob.bytes(), b"first");
+    assert_eq!(
+        blob.bytes().as_ptr(),
+        captured
+            .entry("out/result")
+            .unwrap()
+            .blob()
+            .unwrap()
+            .bytes()
+            .as_ptr()
+    );
+    let empty = replay.path("empty").unwrap();
+    assert_eq!(replay.read(&empty).unwrap(), SelectedScratchRead::Directory);
+    let next_label = replay.record_external_path("/workspace/next").unwrap();
+    assert!(next_label.event_index() > label.event_index());
+    replay.file(&discarded, b"recreated", true).unwrap();
+    let next = replay
+        .finish(
+            SelectedScratchProcessSpec {
+                arguments: &[
+                    SelectedScratchOperandSpec::ExternalPath(&label),
+                    SelectedScratchOperandSpec::ExternalPath(&next_label),
+                    SelectedScratchOperandSpec::Scratch(&output),
+                ],
+                cwd: SELECTED_SCRATCH_GUEST_ROOT,
+                environment: &[],
+                timeout_seconds: 600,
+                quiet: true,
+            },
+            &RepositoryEnvironmentSnapshot::empty(),
+        )
+        .unwrap();
+    assert_eq!(next.process_index(), 1);
+    assert_eq!(next.predecessor(), Some(&captured));
+    assert_eq!(
+        next.occurrence_bytes(),
+        captured.occurrence_bytes() + b"recreated".len()
+    );
+    assert_eq!(
+        next.operation_at(label.event_index()),
+        current.operation_at(label.event_index())
+    );
+    assert!(
+        matches!(next.operation_at(next_label.event_index()), Some(SelectedScratchOperation::ExternalPath { path }) if path == &next_label)
+    );
+    assert!(
+        next.operations()
+            .any(|op| matches!(op, SelectedScratchOperation::Read { path } if path == &discarded))
+    );
+    assert_eq!(
+        next.seed_files()
+            .map(|(path, blob, mode)| (path, blob.bytes(), mode))
+            .collect::<Vec<_>>(),
+        [
+            ("discarded", b"recreated".as_slice(), 0o755),
+            ("out/result", b"first".as_slice(), 0o640)
+        ]
+    );
+    assert_eq!(
+        next.entries()
+            .iter()
+            .find(|e| e.path() == &empty)
+            .unwrap()
+            .mode(),
+        0o711
+    );
+}
+
+#[test]
+fn sequential_scratch_refuses_stale_results_and_caps_calls_and_operations() {
+    let resources = resources(128);
+    let mut prefix = finish(builder(&resources, SelectedScratchPolicy::plain())).unwrap();
+    let capture = |prefix: SelectedScratchPrefix| {
+        SelectedScratchProcessResult::capture(
+            prefix,
+            0,
+            b"",
+            b"",
+            [captured_entry("", 0o755, None)].into_iter(),
+        )
+        .unwrap()
+    };
+    let first = capture(prefix.dupe());
+    for index in 1..MAX_SELECTED_SCRATCH_PROCESSES {
+        prefix =
+            finish(SelectedScratchPrefixBuilder::resume(&prefix, capture(prefix.dupe())).unwrap())
+                .unwrap();
+        assert_eq!(prefix.process_index(), index);
+    }
+    assert!(matches!(
+        SelectedScratchPrefixBuilder::resume(&prefix, first),
+        Err(SelectedScratchError::ForeignOrigin)
+    ));
+    let mut after_last =
+        SelectedScratchPrefixBuilder::resume(&prefix, capture(prefix.dupe())).unwrap();
+    let path = after_last.path("after").unwrap();
+    assert_eq!(
+        after_last.read(&path).unwrap(),
+        SelectedScratchRead::Missing
+    );
+    assert_eq!(
+        finish(after_last),
+        Err(SelectedScratchError::LimitExceeded(
+            SelectedScratchLimit::Processes
+        ))
+    );
+    let tight = SelectedScratchPolicy::new(SelectedScratchLimits {
+        max_operations: 2,
+        ..SelectedScratchLimits::default()
+    })
+    .unwrap();
+    let prefix = finish(builder(&resources, tight)).unwrap();
+    let mut resumed =
+        SelectedScratchPrefixBuilder::resume(&prefix, capture(prefix.dupe())).unwrap();
+    resumed.path("only").unwrap();
+    assert_eq!(
+        resumed.path("extra"),
+        Err(SelectedScratchError::LimitExceeded(
+            SelectedScratchLimit::Operations
+        ))
+    );
 }

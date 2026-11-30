@@ -226,7 +226,7 @@ async fn selected_scratch_label_provenance_need_replay_and_typed_arguments() {
     );
     for label in labels {
         assert!(
-            matches!(&value.prefix().operations()[label.event_index()], SelectedScratchOperation::ExternalPath { path } if path.event_index() == label.event_index())
+            matches!(value.prefix().operation_at(label.event_index()), Some(SelectedScratchOperation::ExternalPath { path }) if path.event_index() == label.event_index())
         );
         assert!(label.selection().same_budget(resources.descriptor_budget()));
     }

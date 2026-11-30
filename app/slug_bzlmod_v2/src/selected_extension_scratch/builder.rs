@@ -7,6 +7,7 @@ use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageChargedPath;
 use slug_workspace_v2::ImageDescriptorReservation;
 
+use super::SelectedScratchProcessResult;
 use super::SelectedScratchResources;
 use super::types::*;
 use crate::HostSelectedExtensionOwner;
@@ -19,6 +20,8 @@ use crate::SelectedExtensionDownloadVerified;
 pub struct SelectedScratchPrefixBuilder {
     origin: BudgetedImageBlock<Origin>,
     operations: Vec<SelectedScratchOperation>,
+    first_operation: usize,
+    predecessor: Option<SelectedScratchProcessResult>,
     entries: Vec<SelectedScratchEntry>,
     // Drop vectors before returning their capacity/replacement credit.
     reservation: ImageDescriptorReservation,
@@ -85,6 +88,8 @@ impl SelectedScratchPrefixBuilder {
         let mut builder = Self {
             origin,
             operations: Vec::new(),
+            first_operation: 0,
+            predecessor: None,
             entries: Vec::new(),
             reservation: resources.descriptor_budget().try_reserve(0)?,
             occurrence_bytes: 0,
@@ -97,11 +102,77 @@ impl SelectedScratchPrefixBuilder {
             &mut builder.reservation,
             policy.limits().max_entries,
         )?;
-        builder
-            .entries
-            .push(SelectedScratchEntry::Directory { path: root });
+        builder.entries.push(SelectedScratchEntry::Directory {
+            path: root,
+            mode: 0o755,
+        });
         Ok(builder)
     }
+    /// Continue the current pass from its verified predecessor's complete
+    /// tree. Retain this pass's origin so already issued Path values stay valid.
+    pub fn resume(
+        current: &SelectedScratchPrefix,
+        result: SelectedScratchProcessResult,
+    ) -> Result<Self, SelectedScratchError> {
+        let resources = current.resources();
+        if !result.prefix().same_resources(resources) {
+            return Err(SelectedScratchError::ForeignResources);
+        }
+        if result.prefix() != current {
+            return Err(SelectedScratchError::ForeignOrigin);
+        }
+        let count = result.entries().len();
+        let mut builder = Self {
+            origin: current.0.get().origin.dupe(),
+            operations: Vec::new(),
+            first_operation: current.operation_count(),
+            entries: Vec::new(),
+            reservation: resources
+                .descriptor_budget()
+                .try_reserve(count * size_of::<SelectedScratchEntry>())?,
+            occurrence_bytes: result.occurrence_bytes(),
+            descriptor_bytes: result.descriptor_bytes(),
+            predecessor: Some(result.dupe()),
+            failed: None,
+        };
+        builder
+            .entries
+            .try_reserve_exact(count)
+            .map_err(|_| SelectedScratchError::Allocation)?;
+        if builder.entries.capacity() > count {
+            return Err(SelectedScratchError::Allocation);
+        }
+        for entry in result.entries() {
+            let relative = entry.path();
+            let path = match current
+                .entries()
+                .binary_search_by(|e| e.path().relative().cmp(relative))
+            {
+                Ok(index) => current.entries()[index].path().dupe(),
+                Err(_) => builder.make_path(relative)?,
+            };
+            let mode = entry.mode();
+            if mode & !0o777 != 0 {
+                return Err(SelectedScratchError::WrongKind);
+            }
+            builder.entries.push(match entry.blob() {
+                Some(blob) => SelectedScratchEntry::File {
+                    path,
+                    blob: blob.dupe(),
+                    mode,
+                },
+                None => SelectedScratchEntry::Directory { path, mode },
+            });
+        }
+        Ok(builder)
+    }
+
+    fn process_index(&self) -> usize {
+        self.predecessor
+            .as_ref()
+            .map_or(0, |prior| prior.prefix().process_index() + 1)
+    }
+
     fn resources(&self) -> &SelectedScratchResources {
         &self.origin.get().resources
     }
@@ -130,7 +201,14 @@ impl SelectedScratchPrefixBuilder {
         if !std::ptr::eq(path.0.get().origin.get(), self.origin.get()) {
             return Err(SelectedScratchError::ForeignOrigin);
         }
-        match self.operations.get(path.event_index()) {
+        let operation = match path.event_index().checked_sub(self.first_operation) {
+            Some(local) => self.operations.get(local),
+            None => self
+                .predecessor
+                .as_ref()
+                .and_then(|p| p.prefix().operation_at(path.event_index())),
+        };
+        match operation {
             Some(SelectedScratchOperation::ExternalPath { path: actual }) if actual == path => {
                 Ok(())
             }
@@ -147,14 +225,14 @@ impl SelectedScratchPrefixBuilder {
     }
     fn event(&mut self, extra: usize) -> Result<(), SelectedScratchError> {
         self.ready()?;
+        let ceiling = self.limits().max_operations - self.first_operation - self.process_index();
         add(
             self.operations.len(),
             1,
-            self.limits().max_operations,
+            ceiling,
             SelectedScratchLimit::Operations,
         )?;
         let descriptor = self.descriptor(extra)?;
-        let ceiling = self.limits().max_operations;
         slot(&mut self.operations, &mut self.reservation, ceiling)?;
         self.descriptor_bytes = descriptor;
         Ok(())
@@ -313,7 +391,7 @@ impl SelectedScratchPrefixBuilder {
             let reservation = self.resources().descriptor_budget().try_reserve(0)?;
             let path = SelectedScratchExternalPath(reservation.freeze(ExternalInner {
                 origin: self.origin.dupe(),
-                event_index: self.operations.len(),
+                event_index: self.first_operation + self.operations.len(),
                 spelling: self.text(spelling)?,
             })?);
             self.operations
@@ -388,14 +466,16 @@ impl SelectedScratchPrefixBuilder {
             if self.entry(parent).is_none() {
                 let parent = self.make_path(parent)?;
                 slot(&mut self.entries, &mut self.reservation, ceiling)?;
-                self.entries
-                    .push(SelectedScratchEntry::Directory { path: parent });
+                self.entries.push(SelectedScratchEntry::Directory {
+                    path: parent,
+                    mode: 0o755,
+                });
             }
         }
         let entry = SelectedScratchEntry::File {
             path: path.dupe(),
             blob: blob.dupe(),
-            executable,
+            mode: if executable { 0o755 } else { 0o644 },
         };
         if let Some(index) = self.entry(path.relative()) {
             self.entries[index] = entry;
@@ -405,6 +485,31 @@ impl SelectedScratchPrefixBuilder {
         }
         Ok(())
     }
+    pub fn read(
+        &mut self,
+        path: &SelectedScratchPath,
+    ) -> Result<SelectedScratchRead, SelectedScratchError> {
+        let result = (|| {
+            self.own_path(path)?;
+            self.event(path.guest_spelling().len())?;
+            self.operations
+                .push(SelectedScratchOperation::Read { path: path.dupe() });
+            Ok(
+                match self
+                    .entry(path.relative())
+                    .map(|index| &self.entries[index])
+                {
+                    Some(SelectedScratchEntry::File { blob, .. }) => {
+                        SelectedScratchRead::File(blob.dupe())
+                    }
+                    Some(SelectedScratchEntry::Directory { .. }) => SelectedScratchRead::Directory,
+                    None => SelectedScratchRead::Missing,
+                },
+            )
+        })();
+        self.remember(result)
+    }
+
     pub fn file(
         &mut self,
         path: &SelectedScratchPath,
@@ -481,6 +586,12 @@ impl SelectedScratchPrefixBuilder {
         inherited: &RepositoryEnvironmentSnapshot,
     ) -> Result<SelectedScratchPrefix, SelectedScratchError> {
         self.ready()?;
+        let process_index = self.process_index();
+        if process_index >= MAX_SELECTED_SCRATCH_PROCESSES {
+            return Err(SelectedScratchError::LimitExceeded(
+                SelectedScratchLimit::Processes,
+            ));
+        }
         if call.arguments.is_empty()
             || call.timeout_seconds == 0
             || !(call.cwd == SELECTED_SCRATCH_GUEST_ROOT || call.cwd.starts_with("/__slug_module/"))
@@ -608,6 +719,9 @@ impl SelectedScratchPrefixBuilder {
             PrefixInner {
                 origin: self.origin,
                 operations: self.operations,
+                first_operation: self.first_operation,
+                predecessor: self.predecessor,
+                process_index,
                 entries: self.entries,
                 process,
                 occurrence_bytes: self.occurrence_bytes,

@@ -71,7 +71,7 @@ impl SelectedToolSourceSelection {
                 SelectionKind::Scratch { entry_index }
             }
             SelectedScratchOperand::ExternalPath(path) => {
-                if !prefix.operations().iter().any(|op| {
+                if !prefix.operations().any(|op| {
                     matches!(op, SelectedScratchOperation::ExternalPath { path: issued } if issued == path)
                 }) {
                     return Err(SelectedToolSourceError::InvalidRequest);

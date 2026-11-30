@@ -633,6 +633,54 @@ ext=module_extension(implementation=impl)
                 for removed in ["fresh", "discard", "transient"] {
                     assert_eq!(entry(removed), None);
                 }
+                let mut next = slug_bzlmod_v2::SelectedScratchPrefixBuilder::resume(
+                    result.prefix(),
+                    result.dupe(),
+                )
+                .unwrap();
+                let changed = next.path("result").unwrap();
+                next.file(&changed, b"replacement", true).unwrap();
+                let next = next
+                    .finish(
+                        slug_bzlmod_v2::SelectedScratchProcessSpec {
+                            arguments: &[slug_bzlmod_v2::SelectedScratchOperandSpec::Literal(
+                                "next",
+                            )],
+                            cwd: result.prefix().policy().guest_root(),
+                            environment: &[],
+                            timeout_seconds: 600,
+                            quiet: true,
+                        },
+                        result.prefix().process().inherited_environment(),
+                    )
+                    .unwrap();
+                let restored = tempfile::tempdir().unwrap();
+                let root = fs::File::open(restored.path()).unwrap();
+                workspace.seed_next_for_test(&root, &next).unwrap();
+                let path = restored.path();
+                assert_eq!(fs::read(path.join("result")).unwrap(), b"replacement");
+                assert_eq!(
+                    fs::read(path.join("output/final")).unwrap(),
+                    contents.as_slice()
+                );
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(path.join("output/final"))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600
+                );
+                assert_eq!(
+                    fs::metadata(path.join("empty"))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o700
+                );
+                assert!(!path.join("discard").exists());
             }
             ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")

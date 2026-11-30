@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::SelectedScratchEntry;
-use slug_bzlmod_v2::SelectedScratchOperation;
+use slug_bzlmod_v2::SelectedScratchPrefix;
 use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
@@ -102,62 +102,7 @@ impl SelectedScratchVolume {
     ) -> Result<(), PhysicalRootError> {
         check(&self.scope, active)?;
         let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
-        let prefix = self.prefix.prefix();
-        let limits = prefix.policy().limits();
-        let rooted = RootIo::new(
-            &self.root,
-            RootIoLimits {
-                max_path_bytes: limits
-                    .max_path_bytes
-                    .saturating_sub(SELECTED_SCRATCH_ROOT.len() + 1),
-                max_name_bytes: 255,
-                max_depth: limits.max_depth,
-                max_entries: limits.max_entries,
-                max_directory_name_bytes: limits.max_descriptor_bytes,
-                max_file_bytes: limits.max_file_bytes as u64,
-                max_link_bytes: 0,
-            },
-        )?;
-        for operation in prefix.operations() {
-            check(&self.scope, active)?;
-            let (path, bytes, executable) = match operation {
-                SelectedScratchOperation::File {
-                    path,
-                    blob,
-                    executable,
-                } => (path, blob.bytes(), *executable),
-                SelectedScratchOperation::Download { path, blob } => {
-                    let request = blob
-                        .download()
-                        .ok_or(PhysicalRootError::Reservation)?
-                        .request();
-                    (path, blob.bytes(), request.executable())
-                }
-                _ => continue,
-            };
-            let relative = Path::new(path.relative());
-            let parent = relative.parent().ok_or(PhysicalRootError::Reservation)?;
-            rooted.ensure_directory(parent, 0o755)?;
-            self.scope
-                .charge(SourceCounter::WrittenBytes, bytes.len() as u64)?;
-            rooted.write_file(
-                relative,
-                bytes,
-                if executable { 0o755 } else { 0o644 },
-                WriteMode::ReplaceRegular,
-                &|| check(&self.scope, active).is_ok(),
-            )?;
-        }
-        for entry in prefix.entries() {
-            check(&self.scope, active)?;
-            if let SelectedScratchEntry::Directory { path } = entry {
-                let relative = Path::new(path.relative());
-                rooted.ensure_directory(relative, 0o755)?;
-                rooted
-                    .open_directory(relative)?
-                    .set_permissions(std::fs::Permissions::from_mode(entry.mode()))?;
-            }
-        }
+        seed_root(&self.root, self.prefix.prefix(), &self.scope, active)?;
         if backing_identity_for_quota(&self.root, SELECTED_SCRATCH_QUOTA)? != self.mount.attached {
             return Err(PhysicalRootError::Backing);
         }
@@ -174,6 +119,51 @@ impl SelectedScratchVolume {
         let quota = super::quota::facts_for_quota(&self.root, SELECTED_SCRATCH_QUOTA).unwrap();
         quota.inodes - quota.used_inodes
     }
+}
+
+pub(super) fn seed_root(
+    root: &File,
+    prefix: &SelectedScratchPrefix,
+    scope: &SourceServiceScope,
+    active: &dyn Fn() -> bool,
+) -> Result<(), PhysicalRootError> {
+    let limits = prefix.policy().limits();
+    let rooted = RootIo::new(
+        root,
+        RootIoLimits {
+            max_path_bytes: limits
+                .max_path_bytes
+                .saturating_sub(SELECTED_SCRATCH_ROOT.len() + 1),
+            max_name_bytes: 255,
+            max_depth: limits.max_depth,
+            max_entries: limits.max_entries,
+            max_directory_name_bytes: limits.max_descriptor_bytes,
+            max_file_bytes: limits.max_file_bytes as u64,
+            max_link_bytes: 0,
+        },
+    )?;
+    for (path, blob, mode) in prefix.seed_files() {
+        check(scope, active)?;
+        let relative = Path::new(path);
+        let bytes = blob.bytes();
+        let parent = relative.parent().ok_or(PhysicalRootError::Reservation)?;
+        rooted.ensure_directory(parent, 0o755)?;
+        scope.charge(SourceCounter::WrittenBytes, bytes.len() as u64)?;
+        rooted.write_file(relative, bytes, mode, WriteMode::ReplaceRegular, &|| {
+            check(scope, active).is_ok()
+        })?;
+    }
+    for entry in prefix.entries().iter().rev() {
+        check(scope, active)?;
+        if let SelectedScratchEntry::Directory { path, .. } = entry {
+            let relative = Path::new(path.relative());
+            rooted.ensure_directory(relative, 0o755)?;
+            rooted
+                .open_directory(relative)?
+                .set_permissions(std::fs::Permissions::from_mode(entry.mode()))?;
+        }
+    }
+    check(scope, active)
 }
 
 struct Bootstrap {

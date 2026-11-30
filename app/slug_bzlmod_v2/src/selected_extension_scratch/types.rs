@@ -7,6 +7,7 @@ use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageChargedPath;
 use slug_workspace_v2::ImageDescriptorBudgetError;
 
+use super::SelectedScratchProcessResult;
 use super::SelectedScratchResources;
 use super::budget::PayloadReservation;
 use crate::HostSelectedExtensionOwner;
@@ -85,6 +86,8 @@ impl Default for SelectedScratchPolicy {
         Self::plain()
     }
 }
+pub const MAX_SELECTED_SCRATCH_PROCESSES: usize = 4;
+
 pub const SELECTED_SCRATCH_GUEST_ROOT: &str = "/__slug_module";
 
 pub(super) fn check_relative(
@@ -124,6 +127,7 @@ pub(super) fn check_relative(
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub enum SelectedScratchLimit {
     Operations,
+    Processes,
     Entries,
     Depth,
     PathBytes,
@@ -367,37 +371,43 @@ pub enum SelectedScratchOperation {
     ExternalPath {
         path: SelectedScratchExternalPath,
     },
+    Read {
+        path: SelectedScratchPath,
+    },
+}
+#[derive(Clone, Debug, Eq, PartialEq, Allocative)]
+pub enum SelectedScratchRead {
+    File(SelectedScratchBlob),
+    Directory,
+    Missing,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Allocative)]
 pub enum SelectedScratchEntry {
     Directory {
         path: SelectedScratchPath,
+        mode: u32,
     },
     File {
         path: SelectedScratchPath,
         blob: SelectedScratchBlob,
-        executable: bool,
+        mode: u32,
     },
 }
 impl SelectedScratchEntry {
     pub fn path(&self) -> &SelectedScratchPath {
         match self {
-            Self::Directory { path } | Self::File { path, .. } => path,
+            Self::Directory { path, .. } | Self::File { path, .. } => path,
         }
     }
     pub fn blob(&self) -> Option<&SelectedScratchBlob> {
         match self {
             Self::File { blob, .. } => Some(blob),
-            _ => None,
+            Self::Directory { .. } => None,
         }
     }
     pub fn mode(&self) -> u32 {
         match self {
-            Self::Directory { .. } => 0o755,
-            Self::File {
-                executable: true, ..
-            } => 0o755,
-            Self::File { .. } => 0o644,
+            Self::Directory { mode, .. } | Self::File { mode, .. } => *mode,
         }
     }
 }
@@ -496,6 +506,9 @@ impl fmt::Debug for SelectedScratchProcessCall {
 pub(super) struct PrefixInner {
     pub origin: BudgetedImageBlock<Origin>,
     pub operations: Vec<SelectedScratchOperation>,
+    pub first_operation: usize,
+    pub predecessor: Option<SelectedScratchProcessResult>,
+    pub process_index: usize,
     pub entries: Vec<SelectedScratchEntry>,
     pub process: SelectedScratchProcessCall,
     pub occurrence_bytes: usize,
@@ -517,9 +530,78 @@ impl SelectedScratchPrefix {
     pub fn policy(&self) -> &SelectedScratchPolicy {
         &self.0.get().origin.get().policy
     }
-    pub fn operations(&self) -> &[SelectedScratchOperation] {
+    /// Recorded operations in source order across completed process boundaries.
+    /// Process calls themselves are carried by the linked checkpoints.
+    pub fn operations(&self) -> impl ExactSizeIterator<Item = &SelectedScratchOperation> {
+        (0..self.operation_count()).map(|index| {
+            self.operation_at(index)
+                .expect("contiguous scratch operations")
+        })
+    }
+
+    pub fn operation_at(&self, index: usize) -> Option<&SelectedScratchOperation> {
+        let inner = self.0.get();
+        match index.checked_sub(inner.first_operation) {
+            Some(local) => inner.operations.get(local),
+            None => self.predecessor()?.prefix().operation_at(index),
+        }
+    }
+
+    pub fn operation_count(&self) -> usize {
+        self.0.get().first_operation + self.local_operations().len()
+    }
+
+    fn local_operations(&self) -> &[SelectedScratchOperation] {
         &self.0.get().operations
     }
+
+    pub fn process_index(&self) -> usize {
+        self.0.get().process_index
+    }
+
+    pub fn predecessor(&self) -> Option<&SelectedScratchProcessResult> {
+        self.0.get().predecessor.as_ref()
+    }
+    /// Later launches start from the realized tree. The cumulative transcript
+    /// still carries every original write, including overwritten occurrences.
+    pub fn seed_files(&self) -> impl Iterator<Item = (&str, &SelectedScratchBlob, u32)> {
+        let (realized, writes) = if self.predecessor().is_some() {
+            (self.entries(), &[][..])
+        } else {
+            (&[][..], self.local_operations())
+        };
+        let restored = realized
+            .iter()
+            .filter_map(|entry| Some((entry.path().relative(), entry.blob()?, entry.mode())));
+        let initial = writes.iter().filter_map(|operation| match operation {
+            SelectedScratchOperation::File {
+                path,
+                blob,
+                executable,
+            } => Some((
+                path.relative(),
+                blob,
+                if *executable { 0o755 } else { 0o644 },
+            )),
+            SelectedScratchOperation::Download { path, blob } => {
+                let download = blob
+                    .download()
+                    .expect("download operation retains verified bytes");
+                Some((
+                    path.relative(),
+                    blob,
+                    if download.request().executable() {
+                        0o755
+                    } else {
+                        0o644
+                    },
+                ))
+            }
+            _ => None,
+        });
+        restored.chain(initial)
+    }
+
     pub fn entries(&self) -> &[SelectedScratchEntry] {
         &self.0.get().entries
     }
