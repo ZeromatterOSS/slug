@@ -791,7 +791,7 @@ pub struct RepositoryMaterializationEpochEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct RepositoryMaterializationResultEpoch {
     workspace: NormalizedAbsolutePath,
-    entries: Arc<SmallMap<CanonicalRepoName, RepositoryMaterializationEpochEntry>>,
+    entries: Arc<SmallMap<CanonicalRepoName, Arc<RepositoryMaterializationEpochEntry>>>,
     retained_generated: Option<Arc<[Arc<RepositoryMaterializationEpochEntry>]>>,
 }
 
@@ -918,7 +918,7 @@ impl RepositoryMaterializationResultEpoch {
                 .canonical_repo
                 .cmp(&right.request.id.canonical_repo)
         });
-        let mut result: SmallMap<CanonicalRepoName, RepositoryMaterializationEpochEntry> =
+        let mut result: SmallMap<CanonicalRepoName, Arc<RepositoryMaterializationEpochEntry>> =
             SmallMap::with_capacity(entries.len());
         for entry in entries {
             let canonical_repo = entry.request.id.canonical_repo.clone();
@@ -950,7 +950,7 @@ impl RepositoryMaterializationResultEpoch {
                     }
                 });
             }
-            result.insert(canonical_repo, entry);
+            result.insert(canonical_repo, Arc::new(entry));
         }
         Ok(Self {
             workspace,
@@ -1028,7 +1028,7 @@ impl RepositoryMaterializationResultEpoch {
         &self,
         repository: &CanonicalRepoName,
     ) -> Option<&RepositoryMaterializationEpochEntry> {
-        self.entries.get(repository)
+        self.entries.get(repository).map(Arc::as_ref)
     }
 
     fn get(
@@ -1036,7 +1036,7 @@ impl RepositoryMaterializationResultEpoch {
         request: &RepositoryMaterializationRequest,
     ) -> Option<&RepositoryMaterializationEpochEntry> {
         (self.workspace == request.id.workspace)
-            .then(|| self.entries.get(&request.id.canonical_repo))
+            .then(|| self.entry_for_repository(&request.id.canonical_repo))
             .flatten()
     }
 }

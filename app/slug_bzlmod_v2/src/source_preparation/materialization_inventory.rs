@@ -19,7 +19,7 @@ impl RepositoryMaterializationResultEpoch {
         if self.entries.len() > maximum {
             return Err(RepositoryMaterializationInstanceLookupError::TooManyEntries);
         }
-        Ok(self.entries.values())
+        Ok(self.entries.values().map(Arc::as_ref))
     }
 
     /// Complete retained incarnation guards, not successful request results.
@@ -64,13 +64,7 @@ impl RepositoryMaterializationResultEpoch {
             return Err(E::RetainedOutputLimit);
         }
         for entry in mine {
-            insert(
-                &mut retained,
-                entry.as_ref(),
-                Some(entry),
-                &self.workspace,
-                maximum,
-            )?;
+            insert(&mut retained, entry, &self.workspace, maximum)?;
         }
         if let Some(previous) = previous {
             let old = previous.retained_generated.as_deref().unwrap_or(&[]);
@@ -78,24 +72,18 @@ impl RepositoryMaterializationResultEpoch {
                 return Err(E::RetainedOutputLimit);
             }
             for entry in old {
-                insert(
-                    &mut retained,
-                    entry.as_ref(),
-                    Some(entry),
-                    &self.workspace,
-                    maximum,
-                )?;
+                insert(&mut retained, entry, &self.workspace, maximum)?;
             }
             // Migration from a successful old-style active input is lossless.
             for entry in previous.entries.values() {
                 if generated(entry) {
-                    insert(&mut retained, entry, None, &self.workspace, maximum)?;
+                    insert(&mut retained, entry, &self.workspace, maximum)?;
                 }
             }
         }
         for entry in self.entries.values() {
             if generated(entry) {
-                insert(&mut retained, entry, None, &self.workspace, maximum)?;
+                insert(&mut retained, entry, &self.workspace, maximum)?;
             }
         }
         retained.sort_by(|a, b| {
@@ -130,8 +118,7 @@ fn root(entry: &RepositoryMaterializationEpochEntry) -> Option<(&Path, PathObser
 }
 fn insert(
     out: &mut Vec<Arc<RepositoryMaterializationEpochEntry>>,
-    entry: &RepositoryMaterializationEpochEntry,
-    guard: Option<&Arc<RepositoryMaterializationEpochEntry>>,
+    entry: &Arc<RepositoryMaterializationEpochEntry>,
     workspace: &NormalizedAbsolutePath,
     maximum: usize,
 ) -> Result<(), RepositoryMaterializationResultEpochError> {
@@ -165,7 +152,7 @@ fn insert(
     for prior in out.iter() {
         let (old, old_instance) = root(prior).ok_or(E::InvalidRetainedOutput)?;
         if old_instance == instance || old == path {
-            if prior.as_ref() == entry {
+            if prior == entry {
                 return Ok(());
             }
             return Err(E::ConflictingRetainedOutput);
@@ -177,9 +164,6 @@ fn insert(
     if out.len() == maximum {
         return Err(E::RetainedOutputLimit);
     }
-    out.push(match guard {
-        Some(guard) => guard.clone(),
-        None => Arc::new(entry.clone()),
-    });
+    out.push(entry.clone());
     Ok(())
 }

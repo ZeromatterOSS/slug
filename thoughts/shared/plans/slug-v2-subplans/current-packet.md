@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Core sweep][installed-sweep] passed 1,220 ordinary cases across two launches.
-[Rooted names][source-archive-phases] reuse bounded scratch.
+[Rooted names][source-archive-phases] reuse scratch.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -36,8 +36,8 @@ capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71)
 [Quota, reader release and nested Host proc][installed-quota] passed.
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
-[Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
-narrow invalidation. [Path deltas][path-deltas] keep recovery and cut mean Build
+[Workspace][scoped-workspace] scopes invalidation.
+[Materialization][scoped-materialization] shares rows. [Path deltas][path-deltas] keep recovery and cut mean Build
 from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Path retries][native-retry-cohorts] spent 688 ms in graph. Batching and Lstat
@@ -180,7 +180,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
 [scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
-[scoped-materialization]: wp1225-scoped-materialization-inputs-2026-11-28.json
+[scoped-materialization]: wp1225-materialization-row-sharing-2026-11-29.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json

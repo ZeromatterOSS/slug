@@ -1,0 +1,167 @@
+{
+  "source": "04dda4c5e5b936b296326126e4adf31c52fbe2ea",
+  "change": "Store each immutable result once per epoch. Scoped DICE input staging, legacy projection and generated inventory retention clone its Arc while preserving full equality, unchanged publication and exact revocation. The map stores an Arc pointer per row and the result is separately allocated.",
+  "prior": [
+    "wp1225-rooted-name-reuse-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-scoped-materialization-inputs-2026-11-28.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "Pass both round orders explicitly and verify actual variant sequences.",
+  "allocation_witness": "Existing DICE tests now verify pointer identity across the active epoch, its injected slot and a retired output guard. The earlier profiled fixture attempted 47,641 scoped slot updates. No current heap-allocation census was taken.",
+  "images": {
+    "baseline": "c723c1438f7e3aaa942aa1214fd24f1a43c40f7908b4d81b195dbad99157201f",
+    "candidate": "33416c85067b50599404ee2b3fbd46d58b9a7df07b3436081f967ad0b7be14cb"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6783169463,
+        4867928563,
+        648928
+      ],
+      [
+        "candidate",
+        6637869467,
+        4724252053,
+        652996
+      ],
+      [
+        "candidate",
+        6622179746,
+        4705191918,
+        656472
+      ],
+      [
+        "baseline",
+        6620199768,
+        4721384032,
+        649684
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6631021181,
+        4713597921,
+        657164
+      ],
+      [
+        "baseline",
+        6642102515,
+        4734964957,
+        652572
+      ],
+      [
+        "baseline",
+        6639516775,
+        4723336310,
+        646192
+      ],
+      [
+        "candidate",
+        6664838915,
+        4726589353,
+        652204
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      145299996,
+      143676510,
+      1.006269
+    ],
+    [
+      -1979978,
+      16192114,
+      1.010448
+    ],
+    [
+      11081334,
+      21367036,
+      1.007037
+    ],
+    [
+      -25322140,
+      -3253043,
+      1.009304
+    ]
+  ],
+  "median_wall_savings_ns": 4550678,
+  "validation": "Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "o3_focused_tests": {
+    "slug_bzlmod_v2": 15,
+    "slug_core_v2": 10
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.ms.fAZIIo/summary.json",
+      7692,
+      "dc0d8656490a93b19e41193c1c0f73190d493ecc28e04cdef7890b9843ca7226"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.mv.ydMAzs/summary.json",
+      7692,
+      "0f12a2c0c48d7ecda20fd0eb0e8b04b9948fdd5671f1de99744fc138f65364b3"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/slug_bzlmod_v2-preflight.tail",
+      57,
+      "eeccc490ea06d18e2bbf2ec8d86d13c40febc52f5efb0edfa48fa03edee3d438"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/slug_bzlmod_v2-tests.tail",
+      2132,
+      "1fd634de603b2fbcf84ddf8027c93750b6b86e023d2bbb2fb489c9a8ef23d4c3"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/slug_core_v2-preflight.tail",
+      57,
+      "13fd6f027bcbf949c243296cbb1b55bb66dc14b4394ba4641439ab82d9ac10ca"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/slug_core_v2-tests.tail",
+      1259,
+      "a8b2ba8440280acba452bd9d5f174a9a853522927f59e02407410a7a825d8abe"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/materialization.patch",
+      9500,
+      "1f937782ba2b721847f08004deaa6ec894ff037cc9fa82c3d4312002d6b98c54"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-sharing.tDeTNR/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ]
+  ],
+  "decision": "Keep single ownership of each immutable row. The four paired wall times range from 25 ms slower to 145 ms faster with a 5 ms median improvement. Peak RSS rose by 0.6% to 1.0%. These observations do not establish a whole-Build speedup."
+}

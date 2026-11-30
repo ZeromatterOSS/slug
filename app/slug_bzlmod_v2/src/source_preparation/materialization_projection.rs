@@ -64,9 +64,7 @@ impl RepositoryMaterializationObservation {
         if epoch.workspace() != context.workspace() {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
-        let entry = epoch
-            .entry_for_repository(&request.id.canonical_repo)
-            .map(|entry| Arc::new(entry.clone()));
+        let entry = epoch.entries.get(&request.id.canonical_repo).cloned();
         Self::from_entry(context, request, entry)
     }
 

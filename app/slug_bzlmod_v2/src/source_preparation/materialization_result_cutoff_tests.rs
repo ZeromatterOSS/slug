@@ -195,18 +195,15 @@ async fn unrelated_updates(scoped: bool) {
     let with_inventory = epoch([local(a.clone())])
         .retaining_generated_outputs(Some(&old), 4)
         .unwrap();
-    let retired = old
+    let old_entry = old
         .entry_for_repository(&CanonicalRepoName::new("retained+").unwrap())
-        .unwrap()
-        .request
-        .clone();
-    assert_eq!(
-        with_inventory
-            .borrowed_retained_generated(&workspace(), 4)
-            .unwrap()
-            .len(),
-        1
-    );
+        .unwrap();
+    let retired = old_entry.request.clone();
+    let retained = with_inventory
+        .borrowed_retained_generated(&workspace(), 4)
+        .unwrap();
+    assert_eq!(retained.len(), 1);
+    assert!(std::ptr::eq(retained[0].as_ref(), old_entry));
     tx = publish_with_mode(tx, with_inventory, staged.as_mut()).await;
     let checks = counter.checks.load(Ordering::Relaxed);
     assert!(RepositoryMaterializationResultKey::equality(
@@ -300,6 +297,17 @@ async fn scoped_absence_and_conflict_shadow_the_legacy_result_and_keep_old_revis
         .inject_active_inputs(&mut update, &mut staged)
         .unwrap();
     let mut active = update.commit().await;
+    let injected = active
+        .compute(
+            &super::materialization_inputs::RepositoryMaterializationResultInputKey(a.id.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(std::ptr::eq(
+        injected.as_ref(),
+        legacy.entry_for_repository(&a.id.canonical_repo).unwrap(),
+    ));
     assert!(RepositoryMaterializationResultKey::equality(
         &earlier,
         &query(&mut active, &a).await

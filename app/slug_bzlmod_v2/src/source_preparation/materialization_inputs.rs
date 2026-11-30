@@ -82,9 +82,7 @@ impl RepositoryMaterializationResultEpoch {
                         workspace: self.workspace.dupe(),
                         canonical_repo: repository.clone(),
                     });
-                let value = self
-                    .entry_for_repository(repository)
-                    .map(|entry| Arc::new(entry.clone()));
+                let value = self.entries.get(repository).cloned();
                 (key, value)
             })
             .collect::<Vec<_>>();
