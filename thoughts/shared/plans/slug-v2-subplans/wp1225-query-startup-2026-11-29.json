@@ -346,5 +346,18 @@
       "artifact_sha256": "0031bca662cd17723c0c3ef98df0e962391f14d5b0e01f7df097d985e36a5b39"
     },
     "raw": ["/var/tmp/slug-wp425-startup-argv.HeNWWM/allocations.json", 1884, "a17e89d252d295687e4416007927d8cc495f1a07f65279c9e53fc66199f62445"]
+  },
+  "current_recheck": {
+    "slug_source": "ebc3731973d90f87afdeae725b9acc23ebe45794",
+    "slug_sha256": "5ad3e01f29f574768cb2249024208771bc61fa9d3e2ccc57a0b130c93fc7e550",
+    "scope": "Eight rotated, output-checked pairs with installed Slug at O3 and the same pinned Bazel and Zabel images and registry. Both daemon modes verified the same PID and start tick across the pair. Both one-shot modes launched fresh processes for each call.",
+    "columns": ["first_median_ns", "repeat_median_ns"],
+    "medians": {
+      "bazel": [785001041.5, 19674210.5],
+      "slug-daemon": [31738039.5, 1782317.0],
+      "slug-one-shot": [28763573.0, 28536532.0],
+      "zabel": [24434950.0, 23250134.5]
+    },
+    "raw": ["/var/tmp/slug-wp425-startup-recheck.uKNggK/startup.json", 1854, "c9ba7622afce2d00a1bce9626e5976f6053723c722e7cfc9864b978509884e7b"]
   }
 }

@@ -144,7 +144,7 @@ closure [remain open][readiness]. Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] primes both daemons with empty CAS/AC.
 Wall 2.10×–2.24× vs 1.25×, RSS 0.64×–0.65×. 56 frozen digests arrive separately.
-[Query medians][startup-query] (first/repeat ms) are Bazel 784/18, Slug 32/1.8 and Zabel 22/22.
+[Query medians][startup-query] (first/repeat ms) are Bazel 785/20, Slug 32/1.8 and Zabel 24/23.
 
 ## Evidence and history
 
