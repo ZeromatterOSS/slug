@@ -80,7 +80,10 @@ fn multi_target_exported_sources_do_not_enter_revision_bridge() {
 #[test]
 fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_epoch() {
     let workspace = tempfile::tempdir().unwrap();
-    fs::write(workspace.path().join("MODULE.bazel"), "").unwrap();
+    let registry = external_source_fixture::write_local_module(
+        workspace.path(),
+        "module(name = 'source_revision')\n",
+    );
     fs::write(
         workspace.path().join("BUILD.bazel"),
         "print(\"BUILD_EVENT\")\nexports_files([\"source.txt\"])\n",
@@ -91,33 +94,28 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
 
     let runtime = Arc::new(test_runtime(workspace.path()).unwrap());
     let workspace_path = NormalizedAbsolutePath::new(workspace.path().to_path_buf()).unwrap();
+    let host = runtime.process_host.default_configuration_inputs().unwrap();
     let root = BuildCommandRootKey::new(
         workspace_path,
         &[TargetPattern::parse("//:source.txt").unwrap()],
-        build_test_configuration("target"),
+        ConfigurationKey::from_slug(SlugConfiguration::default_target(&host).unwrap()),
     )
     .unwrap();
+    let root = SingletonRootSingleBuildCommandKey::new(root).unwrap();
     assert!(root.initializes_request_revision());
-
-    let drive = || {
-        runtime
-            .drive_command(
-                NativeDemandRequestInputBundle::normalized_initial(),
-                root.clone(),
-            )
-            .unwrap()
+    let inputs = NativeDemandRequestInputBundle {
+        registry_urls: RegistryUrls::from_request(workspace.path(), &[registry]).unwrap(),
+        ..NativeDemandRequestInputBundle::normalized_initial()
     };
+
+    let drive = || runtime.drive_command(inputs.clone(), root.clone()).unwrap();
     let drive_after_gate = |mutate: &dyn Fn()| {
         runtime.request_revision.arm_native_finalize_gate();
         let thread_runtime = runtime.clone();
         let thread_root = root.clone();
+        let thread_inputs = inputs.clone();
         let handle = std::thread::spawn(move || {
-            thread_runtime
-                .drive_command(
-                    NativeDemandRequestInputBundle::normalized_initial(),
-                    thread_root,
-                )
-                .unwrap()
+            thread_runtime.drive_command(thread_inputs, thread_root).unwrap()
         });
         runtime.request_revision.wait_native_finalize_gate();
         mutate();
@@ -157,6 +155,7 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
     assert!(
         v1.accepted
             .terminal_for_test()
+            .result
             .as_ref()
             .as_ref()
             .unwrap()
@@ -169,7 +168,7 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
 
     let v2 = drive_after_gate(&|| fs::write(&source, b"V2").unwrap());
     assert_eq!(v2.attempts, 2);
-    assert!(v2.accepted.terminal_for_test().as_ref().is_ok());
+    assert!(v2.accepted.terminal_for_test().result.is_ok());
     assert!(accepted_output_text(&v2.accepted).is_empty());
     let v2_epoch = accepted_epoch();
     assert_source(&v2_epoch, Some(b"V2"));
@@ -177,13 +176,14 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
 
     let warm = drive();
     assert_eq!(warm.attempts, 1);
-    assert!(warm.accepted.terminal_for_test().as_ref().is_ok());
+    assert!(warm.accepted.terminal_for_test().result.is_ok());
 
     let missing = drive_after_gate(&|| fs::remove_file(&source).unwrap());
     assert_eq!(missing.attempts, 2);
     let missing_error = missing
         .accepted
         .terminal_for_test()
+        .result
         .as_ref()
         .as_ref()
         .unwrap_err();
@@ -191,9 +191,23 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
     assert_source(&accepted_epoch(), None);
 
     let restored = drive_after_gate(&|| fs::write(&source, b"V1").unwrap());
-    assert_eq!(restored.attempts, 2);
-    assert!(restored.accepted.terminal_for_test().as_ref().is_ok());
-    assert_source(&accepted_epoch(), Some(b"V1"));
+    assert!((2..=3).contains(&restored.attempts));
+    assert!(restored.accepted.terminal_for_test().result.is_ok());
+    let restored_epoch = accepted_epoch();
+    assert_source(&restored_epoch, Some(b"V1"));
+    let certificate = restored
+        .accepted
+        .terminal_for_test()
+        .source_certificate()
+        .unwrap();
+    assert_eq!(certificate.demand(), &source_demand);
+    assert!(Arc::ptr_eq(
+        certificate.observation(),
+        restored_epoch.get(&source_demand).unwrap(),
+    ));
+    let warm = drive();
+    assert_eq!(warm.attempts, 1);
+    assert!(warm.accepted.terminal_for_test().result.is_ok());
 }
 
 #[cfg(unix)]

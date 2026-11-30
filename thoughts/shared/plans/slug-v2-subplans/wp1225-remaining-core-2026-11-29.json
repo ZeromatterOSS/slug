@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 22,
+  "remaining": 19,
   "raw_columns": [
     "path",
     "bytes",
@@ -106,6 +106,28 @@
     "wall_seconds": 11.522,
     "raw": [
       ["/tmp/slug-wp425-neutral-wrapper.supje8/replays.json", 684, "a7481cfe42540653a070379cf00f16b4b55c5daa7e2d2df824f3bfea388d3179"]
+    ]
+  },
+  "public_command_fixtures": {
+    "base": "3b53870cdde9e73c25af53f09c55210916373c96",
+    "change": "Exercise the public singleton root with local modules and the exact restored source Arc. Keep cquery retry bounds and verify the requested root at every activation. Use a failing Starlark sibling to test error sidecars.",
+    "fixed": [
+      "runtime::dice::tests::build_command_tests::root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_epoch",
+      "runtime::dice::tests::cquery_drives_only_the_requested_root_across_platform_retries",
+      "runtime::dice::tests::cquery_analysis_error_retains_sidecars_from_successful_sibling_roots"
+    ],
+    "artifact_sha256": "49cf1f21ea0c829f1b50437cbfbaad806f7a4aadd865d2a075b25b261e1c4b83",
+    "passed": 5,
+    "wall_seconds": 32.609,
+    "raw": [
+      ["/tmp/slug-wp425-source-command-fixtures.JD5TwW/replays.json", 1083, "4e5ff52cb4eb07252b71899ef4fa686307a7d5b3fdcd82f97cd4739b196ec8d6"]
+    ]
+  },
+  "registered_toolchain_probe": {
+    "base": "ab21874c9cc4117282f9d6de2283efc10e353102",
+    "result": "Pinned declaration inputs advance all seven blocked cases to later failures. The direct Build fixture lacks the Host transaction for winsdk_configure. The two controls pass.",
+    "raw": [
+      ["/tmp/slug-wp425-registered-fixture.0u5ziU/replays.json", 2045, "c26a122ccb2dc07cde1cd92873c62354771ef8b88ed9d9d04fca5257ffd85575"]
     ]
   },
   "repository_composition": {
