@@ -1,0 +1,245 @@
+{
+  "source": "55d4bf6a2",
+  "prior": [
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-grouped-archive-read-census-2026-11-29.json",
+    "wp1225-retained-cpu-samples-2026-11-29.json",
+    "wp1225-required-sha-backends-2026-11-29.json"
+  ],
+  "scope": "Pinned Rust fixture, exact CrateInfo on fresh retained Slug daemons, then empty verified NativeLink 1.7.1 and exact Builds. CPU sampling and stock ThinLTO comparison use separate runs. Four ordered worker outputs and complete closures agree in all six runs.",
+  "images_sha256": {
+    "stock_o3": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "thin_lto_o3": "398a16a9ba10507647fe43c1a34c813255bc19ae8b34b59c8185b96fe3416f82",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "cpu": {
+    "method": "Sample owned daemon userspace CPU every 1 ms on its live threads. Authenticate exact PID generation and executable inode. Report flat executable symbol IPs in the monotonic intervals around first worker queue. Helper subprocess CPU and unsampled threads are outside coverage. No lost records or ring overruns. Only folded profiles are retained.",
+    "columns": [
+      "lane",
+      "build_ns",
+      "first_queue_ms",
+      "attached_thread_lifetimes",
+      "prequeue_samples",
+      "prequeue_slug_samples",
+      "prequeue_leaf_samples",
+      "postqueue_samples",
+      "postqueue_sha_samples"
+    ],
+    "leaf_order": [
+      "sha2::sha256::x86::digest_blocks",
+      "slug_bzlmod_v2::repository_workspace::body::codec::decode",
+      "<alloc::sync::Arc<T,A> as core::hash::Hash>::hash",
+      "starlark_map::hashed::Hashed<K>::new"
+    ],
+    "lanes": [
+      [
+        "0-slug",
+        6303191799,
+        4633.881,
+        63,
+        2669,
+        2283,
+        [
+          1008,
+          134,
+          78,
+          66
+        ],
+        849,
+        722
+      ],
+      [
+        "1-slug",
+        6311115381,
+        4629.422,
+        85,
+        2732,
+        2301,
+        [
+          1025,
+          138,
+          83,
+          61
+        ],
+        858,
+        720
+      ]
+    ]
+  },
+  "thin_lto": {
+    "toolchain": "nightly-2025-09-14 Cargo release opt_level 3. Override only CARGO_PROFILE_RELEASE_LTO=thin for the candidate.",
+    "cold_candidate_compile": "3m 23s",
+    "binary_bytes": [
+      62188944,
+      66205840
+    ],
+    "columns": [
+      "lane",
+      "daemon_generation",
+      "prime_ns",
+      "first_build_ns",
+      "first_queue_ns",
+      "repeat_ns",
+      "first_peak_kib",
+      "repeat_peak_kib"
+    ],
+    "lanes": [
+      [
+        "0-baseline",
+        [
+          2122588,
+          "193111541"
+        ],
+        10737915945,
+        6434783196,
+        4711857162,
+        4320087106,
+        648336,
+        672180
+      ],
+      [
+        "1-candidate",
+        [
+          2124426,
+          "193113712"
+        ],
+        10914618247,
+        6417162557,
+        4709423532,
+        4242927804,
+        653260,
+        678820
+      ],
+      [
+        "2-candidate",
+        [
+          2126379,
+          "193115890"
+        ],
+        10972347254,
+        6373031713,
+        4694716764,
+        4222387533,
+        659276,
+        683132
+      ],
+      [
+        "3-baseline",
+        [
+          2128245,
+          "193118068"
+        ],
+        11014071177,
+        6427544117,
+        4732031920,
+        4264087007,
+        647604,
+        673872
+      ]
+    ],
+    "pair_columns": [
+      "first_saved_ms",
+      "queue_saved_ms",
+      "repeat_saved_ms",
+      "first_peak_delta_kib",
+      "repeat_peak_delta_kib"
+    ],
+    "pairs": [
+      [
+        17.621,
+        2.434,
+        77.159,
+        4924,
+        6640
+      ],
+      [
+        54.512,
+        37.315,
+        41.699,
+        11672,
+        9260
+      ]
+    ],
+    "correctness": "Protected one-shot, retained and contended installation passed. In both paired comparisons exact output bytes, eight complete closures per pair, unchanged probed executable, six sealed Archive backings and four cache-hot action results agree. Runfiles manifests agree after normalizing only each root prefix.",
+    "first_attempt": "Discarded the stock first lane whose six-backing continuity check failed. The rerun persisted observations before checking the same invariant. All four measured lanes passed it."
+  },
+  "decision": "Keep the current O3 release profile. ThinLTO saves 18–55 ms on first Build and 42–77 ms on repeat with higher peak RSS and a 6.5 percent larger image. Exact SHA-256 takes 37.5–37.8 percent of sampled pre-queue daemon CPU and 84–85 percent after queue. Investigate the verified upload and frozen Source custody boundaries before changing hashing or visibility. Keep all required integrity checks and the retained 1.25× gate.",
+  "evidence_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "evidence": [
+    [
+      "/var/tmp/.fb.Om2KwR/0-slug/cpu-profile.json",
+      5734,
+      "032cf9305b7d9a7efaba3195822001c93e53d831ee82ae1414c4c0650d12dac6"
+    ],
+    [
+      "/var/tmp/.fb.Om2KwR/1-slug/cpu-profile.json",
+      5618,
+      "99247d56b910966beaf44eaa6462a260421849ed03af5c07452b69e02a6a24c4"
+    ],
+    [
+      "/var/tmp/.fb.Om2KwR/summary.json",
+      5492,
+      "3442dd9edcd478c8424b9c752358d125359c7db02c66a01a873ad9028012843a"
+    ],
+    [
+      "/var/tmp/slug-wp425-cpu-sampling.2i82NZ/probe.c",
+      6949,
+      "9830de5c62871082dc4f88c92a966477135aee60f7799d41e5dbb2603cd1ff96"
+    ],
+    [
+      "/var/tmp/slug-wp425-cpu-sampling.2i82NZ/sampling.py",
+      5113,
+      "249accc0ef6ec499c430f4a91720fe1ab0480b35e240116f5a6fb74f5ef3fe40"
+    ],
+    [
+      "/var/tmp/slug-wp425-cpu-sampling.2i82NZ/verified-closures.json",
+      1785,
+      "f620d2763ecc73324c7bcd5214b6bfb5db1c3a6669e74f123b4c0e5784449548"
+    ],
+    [
+      "/var/tmp/slug-wp425-cpu-sampling.2i82NZ/probe-retained.py",
+      11005,
+      "c670d9fae659fae966a87c10b71aa7b36e08837bc6c57d2133e61ce8bfb2e47f"
+    ],
+    [
+      "/var/tmp/.rg.sUym5k/summary.json",
+      2391,
+      "dc78eb915ea1465dbd36d6a53c081034225e3b2f4726a0ecae708b9b3819cb1c"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/verified-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/comparison.tail",
+      776,
+      "c760b0624c28438a00a1e12be9efaa96bf1da223e7b23207995fe412d1997b57"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/qualification.tail",
+      156,
+      "ed896e730cd1d44c54ad0573d90fbd2a44672ed2831037879f9ef5ad8892d3f0"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/optimization.json",
+      250,
+      "d14f779274fc80518aa196dee7f6d817cbf929361b373e34f6892a3bcbc9453d"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/first-attempt.tail",
+      133,
+      "9929fbb3f261f1b8228d18832e546215634cfa437e8903c395ae0da2c7220123"
+    ],
+    [
+      "/var/tmp/slug-wp425-thin-lto.DzUx8C/retained.py",
+      15123,
+      "4610c752670366b8946a6c1b424819c5facfdab0bd2b8b313a81f9140d89f4da"
+    ]
+  ]
+}
