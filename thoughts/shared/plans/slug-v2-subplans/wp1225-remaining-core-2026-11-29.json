@@ -17,6 +17,16 @@
     "wall_seconds": 15.461
   },
   "remaining": 0,
+  "combined_replay": {
+    "source": "6bbaba2449aa960e7c5600fb6e8575f13cae53d2",
+    "scope": "All 101 original failing selectors, including the renamed multi-source certificate case. Only the recorded workspace-status case receives an empty SOURCE_DATE_EPOCH.",
+    "selected": 101,
+    "passed": 101,
+    "wall_seconds": 99.896,
+    "artifact_sha256": "195ca1c2bc6f29ddaef58891f9bddecad0696e6bc8a748c431f6f86e2a1aeca9",
+    "ordered_replay_shards_sha256": "c1df347985fec16f5049330ae5227bbfae02117a545782e23f7fb01aa9f447d0",
+    "raw": ["/tmp/slug-wp425-core-original-failures.Xfxenf/complete.json", 125, "7b5b8852b1031d3dd489ba353b0b8728d1d249d255ad81ef088f847f8ce1cf98"]
+  },
   "raw_columns": [
     "path",
     "bytes",
