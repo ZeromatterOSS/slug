@@ -18,7 +18,19 @@
     "generate_ready_ms": 17431,
     "elapsed_ms": 17624
   },
-  "open": "Attribute the shared write counter and preserve its cap. Stock Generate and production self-query remain open. General stays Disabled.",
+  "write_attribution": {
+    "command_cap_bytes": 2147483648,
+    "before_query_bytes": 1011222547,
+    "query_read_only_runtime_bytes": 845040177,
+    "after_query_bytes": 1875498607,
+    "generate_read_only_runtime_bytes": 845160597,
+    "at_generate_refusal_bytes": 1998041180,
+    "cause": "Each selected call seeds its own runtime. Generate's certified read-only files alone exceed the remaining command budget when Generate starts.",
+    "raw_stderr": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned/configured-self-write-attribution.stderr",
+    "raw_stderr_bytes": 644,
+    "raw_stderr_sha256": "a395035ec2bf91faab6d6c74c09de031b75a8cf046dee72d08ada57efdfc9d1b"
+  },
+  "open": "Preserve the shared write cap. Stock Generate and production self-query remain open. General stays Disabled.",
   "raw_root": "/var/tmp/slug-wp425-frozen-archive-image._eh_7ut1",
   "raw_columns": [
     "bytes",
