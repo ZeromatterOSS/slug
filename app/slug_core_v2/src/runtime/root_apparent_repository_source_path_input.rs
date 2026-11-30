@@ -823,7 +823,7 @@ mod tests {
             prepare_builtin(dice, &NormalizedAbsolutePath::new(WORKSPACE).unwrap()).await;
         }
         if family == RealPathFamily::SelectedCommand {
-            let module = "module(name='bazel_tools')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+            let module = "module(name='root')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
             let _ = transaction_with_command_override(dice, module, EXTENSION_A, "local").await;
         }
         if matches!(
@@ -842,10 +842,10 @@ mod tests {
         let module = match family {
             RealPathFamily::Generated | RealPathFamily::Missing => MODULE,
             RealPathFamily::SelectedWorkspace => {
-                "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n"
+                "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n"
             }
             RealPathFamily::MappingFailure => "this is not valid Starlark\n",
-            RealPathFamily::Main => "module(name='bazel_tools', repo_name='root_self')\n",
+            RealPathFamily::Main => "module(name='root', repo_name='root_self')\n",
             _ => unreachable!(),
         };
         let tx = transaction(dice, module, EXTENSION_A, true, Some(tracker.clone())).await;
@@ -941,7 +941,7 @@ mod tests {
             [legacy_child.to_string()]
         );
         let need_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
-        let module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let mut need_tx = transaction(&need_dice, module, EXTENSION_A, true, None).await;
         let need_key = observed("local_alias", "pkg/file.bzl".into());
         let need_child = S::new(workspace.clone(), apparent("local_alias")).unwrap();
@@ -1308,7 +1308,7 @@ mod tests {
     async fn valid_path_forwards_source_need_exactly() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
@@ -1349,7 +1349,7 @@ mod tests {
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
         let mut tx = transaction(
             &dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,
@@ -1533,7 +1533,7 @@ mod tests {
     async fn selected_policies_path_identity_and_request_arc_restore() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
@@ -1609,7 +1609,7 @@ mod tests {
             &root, &restored
         ));
 
-        let command_module = "module(name='bazel_tools')\n\
+        let command_module = "module(name='root')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let _tx =
             transaction_with_command_override(&dice, command_module, EXTENSION_A, "local").await;

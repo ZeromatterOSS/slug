@@ -568,7 +568,6 @@ pub(super) mod tests {
     use slug_bzlmod_v2::RepositoryMaterializationKey;
     use slug_bzlmod_v2::RepositoryMaterializationRequest;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
-    use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
     use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
     use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryPackageSourceKey;
@@ -591,6 +590,7 @@ pub(super) mod tests {
     use slug_workspace_v2::PathObservationResult;
     use slug_workspace_v2::PathOperationResult;
 
+    use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
     use super::super::generated_repository_definition::tests::WORKSPACE;
@@ -831,7 +831,7 @@ pub(super) mod tests {
         let (module, extension, present) = match family {
             RealRootDefinitionFamily::Generated => (MODULE, EXTENSION_A, true),
             RealRootDefinitionFamily::SelectedNonregistry => (
-                "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
+                "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
                 EXTENSION_A,
                 true,
             ),
@@ -839,7 +839,7 @@ pub(super) mod tests {
                 ("this is not valid Starlark\n", EXTENSION_A, true)
             }
             RealRootDefinitionFamily::MainDeferred => (
-                "module(name='bazel_tools', repo_name='root_self')\n",
+                "module(name='root', repo_name='root_self')\n",
                 EXTENSION_A,
                 true,
             ),
@@ -865,14 +865,13 @@ pub(super) mod tests {
                 RepositoryMaterializationResultEpochKey {
                     workspace: workspace.clone(),
                 },
-                RepositoryMaterializationResultEpoch::new(
-                    workspace.clone(),
+                fixture_materializations(
+                    workspace,
                     [RepositoryMaterializationEpochEntry {
                         request,
                         result: RepositoryMaterializationResult::Success(success),
                     }],
-                )
-                .unwrap(),
+                ),
             )])
             .unwrap();
         updater.commit().await
@@ -1050,7 +1049,7 @@ pub(super) mod tests {
         assert_epoch_subset(definition_carrier.observations(), carrier.observations());
 
         let main_tracker = Arc::new(CompositionTracker::default());
-        let mut main_tx = transaction(&dice, "module(name='bazel_tools', repo_name='root_self')\n", EXTENSION_A, true, Some(main_tracker.clone())).await;
+        let mut main_tx = transaction(&dice, "module(name='root', repo_name='root_self')\n", EXTENSION_A, true, Some(main_tracker.clone())).await;
         let main_key = HostRootApparentRepositoryDefinitionObservationKey::new(workspace.clone(), ApparentRepoName::new("root_self").unwrap()).unwrap();
         let main = main_tx.compute(&main_key).await.unwrap();
         assert!(matches!(observed_value(&main).result().as_ref(), Err(HostRootApparentRepositoryDefinitionError { kind: HostRootApparentRepositoryDefinitionErrorKind::MainDeferred { .. }, .. })));
@@ -1299,139 +1298,20 @@ pub(super) mod tests {
         workspace: &NormalizedAbsolutePath,
         tracker: Arc<CompositionTracker>,
     ) -> HostRootApparentRepositoryDefinitionOutcome {
-        const LOCALS: &str = "rules_license,buildozer,platforms,zlib,protobuf,rules_java,rules_cc,rules_python,rules_shell,apple_support,bazel_features,rules_apple,rules_swift,abseil-cpp";
-        let mut module = "module(name='root')\n".to_owned();
-        for name in LOCALS.split(',') {
-            module.push_str(&format!(
-                "local_path_override(module_name='{name}', path='{name}')\n"
-            ));
-        }
-        for pair in
-            "bazel_features=1.42.1,rules_apple=4.1.0,rules_swift=3.1.2,abseil-cpp=20250814.1"
-                .split(',')
-        {
-            let (name, version) = pair.split_once('=').unwrap();
-            module.push_str(&format!("bazel_dep(name='{name}', version='{version}')\n"));
-        }
-        let _ = transaction(dice, &module, EXTENSION_A, true, Some(tracker.clone())).await;
-        let demand = |path, operation| {
-            PathObservationDemand::new(PathObservationNamespace::Host, path, operation)
-        };
-        let present = |path, kind, id| {
-            (
-                demand(path, PathObservationOperation::Lstat),
-                PathObservationResult::Lstat(PathOperationResult::Present(PathLstat::new(
-                    kind, id, 1, 1, 1, 0o755,
-                ))),
-            )
-        };
-        let missing = |path| {
-            (
-                demand(path, PathObservationOperation::Lstat),
-                PathObservationResult::Lstat(PathOperationResult::Missing),
-            )
-        };
-        let mut observations = vec![
-            present(
-                NormalizedAbsolutePath::new("/").unwrap(),
-                PathNodeKind::Directory,
-                1,
-            ),
-            present(workspace.clone(), PathNodeKind::Directory, 2),
-            present(
-                NormalizedAbsolutePath::new(format!("{WORKSPACE}/MODULE.bazel")).unwrap(),
-                PathNodeKind::RegularFile,
-                3,
-            ),
-            (
-                demand(
-                    NormalizedAbsolutePath::new(format!("{WORKSPACE}/MODULE.bazel")).unwrap(),
-                    PathObservationOperation::FileBytes,
-                ),
-                PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
-                    module.clone().into_bytes(),
-                ))),
-            ),
-        ];
-        for (index, name) in LOCALS.split(',').enumerate() {
-            let root = NormalizedAbsolutePath::new(format!("{WORKSPACE}/{name}")).unwrap();
-            let module =
-                NormalizedAbsolutePath::new(format!("{WORKSPACE}/{name}/MODULE.bazel")).unwrap();
-            observations.extend([
-                present(root, PathNodeKind::Directory, 10 + index as i64 * 2),
-                present(
-                    module.clone(),
-                    PathNodeKind::RegularFile,
-                    11 + index as i64 * 2,
-                ),
-                (
-                    demand(module, PathObservationOperation::FileBytes),
-                    PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
-                        format!("module(name='{name}')\n").into_bytes(),
-                    ))),
-                ),
-            ]);
-            for leaf in ["REPO.bazel", ".bazelignore"] {
-                observations.push(missing(
-                    NormalizedAbsolutePath::new(format!("{WORKSPACE}/{name}/{leaf}")).unwrap(),
-                ));
-            }
-        }
-        for leaf in ["REPO.bazel", ".bazelignore", "BUILD", "MODULE.bazel.lock"] {
-            observations.push(missing(
-                NormalizedAbsolutePath::new(format!("{WORKSPACE}/{leaf}")).unwrap(),
-            ));
-        }
-        let mut updater = dice.updater_with_data(UserComputationData {
-            activation_tracker: Some(tracker.clone()),
-            ..Default::default()
-        });
-        updater
-            .changed_to(vec![(
-                PathObservationEpochKey,
-                PathObservationEpoch::new(observations).unwrap(),
-            )])
-            .unwrap();
         let key = HostRootApparentRepositoryDefinitionKey::new(
             workspace.clone(),
             ApparentRepoName::new("bazel_tools").unwrap(),
         )
         .unwrap();
-        let mut tx = updater.commit().await;
-        let mut outcome = tx.compute(&key).await.unwrap();
-        let mut requests = Vec::<Arc<RepositoryMaterializationRequest>>::new();
-        while let SourcePreparationOutcome::Need(need) = &outcome {
-            for request in need.repository_materializations().values() {
-                if !requests.iter().any(|seen| seen.id == request.id) {
-                    requests.push(request.clone());
-                }
-            }
-            let entries =
-                requests
-                    .iter()
-                    .cloned()
-                    .map(|request| RepositoryMaterializationEpochEntry {
-                        request,
-                        result: RepositoryMaterializationResult::Success(
-                            RepositoryMaterializationSuccess::Local,
-                        ),
-                    });
-            let mut updater = dice.updater_with_data(UserComputationData {
-                activation_tracker: Some(tracker.clone()),
-                ..Default::default()
-            });
-            updater
-                .changed_to(vec![(
-                    RepositoryMaterializationResultEpochKey {
-                        workspace: workspace.clone(),
-                    },
-                    RepositoryMaterializationResultEpoch::new(workspace.clone(), entries).unwrap(),
-                )])
-                .unwrap();
-            tx = updater.commit().await;
-            outcome = tx.compute(&key).await.unwrap();
-        }
-        outcome
+        let mut tx = transaction(
+            dice,
+            "module(name='root')\n",
+            EXTENSION_A,
+            true,
+            Some(tracker.clone()),
+        )
+        .await;
+        tx.compute(&key).await.unwrap()
     }
     pub(in crate::runtime) async fn prepare_builtin(
         dice: &Arc<Dice>,
@@ -1469,7 +1349,7 @@ pub(super) mod tests {
                 .as_str(),
             "repo"
         );
-        let local_module = "module(name='bazel_tools')\n\
+        let local_module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let local_tracker = Arc::new(CompositionTracker::default());
@@ -1511,16 +1391,15 @@ pub(super) mod tests {
                 RepositoryMaterializationResultEpochKey {
                     workspace: workspace.clone(),
                 },
-                RepositoryMaterializationResultEpoch::new(
-                    workspace.clone(),
+                fixture_materializations(
+                    &workspace,
                     [RepositoryMaterializationEpochEntry {
                         request,
                         result: RepositoryMaterializationResult::Success(
                             RepositoryMaterializationSuccess::Local,
                         ),
                     }],
-                )
-                .unwrap(),
+                ),
             )])
             .unwrap();
         local_tx = updater.commit().await;
@@ -1537,7 +1416,7 @@ pub(super) mod tests {
         );
         let mut main_tx = transaction(
             &dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,
@@ -1704,7 +1583,7 @@ pub(super) mod tests {
         .unwrap();
         let terminal = transaction(
             &dice,
-            "module(name='bazel_tools')\nbazel_dep(name='missing', version='1', repo_name='absent')\n",
+            "module(name='root')\nbazel_dep(name='missing', version='1', repo_name='absent')\n",
             EXTENSION_A,
             true,
             Some(tracker.clone()),

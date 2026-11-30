@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 40,
+  "remaining": 31,
   "raw_columns": [
     "path",
     "bytes",
@@ -42,6 +42,49 @@
       "/tmp/slug-wp425-exact-refresh.37Y760/cases.json",
       776,
       "16d759d77b6fced00c798c55d301a2c40108db6b66c85df13996edec1d7b8bf8"
+    ],
+    [
+      "/tmp/slug-wp425-generated-host.fN3LP2/replays.json",
+      9675,
+      "0ff4dfe926fece4b08041bb41fce9265b3cc44f33ab8dc4bca4a980d26cb6edf"
+    ],
+    [
+      "/tmp/slug-wp425-empty-epoch.2rcgou/receipt.json",
+      444,
+      "3e7fe4d06b455dbde40bc1ddc3a98d1fe4b7a7ae298ff78c725b9c507d0bcfb0"
     ]
-  ]
+  ],
+  "generated_repository_fixtures": {
+    "base": "e082801dc71a6a68a86f704440a8c7b622c498ef",
+    "change": "Use ordinary root metadata, pinned builtin overrides, matching Local results and the existing empty repository Host input publisher. One fixture supplies these prerequisites to all repository composition tests.",
+    "fixed": [
+      "runtime::root_apparent_repository_definition::tests::lifecycle_identity_and_mapping_precedence_are_structural",
+      "runtime::root_apparent_repository_definition::tests::observed_root_apparent_repository_definition_identity_staging_and_terminal_algebra",
+      "runtime::root_apparent_repository_definition::tests::real_generated_selected_and_deferred_domains_are_structural",
+      "runtime::root_apparent_repository_route::tests::generated_route_borrows_original_definition",
+      "runtime::root_apparent_repository_route::tests::observed_root_apparent_repository_route_identity_finisher_and_terminal_algebra",
+      "runtime::root_apparent_repository_source_input::tests::observed_root_apparent_repository_source_input_identity_finisher_and_terminal_algebra",
+      "runtime::root_apparent_repository_source_observation::tests::observed_root_apparent_repository_source_observation_lifecycle_cancellation_and_nonactivation",
+      "runtime::root_apparent_repository_source_path_input::tests::observed_root_apparent_repository_source_path_input_lifecycle_cancellation_and_nonactivation"
+    ],
+    "candidate": {
+      "artifact_sha256": "8866d942cb94cb6ad5630e5f9996f9598dabd59136caf4bc7a44fc2a3109868b",
+      "count": 41,
+      "passed": 33
+    },
+    "wall_seconds": 0.818,
+    "open": "Eight previously failing cases still assert activation and event ordering through the real builtin graph."
+  },
+  "isolated_environment_replay": {
+    "name": "runtime::dice::tests::build_info_aquery_tests::template_inputs::workspace_status_inputs::genuine_native_present_empty_source_date_epoch_refuses_and_revokes_capture",
+    "environment": {
+      "SOURCE_DATE_EPOCH": ""
+    },
+    "binaries": [
+      "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733",
+      "8866d942cb94cb6ad5630e5f9996f9598dabd59136caf4bc7a44fc2a3109868b"
+    ],
+    "candidate_seconds": 0.593,
+    "passed": true
+  }
 }

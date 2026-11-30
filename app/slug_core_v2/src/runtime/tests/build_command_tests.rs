@@ -4384,7 +4384,7 @@ async fn archive_override_restores_unsupported_route_after_nonregistry_bridge_fa
     use crate::runtime::root_apparent_repository_definition::tests::CompositionTracker;
     use crate::runtime::root_apparent_repository_definition::tests::local_materialized_transaction;
 
-    let module = "module(name='bazel_tools')\nbazel_dep(name='dep', version='1')\narchive_override(module_name='dep', urls=['https://example.invalid/dep.tgz'], integrity='sha256-archive')\n";
+    let module = "module(name='root')\nbazel_dep(name='dep', version='1')\narchive_override(module_name='dep', urls=['https://example.invalid/dep.tgz'], integrity='sha256-archive')\n";
     let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
     let apparent = slug_identity_v2::ApparentRepoName::new("dep").unwrap();
     let route_key =

@@ -890,7 +890,7 @@ mod tests {
 
     async fn assert_request_error_parity(workspace: &NormalizedAbsolutePath) {
         type E = HostRootApparentRepositorySourceObservationErrorKind;
-        let module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
         let key = HostRootApparentRepositorySourceObservationObservationKey::new(
             workspace.clone(),
@@ -1060,7 +1060,7 @@ mod tests {
     async fn predecessor_need_and_terminal_complete_before_observation() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
@@ -1137,7 +1137,7 @@ mod tests {
         let apparent = ApparentRepoName::new("root_self").unwrap();
         let mut tx = transaction(
             &dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,
@@ -1347,7 +1347,7 @@ mod tests {
     async fn request_first_need_and_clone_boundary_are_exact() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
@@ -1503,7 +1503,7 @@ mod tests {
         assert_eq!(carrier.result().as_ref(), finished.as_ref());
 
         let need_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
-        let module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let need_key = observed("local_alias", "pkg/file.bzl".into());
         let mut need_tx = transaction(&need_dice, module, EXTENSION_A, true, None).await;
         let need = need_tx.compute(&need_key).await.unwrap();
@@ -1577,7 +1577,7 @@ mod tests {
         let main_tracker = Arc::new(Tracker::default());
         let main_tx = transaction(
             &main_dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             Some(main_tracker.clone()),
@@ -1641,7 +1641,7 @@ mod tests {
         assert!(row.1[1].starts_with("host-repository-source-observation:"));
         drop(dependencies);
 
-        let module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let (request_key, request_child_key, request_legacy) = keys("local_alias", "pkg/file.bzl");
         let request_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let request_tracker = Arc::new(Tracker::default());
@@ -1774,7 +1774,7 @@ mod tests {
         assert_ne!(neutral.observations(), a.observations());
         assert_ne!(neutral, a);
 
-        let module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let local_key = O::new(
             workspace.clone(),
             apparent("local_alias"),
@@ -1845,7 +1845,7 @@ mod tests {
 
         let _ = transaction_with_command_override(
             &local_dice,
-            "module(name='bazel_tools')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
+            "module(name='root')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
             EXTENSION_A,
             "local",
         )

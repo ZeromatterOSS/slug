@@ -572,7 +572,6 @@ mod tests {
     use slug_bzlmod_v2::RepositoryMaterializationKey;
     use slug_bzlmod_v2::RepositoryMaterializationRequest;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
-    use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
     use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
     use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryPackageSourceKey;
@@ -583,6 +582,7 @@ mod tests {
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
 
+    use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
     use super::super::generated_repository_definition::tests::WORKSPACE;
@@ -782,12 +782,12 @@ mod tests {
         let (module, extension) = match family {
             RealRouteFamily::Generated => (MODULE, EXTENSION_A),
             RealRouteFamily::SelectedNonregistry => (
-                "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
+                "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n",
                 EXTENSION_A,
             ),
             RealRouteFamily::MappingFailure => ("this is not valid Starlark\n", EXTENSION_A),
             RealRouteFamily::Main => (
-                "module(name='bazel_tools', repo_name='root_self')\n",
+                "module(name='root', repo_name='root_self')\n",
                 EXTENSION_A,
             ),
             RealRouteFamily::Builtin => unreachable!(),
@@ -811,16 +811,15 @@ mod tests {
                 RepositoryMaterializationResultEpochKey {
                     workspace: workspace.clone(),
                 },
-                RepositoryMaterializationResultEpoch::new(
-                    workspace.clone(),
+                fixture_materializations(
+                    workspace,
                     [RepositoryMaterializationEpochEntry {
                         request,
                         result: RepositoryMaterializationResult::Success(
                             RepositoryMaterializationSuccess::Local,
                         ),
                     }],
-                )
-                .unwrap(),
+                ),
             )])
             .unwrap();
         updater.commit().await
@@ -1651,7 +1650,7 @@ mod tests {
     async fn selected_nonregistry_route_retains_original_spec() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let key = HostRootApparentRepositoryRouteKey::new(
@@ -1688,7 +1687,7 @@ mod tests {
                     RepositoryMaterializationResultEpochKey {
                         workspace: workspace.clone(),
                     },
-                    RepositoryMaterializationResultEpoch::new(workspace.clone(), entries).unwrap(),
+                    fixture_materializations(&workspace, entries),
                 )])
                 .unwrap();
             tx = updater.commit().await;
@@ -1722,7 +1721,7 @@ mod tests {
                     && *local_path_policy == HostRepositoryLocalPathPolicy::WorkspaceRelative
         ));
 
-        let command_module = "module(name='bazel_tools')\n\
+        let command_module = "module(name='root')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let mut command_tx =
             transaction_with_command_override(&dice, command_module, EXTENSION_A, "local").await;
@@ -1753,7 +1752,7 @@ mod tests {
                     RepositoryMaterializationResultEpochKey {
                         workspace: workspace.clone(),
                     },
-                    RepositoryMaterializationResultEpoch::new(workspace.clone(), entries).unwrap(),
+                    fixture_materializations(&workspace, entries),
                 )])
                 .unwrap();
             command_tx = updater.commit().await;
@@ -1786,7 +1785,7 @@ mod tests {
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
         let _tx = transaction(
             &dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,

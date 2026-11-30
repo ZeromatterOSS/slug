@@ -472,7 +472,6 @@ pub(super) mod tests {
     use slug_bzlmod_v2::RepositoryMaterializationKey;
     use slug_bzlmod_v2::RepositoryMaterializationRequest;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
-    use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
     use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
     use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryPackageSourceKey;
@@ -483,6 +482,7 @@ pub(super) mod tests {
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
 
+    use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
     use super::super::generated_repository_definition::tests::WORKSPACE;
@@ -731,16 +731,15 @@ pub(super) mod tests {
                 RepositoryMaterializationResultEpochKey {
                     workspace: workspace.clone(),
                 },
-                RepositoryMaterializationResultEpoch::new(
-                    workspace.clone(),
+                fixture_materializations(
+                    workspace,
                     [RepositoryMaterializationEpochEntry {
                         request,
                         result: RepositoryMaterializationResult::Success(
                             RepositoryMaterializationSuccess::Local,
                         ),
                     }],
-                )
-                .unwrap(),
+                ),
             )])
             .unwrap();
         updater.commit().await
@@ -799,17 +798,17 @@ pub(super) mod tests {
         if family == RealSourceInputFamily::Builtin {
             prepare_builtin(dice, &NormalizedAbsolutePath::new(WORKSPACE).unwrap()).await;
         } else if family == RealSourceInputFamily::SelectedCommand {
-            let module = "module(name='bazel_tools')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+            let module = "module(name='root')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
             let _ = transaction_with_command_override(dice, module, EXTENSION_A, "local").await;
         } else {
             let module = match family {
                 RealSourceInputFamily::Generated | RealSourceInputFamily::Missing => MODULE,
                 RealSourceInputFamily::SelectedWorkspace => {
-                    "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n"
+                    "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n"
                 }
                 RealSourceInputFamily::MappingFailure => "this is not valid Starlark\n",
                 RealSourceInputFamily::Main => {
-                    "module(name='bazel_tools', repo_name='root_self')\n"
+                    "module(name='root', repo_name='root_self')\n"
                 }
                 _ => unreachable!(),
             };
@@ -858,7 +857,7 @@ pub(super) mod tests {
                     RepositoryMaterializationResultEpochKey {
                         workspace: workspace.clone(),
                     },
-                    RepositoryMaterializationResultEpoch::new(workspace.clone(), entries).unwrap(),
+                    fixture_materializations(workspace, entries),
                 )])
                 .unwrap();
             tx = updater.commit().await;
@@ -1027,7 +1026,7 @@ pub(super) mod tests {
         let main_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let mut main_tx = transaction(
             &main_dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,
@@ -1061,7 +1060,7 @@ pub(super) mod tests {
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
         let mut tx = transaction(
             &dice,
-            "module(name='bazel_tools', repo_name='root_self')\n",
+            "module(name='root', repo_name='root_self')\n",
             EXTENSION_A,
             true,
             None,
@@ -1377,7 +1376,7 @@ pub(super) mod tests {
     async fn preserve_legacy_selected_need_policy_and_route_terminal_assertions() {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
-        let module = "module(name='bazel_tools')\n\
+        let module = "module(name='root')\n\
             local_path_override(module_name='local', path='local')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let apparent = ApparentRepoName::new("local_alias").unwrap();
@@ -1435,7 +1434,7 @@ pub(super) mod tests {
         corrupt.apparent_repo = ApparentRepoName::new("other").unwrap();
         assert!(corrupt.view().is_none());
 
-        let command_module = "module(name='bazel_tools')\n\
+        let command_module = "module(name='root')\n\
             bazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let _tx =
             transaction_with_command_override(&dice, command_module, EXTENSION_A, "local").await;
@@ -1568,7 +1567,7 @@ pub(super) mod tests {
         assert_eq!(a_child.observations(), &a_child_epoch);
 
         let local_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
-        let local_module = "module(name='bazel_tools')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let local_module = "module(name='root')\nlocal_path_override(module_name='local', path='local')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let local_apparent = ApparentRepoName::new("local_alias").unwrap();
         let local_key = OKey::new(workspace.clone(), local_apparent.clone()).unwrap();
         let local_child_key = RKey::new(workspace.clone(), local_apparent).unwrap();
@@ -1585,7 +1584,7 @@ pub(super) mod tests {
         let (local_tx, local_a, local_child_a) =
             completed_observed_state(local_context, local_tx, local_tracker.clone()).await;
         drop(local_tx);
-        let command_module = "module(name='bazel_tools')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
+        let command_module = "module(name='root')\nbazel_dep(name='local', version='1', repo_name='local_alias')\n";
         let _ =
             transaction_with_command_override(&local_dice, command_module, EXTENSION_A, "local")
                 .await;
