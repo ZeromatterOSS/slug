@@ -7014,7 +7014,7 @@ impl WorkspaceRuntime {
     where
         R: NativeCommandRoot,
     {
-        self.drive_command_inner(request, root, None)
+        self.drive_command_inner(request, root, None, None)
     }
 
     /// Callback-capable consumers supply their current fallible output sink.
@@ -7028,13 +7028,17 @@ impl WorkspaceRuntime {
     where
         R: NativeCommandRoot,
     {
-        self.drive_command_inner(request, root, Some(output))
+        self.drive_command_inner(request, root, None, Some(output))
     }
 
     fn drive_command_inner<R>(
         &self,
         request: NativeDemandRequestInputBundle,
         root: R,
+        selected_replay: Option<(
+            &slug_loading_v2::SelectedExtensionReplay,
+            &source_service::SourceServiceScope,
+        )>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError>
     where
@@ -7044,6 +7048,14 @@ impl WorkspaceRuntime {
         let preflight = self.begin_native_demand_command_with_inputs(request)?;
         finish_probe_phase!(preflight_phase);
         let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
+        if let Some((records, scope)) = selected_replay {
+            if let Err(error) = scope.check() {
+                return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
+                    error,
+                )));
+            }
+            guard.command.as_mut().unwrap().selected_extension_replay = Some(records.dupe());
+        }
         if root.requires_workspace_status_inputs() {
             let raw = match self.process_host.workspace_status_inputs() {
                 Ok(raw) => raw,
@@ -7070,6 +7082,13 @@ impl WorkspaceRuntime {
         let mut revision_events = None;
         loop {
             attempts += 1;
+            if let Some((_, scope)) = selected_replay {
+                if let Err(error) = scope.check() {
+                    return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
+                        error,
+                    )));
+                }
+            }
             if let Err(error) = guard.begin_attempt() {
                 return guard.abort(error);
             }
@@ -7203,6 +7222,10 @@ impl WorkspaceRuntime {
                                 },
                             )
                             .await?;
+                        if let Some((_, scope)) = selected_replay {
+                            scope.check().map_err(|error|
+                                NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
+                        }
                         begin_probe_phase!(revision_phase, self, RevisionFinalization);
                         let revision_retry = if let Some(source_certificate) = source_certificate {
                             let selected_updater = prepared

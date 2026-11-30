@@ -1,4 +1,4 @@
-//! Normally computed first-process source prefix; no process result or native authority.
+//! Normally computed process checkpoints and replay of a completed selected owner.
 use std::time::Duration;
 use std::time::Instant;
 
@@ -251,6 +251,47 @@ pub(crate) async fn require_replay(
 type Outcome = SourcePreparationOutcome<
     Result<ObservedSelectedExtensionScratchPrefix, SelectedScratchPrefixError>,
 >;
+enum Evaluation {
+    Checkpoint(ObservedSelectedExtensionScratchPrefix),
+    Owner(OwnerPureDriver),
+}
+
+pub(super) async fn compute_observed_owner(
+    ctx: &mut DiceComputations<'_>,
+    owner: &HostSelectedExtensionOwnerPureKey,
+    cancellation: &CancellationContext,
+) -> OwnerPureDriver {
+    let selected = ctx
+        .compute(&SelectedExtensionReplayKey::new(owner.workspace.dupe()))
+        .await;
+    let authority = ctx
+        .per_transaction_data()
+        .data
+        .get::<SelectedExtensionReplay>()
+        .ok();
+    let terminal = match selected {
+        Ok(Some(replay)) if replay.for_owner(owner) => {
+            let key = replay.completion_key(owner);
+            evaluate(ctx, &key, cancellation, true).await
+        }
+        _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {
+            Err(ReplayError::Inactive.into())
+        }
+        _ => return compute_owner_pure(ctx, owner, PureInvocationsMode::Observed).await,
+    };
+    match terminal {
+        Ok(SourcePreparationOutcome::Need(need)) => SourcePreparationOutcome::Need(need),
+        Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(owner))) => owner,
+        Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(_))) => {
+            unreachable!("terminal replay must classify an extra execute as incomplete")
+        }
+        Err(error) => owner_complete(
+            Err(HostSelectedExtensionOwnerPureError::Replay(error)),
+            PathObservationEpoch::empty(),
+        ),
+    }
+}
+
 #[async_trait]
 impl Key for HostSelectedExtensionScratchPrefixKey {
     type Value = Outcome;
@@ -259,8 +300,14 @@ impl Key for HostSelectedExtensionScratchPrefixKey {
         ctx: &mut DiceComputations,
         cancellation: &CancellationContext,
     ) -> Self::Value {
-        match compute(ctx, self, cancellation).await {
-            Ok(value) => value,
+        match evaluate(ctx, self, cancellation, false).await {
+            Ok(SourcePreparationOutcome::Need(need)) => SourcePreparationOutcome::Need(need),
+            Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(checkpoint))) => {
+                SourcePreparationOutcome::Complete(Ok(checkpoint))
+            }
+            Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(_))) => {
+                unreachable!("a checkpoint cannot publish an invocation")
+            }
             Err(error) => SourcePreparationOutcome::Complete(Err(error)),
         }
     }
@@ -277,7 +324,16 @@ impl Key for HostSelectedExtensionScratchPrefixKey {
     }
 }
 
-fn lower(outcome: OwnerPureDriver) -> Result<Outcome, SelectedScratchPrefixError> {
+fn lower(
+    outcome: OwnerPureDriver,
+    completing: bool,
+) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
+    if completing {
+        return Ok(match outcome {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+            terminal => SourcePreparationOutcome::Complete(Evaluation::Owner(terminal)),
+        });
+    }
     match outcome {
         SourcePreparationOutcome::Need(need) => Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(e)) => {
@@ -293,11 +349,12 @@ fn lower(outcome: OwnerPureDriver) -> Result<Outcome, SelectedScratchPrefixError
     }
 }
 
-async fn compute(
+async fn evaluate(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
     cancellation: &CancellationContext,
-) -> Result<Outcome, SelectedScratchPrefixError> {
+    completing: bool,
+) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
     let resources = ctx
         .per_transaction_data()
         .data
@@ -340,7 +397,7 @@ async fn compute(
     .await
     {
         Ok(value) => value,
-        Err(outcome) => return lower(outcome),
+        Err(outcome) => return lower(outcome, completing),
     };
     let inherited = ctx
         .compute(&RepositoryEnvironmentSnapshotKey::new(key.workspace.dupe()))
@@ -376,6 +433,13 @@ async fn compute(
         let path = SelectedPathInvocation::new(ready_paths.clone())?;
         let getenv = Arc::new(SelectedGetenvInvocation::new(ready_environment.clone()));
         let recorder = CheckpointRecorder::new(key, &resources, &inherited, replay.as_ref())?;
+        let capture = (completing
+            && ctx
+                .per_transaction_data()
+                .data
+                .get::<CaptureEvaluationEvents>()
+                .is_ok())
+        .then(InvocationPrintCapture::default);
         let (returned, calls) = {
             let invocation = Module::new();
             let modules = modules
@@ -397,12 +461,24 @@ async fn compute(
                 RepositoryRuleInvocationState::new().with_bzl_manifest(&module.manifest);
             let mut eval = Evaluator::new(&invocation);
             eval.extra = Some(&repository_rules);
-            eval.set_print_handler(&DiscardPrint);
+            let print: &dyn PrintHandler =
+                capture.as_ref().map_or(&DiscardPrint, |capture| capture);
+            eval.set_print_handler(print);
             eval.set_check_cancelled(Box::new(|| !active()));
-            let returned = eval
-                .eval_function(definition.implementation.to_value(), &[context], &[])
-                .map(|_| ())
-                .map_err(|_| ());
+            let returned =
+                eval.eval_function(definition.implementation.to_value(), &[context], &[]);
+            let returned = if completing {
+                returned
+                    .map_err(|error| CompactString::from(error.to_string()))
+                    .and_then(|value| {
+                        returned_metadata(value)
+                            .map_err(|error| CompactString::from(error.to_string()))
+                    })
+            } else {
+                returned
+                    .map(|_| ModuleExtensionMetadata::default())
+                    .map_err(|_| CompactString::default())
+            };
             drop(eval);
             (returned, repository_rules.records())
         };
@@ -463,13 +539,21 @@ async fn compute(
         .await
         {
             Ok(value) => value,
-            Err(outcome) => return lower(factor_owner_terminal(&invocation_factors, outcome)),
+            Err(outcome) => {
+                return lower(
+                    factor_owner_terminal(&invocation_factors, outcome),
+                    completing,
+                );
+            }
         };
         if let Some(error) = path.operation_error() {
-            return lower(factor_owner_terminal(
-                &invocation_factors,
-                owner_complete(Err(source_owner_after(&inputs, calls, error)), observations),
-            ));
+            return lower(
+                factor_owner_terminal(
+                    &invocation_factors,
+                    owner_complete(Err(source_owner_after(&inputs, calls, error)), observations),
+                ),
+                completing,
+            );
         }
         if let Some(label) = pending_path {
             let (prepared, next) = match observe_selected_path_label(
@@ -484,16 +568,21 @@ async fn compute(
             .await
             {
                 Ok(value) => value,
-                Err(outcome) => return lower(factor_owner_terminal(&invocation_factors, outcome)),
+                Err(outcome) => {
+                    return lower(
+                        factor_owner_terminal(&invocation_factors, outcome),
+                        completing,
+                    );
+                }
             };
             observations = next;
             ready_paths = ready_paths.append(prepared)?;
             continue;
         }
-        if !calls.is_empty() {
+        if !completing && !calls.is_empty() {
             return Err(SelectedScratchPrefixError::unsupported());
         }
-        let recorded = recorder.take(returned.is_err())?;
+        let recorded = recorder.take(returned.is_err(), completing)?;
         let mut credit = resources
             .descriptor_budget()
             .try_reserve(
@@ -507,9 +596,11 @@ async fn compute(
             )
             .map_err(|_| SelectedScratchPrefixError::operational())?;
         let mut labels = Vec::new();
-        labels
-            .try_reserve_exact(recorded.labels.get().len())
-            .map_err(|_| SelectedScratchPrefixError::operational())?;
+        if !completing {
+            labels
+                .try_reserve_exact(recorded.labels.get().len())
+                .map_err(|_| SelectedScratchPrefixError::operational())?;
+        }
         for issued in recorded.labels.get().iter() {
             let selection = match crate::dependency_cycle::compute_selected_label_source(
                 ctx,
@@ -528,10 +619,33 @@ async fn compute(
             }
             observations =
                 merge_checkpoint_frontier(&mut credit, &observations, selection.observations())?;
-            labels.push(SelectedScratchLabelSource {
-                event: issued.event.dupe(),
-                selection,
-            });
+            if !completing {
+                labels.push(SelectedScratchLabelSource {
+                    event: issued.event.dupe(),
+                    selection,
+                });
+            }
+        }
+        if completing {
+            if !active() {
+                return Err(SelectedScratchPrefixError::operational());
+            }
+            let result = owner_invocation::finish(
+                inputs,
+                invocation_factors.clone(),
+                calls,
+                returned,
+                root_usage,
+            );
+            if result.is_ok() {
+                if let Some(capture) = capture {
+                    ctx.store_evaluation_data(capture.into_batch())
+                        .expect("selected terminal replay stores one event batch");
+                }
+            }
+            return Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(
+                factor_owner_terminal(&invocation_factors, owner_complete(result, observations)),
+            )));
         }
         credit
             .try_grow(std::mem::size_of::<Arc<SelectedExtensionDownloadRequest>>())
@@ -548,7 +662,9 @@ async fn compute(
         }
         let output = credit
             .freeze(PrefixInner {
-                prefix: recorded.prefix,
+                prefix: recorded
+                    .prefix
+                    .ok_or_else(SelectedScratchPrefixError::operational)?,
                 inputs,
                 first,
                 factors: invocation_factors,
@@ -558,7 +674,7 @@ async fn compute(
                 downloads,
             })
             .map_err(|_| SelectedScratchPrefixError::operational())?;
-        return Ok(SourcePreparationOutcome::Complete(Ok(
+        return Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(
             ObservedSelectedExtensionScratchPrefix(output),
         )));
     }

@@ -160,6 +160,7 @@ fn classify(mut cursor: Cursor<'_>) -> &'static str {
                     Pure::Compute(_) => return "pure_compute_opaque",
                     Pure::AfterInputs { .. } => return "pure_after_inputs_opaque",
                     Pure::SourceOperational { .. } => return "pure_source_operational_opaque",
+                    Pure::Replay(_) => return "pure_replay_opaque",
                 },
                 Node::Innate(error) => match error {
                     Innate::Inputs(_) => return "innate_inputs_opaque",

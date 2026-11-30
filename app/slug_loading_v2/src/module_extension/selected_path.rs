@@ -550,6 +550,7 @@ pub(super) fn source_owner_after(
 impl HostSelectedExtensionOwnerPureError {
     pub(crate) fn is_transient(&self) -> bool {
         match self {
+            Self::Replay(_) => true,
             Self::Factored { error, .. } => error.is_transient(),
             Self::SourceOperational { error, prior } => {
                 error.is_transient() || prior.is_transient()

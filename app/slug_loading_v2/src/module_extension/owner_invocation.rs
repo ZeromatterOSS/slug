@@ -72,3 +72,30 @@ pub(super) async fn prepare_owner_invocation(
     Ok(PreparedOwnerInvocation { inputs, first, host, factors, modules, owner,
         ready, module, observations, root_usage })
 }
+
+pub(super) fn finish(
+    inputs: Arc<HostSelectedExtensionOwnerInputs>,
+    factors: Arc<SelectedExtensionEvalFactors>,
+    calls: Arc<[RepositoryRuleCallRecord]>,
+    returned: Result<ModuleExtensionMetadata, CompactString>,
+    root_usage: Option<RootModuleExtensionUsage>,
+) -> Result<HostSelectedExtensionOwnerPureResult, HostSelectedExtensionOwnerPureError> {
+    let metadata = returned.map_err(|error| owner_after(&inputs, calls.clone(), error))?;
+    if !metadata.facts().is_empty() {
+        return Err(owner_after(
+            &inputs,
+            calls,
+            "nonempty module extension facts require the deferred lockfile lifecycle",
+        ));
+    }
+    Ok(HostSelectedExtensionOwnerPureResult {
+        receipt: HostPureModuleExtensionInvocationReceipt {
+            request: inputs.request().clone(),
+            repository_rule_calls: calls,
+            metadata,
+            root_usage,
+        },
+        inputs,
+        factors,
+    })
+}

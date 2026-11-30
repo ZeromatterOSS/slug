@@ -204,6 +204,10 @@ impl SelectedProcessReplay {
         Ok(&self.records)
     }
 
+    pub(in crate::runtime) fn command_scope(&self) -> &SourceServiceScope {
+        &self.scope
+    }
+
     pub(in crate::runtime::repository_physical_root) fn verify_next(
         &self,
         scope: &Arc<SourceServiceScope>,

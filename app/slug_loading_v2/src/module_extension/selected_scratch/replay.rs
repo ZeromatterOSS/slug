@@ -60,6 +60,23 @@ impl SelectedExtensionReplay {
         &self.0.get().result
     }
 
+    pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {
+        self.result().prefix().owner() == &key.owner
+            && self.result().prefix().workspace().normalized_ref() == &key.workspace
+    }
+
+    pub(super) fn completion_key(
+        &self,
+        key: &HostSelectedExtensionOwnerPureKey,
+    ) -> HostSelectedExtensionScratchPrefixKey {
+        HostSelectedExtensionScratchPrefixKey {
+            workspace: key.workspace.dupe(),
+            owner: key.owner.clone(),
+            policy: *self.result().prefix().policy(),
+            process_index: self.completed() as u8,
+        }
+    }
+
     fn observed(&self) -> &ObservedSelectedExtensionScratchPrefix {
         self.0.get().facts.profile().tool_sources().prefix()
     }
@@ -95,8 +112,15 @@ impl fmt::Display for SelectedExtensionReplayKey {
         write!(f, "selected-extension-replay:{}", self.0)
     }
 }
-impl dice::InjectedKey for SelectedExtensionReplayKey {
+// Optional command input with a tracked default. A cold ordinary computation
+// can be reused until activation changes this input, including the first time.
+#[async_trait]
+impl Key for SelectedExtensionReplayKey {
     type Value = Option<SelectedExtensionReplay>;
+
+    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        None
+    }
 
     fn equality(a: &Self::Value, b: &Self::Value) -> bool {
         match (a, b) {

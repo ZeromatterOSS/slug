@@ -608,6 +608,10 @@ fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_o
     let run = |path: &Path, kind: &str| {
         let source = format!(
             r#"
+def write_proof(ctx):
+    ctx.file('BUILD.bazel', "exports_files(['value'])\n")
+    ctx.file('value', ctx.attr.value, executable=False)
+proof = repository_rule(implementation=write_proof, attrs={{'value':attr.string()}})
 def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
@@ -620,7 +624,11 @@ def impl(ctx):
     if ctx.read(result) != 'certified' or ctx.read('output/final', watch='no') != 'certified':
         fail('incorrect prior scratch tree')
     ctx.file(result, 'replacement', executable=True)
-    ctx.execute([tool, result, 'replay'])
+    second = ctx.execute([tool, result, 'replay'])
+    if second.return_code != 23 or second.stdout != 'replacement' or second.stderr:
+        fail('incorrect second process result')
+    proof(name='proof', value=second.stdout + ':' + ctx.read('output/final'))
+    print('selected-replay-completed')
 ext=module_extension(implementation=impl)
 "#,
             elf.display(),
@@ -769,9 +777,6 @@ ext=module_extension(implementation=impl)
                     )
                     .unwrap();
                 assert_eq!(completed.records().unwrap().completed(), 2);
-                fixture.replace(&source.replace("replacement", "changed-next-bytes"));
-                assert!(prepare().is_err());
-                fixture.replace(&source);
                 assert!(
                     command
                         .authorize_selected_process_replay(
@@ -783,6 +788,12 @@ ext=module_extension(implementation=impl)
                         .is_err()
                 );
                 fixture.restored();
+                verify_selected_publication(&fixture, &replay, &completed);
+                fixture.replace(&source.replace("replacement", "changed-next-bytes"));
+                assert!(prepare().is_err());
+                fixture.replace(&source);
+                completed.command_scope().cancel();
+                assert!(completed.records().is_err());
             }
             ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
@@ -1355,6 +1366,102 @@ ext=module_extension(implementation=impl)
         assert!(stdout.is_empty());
         assert!(stderr.is_empty());
     });
+}
+
+/// Drive the normal query, certificate and materializer with the just-reaped
+/// records. The generated file is read only after native command acceptance.
+fn verify_selected_publication(
+    fixture: &Fixture,
+    incomplete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+    complete: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+) {
+    let runtime = &fixture.runtime;
+    let key = RootQueryCommandObservationKey::new(
+        fixture.key.workspace().dupe(),
+        "@proof//:value",
+        QueryOrder::Auto,
+        QueryPolicy::default(),
+        QueryOutputCompletion::Standard,
+    )
+    .unwrap();
+    let request = NativeDemandRequestInputBundle::normalized_initial();
+    let ordinary = || runtime.drive_command(request.clone(), key.clone()).unwrap();
+    let completion_count = |query: &DrivenCommand<ObservedRootQueryCommand>| {
+        query.accepted.batches_for_test().iter()
+            .flat_map(slug_events_v2::EventBatch::events)
+            .filter(|event| matches!(event, slug_events_v2::EvaluationEvent::StarlarkPrint { text, .. } if text == "selected-replay-completed"))
+            .count()
+    };
+    let generated = || {
+        runtime
+            .native_demand_sessions
+            .state
+            .lock()
+            .unwrap()
+            .accepted
+            .repository_results
+            .borrowed_entries(fixture.key.workspace(), 128)
+            .unwrap()
+            .filter(|entry| {
+                matches!(
+                    entry.request.kind,
+                    slug_bzlmod_v2::RepositoryMaterializationKind::GeneratedFileEffects(_)
+                )
+            })
+            .map(|entry| entry.result.clone())
+            .collect::<Vec<_>>()
+    };
+    let warm = ordinary();
+    assert!(warm.accepted.terminal_for_test().result().as_ref().is_err());
+    assert!(generated().is_empty());
+    let partial = runtime.drive_selected_extension_replay(request.clone(), key.clone(), incomplete);
+    assert!(
+        matches!(
+            partial,
+            Err(NativeDemandSessionError::Effect(
+                CommandEffectError::Closure(dice::ActivationClosureError::Dirty { .. },)
+            ))
+        ),
+        "an incomplete invocation must leave no publishable activation closure: {partial:?}"
+    );
+    assert!(generated().is_empty());
+    let finished = runtime
+        .drive_selected_extension_replay(request.clone(), key.clone(), complete)
+        .unwrap();
+    let output = finished
+        .accepted
+        .terminal_for_test()
+        .result()
+        .as_ref()
+        .as_ref()
+        .unwrap_or_else(|error| panic!("terminal selected publication: {error:?}"));
+    assert_eq!(output.stdout(), "@proof//:value\n");
+    assert_eq!(completion_count(&finished), 1);
+    let roots = generated();
+    let [
+        slug_bzlmod_v2::RepositoryMaterializationResult::Success(
+            slug_bzlmod_v2::RepositoryMaterializationSuccess::Immutable {
+                generation_root, ..
+            },
+        ),
+    ] = roots.as_slice()
+    else {
+        panic!("expected one accepted immutable generated repository, got {roots:?}");
+    };
+    assert_eq!(
+        fs::read(generation_root.join("value")).unwrap(),
+        b"replacement:certified"
+    );
+    let revoked = ordinary();
+    assert!(
+        revoked
+            .accepted
+            .terminal_for_test()
+            .result()
+            .as_ref()
+            .is_err()
+    );
+    assert_eq!(completion_count(&revoked), 0);
 }
 
 fn process_output(result: &slug_bzlmod_v2::SelectedScratchProcessResult) -> (i32, &[u8], &[u8]) {

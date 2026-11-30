@@ -187,6 +187,19 @@ impl WorkspaceRuntime {
         Ok(view)
     }
 
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn drive_selected_extension_replay<R: NativeCommandRoot>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        replay: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        let records = replay
+            .records()
+            .map_err(|_| failure("inactive selected process replay"))?;
+        self.drive_command_inner(request, root, Some((records, replay.command_scope())), None)
+    }
+
     fn prepare_selected_guest_namespace(
         &self,
         key: SelectedGuestNamespaceFactsKey,

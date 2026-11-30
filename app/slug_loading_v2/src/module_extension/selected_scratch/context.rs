@@ -40,7 +40,7 @@ pub(super) struct IssuedLabel {
     pub(super) spelling: ImageChargedPath,
 }
 pub(super) struct RecordedCheckpoint {
-    pub(super) prefix: SelectedScratchPrefix,
+    pub(super) prefix: Option<SelectedScratchPrefix>,
     pub(super) labels: BudgetedImageBlock<Vec<IssuedLabel>>,
 }
 #[derive(Debug, Allocative)]
@@ -228,6 +228,7 @@ impl CheckpointRecorder {
     pub(super) fn take(
         &self,
         failed: bool,
+        completing: bool,
     ) -> Result<RecordedCheckpoint, SelectedScratchPrefixError> {
         let mut state = self
             .state
@@ -236,13 +237,16 @@ impl CheckpointRecorder {
         if let Some(error) = &state.poison {
             return Err(error.clone());
         }
-        if !failed
-            || !state.boundary
-            || state.completed
-                != self
-                    .replay
-                    .as_ref()
-                    .map_or(0, SelectedExtensionReplay::completed)
+        let expected = self
+            .replay
+            .as_ref()
+            .map_or(0, SelectedExtensionReplay::completed);
+        if state.completed != expected
+            || if completing {
+                state.boundary || expected == 0
+            } else {
+                !failed || !state.boundary
+            }
         {
             return Err(if self.replay.is_some() {
                 ReplayError::UnreachedCheckpoint.into()
@@ -250,10 +254,7 @@ impl CheckpointRecorder {
                 SelectedScratchPrefixError::unsupported()
             });
         }
-        let prefix = state
-            .prefix
-            .take()
-            .ok_or_else(SelectedScratchPrefixError::unsupported)?;
+        let prefix = state.prefix.take();
         let labels = std::mem::take(&mut state.labels);
         let credit = state
             .credit

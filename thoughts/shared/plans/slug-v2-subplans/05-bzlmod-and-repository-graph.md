@@ -436,31 +436,25 @@ retires the workers before the leader can complete. The installed locked query
 passes. Two host generation runs produced the same 679 files.
 [Locked generator query receipt][selected-pthread].
 
-Legacy `stat` uses the same stopped-path and guarded metadata reply as
-`newfstatat`. Installed locked generation exits zero and its captured scratch
-bytes match every expected host file. Publication still needs the sequential
-module-extension consumers.
+Legacy `stat` shares the guarded `newfstatat` metadata path. Installed locked
+generation exits zero and matches every expected host file byte for byte.
 [Locked generation receipt][selected-generator-stat].
 
-The reaped workspace transfers the exact code, streams and sorted full tree to
-a charged immutable result bound to the command and its observed namespace.
-The result holds actual modes and shared sealed bodies after both native mounts
-retire. Loading replay and publication remain inactive.
-[Capture transfer receipt](wp1225-selected-process-result-2026-11-30.json).
+The reaped workspace charges the exact exit status, streams and full tree to
+an immutable command record. Linked scratch segments preserve Path lineage,
+cumulative quotas, modes and deletions. Loading re-observes each preceding
+checkpoint before replay. Staging preserves captured permissions and restores
+cleanup access on retirement.
+[Capture](wp1225-selected-process-result-2026-11-30.json),
+[reconstruction](wp1225-selected-sequential-scratch-2026-11-30.json),
+[Loading replay](wp1225-selected-loading-replay-2026-11-30.json).
 
-The next scratch segment matches its predecessor structurally and keeps current
-invocation Path tokens valid. It links earlier operations, counts cumulative
-occurrences and restores only the realized files and modes to the new root.
-The installed probe restores a real nonzero capture, including empty directories
-and deletions.
-[Scratch reconstruction receipt](wp1225-selected-sequential-scratch-2026-11-30.json).
-
-Loading re-observes the preceding checkpoint under a live command record and
-compares its full invocation and operation prefix before replay. The installed
-probe returns nonzero streams to Starlark, reads captured files and launches a
-second child with new writes. Private staging matches captured directory modes
-and restores cleanup access on retirement. Terminal publication remains open.
-[Loading replay receipt](wp1225-selected-loading-replay-2026-11-30.json).
+Completed replay returns the ordinary Pure owner receipt through the existing
+repository certificate, query and materializer. The installed probe publishes
+one immutable generated file and one completion print after two real processes.
+An incomplete, revoked or cancelled replay cannot publish. Command driving of
+the pinned extension and production self-query remain open.
+[Terminal publication receipt](wp1225-selected-terminal-publication-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

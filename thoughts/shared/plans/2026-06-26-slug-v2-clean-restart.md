@@ -49,13 +49,13 @@ checks passed. Retained Build wall time remains above the activation gate.
 
 The installed O3 runner passes locked `cargo-bazel query` and `generate`.
 The generation replay matches the 679 expected host files byte for byte.
-Private Loading replay resumes Starlark and launches a second native process.
+Private Loading replay publishes an immutable generated repository after two
+native processes.
 The production self-query stops at crate-universe's scratch path `get_child`.
-Generated repository publication, broader Rust coverage, Stage 10 and
-whole-goal memory fit remain open. Finish correctness before broader performance
-work.
+Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
+memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
-and [Loading replay](./slug-v2-subplans/wp1225-selected-loading-replay-2026-11-30.json).
+and [terminal publication](./slug-v2-subplans/wp1225-selected-terminal-publication-2026-11-30.json).
 
 ### Bootstrap command queue
 

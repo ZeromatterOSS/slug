@@ -756,7 +756,7 @@ impl SelectedExtensionEvalFactors {
 }
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
-pub(crate) enum HostSelectedExtensionOwnerPureError { Inputs(HostSelectedExtensionOwnerInputsError), Compute(CompactString), AfterInputs { inputs: Arc<HostSelectedExtensionOwnerInputs>, request: HostSelectedExtensionDefinitionLoadRequest, current_calls: Arc<[RepositoryRuleCallRecord]>, message: CompactString }, Factored { factors: Arc<SelectedExtensionEvalFactors>, error: Arc<HostSelectedExtensionOwnerPureError> }, SourceOperational { error: SelectedLabelSourceError, prior: Arc<HostSelectedExtensionOwnerPureError> } }
+pub(crate) enum HostSelectedExtensionOwnerPureError { Inputs(HostSelectedExtensionOwnerInputsError), Compute(CompactString), AfterInputs { inputs: Arc<HostSelectedExtensionOwnerInputs>, request: HostSelectedExtensionDefinitionLoadRequest, current_calls: Arc<[RepositoryRuleCallRecord]>, message: CompactString }, Factored { factors: Arc<SelectedExtensionEvalFactors>, error: Arc<HostSelectedExtensionOwnerPureError> }, SourceOperational { error: SelectedLabelSourceError, prior: Arc<HostSelectedExtensionOwnerPureError> }, Replay(selected_scratch::SelectedScratchPrefixError) }
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(crate) struct HostSelectedExtensionOwnerPureKey { workspace: NormalizedAbsolutePath, owner: Arc<HostSelectedExtensionOwner> }
@@ -1348,18 +1348,7 @@ async fn compute_owner_pure(ctx: &mut DiceComputations<'_>, key: &HostSelectedEx
             };
             continue;
         }
-        let request = inputs.request().clone();
-        let result = match returned {
-            Err(error) => Err(owner_after(&inputs, calls, error)),
-            Ok(metadata) => match metadata {
-                metadata if metadata.facts().is_empty() => Ok(HostSelectedExtensionOwnerPureResult {
-                    inputs,
-                    factors: invocation_factors.clone(),
-                    receipt: HostPureModuleExtensionInvocationReceipt { request, repository_rule_calls: calls, metadata, root_usage },
-                }),
-                _ => Err(owner_after(&inputs, calls, "nonempty module extension facts require the deferred lockfile lifecycle")),
-            },
-        };
+        let result = owner_invocation::finish(inputs, invocation_factors.clone(), calls, returned, root_usage);
         if let Some(capture) = capture {
             ctx.store_evaluation_data(capture.into_batch()).expect("selected owner invocation stores one local Complete event batch");
         }
@@ -1380,7 +1369,7 @@ impl Key for HostSelectedExtensionOwnerPureKey {
 #[rustfmt::skip]
 impl Key for HostSelectedExtensionOwnerPureObservationKey {
     type Value = SourcePreparationOutcome<Result<ObservedHostSelectedExtensionOwnerPure, HostSelectedExtensionOwnerPureObservationError>>;
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value { match compute_owner_pure(ctx, &self.0, PureInvocationsMode::Observed).await { SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need), SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(Err(error)), SourcePreparationOutcome::Complete(Ok((result, observations))) => SourcePreparationOutcome::Complete(Ok(ObservedHostSelectedExtensionOwnerPure { result, observations })) } }
+    async fn compute(&self, ctx: &mut DiceComputations, cancellation: &CancellationContext) -> Self::Value { match selected_scratch::compute_observed_owner(ctx, &self.0, cancellation).await { SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need), SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(Err(error)), SourcePreparationOutcome::Complete(Ok((result, observations))) => SourcePreparationOutcome::Complete(Ok(ObservedHostSelectedExtensionOwnerPure { result, observations })) } }
     fn equality(x: &Self::Value, y: &Self::Value) -> bool { Self::validity(x) && Self::validity(y) && x.complete_eq(y) }
     fn validity(value: &Self::Value) -> bool { match value { SourcePreparationOutcome::Need(_) => false, SourcePreparationOutcome::Complete(Err(_)) => true, SourcePreparationOutcome::Complete(Ok(observed)) => observed.result().as_ref().as_ref().err().is_none_or(|error| !error.is_transient()) } }
 }

@@ -419,6 +419,7 @@ fn walk_with_mode(out: &mut Buffer, mut node: Node<'_>, strict: bool) -> fmt::Re
                     Pure::Inputs(error) => { out.write_str("Inputs: ")?; return error.write_registration_diagnostic(out); }
                     Pure::Compute(message) => return write!(out, "Compute: {message}"),
                     Pure::AfterInputs { message, .. } => return write!(out, "AfterInputs: {message}"),
+                    Pure::Replay(error) => return write!(out, "Replay: {error}"),
                     Pure::SourceOperational { error, .. } => return write!(out, "Source: {error}"),
                     Pure::Factored { .. } => unreachable!("factored selected error consumes a walk step"),
                 }
