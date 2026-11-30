@@ -652,13 +652,9 @@ async fn evaluate(
                 process_input: issued.process_input,
             });
         }
-        if !labels.is_empty() {
-            observations = merge_checkpoint_frontiers(
-                &mut credit,
-                std::iter::once(&observations)
-                    .chain(labels.iter().map(|label| label.selection().observations())),
-            )?;
-        }
+        observations = merge_checkpoint_frontiers(&mut credit, &observations, || {
+            labels.iter().map(|label| label.selection().observations())
+        })?;
         if completing {
             drop(labels);
             if !active() {
@@ -720,36 +716,48 @@ pub(super) fn merge_checkpoint_frontier(
     observations: &PathObservationEpoch,
     incoming: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, SelectedScratchPrefixError> {
-    merge_checkpoint_frontiers(credit, [observations, incoming].into_iter())
+    merge_checkpoint_frontiers(credit, observations, || std::iter::once(incoming))
 }
 
-fn merge_checkpoint_frontiers<'a>(
+/// A retained frontier is assembled once from already owned, current source rows.
+pub(super) fn merge_checkpoint_frontiers<'a, I>(
     credit: &mut ImageDescriptorReservation,
-    frontiers: impl Iterator<Item = &'a PathObservationEpoch> + Clone,
-) -> Result<PathObservationEpoch, SelectedScratchPrefixError> {
-    let rows = frontiers
-        .clone()
+    baseline: &'a PathObservationEpoch,
+    incoming: impl Fn() -> I,
+) -> Result<PathObservationEpoch, SelectedScratchPrefixError>
+where
+    I: Iterator<Item = &'a PathObservationEpoch>,
+{
+    let added = incoming()
         .try_fold(0usize, |count, frontier| {
             count.checked_add(frontier.observations().len())
         })
         .ok_or_else(SelectedScratchPrefixError::operational)?;
-    let bytes = rows
-        .checked_mul(
-            std::mem::size_of::<(
-                slug_workspace_v2::PathObservationDemand,
-                Arc<slug_workspace_v2::PathObservationResult>,
-            )>() * 16,
-        )
+    if added == 0 {
+        return Ok(baseline.dupe());
+    }
+    let bytes = added
+        .checked_add(baseline.observations().len())
+        .and_then(|rows| {
+            rows.checked_mul(
+                std::mem::size_of::<(
+                    slug_workspace_v2::PathObservationDemand,
+                    Arc<slug_workspace_v2::PathObservationResult>,
+                )>() * 16,
+            )
+        })
         .and_then(|n| n.checked_add(512))
         .ok_or_else(SelectedScratchPrefixError::operational)?;
     credit
         .try_grow(bytes)
         .map_err(|_| SelectedScratchPrefixError::operational())?;
-    PathObservationEpoch::from_shared(frontiers.flat_map(|frontier| {
-        frontier
-            .observations()
-            .iter()
-            .map(|(demand, result)| (demand.dupe(), result.dupe()))
-    }))
+    PathObservationEpoch::from_shared(std::iter::once(baseline).chain(incoming()).flat_map(
+        |frontier| {
+            frontier
+                .observations()
+                .iter()
+                .map(|(demand, result)| (demand.dupe(), result.dupe()))
+        },
+    ))
     .map_err(|_| SelectedScratchPrefixError::operational())
 }

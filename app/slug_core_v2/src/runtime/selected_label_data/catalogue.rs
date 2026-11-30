@@ -38,24 +38,24 @@ impl Catalogue {
         &self,
         demand: &PathObservationDemand,
     ) -> Result<Option<usize>, NativeDemandSessionError> {
-        let mut matching = self
-            .plan
-            .requests()
-            .filter(|row| allows(row.leaf_image_key(), demand));
-        let Some(first) = matching.next() else {
+        let mut matching = self.plan.requests().filter_map(|row| {
+            let leaf = row.leaf_image_key()?;
+            allows(leaf, demand).then_some((row, leaf))
+        });
+        let Some((first, first_leaf)) = matching.next() else {
             return Ok(None);
         };
-        if matching.any(|row| {
+        if matching.any(|(row, leaf)| {
             row.selection().repository() != first.selection().repository()
-                || row.leaf_image_key().namespace() != first.leaf_image_key().namespace()
-                || row.leaf_image_key().anchor_root() != first.leaf_image_key().anchor_root()
+                || leaf.namespace() != first_leaf.namespace()
+                || leaf.anchor_root() != first_leaf.anchor_root()
         }) {
             return Err(refusal("ambiguous data Label authority"));
         }
         // Data-first routing is permitted only for the SAME actual authority.
         // Common ancestor rows can also belong to an existing full tree.
         for row in self.plan.runtime_requests().requests() {
-            if same_scope(row.image_key(), first.leaf_image_key())
+            if same_scope(row.image_key(), first_leaf)
                 && row.selected_label_source().and_then(|s| s.repository())
                     != first.selection().repository()
             {
@@ -64,7 +64,7 @@ impl Catalogue {
         }
         for row in self.plan.runtime_requests().tool_requests().requests() {
             if let Some(selected) = row.label_selection() {
-                if same_scope(selected.image_key(), first.leaf_image_key())
+                if same_scope(selected.image_key(), first_leaf)
                     && selected.repository() != first.selection().repository()
                 {
                     return Err(refusal("conflicting tool/data source authority"));
@@ -122,13 +122,16 @@ impl Catalogue {
             .requests()
             .nth(index)
             .ok_or_else(|| refusal("unknown data Label occurrence"))?;
+        let leaf = row
+            .leaf_image_key()
+            .ok_or_else(|| refusal("data Label has no file authority"))?;
         let source = command
             .runtime
             .repository_materializer
             .image_source(
                 command.repository_session,
-                row.leaf_image_key().namespace(),
-                row.leaf_image_key().anchor_root(),
+                leaf.namespace(),
+                leaf.anchor_root(),
                 row.selection().repository(),
             )
             .map_err(NativeDemandSessionError::Repository)?;
@@ -192,7 +195,10 @@ impl Catalogue {
             .requests()
             .nth(index)
             .ok_or_else(|| refusal("unknown data Label capture"))?;
-        check_image(row.leaf_image_key(), &image)?;
+        let leaf = row
+            .leaf_image_key()
+            .ok_or_else(|| refusal("data Label has no file authority"))?;
+        check_image(leaf, &image)?;
         let active = || selected_scratch_source::active(command, self.deadline).is_ok();
         input_image::capture_prepared_input_file_retaining(
             input_image::AuthorizedObservedInputImage::new(self.source(command, index)?, image),

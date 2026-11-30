@@ -53,10 +53,6 @@ pub(super) async fn compute(
         .try_reserve(256)
         .map_err(|_| RuntimeSourcesError::Operational)?;
     let mut rows = reserve_rows::<RuntimeSourceRequest>(&mut credit, policy.declarations().len())?;
-    let mut observations = tools.prefix().observations().dupe();
-    for source in tools.requests().filter_map(|r| r.label_selection()) {
-        observations = merge(&mut credit, &observations, source.observations())?;
-    }
     for (index, declaration) in policy.declarations().enumerate() {
         require_active(&active)?;
         let (image, selected) = match declaration.selector() {
@@ -165,7 +161,6 @@ pub(super) async fn compute(
                         return Err(RuntimeSourcesError::WrongLabelRole);
                     }
                 }
-                observations = merge(&mut credit, &observations, selected.observations())?;
                 let anchor = ImageChargedPath::pin_existing(
                     selected.image_key().anchor_root().dupe(),
                     r.descriptor_budget(),
@@ -220,6 +215,15 @@ pub(super) async fn compute(
             guest,
         });
     }
+    require_active(&active)?;
+    let observations =
+        merge_checkpoint_frontiers(&mut credit, tools.prefix().observations(), || {
+            tools
+                .requests()
+                .filter_map(|tool| tool.label_selection())
+                .chain(rows.iter().filter_map(|row| row.selected_label_source()))
+                .map(ObservedSelectedLabelSource::observations)
+        })?;
     require_active(&active)?;
     let value = ObservedRuntimeSourceRequests(
         credit

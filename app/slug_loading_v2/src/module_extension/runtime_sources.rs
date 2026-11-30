@@ -18,6 +18,7 @@ use slug_workspace_v2::ObservedInputImageKey;
 
 use super::selected_scratch::SelectedScratchPrefixError;
 use super::selected_scratch::SelectedScratchPreparationDeadline;
+use super::selected_scratch::merge_checkpoint_frontiers;
 use super::selected_tools::ObservedSelectedExtensionToolSourceRequests;
 use super::selected_tools::ObservedSelectedExtensionToolSources;
 use super::selected_tools::SelectedExtensionToolSourceRequestsKey;
@@ -392,13 +393,4 @@ fn reserve_rows<T>(
     rows.try_reserve_exact(count)
         .map_err(|_| RuntimeSourcesError::Operational)?;
     Ok(rows)
-}
-fn merge(
-    credit: &mut ImageDescriptorReservation,
-    left: &PathObservationEpoch,
-    right: &PathObservationEpoch,
-) -> Result<PathObservationEpoch, RuntimeSourcesError> {
-    Ok(super::selected_scratch::merge_checkpoint_frontier(
-        credit, left, right,
-    )?)
 }

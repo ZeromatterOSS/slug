@@ -71,6 +71,23 @@ fn reusable(
     }
     None
 }
+
+fn has_covered_descendant(
+    ancestor: &ObservedSelectedLabelSource,
+    requests: &ObservedSelectedDataLabelRequests,
+) -> bool {
+    let parent = ancestor.selected_file().as_path();
+    requests.requests().any(|request| {
+        let child = request.selection();
+        let path = child.selected_file().as_path();
+        request.leaf_image_key().is_some()
+            && path != parent
+            && path.starts_with(parent)
+            && child.image_key().namespace() == ancestor.image_key().namespace()
+            && child.image_key().anchor_root() == ancestor.image_key().anchor_root()
+            && same_origin(child, ancestor)
+    })
+}
 pub(super) async fn compute(
     key: &SelectedDataLabelSourcesKey,
     ctx: &mut DiceComputations<'_>,
@@ -104,14 +121,13 @@ pub(super) async fn compute(
         .try_reserve(std::mem::size_of::<SourcesInner>() + 256)
         .map_err(|_| SelectedDataLabelError::Operational)?;
     let mut rows = reserve::<SelectedDataLabelSource>(&mut credit, requests.requests().len())?;
-    let mut observations = merge(&mut credit, requests.observations(), profile.observations())?;
     for request in requests.requests() {
         active(&check)?;
         let binding = if let Some(binding) = reusable(request, &profile) {
             binding
-        } else {
+        } else if let Some(leaf) = request.leaf_image_key() {
             let image = match ctx
-                .compute(request.leaf_image_key())
+                .compute(leaf)
                 .await
                 .map_err(|_| SelectedDataLabelError::Operational)?
             {
@@ -123,10 +139,7 @@ pub(super) async fn compute(
                 PathOutcome::Complete(v) => v?,
             };
             if !image.is_regular_file_root()
-                || image.namespace() != request.leaf_image_key().namespace()
-                || image.anchor_root() != request.leaf_image_key().anchor_root()
-                || image.source_root() != request.leaf_image_key().source_root()
-                || image.policy() != request.leaf_image_key().policy()
+                || !image.matches_key(leaf)
                 || !image.same_budget(r.descriptor_budget())
                 || image.entries().len() != 1
                 || image.entries()[0].path().normalized_ref() != image.source_root()
@@ -137,14 +150,26 @@ pub(super) async fn compute(
             {
                 return Err(SelectedDataLabelError::InvalidReuse);
             }
-            observations = merge(&mut credit, &observations, image.observations())?;
             SelectedDataLabelBinding::Leaf { image }
+        } else if has_covered_descendant(request.selection(), &requests) {
+            // Every request in this profile must finish certification before
+            // composition. Its existing sparse parents already supply this path.
+            SelectedDataLabelBinding::StructuralAncestor
+        } else {
+            return Err(SelectedDataLabelError::UnsupportedSource);
         };
         rows.push(SelectedDataLabelSource {
             index: request.occurrence_index(),
             binding,
         });
     }
+    active(&check)?;
+    let observations = merge(&mut credit, requests.observations(), || {
+        std::iter::once(profile.observations()).chain(
+            rows.iter()
+                .filter_map(|row| row.leaf_image().map(ObservedInputImage::observations)),
+        )
+    })?;
     active(&check)?;
     let result = ObservedSelectedDataLabelSources(
         credit

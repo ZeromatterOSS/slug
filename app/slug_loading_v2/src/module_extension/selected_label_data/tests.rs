@@ -337,7 +337,7 @@ async fn issued_data_labels_normal_ordered_plan_need_leaf_and_sparse_view() {
     assert_eq!(plan.requests().len(), 1);
     let request = plan.requests().next().unwrap();
     assert_eq!(request.occurrence_index(), 0);
-    assert!(request.leaf_image_key().is_regular_file_root());
+    assert!(request.leaf_image_key().unwrap().is_regular_file_root());
     let prefix = plan.runtime_requests().tool_requests().prefix();
     assert_eq!(prefix.label_sources().len(), 1);
     assert!(prefix.prefix().process().arguments().iter().all(|a| {
@@ -364,7 +364,7 @@ async fn issued_data_labels_normal_ordered_plan_need_leaf_and_sparse_view() {
     f.epoch = runtime_test_union(
         &f.epoch,
         &data_test_leaf_epoch(
-            request.leaf_image_key(),
+            request.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,
@@ -459,9 +459,9 @@ async fn issued_data_labels_select_text_and_typed_arguments_with_dense_occurrenc
 }
 
 #[tokio::test]
-async fn issued_data_labels_all_derived_occurrences_limit_and_uncovered_directory_refusal() {
+async fn issued_data_labels_count_structural_ancestors_without_granting_listing() {
     let mut f = DataTestFixture::new(
-        "    parent=data.dirname\n    again=parent.get_child('data')\n    ctx.file('derived',str(parent)+str(again),executable=False)\n",
+        "    parent=data.dirname\n    sibling=parent.get_child('other')\n    ctx.file('derived',str(parent)+str(sibling),executable=False)\n",
         "runtime",
         "/rt",
     )
@@ -470,35 +470,46 @@ async fn issued_data_labels_all_derived_occurrences_limit_and_uncovered_director
     assert_eq!(plan.requests().len(), 3);
     let events: Vec<_> = plan.requests().map(|r| r.event_index()).collect();
     assert!(events.windows(2).all(|w| w[0] < w[1]));
+    assert!(plan.requests().nth(1).unwrap().leaf_image_key().is_none());
     let mut epoch = f.epoch.dupe();
-    for request in plan.requests() {
+    for key in plan.requests().filter_map(|r| r.leaf_image_key()) {
         epoch = runtime_test_union(
             &epoch,
-            &data_test_leaf_epoch(
-                request.leaf_image_key(),
-                &f.r,
-                if request.occurrence_index() == 1 {
-                    PathNodeKind::Directory
-                } else {
-                    PathNodeKind::RegularFile
-                },
-                7,
-                1,
-            ),
+            &data_test_leaf_epoch(key, &f.r, PathNodeKind::RegularFile, 7, 1),
         );
     }
     f.epoch = epoch;
     f.install(f.guest, Some(guest_test_tx(f.guest, &f.r))).await;
-    let value = f.sources().await;
-    assert!(
-        matches!(
-            value,
-            SourcePreparationOutcome::Complete(Err(data_test_api::SelectedDataLabelError::Image(
-                runtime_test_ws::InputImageError::WrongKind
-            )))
-        ),
-        "{value:?}"
+    let data = f.ready().await;
+    assert!(matches!(
+        data.sources().nth(1).unwrap().binding(),
+        data_test_api::SelectedDataLabelBinding::StructuralAncestor
+    ));
+    let facts = f.facts().await;
+    use guest_test_api::GuestNamespaceOperation as Op;
+    let parent = format!("{REPO_RULE_WORKSPACE}/pkg");
+    assert_eq!(
+        facts.lookup(&parent, Op::Stat).unwrap().binding(),
+        guest_test_api::GuestNamespaceBinding::DataScaffold,
     );
+    assert_eq!(
+        facts.lookup(&parent, Op::ListDirectory).unwrap_err(),
+        guest_test_api::GuestLookupError::Unowned,
+    );
+    assert_eq!(
+        facts
+            .lookup(&format!("{parent}/unselected"), Op::Stat)
+            .unwrap_err(),
+        guest_test_api::GuestLookupError::Unowned,
+    );
+
+    let mut uncovered = DataTestFixture::new("    data=data.dirname\n", "runtime", "/rt").await;
+    assert!(matches!(
+        uncovered.sources().await,
+        SourcePreparationOutcome::Complete(Err(
+            data_test_api::SelectedDataLabelError::UnsupportedSource
+        ))
+    ));
     let limited = f
         .guest
         .with_label_data(DataTestPolicy::IssuedFileLeaves { max_witnesses: 2 })
@@ -621,7 +632,7 @@ async fn issued_data_labels_full_leaf_frontier_a_b_a_and_warm_authorization() {
     f.epoch = runtime_test_union(
         &base,
         &data_test_leaf_epoch(
-            request.leaf_image_key(),
+            request.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,
@@ -634,7 +645,7 @@ async fn issued_data_labels_full_leaf_frontier_a_b_a_and_warm_authorization() {
     f.epoch = runtime_test_union(
         &base,
         &data_test_leaf_epoch(
-            request.leaf_image_key(),
+            request.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,
@@ -657,7 +668,7 @@ async fn issued_data_labels_full_leaf_frontier_a_b_a_and_warm_authorization() {
     f.epoch = runtime_test_union(
         &base,
         &data_test_leaf_epoch(
-            request.leaf_image_key(),
+            request.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             8,
@@ -719,7 +730,7 @@ async fn issued_data_labels_witness_occurrence_caps_and_history_pressure_repair(
     f.epoch = runtime_test_union(
         &f.epoch,
         &data_test_leaf_epoch(
-            request.leaf_image_key(),
+            request.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,
@@ -754,7 +765,7 @@ async fn issued_data_labels_witness_occurrence_caps_and_history_pressure_repair(
     single.epoch = runtime_test_union(
         &single.epoch,
         &data_test_leaf_epoch(
-            r.leaf_image_key(),
+            r.leaf_image_key().unwrap(),
             &single.r,
             PathNodeKind::RegularFile,
             7,
@@ -866,11 +877,11 @@ async fn issued_data_labels_materialized_request_namespace_and_policy_a_b_a() {
         if generation_root == &PathBuf::from("/registry-dep") && *observation_instance == PathObservationInstanceId::new(77))
     );
     assert_eq!(
-        row.leaf_image_key().namespace(),
+        row.leaf_image_key().unwrap().namespace(),
         PathObservationNamespace::Materialization(PathObservationInstanceId::new(77))
     );
     assert_eq!(
-        row.leaf_image_key().source_root().as_path(),
+        row.leaf_image_key().unwrap().source_root().as_path(),
         std::path::Path::new("/registry-dep/data")
     );
     let witness = &plan
@@ -890,7 +901,13 @@ async fn issued_data_labels_materialized_request_namespace_and_policy_a_b_a() {
     ));
     f.epoch = runtime_test_union(
         &f.epoch,
-        &data_test_leaf_epoch(row.leaf_image_key(), &f.r, PathNodeKind::RegularFile, 7, 1),
+        &data_test_leaf_epoch(
+            row.leaf_image_key().unwrap(),
+            &f.r,
+            PathNodeKind::RegularFile,
+            7,
+            1,
+        ),
     );
     f.install(f.guest, Some(guest_test_tx(f.guest, &f.r))).await;
     let a = f.ready().await;
@@ -1179,7 +1196,13 @@ async fn issued_data_labels_foreign_namespace_same_guest_claim_is_not_reused() {
     // the runtime image is Host while the Label is materialization instance77.
     f.epoch = runtime_test_union(
         &f.epoch,
-        &data_test_leaf_epoch(row.leaf_image_key(), &f.r, PathNodeKind::RegularFile, 1, 1),
+        &data_test_leaf_epoch(
+            row.leaf_image_key().unwrap(),
+            &f.r,
+            PathNodeKind::RegularFile,
+            1,
+            1,
+        ),
     );
     f.install(f.guest, Some(guest_test_tx(f.guest, &f.r))).await;
     let ready = f.ready().await;
@@ -1219,7 +1242,7 @@ async fn issued_data_labels_current_services_guard_cold_and_warm_without_raw_cha
     f.epoch = runtime_test_union(
         &f.epoch,
         &data_test_leaf_epoch(
-            plan.requests().next().unwrap().leaf_image_key(),
+            plan.requests().next().unwrap().leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,
@@ -1351,7 +1374,7 @@ async fn issued_data_labels_many_duplicates_keep_first_binding_and_count_all_par
     f.epoch = runtime_test_union(
         &f.epoch,
         &data_test_leaf_epoch(
-            first.leaf_image_key(),
+            first.leaf_image_key().unwrap(),
             &f.r,
             PathNodeKind::RegularFile,
             7,

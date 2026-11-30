@@ -588,13 +588,14 @@ async fn selected_scratch_real_frontier_merge_precharges_and_retires_at_last_dro
     assert_eq!(credit.charged_bytes(), 0);
     assert_eq!(budget.used_bytes(), before);
     drop(pressure);
-    let merged = super::selected_scratch::merge_checkpoint_frontier(
+    let merged = super::selected_scratch::merge_checkpoint_frontiers(
         &mut credit,
         value.observations(),
-        incoming,
+        || [incoming, incoming].into_iter(),
     )
     .unwrap();
     assert!(credit.charged_bytes() > 0);
+    assert_eq!(&merged, value.observations());
     for (demand, result) in incoming.observations() {
         assert!(
             merged
@@ -611,4 +612,30 @@ async fn selected_scratch_real_frontier_merge_precharges_and_retires_at_last_dro
     assert_eq!(budget.used_bytes(), retained);
     drop(clone);
     assert_eq!(budget.used_bytes(), baseline);
+
+    let row = incoming
+        .observations()
+        .iter()
+        .find(|(_, result)| {
+            matches!(
+                result.as_ref(),
+                PathObservationResult::Lstat(PathOperationResult::Present(_))
+            )
+        })
+        .unwrap();
+    let conflict = PathObservationEpoch::new([(
+        row.0.dupe(),
+        PathObservationResult::Lstat(PathOperationResult::Missing),
+    )])
+    .unwrap();
+    let mut credit = budget.try_reserve(0).unwrap();
+    assert!(
+        super::selected_scratch::merge_checkpoint_frontiers(
+            &mut credit,
+            value.observations(),
+            || [incoming, &conflict].into_iter(),
+        )
+        .unwrap_err()
+        .is_transient()
+    );
 }

@@ -64,14 +64,14 @@ pub(super) fn validate_requests(
     for row in plan.requests() {
         input_image_bridge::label_source::check_selection(command.runtime, row.selection())?;
         input_image_bridge::label_source::check_reachable(command, row.selection(), reachable)?;
-        let leaf = row.leaf_image_key();
         let selected = row.selection();
-        if !leaf.is_regular_file_root()
-            || leaf.namespace() != selected.image_key().namespace()
-            || leaf.anchor_root() != selected.image_key().anchor_root()
-            || leaf.source_root().as_path() != selected.selected_file().as_path()
-            || leaf.policy() != selected.image_key().policy()
-        {
+        if row.leaf_image_key().is_some_and(|leaf| {
+            !leaf.is_regular_file_root()
+                || leaf.namespace() != selected.image_key().namespace()
+                || leaf.anchor_root() != selected.image_key().anchor_root()
+                || leaf.source_root().as_path() != selected.selected_file().as_path()
+                || leaf.policy() != selected.image_key().policy()
+        }) {
             return Err(refusal("foreign data Label leaf selector"));
         }
     }
@@ -98,7 +98,10 @@ pub(super) fn validate_sources(
             return Err(refusal("data Label occurrence changed"));
         }
         if let SelectedDataLabelBinding::Leaf { image } = source.binding() {
-            catalogue::check_image(request.leaf_image_key(), image)?;
+            let leaf = request
+                .leaf_image_key()
+                .ok_or_else(|| refusal("uncertified data Label file"))?;
+            catalogue::check_image(leaf, image)?;
         }
     }
     Ok(())

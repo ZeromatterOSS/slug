@@ -10,13 +10,18 @@ use slug_bzlmod_v2::ObservedSelectedLabelSource;
 use slug_bzlmod_v2::RawGuestNamespacePolicyKey;
 use slug_bzlmod_v2::RuntimeSourceDeclarationTransaction;
 use slug_bzlmod_v2::SelectedLabelSourceError;
+use slug_bzlmod_v2::SelectedLabelSourceTransform;
 use slug_bzlmod_v2::SelectedScratchElfMetadataTransaction;
 use slug_bzlmod_v2::SelectedScratchResources;
 use slug_workspace_v2::BudgetedImageBlock;
+use slug_workspace_v2::DirectoryTraversalObservation;
 use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::InputImageError;
 use slug_workspace_v2::ObservedInputImage;
 use slug_workspace_v2::ObservedInputImageKey;
+use slug_workspace_v2::PathNodeKind;
+use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
 
 use super::runtime_sources::ObservedRuntimeSourceProfile;
 use super::runtime_sources::ObservedRuntimeSourceRequests;
@@ -122,7 +127,7 @@ pub struct SelectedDataLabelRequest {
     index: usize,
     event: usize,
     selection: ObservedSelectedLabelSource,
-    image: ObservedInputImageKey,
+    image: Option<ObservedInputImageKey>,
 }
 impl SelectedDataLabelRequest {
     pub fn occurrence_index(&self) -> usize {
@@ -134,9 +139,41 @@ impl SelectedDataLabelRequest {
     pub fn selection(&self) -> &ObservedSelectedLabelSource {
         &self.selection
     }
-    pub fn leaf_image_key(&self) -> &ObservedInputImageKey {
-        &self.image
+    pub fn leaf_image_key(&self) -> Option<&ObservedInputImageKey> {
+        self.image.as_ref()
     }
+}
+
+fn observed_parent(selection: &ObservedSelectedLabelSource) -> bool {
+    if !matches!(
+        selection.recipe().transforms().last(),
+        Some(SelectedLabelSourceTransform::Parent)
+    ) {
+        return false;
+    }
+    selection
+        .observations()
+        .observations()
+        .iter()
+        .any(|(demand, result)| {
+            if demand.namespace() != selection.image_key().namespace()
+                || demand.path() != selection.selected_file().normalized_ref()
+            {
+                return false;
+            }
+            match result.as_ref() {
+                PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                    DirectoryTraversalObservation::Directory(_),
+                )) => true,
+                PathObservationResult::DirectoryTraversal(PathOperationResult::Present(
+                    DirectoryTraversalObservation::ExactLstat(stat),
+                ))
+                | PathObservationResult::Lstat(PathOperationResult::Present(stat)) => {
+                    stat.kind() == PathNodeKind::Directory
+                }
+                _ => false,
+            }
+        })
 }
 #[derive(Debug, PartialEq, Eq, Allocative)]
 struct RequestsInner {
@@ -192,9 +229,19 @@ impl ObservedSelectedDataLabelRequests {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub enum SelectedDataLabelBinding {
-    Leaf { image: ObservedInputImage },
-    ToolMember { role: usize, entry: usize },
-    RuntimeMember { declaration: usize, entry: usize },
+    /// The path is already supplied as an ancestor of another certified input.
+    StructuralAncestor,
+    Leaf {
+        image: ObservedInputImage,
+    },
+    ToolMember {
+        role: usize,
+        entry: usize,
+    },
+    RuntimeMember {
+        declaration: usize,
+        entry: usize,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct SelectedDataLabelSource {
@@ -269,6 +316,7 @@ impl ObservedSelectedDataLabelSources {
         source: &'a SelectedDataLabelSource,
     ) -> Option<(&'a ObservedInputImage, usize)> {
         match source.binding() {
+            SelectedDataLabelBinding::StructuralAncestor => None,
             SelectedDataLabelBinding::Leaf { image } => Some((image, 0)),
             SelectedDataLabelBinding::ToolMember { role, entry } => Some((
                 self.profile()
@@ -366,12 +414,15 @@ fn reserve<T>(
         .map_err(|_| SelectedDataLabelError::Operational)?;
     Ok(rows)
 }
-fn merge(
+fn merge<'a, I>(
     credit: &mut ImageDescriptorReservation,
-    a: &PathObservationEpoch,
-    b: &PathObservationEpoch,
-) -> Result<PathObservationEpoch, SelectedDataLabelError> {
-    selected_scratch::merge_checkpoint_frontier(credit, a, b)
+    baseline: &'a PathObservationEpoch,
+    incoming: impl Fn() -> I,
+) -> Result<PathObservationEpoch, SelectedDataLabelError>
+where
+    I: Iterator<Item = &'a PathObservationEpoch>,
+{
+    selected_scratch::merge_checkpoint_frontiers(credit, baseline, incoming)
         .map_err(|_| SelectedDataLabelError::Operational)
 }
 fn current<'a, T: 'static + Send + Sync>(

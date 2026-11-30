@@ -52,7 +52,6 @@ pub(super) async fn compute(
         .map_err(|_| SelectedDataLabelError::Operational)?;
     let inputs = witnesses.iter().filter(|label| label.is_process_input());
     let mut rows = reserve::<SelectedDataLabelRequest>(&mut credit, inputs.clone().count())?;
-    let mut observations = runtime.observations().dupe();
     for (index, witness) in inputs.enumerate() {
         active(&check)?;
         let selected = match crate::dependency_cycle::compute_selected_label_source(
@@ -72,18 +71,21 @@ pub(super) async fn compute(
                 return Err(SelectedDataLabelError::UnsupportedSource);
             }
         }
-        let anchor = ImageChargedPath::pin_existing(
-            selected.image_key().anchor_root().dupe(),
-            r.descriptor_budget(),
-        )
-        .map_err(|_| SelectedDataLabelError::Operational)?;
-        let image = ObservedInputImageKey::regular_file_from_charged(
-            selected.image_key().namespace(),
-            anchor,
-            selected.selected_file().dupe(),
-            *selected.image_key().policy(),
-        )?;
-        observations = merge(&mut credit, &observations, selected.observations())?;
+        let image = if observed_parent(&selected) {
+            None
+        } else {
+            let anchor = ImageChargedPath::pin_existing(
+                selected.image_key().anchor_root().dupe(),
+                r.descriptor_budget(),
+            )
+            .map_err(|_| SelectedDataLabelError::Operational)?;
+            Some(ObservedInputImageKey::regular_file_from_charged(
+                selected.image_key().namespace(),
+                anchor,
+                selected.selected_file().dupe(),
+                *selected.image_key().policy(),
+            )?)
+        };
         rows.push(SelectedDataLabelRequest {
             index,
             event: witness.event_index(),
@@ -91,6 +93,10 @@ pub(super) async fn compute(
             image,
         });
     }
+    active(&check)?;
+    let observations = merge(&mut credit, runtime.observations(), || {
+        rows.iter().map(|row| row.selection().observations())
+    })?;
     active(&check)?;
     let result = ObservedSelectedDataLabelRequests(
         credit

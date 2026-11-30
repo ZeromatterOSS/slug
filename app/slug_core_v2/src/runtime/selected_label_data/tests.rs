@@ -219,7 +219,7 @@ fn data_mixed_need_invalid_second_denies_before_proof_or_source_io_and_repairs()
     let first = SourcePreparationNeeds::scratch_elf_metadata(
         SelectedScratchElfMetadataNeeds::singleton(scratch, r).unwrap(),
     );
-    let leaf = plan.requests().next().unwrap().leaf_image_key();
+    let leaf = plan.requests().next().unwrap().leaf_image_key().unwrap();
     let anchor =
         ImageChargedPath::pin_existing(leaf.anchor_root().dupe(), r.descriptor_budget()).unwrap();
     let path =

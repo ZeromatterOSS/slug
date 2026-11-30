@@ -46,7 +46,6 @@ pub(super) async fn compute(
     let mut images = reserve_rows::<ObservedInputImage>(&mut credit, requests.requests().len())?;
     let mut bindings =
         reserve_rows::<RuntimeSourceImageBinding>(&mut credit, requests.requests().len())?;
-    let mut observations = merge(&mut credit, requests.observations(), tools.observations())?;
     let limits = requests.policy().limits();
     let mut totals = RuntimeSourceTotals {
         entries: 0,
@@ -105,7 +104,6 @@ pub(super) async fn compute(
         {
             return Err(RuntimeSourcesError::AggregateLimit);
         }
-        observations = merge(&mut credit, &observations, image.observations())?;
         bindings.push(if image.is_missing_root() {
             RuntimeSourceImageBinding::Missing
         } else {
@@ -113,6 +111,11 @@ pub(super) async fn compute(
         });
         images.push(image);
     }
+    require_active(&active)?;
+    let observations = merge_checkpoint_frontiers(&mut credit, requests.observations(), || {
+        std::iter::once(tools.observations())
+            .chain(images.iter().map(ObservedInputImage::observations))
+    })?;
     require_active(&active)?;
     let value = ObservedRuntimeSourceProfile(
         credit

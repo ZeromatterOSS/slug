@@ -502,6 +502,12 @@ issued Label observations once. Speculative `report_progress` returns None.
 The pinned replay reaches Generate namespace preparation, which still refuses.
 [Replay receipt](wp1225-pinned-query-replay-session-2026-11-30.json).
 
+Each retained tool, runtime and issued-Label frontier merges once. A derived
+Label parent can use the sparse directory already formed by same-origin inputs.
+The pinned Generate input namespace composes and passes native freshness checks.
+Capture reaches the original work deadline.
+[Generate inputs receipt](wp1225-pinned-generate-inputs-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

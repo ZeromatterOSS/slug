@@ -578,6 +578,20 @@ fn visit_data(
 ) -> Result<(), GuestNamespaceFactsError> {
     use super::super::selected_label_data::SelectedDataLabelBinding as Binding;
     for (request, source) in data.requests().requests().zip(data.sources()) {
+        let binding = match source.binding() {
+            Binding::StructuralAncestor => continue,
+            Binding::Leaf { .. } => GuestNamespaceBinding::DataLeaf {
+                occurrence: request.occurrence_index(),
+            },
+            Binding::ToolMember { role, entry } => GuestNamespaceBinding::ToolImage {
+                role: *role,
+                entry: *entry,
+            },
+            Binding::RuntimeMember { declaration, entry } => GuestNamespaceBinding::RuntimeImage {
+                declaration: *declaration,
+                entry: *entry,
+            },
+        };
         let (image, index) = data
             .member(source)
             .ok_or(GuestNamespaceFactsError::UnsupportedSource)?;
@@ -596,19 +610,6 @@ fn visit_data(
             InputImageEntryKind::RegularFile(d) => Data::Digest(d),
             _ => return Err(GuestNamespaceFactsError::UnsupportedSource),
         };
-        let binding = match source.binding() {
-            Binding::Leaf { .. } => GuestNamespaceBinding::DataLeaf {
-                occurrence: request.occurrence_index(),
-            },
-            Binding::ToolMember { role, entry } => GuestNamespaceBinding::ToolImage {
-                role: *role,
-                entry: *entry,
-            },
-            Binding::RuntimeMember { declaration, entry } => GuestNamespaceBinding::RuntimeImage {
-                declaration: *declaration,
-                entry: *entry,
-            },
-        };
         visitor(Row {
             root,
             suffix: "",
@@ -626,6 +627,9 @@ fn preflight_data(
 ) -> Result<(), GuestNamespaceFactsError> {
     use super::super::selected_label_data::SelectedDataLabelBinding as Binding;
     for (request, source) in data.requests().requests().zip(data.sources()) {
+        if matches!(source.binding(), Binding::StructuralAncestor) {
+            continue;
+        }
         let path = request.selection().selected_file().as_path();
         for scope in mounts.iter().flatten() {
             if path.starts_with(scope.root) || Path::new(scope.root).starts_with(path) {
@@ -668,6 +672,9 @@ fn preflight_data(
             .zip(data.sources())
             .take(request.occurrence_index())
         {
+            if matches!(old_source.binding(), Binding::StructuralAncestor) {
+                continue;
+            }
             let old = old_request.selection().selected_file().as_path();
             if path == old {
                 if matches!(

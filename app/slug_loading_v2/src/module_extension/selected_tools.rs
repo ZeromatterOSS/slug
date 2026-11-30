@@ -530,7 +530,6 @@ async fn compute_sources(
         return Err(SelectedToolSourcesError::Operational);
     }
     let mut credit = reserve(&r)?;
-    let mut observations = requests.prefix().observations().dupe();
     let mut sources = [None, None, None];
     for (index, request) in requests.requests().enumerate() {
         require_active(&active)?;
@@ -577,11 +576,6 @@ async fn compute_sources(
                 if !executable {
                     return Err(SelectedToolSourcesError::NotExecutable);
                 }
-                observations = super::selected_scratch::merge_checkpoint_frontier(
-                    &mut credit,
-                    &observations,
-                    metadata.observations(),
-                )?;
                 ObservedSelectedToolSource::Label {
                     selection: selection.dupe(),
                     selected: selected.dupe(),
@@ -594,6 +588,18 @@ async fn compute_sources(
         }
         sources[index] = Some(source);
     }
+    require_active(&active)?;
+    let observations = super::selected_scratch::merge_checkpoint_frontiers(
+        &mut credit,
+        requests.prefix().observations(),
+        || {
+            sources.iter().flatten().filter_map(|source| {
+                source
+                    .label_metadata()
+                    .map(ObservedElfMetadata::observations)
+            })
+        },
+    )?;
     require_active(&active)?;
     let value = ObservedSelectedExtensionToolSources(
         credit

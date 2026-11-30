@@ -876,6 +876,7 @@ impl PreparedGuestNamespaceViewLease {
             .ok_or(reader::ViewError::Stale)?;
         let (image, entry) = expected.member(source).ok_or(reader::ViewError::Stale)?;
         match source.binding(){
+            slug_loading_v2::SelectedDataLabelBinding::StructuralAncestor=>Err(reader::ViewError::Stale),
             slug_loading_v2::SelectedDataLabelBinding::Leaf{..}=>lease.with_leaf(occurrence,|root,relative,actual|{
                 if actual!=image || !actual.is_regular_file_root() || actual.entries().len()!=1{return Err(reader::ViewError::Stale)}
                 let e=&actual.entries()[0];
