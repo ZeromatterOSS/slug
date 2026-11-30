@@ -371,7 +371,11 @@ fn shared_write_platform_epoch(
     epoch.package("", &format!(
         "load(':defs.bzl', 'write', 'implementation')\nplatform(name='platform', exec_properties={{'cpu':{raw:?}}}{message})\n{declarations}write(name='left',content='same',exec_properties={{'cpu':'masked'}})\nwrite(name='right',content='same',exec_properties={{'cpu':'masked'}})\n"
     ), revision);
-    epoch.build()
+    if toolchain {
+        epoch.build_with_registered_builtins()
+    } else {
+        epoch.build()
+    }
 }
 
 #[tokio::test]
@@ -381,7 +385,8 @@ async fn configured_action_conflicts_loaded_raw_facts_and_message_cutoff_are_exa
     // overrides hide a platform edit. Exercise loaded facts, not hand-built ones.
     const DEFAULT_MESSAGE: &str = "For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.";
     for toolchain in [false, true] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let fixture = toolchain.then(|| RegisteredBuildFixture::new(dice.dupe()));
         let key = shared_write_key(&["//:left", "//:right"]);
         let cases = [
             ("raw-a", None, Some(DEFAULT_MESSAGE)),
@@ -397,7 +402,10 @@ async fn configured_action_conflicts_loaded_raw_facts_and_message_cutoff_are_exa
         let mut identities = Vec::new();
         for (index, (raw, message, expected)) in cases.iter().enumerate() {
             let epoch = shared_write_platform_epoch(20 + index as i64, raw, *message, toolchain);
-            let mut transaction = build_root_transaction(&dice, epoch).await;
+            let mut transaction = match &fixture {
+                Some(fixture) => fixture.transaction(epoch).await,
+                None => build_root_transaction(&dice, epoch).await,
+            };
             let value = transaction.compute(&key).await.unwrap();
             let evaluation = complete_build_evaluation(&value);
             let views = evaluation

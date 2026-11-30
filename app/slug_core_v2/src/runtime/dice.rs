@@ -14315,6 +14315,11 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             .with_starlark_option(test_string_option("@@//:setting", value))
     }
 
+    mod registered_builtin_fixture {
+        include!("tests/registered_builtin_fixture.rs");
+    }
+    use registered_builtin_fixture::RegisteredBuildFixture;
+
     #[derive(Default)]
     struct BuildRootEpoch {
         entries: SmallMap<PathObservationDemand, PathObservationResult>,
@@ -14387,8 +14392,70 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         }
 
         fn build_with_supplied_builtin_modules(
+            self,
+            supplied: &[&str],
+        ) -> PathObservationEpoch {
+            self.build_with_builtin_modules(supplied, false)
+        }
+
+        fn build_with_registered_builtins(self) -> PathObservationEpoch {
+            self.build_with_builtin_modules(&[], true)
+        }
+
+        fn registered_source_inputs(&mut self, module: &str, root: &str) {
+            use slug_workspace_v2::PathDirectoryEntries;
+            use slug_workspace_v2::PathDirectoryEntry;
+            use slug_workspace_v2::PathDirectoryEntryKind;
+            use slug_workspace_v2::PathDirectoryName;
+
+            let constraints = (module == "platforms")
+                .then_some(registered_builtin_fixture::PLATFORM_CONSTRAINT_SOURCES);
+            for (path, source) in registered_builtin_fixture::files(module)
+                .chain(constraints.into_iter().flatten())
+            {
+                let absolute = format!("{root}/{path}");
+                self.file(&absolute, source, 1);
+                for parent in Path::new(&absolute)
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|parent| parent.starts_with(root))
+                {
+                    self.node(parent.to_str().unwrap(), PathNodeKind::Directory, 1);
+                    for name in ["BUILD.bazel", "BUILD"] {
+                        let demand = Self::demand(
+                            parent.join(name).to_str().unwrap(),
+                            PathObservationOperation::Lstat,
+                        );
+                        self.entries
+                            .entry(demand)
+                            .or_insert(PathObservationResult::Lstat(PathOperationResult::Missing));
+                    }
+                }
+            }
+            for leaf in ["REPO.bazel", ".bazelignore"] {
+                self.missing(&format!("{root}/{leaf}"));
+            }
+            for (relative, _) in constraints.into_iter().flatten() {
+                let path = Path::new(relative);
+                let parent = path.parent().unwrap().to_str().unwrap();
+                let entries = PathDirectoryEntries::new(vec![PathDirectoryEntry::new(
+                    PathDirectoryName::new(path.file_name().unwrap().to_os_string()).unwrap(),
+                    PathDirectoryEntryKind::File,
+                )]);
+                self.entries.insert(
+                    Self::demand(
+                        &format!("{root}/{parent}"),
+                        PathObservationOperation::DirectoryEntries,
+                    ),
+                    PathObservationResult::DirectoryEntries(PathOperationResult::Present(entries)),
+                );
+            }
+        }
+
+        fn build_with_builtin_modules(
             mut self,
             supplied: &[&str],
+            registered: bool,
         ) -> PathObservationEpoch {
             let metadata = Self::demand(Self::ROOT_MODULE, PathObservationOperation::Lstat);
             let source = Self::demand(Self::ROOT_MODULE, PathObservationOperation::FileBytes);
@@ -14402,18 +14469,29 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                 let mut module = std::str::from_utf8(bytes).unwrap().to_owned();
                 module.push('\n');
                 self.node("/workspace/.slug_test_builtin", PathNodeKind::Directory, 1);
-                for (name, version) in build_root_builtin_prerequisites() {
+                let extras = registered.then_some(registered_builtin_fixture::EXTRA_MODULES);
+                for (name, version) in
+                    build_root_builtin_prerequisites().chain(extras.into_iter().flatten().copied())
+                {
                     if supplied.contains(&name) {
                         continue;
                     }
                     let relative = build_root_builtin_module_path(name);
                     let root = format!("/workspace/{relative}");
                     self.node(&root, PathNodeKind::Directory, 1);
+                    let dependencies = if registered {
+                        registered_builtin_fixture::module_dependencies(name)
+                    } else {
+                        ""
+                    };
                     self.file(
                         &format!("{root}/MODULE.bazel"),
-                        &format!("module(name='{name}',version='{version}')\n"),
+                        &format!("module(name='{name}',version='{version}')\n{dependencies}"),
                         1,
                     );
+                    if registered {
+                        self.registered_source_inputs(name, &root);
+                    }
                     if name == "platforms" {
                         self.package(&format!("{relative}/host"), FIXTURE_PLATFORM_BUILD, 1);
                         self.file(
@@ -14436,7 +14514,10 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                             | "rules_apple"
                             | "rules_swift"
                             | "abseil-cpp"
-                    ) {
+                    ) || registered_builtin_fixture::EXTRA_MODULES
+                        .iter()
+                        .any(|(extra, _)| *extra == name)
+                    {
                         module.push_str(&format!("bazel_dep(name='{name}',version='{version}')\n"));
                     }
                 }
@@ -14522,6 +14603,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             epoch,
             UserComputationData::default(),
             local_modules,
+            None,
         )
         .await
     }
@@ -14531,7 +14613,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         epoch: PathObservationEpoch,
         user_data: UserComputationData,
     ) -> dice::DiceTransaction {
-        build_root_transaction_with_inputs(dice, epoch, user_data, &[]).await
+        build_root_transaction_with_inputs(dice, epoch, user_data, &[], None).await
     }
 
     async fn build_root_transaction_with_inputs(
@@ -14539,6 +14621,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         epoch: PathObservationEpoch,
         mut user_data: UserComputationData,
         local_modules: &[(&str, &str)],
+        generated: Option<&RepositoryMaterializationResultEpoch>,
     ) -> dice::DiceTransaction {
         let mut text_files = Vec::new();
         let mut raw_files = Vec::new();
@@ -14570,6 +14653,20 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             }
         }
         user_data.cycle_detector = Some(analysis_cycle_detector());
+        let host_inputs = generated.map(|_| {
+            let snapshot = slug_bzlmod_v2::RepositoryEnvironmentSnapshot::empty();
+            let frontier = slug_bzlmod_v2::RepositoryEnvironmentNameFrontier::from_unsorted(
+                registered_builtin_fixture::ABSENT_WINSDK_ENVIRONMENT
+                    .iter()
+                    .map(|name| (*name).into()),
+            );
+            crate::runtime::repository_host_input::install_repository_host_input_transaction(
+                &mut user_data,
+                snapshot.clone(),
+                frontier.clone(),
+            );
+            (snapshot, frontier)
+        });
         let mut updater = dice.updater_with_data(user_data);
         updater
             .changed_to(vec![(
@@ -14595,7 +14692,19 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             .changed_to(slug_workspace_v2::path_observation_shards(&epoch))
             .unwrap();
         let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        if let Some((snapshot, frontier)) = host_inputs {
+            crate::runtime::repository_host_input::inject_repository_host_inputs(
+                &mut updater,
+                &workspace,
+                slug_bzlmod_v2::RepositoryPlatform::new("linux", "x86_64"),
+                &snapshot,
+                &frontier,
+                &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier::empty(),
+            )
+            .unwrap();
+        }
         let stub_modules = build_root_builtin_prerequisites()
+            .chain(registered_builtin_fixture::EXTRA_MODULES.iter().copied())
             .filter_map(|(name, _)| {
                 let relative = build_root_builtin_module_path(name);
                 let module = BuildRootEpoch::demand(
@@ -14618,13 +14727,17 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             });
         let materializations = RepositoryMaterializationResultEpoch::new(
             workspace.dupe(),
-            stub_modules.chain(local_modules.iter().map(|&(name, relative)| {
-                build_root_local_materialization(
-                    &workspace,
-                    &slug_bzlmod_v2::bazel_canonical_module_repo_name(name),
-                    relative,
-                )
-            })),
+            stub_modules
+                .chain(local_modules.iter().map(|&(name, relative)| {
+                    build_root_local_materialization(
+                        &workspace,
+                        &slug_bzlmod_v2::bazel_canonical_module_repo_name(name),
+                        relative,
+                    )
+                }))
+                .chain(generated.into_iter().flat_map(|epoch| {
+                    epoch.borrowed_entries(&workspace, 128).unwrap().cloned()
+                })),
         )
         .unwrap();
         updater
@@ -14981,7 +15094,7 @@ empty_write = rule(implementation = _empty_write, toolchains = ["//:type"])
         epoch.file("/workspace/MODULE.bazel", &module, variant);
         epoch.file("/workspace/defs.bzl", &defs, variant);
         epoch.package("", &build, variant);
-        epoch.build()
+        epoch.build_with_registered_builtins()
     }
 
     const DELEGATING_DEFS: &str = r#"def _producer(ctx):
@@ -15086,11 +15199,11 @@ ordinary_rule(
     }
 
     async fn resolved_identity(
-        dice: &Arc<Dice>,
+        fixture: &RegisteredBuildFixture,
         key: &BuildCommandRootKey,
         epoch: PathObservationEpoch,
     ) -> crate::runtime::FileWriteSemanticIdentity {
-        let mut transaction = build_root_transaction(dice, epoch).await;
+        let mut transaction = fixture.transaction(epoch).await;
         let outcome = transaction.compute(key).await.unwrap();
         let views = complete_build_evaluation(&outcome)
             .resolved_file_write_semantic_views()
@@ -15100,7 +15213,7 @@ ordinary_rule(
 
     #[tokio::test]
     async fn selected_toolchain_request_closure_resolves_implementation_action_platform() {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
         let key = BuildCommandRootKey::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
             &[TargetPattern::parse("//:write").unwrap()],
@@ -15127,11 +15240,9 @@ ordinary_rule(
         ];
         let mut identities = Vec::new();
         for (revision, setting) in [(70, "setting_a"), (71, "setting_b"), (72, "setting_a")] {
-            let mut transaction = build_root_transaction(
-                &dice,
-                resolved_write_epoch(revision, setting, &replacements),
-            )
-            .await;
+            let mut transaction = fixture
+                .transaction(resolved_write_epoch(revision, setting, &replacements))
+                .await;
             let outcome = transaction.compute(&key).await.unwrap();
             let views = complete_build_evaluation(&outcome)
                 .resolved_file_write_semantic_views_in_closure()
@@ -15171,7 +15282,7 @@ ordinary_rule(
 
     #[tokio::test]
     async fn selected_toolchain_request_conflicting_outputs_require_preexecution_rejection() {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
         let mut epoch = BuildRootEpoch::base(80);
         epoch.file("/workspace/MODULE.bazel", "module(name = 'root')\nregister_execution_platforms('//:pa', '//:pb')\nregister_toolchains('//:ta', '//:tb', '//:la', '//:lb')\n", 80);
         epoch.file(
@@ -15216,19 +15327,34 @@ root(name = "root", deps = [":parent_a", ":parent_b"])
             build_test_configuration("target"),
         )
         .unwrap();
-        let mut transaction = build_root_transaction(&dice, epoch.build()).await;
+        let mut transaction = fixture.transaction(epoch.build_with_registered_builtins()).await;
         let outcome = transaction.compute(&key).await.unwrap();
         let slug_bzlmod_v2::SourcePreparationOutcome::Complete(value) = outcome else {
-            panic!("conflicting closure retained Needs")
+            panic!("conflicting closure retained Needs: {outcome:?}")
         };
         let error = value.as_ref().as_ref().unwrap_err();
-        assert!(matches!(
-            error.kind,
-            BuildCommandErrorKind::ActionClosure(ConfiguredActionClosureError::OutputConflict {
-                ref path,
-                ..
-            }) if path.as_ref() == "implementation.txt"
-        ));
+        let BuildCommandErrorKind::ActionClosure(ConfiguredActionClosureError::OutputConflict {
+            path,
+            first_owner,
+            second_owner,
+        }) = &error.kind
+        else {
+            panic!("expected a toolchain implementation output conflict, got {error:?}");
+        };
+        assert_eq!(first_owner.configuration(), second_owner.configuration());
+        let implementation = CanonicalLabel::parse("@@//:implementation").unwrap();
+        for (owner, platform) in [(first_owner, "@@//:pa"), (second_owner, "@@//:pb")] {
+            assert_eq!(owner.label(), &implementation);
+            assert_eq!(
+                owner.toolchain_execution_platform().map(Arc::as_ref),
+                Some(&CanonicalLabel::parse(platform).unwrap())
+            );
+        }
+        let root = slug_build_api_v2::DerivedArtifactRoot::bin(
+            first_owner.configuration().slug_configuration().unwrap().dupe(),
+        )
+        .unwrap();
+        assert_eq!(path.as_ref(), format!("{}/implementation.txt", root.path()));
         assert_eq!(error.terminal_error(), ("configured_action_conflict", 2));
         assert!(
             error

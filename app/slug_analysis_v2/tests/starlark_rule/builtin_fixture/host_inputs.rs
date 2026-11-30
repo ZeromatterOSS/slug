@@ -15,26 +15,7 @@ use slug_bzlmod_v2::RepositoryPlatformKey;
 use slug_bzlmod_v2::SelectedExtensionDownloadTransaction;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
-// Actual absent-name fixture input from the original MSVC_ENVVARS declaration
-// imported by winsdk_configure, independently exercised by Loading's
-// exact_builtin_winsdk_reaches_generic_environment_retry test. Knowing
-// absence is distinct from an unknown name; this does not change repository
-// evaluation or automatically repair any other Need family.
-const ABSENT_ENVIRONMENT: &[&str] = &[
-    "BAZEL_VC",
-    "BAZEL_VC_FULL_VERSION",
-    "BAZEL_VS",
-    "BAZEL_WINSDK_FULL_VERSION",
-    "TEMP",
-    "TMP",
-    "VS100COMNTOOLS",
-    "VS110COMNTOOLS",
-    "VS120COMNTOOLS",
-    "VS140COMNTOOLS",
-    "VS150COMNTOOLS",
-    "VS160COMNTOOLS",
-    "VS90COMNTOOLS",
-];
+use super::registered_sources::inputs::ABSENT_WINSDK_ENVIRONMENT;
 
 pub(in super::super) struct RepositoryHostInputs {
     workspace: NormalizedAbsolutePath,
@@ -49,7 +30,7 @@ impl RepositoryHostInputs {
             data.data.set(RepositoryHostInputTransaction::new(
                 RepositoryEnvironmentSnapshot::empty(),
                 RepositoryEnvironmentNameFrontier::from_unsorted(
-                    ABSENT_ENVIRONMENT.iter().map(|name| (*name).into()),
+                    ABSENT_WINSDK_ENVIRONMENT.iter().map(|name| (*name).into()),
                 ),
             ));
         }
@@ -142,7 +123,7 @@ mod tests {
                 .iter()
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>(),
-            ABSENT_ENVIRONMENT
+            ABSENT_WINSDK_ENVIRONMENT
         );
 
         let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
@@ -154,7 +135,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((platform.os_name(), platform.arch()), ("linux", "x86_64"));
-        for name in ABSENT_ENVIRONMENT {
+        for name in ABSENT_WINSDK_ENVIRONMENT {
             let cell = tx
                 .compute(&RepositoryEnvironmentCellKey::new(workspace.clone(), *name))
                 .await

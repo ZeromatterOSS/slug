@@ -100,12 +100,6 @@ pub(super) fn prepare(workspace: &Path) -> Vec<(String, String)> {
             "module(name = {name:?}, version = {:?})\n",
             dependency.map_or(pinned_version, |dep| dep.version.as_str())
         );
-        if name == "rules_shell" {
-            // Its verbatim sh_executable.bzl constructs this real dependency
-            // label while declaring sh_binary. Match the upstream dependency,
-            // without activating unrelated shell-config extensions/toolchains.
-            module.push_str("bazel_dep(name = 'platforms', version = '0.0.10')\n");
-        }
         module.push_str(registered_sources::module_dependencies(name));
         write_if_missing(&directory.join("MODULE.bazel"), &module);
         if local.is_none() {
@@ -222,15 +216,10 @@ fn prepare_platforms(directory: &Path) {
             "host/BUILD.bazel",
             "load(':constraints.bzl', 'HOST_CONSTRAINTS')\nplatform(name = 'host', constraint_values = HOST_CONSTRAINTS)\n",
         ),
-        (
-            "cpu/BUILD",
-            include_str!("builtin_fixture/platforms/cpu/BUILD"),
-        ),
-        (
-            "os/BUILD",
-            include_str!("builtin_fixture/platforms/os/BUILD"),
-        ),
-    ] {
+    ]
+    .into_iter()
+    .chain(registered_sources::inputs::PLATFORM_CONSTRAINT_SOURCES)
+    {
         write_if_missing(&directory.join(path), text);
     }
 }

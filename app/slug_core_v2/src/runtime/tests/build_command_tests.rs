@@ -803,15 +803,16 @@ async fn build_action_closure_is_roots_first_breadth_first_and_deduplicates_diam
 
 #[tokio::test]
 async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
     let key = BuildCommandRootKey::new(
         NormalizedAbsolutePath::new("/workspace").unwrap(),
         &[TargetPattern::parse("//:write").unwrap()],
         build_test_configuration("target"),
     )
     .unwrap();
-    let mut rejected_tx =
-        build_root_transaction(&dice, resolved_write_epoch(40, "setting_a", &[])).await;
+    let mut rejected_tx = fixture
+        .transaction(resolved_write_epoch(40, "setting_a", &[]))
+        .await;
     let rejected = rejected_tx.compute(&key).await.unwrap();
     assert_eq!(
         complete_build_evaluation(&rejected)
@@ -834,8 +835,9 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
             "write = rule(implementation = _write, executable = True, toolchains",
         ),
     ];
-    let mut executable_tx =
-        build_root_transaction(&dice, resolved_write_epoch(41, "setting_a", &replacements)).await;
+    let mut executable_tx = fixture
+        .transaction(resolved_write_epoch(41, "setting_a", &replacements))
+        .await;
     let executable = executable_tx.compute(&key).await.unwrap();
     let analyzed = complete_build_evaluation(&executable);
     let actual_owner = analyzed.sole_requested_analysis().unwrap();
@@ -1011,13 +1013,14 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
 
 #[tokio::test]
 async fn resolved_file_write_view_borrows_immutable_owner_context_without_closure_lookup() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
     let targets = [TargetPattern::parse("//:write").unwrap()];
     let key =
         BuildCommandRootKey::new(workspace, &targets, build_test_configuration("target")).unwrap();
-    let mut transaction =
-        build_root_transaction(&dice, resolved_write_epoch(3, "setting_a", &[])).await;
+    let mut transaction = fixture
+        .transaction(resolved_write_epoch(3, "setting_a", &[]))
+        .await;
     let outcome = transaction.compute(&key).await.unwrap();
     let base = complete_build_evaluation(&outcome);
     let views = base.resolved_file_write_semantic_views().unwrap();
@@ -1072,14 +1075,16 @@ async fn resolved_file_write_view_borrows_immutable_owner_context_without_closur
         views[0].action().context(),
         retained[0].action().context(),
     ));
-    let mut edited_tx =
-        build_root_transaction(&dice, resolved_write_epoch(4, "setting_b", &[])).await;
+    let mut edited_tx = fixture
+        .transaction(resolved_write_epoch(4, "setting_b", &[]))
+        .await;
     let edited = edited_tx.compute(&key).await.unwrap();
     let edited_projection = resolved_setting_label(complete_build_evaluation(&edited));
     assert_eq!(edited_projection, "@@//:setting_b");
     assert_ne!(edited_projection, baseline_projection);
-    let mut restored_tx =
-        build_root_transaction(&dice, resolved_write_epoch(5, "setting_a", &[])).await;
+    let mut restored_tx = fixture
+        .transaction(resolved_write_epoch(5, "setting_a", &[]))
+        .await;
     let restored = restored_tx.compute(&key).await.unwrap();
     let restored_projection = resolved_setting_label(complete_build_evaluation(&restored));
     assert_eq!(restored_projection, "@@//:setting_a");
@@ -1174,7 +1179,7 @@ fn filewrite_aquery_text_matches_frozen_baseline() {
 
 #[tokio::test]
 async fn filewrite_aquery_text_keeps_root_order_and_excludes_dependency_actions() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
     let key = |target| {
         BuildCommandRootKey::new(
@@ -1184,8 +1189,9 @@ async fn filewrite_aquery_text_keeps_root_order_and_excludes_dependency_actions(
         )
         .unwrap()
     };
-    let mut transaction =
-        build_root_transaction(&dice, resolved_write_epoch(20, "setting_a", &[])).await;
+    let mut transaction = fixture
+        .transaction(resolved_write_epoch(20, "setting_a", &[]))
+        .await;
     let outcome = transaction.compute(&key("//:ordered")).await.unwrap();
     let evaluation = complete_build_evaluation(&outcome);
     assert_eq!(evaluation.declared_action_count(), 3);
@@ -1205,8 +1211,9 @@ async fn filewrite_aquery_text_keeps_root_order_and_excludes_dependency_actions(
     assert!(deps_text.contains("write.txt"));
     assert_eq!(deps_text.matches("\n\n").count(), 3);
 
-    let mut empty_transaction =
-        build_root_transaction(&dice, resolved_write_epoch(21, "setting_a", &[])).await;
+    let mut empty_transaction = fixture
+        .transaction(resolved_write_epoch(21, "setting_a", &[]))
+        .await;
     let empty = empty_transaction.compute(&key("//:empty")).await.unwrap();
     assert_eq!(
         crate::runtime::format_file_write_aquery_text_output(complete_build_evaluation(&empty)),
@@ -1216,7 +1223,7 @@ async fn filewrite_aquery_text_keeps_root_order_and_excludes_dependency_actions(
 
 #[tokio::test]
 async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restores() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
     let configuration = build_test_configuration("target");
     let key = |target: &str, configuration: ConfigurationKey| {
@@ -1229,7 +1236,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     };
     let baseline_key = key("//:write", configuration.clone());
     let baseline = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(20, "setting_a", &[]),
     )
@@ -1239,13 +1246,13 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     assert!(baseline_token.starts_with("slugact-display-v1:"));
     assert_eq!(baseline_token.len(), 83);
     let owner = resolved_identity(
-        &dice,
+        &fixture,
         &key("//:other", configuration.clone()),
         resolved_write_epoch(21, "setting_a", &[]),
     )
     .await;
     let configured = resolved_identity(
-        &dice,
+        &fixture,
         &key(
             "//:write",
             build_test_configuration_with_root_setting("changed"),
@@ -1254,19 +1261,19 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     )
     .await;
     let output = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(23, "setting_a", &[("write.txt", "changed.txt")]),
     )
     .await;
     let content = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(24, "setting_a", &[(r#""content\n""#, r#""changed\n""#)]),
     )
     .await;
     let property = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(
             25,
@@ -1283,7 +1290,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
         assert_ne!(changed, baseline);
     }
     let reordered = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(
             26,
@@ -1298,7 +1305,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     assert_eq!(reordered, baseline);
     assert_eq!(reordered.aquery_display_token(), baseline_token);
     let platform = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(27, "setting_a", &[("//:platform", "//:platform_alt")]),
     )
@@ -1306,7 +1313,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     assert_ne!(platform, baseline);
     assert_ne!(platform.aquery_display_token(), baseline_token);
     let platform_restored = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(28, "setting_a", &[]),
     )
@@ -1314,7 +1321,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     assert_eq!(platform_restored, baseline);
     assert_eq!(platform_restored.aquery_display_token(), baseline_token);
     let constraint = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(29, "setting_b", &[]),
     )
@@ -1322,7 +1329,7 @@ async fn filewrite_semantic_identity_discriminates_admitted_structure_and_restor
     assert_ne!(constraint, baseline);
     assert_ne!(constraint.aquery_display_token(), baseline_token);
     let restored = resolved_identity(
-        &dice,
+        &fixture,
         &baseline_key,
         resolved_write_epoch(30, "setting_a", &[]),
     )

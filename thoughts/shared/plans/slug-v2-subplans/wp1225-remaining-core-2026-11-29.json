@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 19,
+  "remaining": 12,
   "raw_columns": [
     "path",
     "bytes",
@@ -123,11 +123,17 @@
       ["/tmp/slug-wp425-source-command-fixtures.JD5TwW/replays.json", 1083, "4e5ff52cb4eb07252b71899ef4fa686307a7d5b3fdcd82f97cd4739b196ec8d6"]
     ]
   },
-  "registered_toolchain_probe": {
-    "base": "ab21874c9cc4117282f9d6de2283efc10e353102",
-    "result": "Pinned declaration inputs advance all seven blocked cases to later failures. The direct Build fixture lacks the Host transaction for winsdk_configure. The two controls pass.",
+  "registered_toolchains": {
+    "base": "8371eb6fddbf9fb3209326c193d4b818a49d6298",
+    "change": "Share pinned declaration and constraint sources and explicit Linux Host inputs. A fixture-owned native materializer writes real registration file effects and serves their observations across revisions. Check the conflict's rooted output and both execution-platform owners.",
+    "fixed": 7,
+    "core": ["7a09e2e6c964d499967e09914cd173458e3f274f9df570e3b875b43301b8dd3d", 9, 1.168],
+    "analysis": ["f73cc33ac19b1cd92b4c21af020b270c90350e9df3a6bad5e8ec42f8c4f6f783", 3, 0.013],
+    "columns": ["artifact_sha256", "passed", "wall_seconds"],
     "raw": [
-      ["/tmp/slug-wp425-registered-fixture.0u5ziU/replays.json", 2045, "c26a122ccb2dc07cde1cd92873c62354771ef8b88ed9d9d04fca5257ffd85575"]
+      ["/tmp/slug-wp425-registered-fixture.0u5ziU/replays.json", 2045, "c26a122ccb2dc07cde1cd92873c62354771ef8b88ed9d9d04fca5257ffd85575"],
+      ["/tmp/slug-wp425-registered-final.yaHR3z/replays.json", 2013, "04d0203b47bc9dae315f46d753c0968a851dec3873c5ad17d6df9c730cdd3a84"],
+      ["/tmp/slug-wp425-registered-analysis.ulu7Du/replays.json", 679, "576333eef19e515909ff2b1f00a9e0d05243203c4fcff76dbcfc029dd5a9f8e3"]
     ]
   },
   "repository_composition": {
