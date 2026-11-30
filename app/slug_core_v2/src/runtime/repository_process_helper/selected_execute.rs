@@ -389,6 +389,7 @@ fn admit(
         libc::SYS_readlink | libc::SYS_readlinkat => {
             return entry.broker_readlink(executable_path, |path| broker.request_link(path));
         }
+        libc::SYS_stat => return stat(entry, broker, scratch),
         libc::SYS_newfstatat if arg3 == 0 => return stat(entry, broker, scratch),
         libc::SYS_statx if arg2 == 0 && arg3 & !STATX_MASK == 0 => {
             return stat(entry, broker, scratch);
@@ -539,9 +540,13 @@ fn stat(
     scratch: &selected_scratch::Access<'_>,
 ) -> io::Result<()> {
     let call = entry.call();
-    let dirfd = call.args[0];
+    let (dirfd, path_arg) = if call.number == libc::SYS_stat as u32 {
+        (libc::AT_FDCWD as i64 as u64, 0)
+    } else {
+        (call.args[0], 1)
+    };
     let mut bytes = [0; OPEN_PATH_BYTES];
-    let path = entry.read_c_string(1, &mut bytes)?;
+    let path = entry.read_c_string(path_arg, &mut bytes)?;
     entry.broker_stat(|output| {
         let file = match metadata(dirfd, path, broker, scratch)? {
             OpenResult::File(file) => file,
@@ -561,7 +566,7 @@ fn stat(
                 )
             }
         } else {
-            // fstat and newfstatat use the same x86_64 kernel ABI.
+            // stat, fstat and newfstatat use the same x86_64 kernel ABI.
             unsafe { libc::syscall(libc::SYS_fstat, fd, output.as_mut_ptr()) }
         };
         if result != 0 {

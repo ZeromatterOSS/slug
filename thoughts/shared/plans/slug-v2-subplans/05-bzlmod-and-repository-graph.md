@@ -112,6 +112,7 @@ query plus locked generate remain open.
 [selected-readlink]: wp1225-selected-readlink-2026-11-30.json
 [selected-kernel-leaves]: wp1225-selected-kernel-leaves-2026-11-30.json
 [selected-pthread]: wp1225-selected-pthread-2026-11-30.json
+[selected-generator-stat]: wp1225-selected-generator-stat-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -434,6 +435,12 @@ pipe reads retain their writer ranges through syscall exit. Kernel group exit
 retires the workers before the leader can complete. The installed locked query
 passes. Two host generation runs produced the same 679 files.
 [Locked generator query receipt][selected-pthread].
+
+Legacy `stat` uses the same stopped-path and guarded metadata reply as
+`newfstatat`. Installed locked generation exits zero and its captured scratch
+bytes match every expected host file. Publication still needs the sequential
+module-extension consumers.
+[Locked generation receipt][selected-generator-stat].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

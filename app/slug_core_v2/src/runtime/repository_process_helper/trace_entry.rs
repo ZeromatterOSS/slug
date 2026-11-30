@@ -333,6 +333,7 @@ impl ExclusiveEntry<'_> {
         effect: impl FnOnce(&mut [u8]) -> io::Result<Result<(), Errno>>,
     ) -> io::Result<()> {
         let (arg, size) = match libc::c_long::from(self.call.number) {
+            libc::SYS_stat => (1, size_of::<libc::stat>()),
             libc::SYS_newfstatat => (2, size_of::<libc::stat>()),
             libc::SYS_statx => (4, size_of::<libc::statx>()),
             _ => return Err(invalid()),

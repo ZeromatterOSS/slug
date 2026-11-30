@@ -272,6 +272,9 @@ int main(int argc, char **argv) {
         !S_ISREG(named.st_mode) || named.st_size <= 0 ||
         named.st_ino != descriptor.st_ino || named.st_dev != descriptor.st_dev ||
         named.st_size != descriptor.st_size) return 42;
+    if (syscall(SYS_stat, "/etc/ld.so.cache", &named) ||
+        named.st_ino != descriptor.st_ino || named.st_dev != descriptor.st_dev ||
+        named.st_size != descriptor.st_size) return 74;
     struct statx pathx, fdx;
     const unsigned mask = STATX_BASIC_STATS | STATX_BTIME;
     if (statx(AT_FDCWD, "/etc/ld.so.cache", 0, mask, &pathx) ||
@@ -284,6 +287,8 @@ int main(int argc, char **argv) {
     memset(&named, 0xa5, sizeof named);
     if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.preload", &named, 0) != -1 ||
         errno != ENOENT || (unsigned char) *(char *)&named != 0xa5) return 45;
+    if (syscall(SYS_stat, "/etc/ld.so.preload", &named) != -1 ||
+        errno != ENOENT || (unsigned char) *(char *)&named != 0xa5) return 75;
     if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache/child", &named, 0) != -1 ||
         errno != ENOTDIR) return 46;
     if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &readonly, 0) != -1 ||

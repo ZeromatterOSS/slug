@@ -1,0 +1,96 @@
+{
+  "base": "e39bcb5f525781bef0e068da64f072ec37bc1ac3",
+  "prior": "wp1225-selected-pthread-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 pathname stat ABI.",
+  "proof": "Legacy stat shares guarded pathname metadata and initialized native output with newfstatat. Certified identities match and certified ENOENT leaves output intact.",
+  "abi": "https://raw.githubusercontent.com/torvalds/linux/v7.2/fs/stat.c",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 28,
+    "installed_build_seconds": 9,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 94,
+      "elapsed_ms": 5736,
+      "executable_sha256": "85b9ccb3974d6f56d24396df849f673f1d65313a6cb47d73b763a350f1eabe36"
+    },
+    "trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 42,
+      "guards_shared_path_through_kernel_open": 25,
+      "proves_stopped_robust_futex_targets": 116,
+      "refuses_shared_kernel_writer_ranges": 37,
+      "stops_fork_clone_and_vfork_before_create": 116
+    },
+    "installed_ms": {
+      "archive": 1025,
+      "cargo": 2774,
+      "descendant": 3671,
+      "dynamic": 2428,
+      "execute": 1435,
+      "generator": 10282,
+      "runtime": 454,
+      "rust": 2298,
+      "scratch": 99
+    }
+  },
+  "locked_generate": {
+    "before": "Installed refused SYS_stat. Host first stat checked the output directory.",
+    "after": "Installed exits 0 with empty streams. Captured scratch matches every expected host file byte for byte.",
+    "elapsed_ms": 28611,
+    "host_inventory": {
+      "files": 679,
+      "bytes": 1320553,
+      "inventory_sha256": "e8fa4d89a64d7d804f5e7aebf1311baecf13f7b7b2d35d02e3c507c2029a4fbe"
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "e39bcb5f525781bef0e068da64f072ec37bc1ac3",
+    "image_sha256": "b292c3a45643835eeec9c425f3514e899ae64e0f0d48a3df7435a5330b6ff284",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7626,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "9fb6b0f9114a8cd23aa6b7938894b3c93ad710b6da272f0fd8552e9d1f738aa1",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path lacks get_child"
+  },
+  "open": "Sequential extension consumers, generated repository publication and production self-query. General stays Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-pthread.OMp89x",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "stat/self/source-agreement.sha256": [
+      542,
+      "dba6be12b917d6b6abc9cb01738fb2f4fb208ab3e99697b3cfd3340983402ffa"
+    ],
+    "stat/generate/native/generator-native.stdout": [
+      250,
+      "e1bd3698d42b91b26bdacbe9945c70478b77959df3249c7fce2e2a93e437e28d"
+    ],
+    "generate-installed/source.sha256": [
+      128,
+      "5cf61d907ecb101b001b7befebaa85d0f5835a5e2f2f492a2e9c9e5b88cfcbf6"
+    ],
+    "generate-diagnostic/native/generator-native.stdout": [
+      952,
+      "e7bcb20291b6f83d2faaebb74e8c755742fd641ad61dafdeca0f7512d3b642da"
+    ],
+    "generate-stat/host.stdout": [
+      151,
+      "feaf54d2892f1e32cbc70e26618eb30fa8ad0aa1c5b386ed687f48a76df8a58a"
+    ],
+    "generate/inventory.json": [
+      129,
+      "d672c4f02749478986069733ac14e2a8b0143706b29d67a0a5550c961f4b8e92"
+    ]
+  }
+}
