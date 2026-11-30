@@ -1,0 +1,152 @@
+{
+  "source": "1dc1440c48df98fac50ffa4093313a8a1e6b0834",
+  "change": "Borrow getdents64 names through no-follow fstatat, share one name encoding across mkdirat and openat, and reuse a 256-byte path buffer in each Source manifest walk. Nix already stack-encodes short names. The actual heap saving is one temporary string per directory path beyond CompactString inline capacity.",
+  "prior": [
+    "wp1225-tar-scratch-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-query-startup-2026-11-29.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "A duplicate ABBA run was excluded. The BAAB driver takes the order explicitly, and the receipt checks execution order against both labels.",
+  "images": {
+    "baseline": "396796a352bcb2e592b8b39555fb8bb12486009cd0372a018b1e58d0cfbc539c",
+    "candidate": "c723c1438f7e3aaa942aa1214fd24f1a43c40f7908b4d81b195dbad99157201f"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6628922983,
+        4727301496,
+        648364
+      ],
+      [
+        "candidate",
+        6586222224,
+        4689899588,
+        656932
+      ],
+      [
+        "candidate",
+        6617103166,
+        4711524493,
+        651732
+      ],
+      [
+        "baseline",
+        6609787857,
+        4694728487,
+        650908
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6717396773,
+        4784556732,
+        658092
+      ],
+      [
+        "baseline",
+        6702163953,
+        4787322243,
+        651340
+      ],
+      [
+        "baseline",
+        6658550860,
+        4721250182,
+        650864
+      ],
+      [
+        "candidate",
+        6547238859,
+        4631110425,
+        652056
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      42700759,
+      37401908,
+      1.013215
+    ],
+    [
+      -7315309,
+      -16796006,
+      1.001266
+    ],
+    [
+      -15232820,
+      2765511,
+      1.010366
+    ],
+    [
+      111312001,
+      90139757,
+      1.001831
+    ]
+  ],
+  "median_wall_savings_ns": 17692725,
+  "decision": "Retain the bounded name and path reuse. Build changes range from 15 ms slower to 111 ms faster while verified peak RSS rises by 0.1% to 1.3% across the four pairs. A durable wall-time improvement remains uncertain.",
+  "validation": "63 exact O3 Core tests passed, including the 255-byte raw name and dangling-link case. Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.rs.gCsmTt/summary.json",
+      7692,
+      "7ee8ba8920758196a3c89e4a356cc162327a2832599237df4989e68fcc052672"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.rv.KHuLtC/summary.json",
+      7694,
+      "ab1bd3ded5e5a8350fde9f2645ee2838d761432aaf0fbfd613db12dd96f9b7e4"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/rooted-name.patch",
+      10695,
+      "46d8e0d1f394b04fc3b55e4097276dce570a863efde35bddbfb60596e215b528"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/core-preflight.tail",
+      57,
+      "41f32539317be7ad9b0f70d604a13cf6915d26156ade55d124624089c1bff1a0"
+    ],
+    [
+      "/var/tmp/slug-wp425-rooted-name.9f86QW/core-tests.tail",
+      8027,
+      "be07d0448625b3a90f7fd03e00514b5da0cc806a7ee7e9b21b436a203a616e41"
+    ]
+  ]
+}

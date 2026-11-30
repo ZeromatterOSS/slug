@@ -303,6 +303,27 @@ fn body_link_and_create_new_exact_plus_one_are_checked_before_mutation() {
 }
 
 #[test]
+fn directory_entries_preserve_raw_names_and_nofollow_metadata() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let mut name = [b'a'; 255];
+    name[254] = 0xff;
+    let name = OsStr::from_bytes(&name);
+    symlink("missing", fixture.path().join(name)).unwrap();
+
+    let mut visits = 0;
+    io.read_directory(Path::new(""), &|| true, |entry, stat| {
+        assert_eq!(entry, name);
+        assert_eq!(stat.st_mode & libc::S_IFMT, libc::S_IFLNK);
+        visits += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(visits, 1);
+}
+
+#[test]
 fn directory_entry_name_path_and_depth_bounds_precede_visitors() {
     let fixture = tempfile::tempdir().unwrap();
     let root = File::open(fixture.path()).unwrap();

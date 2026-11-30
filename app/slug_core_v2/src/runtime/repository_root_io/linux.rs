@@ -1,13 +1,14 @@
 //! Small no-follow syscall kernels, matching input_image/linux/fs.rs. The
 //! input-image owner is unchanged; common extraction can follow integration.
 
-use std::ffi::OsStr;
+use std::ffi::CStr;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use nix::NixPath;
 use nix::fcntl::AtFlags;
 use nix::fcntl::OFlag;
 use nix::fcntl::openat;
@@ -25,11 +26,11 @@ pub(super) fn stat(file: &File) -> io::Result<libc::stat> {
     fstat(file).map_err(Into::into)
 }
 
-pub(super) fn lstat(parent: &File, name: &Path) -> io::Result<libc::stat> {
+pub(super) fn lstat(parent: &File, name: &(impl NixPath + ?Sized)) -> io::Result<libc::stat> {
     fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(Into::into)
 }
 
-pub(super) fn directory(parent: &File, name: &Path) -> io::Result<File> {
+pub(super) fn directory(parent: &File, name: &(impl NixPath + ?Sized)) -> io::Result<File> {
     openat(
         parent,
         name,
@@ -67,12 +68,13 @@ pub(super) fn chmod(file: &File, mode: u32) -> io::Result<()> {
     fchmod(file, Mode::from_bits_truncate(mode)).map_err(Into::into)
 }
 
-pub(super) fn mkdir(parent: &File, name: &Path, mode: u32) -> io::Result<bool> {
-    match mkdirat(parent, name, Mode::from_bits_truncate(mode)) {
-        Ok(()) => Ok(true),
-        Err(nix::errno::Errno::EEXIST) => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+pub(super) fn ensure_directory(parent: &File, name: &Path, mode: u32) -> io::Result<File> {
+    name.with_nix_path(
+        |name| match mkdirat(parent, name, Mode::from_bits_truncate(mode)) {
+            Ok(()) | Err(nix::errno::Errno::EEXIST) => directory(parent, name),
+            Err(error) => Err(error.into()),
+        },
+    )?
 }
 
 pub(super) fn unlink(parent: &File, name: &Path, directory: bool) -> io::Result<()> {
@@ -145,10 +147,10 @@ pub(super) fn read_link(parent: &File, name: &Path, buffer: &mut [u8]) -> io::Re
 
 pub(super) fn read_directory(
     directory: &File,
-    mut visitor: impl FnMut(&OsStr) -> io::Result<()>,
+    mut visitor: impl FnMut(&CStr) -> io::Result<()>,
 ) -> io::Result<()> {
     // Separate description avoids changing the caller's directory offset.
-    let enumeration = self::directory(directory, Path::new("."))?;
+    let enumeration = self::directory(directory, c".")?;
     // Fixed scratch avoids libc DIR's filesystem-sized allocation. Linux's
     // getdents64 ABI has u64 inode, i64 cookie, u16 reclen, u8 type, then a
     // terminated name. Decode lengths without unaligned struct references.
@@ -179,14 +181,10 @@ pub(super) fn read_directory(
             if size < 20 || size > remaining.len() {
                 return Err(super::invalid("invalid rooted directory record length"));
             }
-            let text = &remaining[19..size];
-            let end = text
-                .iter()
-                .position(|byte| *byte == 0)
-                .ok_or_else(|| super::invalid("unterminated rooted directory name"))?;
-            let name = &text[..end];
-            if name != b"." && name != b".." {
-                visitor(OsStr::from_bytes(name))?;
+            let name = CStr::from_bytes_until_nul(&remaining[19..size])
+                .map_err(|_| super::invalid("unterminated rooted directory name"))?;
+            if name != c"." && name != c".." {
+                visitor(name)?;
             }
             remaining = &remaining[size..];
         }

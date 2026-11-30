@@ -201,7 +201,7 @@ impl<'root> RootIo<'root> {
         self.root_stat()?;
         // Open a new file description, rather than dup: enumeration must not
         // change the root descriptor's offset or another reader's offset.
-        let mut current = linux::directory(self.root, Path::new("."))?;
+        let mut current = linux::directory(self.root, c".")?;
         for component in bytes
             .split(|byte| *byte == b'/')
             .filter(|name| !name.is_empty())
@@ -300,11 +300,8 @@ impl<'root> RootIo<'root> {
         let mut name_bytes = 0usize;
         linux::read_directory(&directory, |name| {
             check_active(active)?;
-            let bytes = name.as_bytes();
-            if bytes.is_empty()
-                || bytes.len() > self.limits.max_name_bytes
-                || bytes.contains(&b'/')
-                || bytes.contains(&0)
+            let bytes = name.to_bytes();
+            if bytes.is_empty() || bytes.len() > self.limits.max_name_bytes || bytes.contains(&b'/')
             {
                 return Err(invalid("invalid rooted directory entry name"));
             }
@@ -323,9 +320,9 @@ impl<'root> RootIo<'root> {
             {
                 return Err(limit());
             }
-            let metadata = linux::lstat(&directory, Path::new(name))?;
+            let metadata = linux::lstat(&directory, name)?;
             self.same_device(&metadata)?;
-            visitor(name, &metadata)
+            visitor(OsStr::from_bytes(bytes), &metadata)
         })?;
         check_active(active)?;
         if !unchanged(&before, &linux::stat(&directory)?) {
@@ -504,14 +501,13 @@ impl<'root> RootIo<'root> {
         let mode = checked_mode(mode)?;
         let bytes = self.validate_path(relative, true)?;
         self.root_stat()?;
-        let mut current = linux::directory(self.root, Path::new("."))?;
+        let mut current = linux::directory(self.root, c".")?;
         for component in bytes
             .split(|byte| *byte == b'/')
             .filter(|name| !name.is_empty())
         {
             let name = Path::new(OsStr::from_bytes(component));
-            linux::mkdir(&current, name, mode)?;
-            let next = linux::directory(&current, name)?;
+            let next = linux::ensure_directory(&current, name, mode)?;
             self.same_device(&linux::stat(&next)?)?;
             current = next;
         }

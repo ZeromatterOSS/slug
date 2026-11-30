@@ -5,6 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_ENTRIES;
 use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_NAMES;
+use slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_PATH;
 
 use super::*;
 use crate::runtime::repository_root_io::DigestParent;
@@ -158,7 +159,8 @@ fn capture_tree(
     // The native scan can hold one parent alongside a rooted read (up to
     // three temporary FDs). Ordinary copying uses one output FD instead.
     // Lookahead workers reserve their own descriptors.
-    let _scratch = resources.reserve(2 * IO_SCRATCH, 8, 0)?;
+    let _scratch = resources.reserve(2 * IO_SCRATCH + REPOSITORY_SOURCE_SNAPSHOT_PATH, 8, 0)?;
+    let mut directory_path = [0; REPOSITORY_SOURCE_SNAPSHOT_PATH];
     let mut walk = walk_storage(REPOSITORY_SOURCE_SNAPSHOT_ENTRIES)?;
     let root = source.root_stat()?;
     if root.st_mode & libc::S_IFMT != libc::S_IFDIR {
@@ -187,13 +189,16 @@ fn capture_tree(
         let framed = walk[index].frame;
         match walk[index].entry.node() {
             Node::Directory => {
-                // Reading this directory appends to the same walk.
-                let path = CompactString::try_new(walk[index].entry.path())
-                    .map_err(|_| PhysicalRootError::Resource)?;
+                // Entry validates the path bound. Keep a scratch copy while
+                // the directory visitor appends to the walk.
+                let path = walk[index].entry.path();
+                let bytes = &mut directory_path[..path.len()];
+                bytes.copy_from_slice(path.as_bytes());
+                let path = std::str::from_utf8(bytes).map_err(|_| PhysicalRootError::Snapshot)?;
                 if let Some(target) = destination {
-                    target.ensure_directory(Path::new(path.as_str()), 0o755)?;
+                    target.ensure_directory(Path::new(path), 0o755)?;
                 }
-                source.read_directory(Path::new(path.as_str()), &running, |name, stat| {
+                source.read_directory(Path::new(path), &running, |name, stat| {
                     if walk.len() == REPOSITORY_SOURCE_SNAPSHOT_ENTRIES {
                         return Err(io::Error::other("source entry limit"));
                     }
@@ -208,7 +213,7 @@ fn capture_tree(
                     let mut joined =
                         CompactString::try_with_capacity(length).map_err(io::Error::other)?;
                     if !path.is_empty() {
-                        joined.push_str(&path);
+                        joined.push_str(path);
                         joined.push('/');
                     }
                     joined.push_str(name);
