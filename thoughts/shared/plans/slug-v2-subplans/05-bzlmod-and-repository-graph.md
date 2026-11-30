@@ -97,6 +97,7 @@ query plus locked generate remain open.
 [kernel-writers]: wp1225-selected-kernel-writers-2026-11-30.json
 [robust-futex]: wp1225-selected-robust-futex-2026-11-30.json
 [parked-robust]: wp1225-selected-parked-robust-2026-11-30.json
+[broker-open]: wp1225-selected-broker-open-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -323,6 +324,12 @@ the exact inactive syscall and exit flag from one pinned proc task directory
 before checking robust targets. A single wake completes the original wait.
 An overlapping pending target and an exited waiter refuse.
 [Parked futex receipt][parked-robust].
+
+A sealed-runtime fixture verifies read-only regular-file resolution, including
+the host loader alias and two certified absence errors. A separate native trace
+fixture verifies descriptor injection and exact errors. The broker pairs the
+guarded openat entry and reply with the observed syscall exit.
+[Brokered open receipt][broker-open].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

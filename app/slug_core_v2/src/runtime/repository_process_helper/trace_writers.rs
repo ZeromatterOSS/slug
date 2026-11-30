@@ -52,6 +52,7 @@ pub(super) enum Effect {
     ClearTid(Option<WriteRange>),
     Rseq,
     RobustList(Option<NonZeroU64>),
+    OpenReply(i64),
 }
 
 impl Effect {

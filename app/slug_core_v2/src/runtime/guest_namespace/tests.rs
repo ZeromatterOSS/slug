@@ -548,6 +548,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     use std::ffi::CString;
     use std::io::Read;
     use std::io::Write;
+    use std::os::fd::AsFd;
     use std::os::fd::AsRawFd;
     use std::os::fd::FromRawFd;
 
@@ -752,6 +753,37 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     // setup namespace is reaped. The ordinary root FD pins sealed backing.
     let fd = paired.mount_for_test();
     assert_eq!(read(fd, loader_through_alias.to_str().unwrap()), positive);
+    use crate::runtime::repository_physical_root::MissingOpen;
+    use crate::runtime::repository_physical_root::OpenResult;
+    for path in [&loader, &Path::new("/").join(&loader_through_alias)] {
+        let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let OpenResult::File(admitted) = paired.open_runtime_read(&spelling, &|| true).unwrap()
+        else {
+            panic!("certified runtime read");
+        };
+        let mut read_file = File::from(admitted.as_fd().try_clone_to_owned().unwrap());
+        let mut bytes = Vec::new();
+        read_file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, positive);
+    }
+    for (path, expected) in [
+        (&absent, MissingOpen::Entry),
+        (&loader.join("child"), MissingOpen::Directory),
+    ] {
+        let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(matches!(
+            paired.open_runtime_read(&spelling, &|| true),
+            Ok(OpenResult::Missing(actual)) if actual == expected
+        ));
+    }
+    for path in [
+        host.path().join("unproved"),
+        Path::new("/__slug_module/config.json").to_path_buf(),
+    ] {
+        let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(paired.open_runtime_read(&spelling, &|| true).is_err());
+    }
+
     assert_eq!(read(fd, generator), wire(1));
     assert_eq!(
         open(fd, generator, libc::O_WRONLY)

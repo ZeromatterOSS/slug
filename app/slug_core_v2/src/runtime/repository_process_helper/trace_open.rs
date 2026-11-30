@@ -1,0 +1,178 @@
+//! Private seccomp reply lane for brokered read-only opens.
+use std::fs::File;
+use std::os::fd::AsFd;
+use std::os::fd::AsRawFd;
+use std::os::fd::BorrowedFd;
+use std::os::fd::FromRawFd;
+
+use super::super::super::selected_runtime_volume::OpenResult;
+use super::*;
+
+pub(in super::super) struct OpenListener(File);
+
+impl AsFd for OpenListener {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl OpenListener {
+    /// Install in the trusted child before sending the listener to its tracer.
+    /// This interception layer is composed with syscall admission.
+    pub(in super::super) fn install() -> io::Result<Self> {
+        const LD_WORD: u16 = 0x20;
+        const JEQ: u16 = 0x15;
+        const JGE: u16 = 0x35;
+        const RET: u16 = 0x06;
+        let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+        let mut filter = [
+            ins(LD_WORD, 0, 0, 4),
+            ins(JEQ, 1, 0, AUDIT_ARCH_X86_64),
+            ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+            ins(LD_WORD, 0, 0, 0),
+            ins(JGE, 0, 1, X32_SYSCALL_BIT),
+            ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+            ins(JEQ, 0, 1, libc::SYS_openat as u32),
+            ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
+            ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_mut_ptr(),
+        };
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER
+                    | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV,
+                &program,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(unsafe { File::from_raw_fd(fd as i32) }))
+    }
+
+    /// The file is delivered over the dedicated trusted pre-payload channel.
+    pub(in super::super) fn received(file: File) -> io::Result<Self> {
+        let fd = file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || flags & libc::FD_CLOEXEC == 0 {
+            return Err(invalid());
+        }
+        let mut sizes: libc::seccomp_notif_sizes = unsafe { std::mem::zeroed() };
+        let size_status = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_GET_NOTIF_SIZES,
+                0,
+                &mut sizes,
+            )
+        };
+        if size_status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if usize::from(sizes.seccomp_notif) != size_of::<libc::seccomp_notif>()
+            || usize::from(sizes.seccomp_notif_resp) != size_of::<libc::seccomp_notif_resp>()
+            || usize::from(sizes.seccomp_data) != size_of::<libc::seccomp_data>()
+        {
+            return Err(invalid());
+        }
+        // No target has executed an intercepted syscall during handoff.
+        // A notification handle therefore reports an unknown ID, while an
+        // unrelated file cannot answer this listener ioctl.
+        let unused_id = 0u64;
+        let status = unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &unused_id) };
+        if status != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            return Err(invalid());
+        }
+        Ok(Self(file))
+    }
+
+    pub(super) fn reply<T: AsFd>(
+        &self,
+        group: &TraceGroup,
+        tid: libc::pid_t,
+        call: SyscallEntry,
+        close_on_exec: bool,
+        reply: OpenResult<T>,
+    ) -> io::Result<i64> {
+        let fd = self.0.as_raw_fd();
+        let request = self.receive(group)?;
+        if request.pid != tid as u32
+            || request.flags != 0
+            || request.data.arch != AUDIT_ARCH_X86_64
+            || request.data.nr != call.number as i32
+            || request.data.args != call.args
+        {
+            return Err(invalid());
+        }
+        group.check_active()?;
+        match reply {
+            OpenResult::File(file) => {
+                let add = libc::seccomp_notif_addfd {
+                    id: request.id,
+                    flags: libc::SECCOMP_ADDFD_FLAG_SEND as u32,
+                    srcfd: file.as_fd().as_raw_fd() as u32,
+                    newfd: 0,
+                    newfd_flags: if close_on_exec {
+                        libc::O_CLOEXEC as u32
+                    } else {
+                        0
+                    },
+                };
+                let result = unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_ADDFD, &add) };
+                if result < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(i64::from(result))
+            }
+            OpenResult::Missing(missing) => {
+                let response = libc::seccomp_notif_resp {
+                    id: request.id,
+                    val: 0,
+                    error: -missing.errno(),
+                    flags: 0,
+                };
+                if unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND, &response) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(i64::from(response.error))
+            }
+        }
+    }
+
+    fn receive(&self, group: &TraceGroup) -> io::Result<libc::seccomp_notif> {
+        let fd = self.0.as_raw_fd();
+        loop {
+            group.check_active()?;
+            let mut ready = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let count = unsafe { libc::poll(&mut ready, 1, 10) };
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            if ready.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(invalid());
+            }
+            if ready.revents & libc::POLLIN != 0 {
+                break;
+            }
+        }
+        // One trace slot and one consumer own this listener. The native
+        // helper's outer reaper covers a peer disappearing during an ioctl.
+        let mut request: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        if unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut request) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(request)
+    }
+}

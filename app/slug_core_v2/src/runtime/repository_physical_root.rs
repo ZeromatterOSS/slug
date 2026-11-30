@@ -41,7 +41,12 @@ use archive_digests::ArchiveDigestReceipts;
 pub(in crate::runtime) use archive_digests::PendingArchiveDigestReceipts;
 #[path = "repository_mount_lease.rs"]
 mod mount_lease;
+
 use mount_lease::readonly_quota::FrozenArchiveQuota;
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) use mount_lease::selected_runtime_volume::MissingOpen;
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) use mount_lease::selected_runtime_volume::OpenResult;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "repository_process_owner.rs"]
 mod process_owner;

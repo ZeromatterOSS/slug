@@ -13,6 +13,10 @@ use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 #[path = "trace_entry.rs"]
 mod entry;
 
+#[path = "trace_open.rs"]
+mod open;
+pub(super) use open::OpenListener;
+
 #[path = "trace_proc.rs"]
 mod procfs;
 pub(super) use procfs::TraceProc;
@@ -200,7 +204,14 @@ impl Step {
     fn accepts(self, event: TraceEvent) -> bool {
         match event {
             TraceEvent::SyscallEntry(_) | TraceEvent::Signal { .. } => self == Self::Boundary,
-            TraceEvent::SyscallExit { value, .. } => {
+            TraceEvent::SyscallExit { value, failed, .. } => {
+                if let Self::Syscall {
+                    effect: Effect::OpenReply(expected),
+                    ..
+                } = self
+                {
+                    return value == expected && failed == (expected < 0);
+                }
                 // Linux internal restart results. A separate policy is needed
                 // before resuming a continuation with saved kernel arguments.
                 !matches!(value, -512 | -513 | -514 | -516)
@@ -271,6 +282,7 @@ pub(super) struct TraceGroup {
     exclusive: Option<TaskId>,
     deadline: Instant,
     proc: TraceProc,
+    open_listener: Option<OpenListener>,
     retiring: bool,
     reaped: bool,
     _tracer_thread: PhantomData<*mut ()>,
@@ -294,6 +306,7 @@ impl TraceGroup {
             exclusive: None,
             deadline,
             proc,
+            open_listener: None,
             retiring: false,
             reaped: false,
             _tracer_thread: PhantomData,
@@ -320,6 +333,24 @@ impl TraceGroup {
             )?)),
             _ => Err(io::Error::last_os_error()),
         }
+    }
+
+    /// The trusted child transfers this listener before TRACEME's initial
+    /// stop. Identity and lifetime are bound to this one trace group.
+    pub(super) fn bind_open_listener(&mut self, listener: OpenListener) -> io::Result<()> {
+        self.check_active()?;
+        if self.open_listener.is_some()
+            || !self
+                .tasks
+                .iter()
+                .flatten()
+                .all(|task| task.state == TaskState::Bootstrap)
+        {
+            self.begin_retirement();
+            return Err(invalid());
+        }
+        self.open_listener = Some(listener);
+        Ok(())
     }
 
     fn next_generation(&mut self) -> io::Result<u64> {
@@ -675,3 +706,7 @@ impl Drop for TraceGroup {
 #[cfg(test)]
 #[path = "trace_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "trace_open_tests.rs"]
+mod open_tests;

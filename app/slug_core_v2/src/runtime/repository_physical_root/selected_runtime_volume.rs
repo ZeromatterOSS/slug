@@ -21,6 +21,11 @@ use crate::runtime::repository_process_wire::RunMode;
 use crate::runtime::repository_process_wire::SELECTED_RUNTIME_QUOTA;
 use crate::runtime::repository_process_wire::SELECTED_RUNTIME_ROOT;
 
+#[path = "selected_runtime_open.rs"]
+mod read_open;
+pub(in crate::runtime) use read_open::MissingOpen;
+pub(in crate::runtime) use read_open::OpenResult;
+
 /// The retained facts travel with the installed image. Scratch writes live
 /// in the separately owned scratch volume.
 #[allow(dead_code)]

@@ -41,7 +41,7 @@ const fn high(arg: usize) -> u32 {
 }
 
 // libc O_LARGEFILE is zero on x86_64, but F_GETFL returns this kernel UAPI bit.
-const KERNEL_O_LARGEFILE: u32 = 0o100000;
+pub(super) const KERNEL_O_LARGEFILE: u32 = 0o100000;
 const SETFL_MASK: u32 = (libc::O_ACCMODE
     | libc::O_APPEND
     | libc::O_NONBLOCK

@@ -1,8 +1,11 @@
 //! Holds the traced task set across inspection and kernel argument use.
 use std::ffi::CStr;
+use std::os::fd::AsFd;
 
+use super::super::super::selected_runtime_volume::OpenResult;
 use super::writers::WriteRange;
 use super::*;
+use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 
 const MAX_PATH: usize = 4096;
 const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
@@ -88,6 +91,9 @@ impl ExclusiveEntry<'_> {
     }
 
     pub(in super::super) fn allow(mut self) -> io::Result<()> {
+        if self.call.number == libc::SYS_openat as u32 && self.group.open_listener.is_some() {
+            return Err(invalid());
+        }
         let effect = Effect::admit(self.call)?;
         self.group.start_step(
             self.task,
@@ -97,6 +103,52 @@ impl ExclusiveEntry<'_> {
             },
             0,
         )?;
+        self.decided = true;
+        Ok(())
+    }
+
+    /// Resolve exactly the stopped pathname, then answer the matching
+    /// notification with a descriptor or an attested absence. The kernel
+    /// never runs the tracee's original pathname lookup.
+    pub(in super::super) fn broker_read_open<T: AsFd>(
+        mut self,
+        resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
+    ) -> io::Result<()> {
+        let [_, _, flags, _, _, _] = self.call.args;
+        let allowed = u64::from(KERNEL_O_LARGEFILE | libc::O_CLOEXEC as u32);
+        if self.group.open_listener.is_none()
+            || self.call.number != libc::SYS_openat as u32
+            || flags & !allowed != 0
+        {
+            return Err(invalid());
+        }
+        let mut bytes = [0u8; MAX_PATH];
+        let path = self.read_c_string(1, &mut bytes)?;
+        if !path.to_bytes().starts_with(b"/") {
+            return Err(invalid());
+        }
+        let result = resolve(path)?;
+        let step = |effect| Step::Syscall {
+            number: self.call.number,
+            effect,
+        };
+        self.group.start_step(self.task, step(Effect::None), 0)?;
+        let returned = self
+            .group
+            .open_listener
+            .as_ref()
+            .expect("bound open listener")
+            .reply(
+                self.group,
+                self.task.tid,
+                self.call,
+                flags & libc::O_CLOEXEC as u64 != 0,
+                result,
+            )?;
+        self.group.set_state(
+            self.task.id,
+            TaskState::Running(step(Effect::OpenReply(returned))),
+        );
         self.decided = true;
         Ok(())
     }
