@@ -62,6 +62,13 @@ impl<S: AsFd> OpenChannel<S> {
         self.request_for(path, PathUse::Metadata)
     }
 
+    pub(in crate::runtime) fn request_executable(
+        &mut self,
+        path: &CStr,
+    ) -> io::Result<OpenResult<File>> {
+        self.request_for(path, PathUse::Execute)
+    }
+
     fn request_for(&mut self, path: &CStr, purpose: PathUse) -> io::Result<OpenResult<File>> {
         let (mut request, mut reply) = self.begin()?;
         request.words[1] = purpose as u64;
@@ -130,6 +137,7 @@ impl<S: AsFd> OpenChannel<S> {
         let purpose = match received.words[1] {
             0 => PathUse::Read,
             1 => PathUse::Metadata,
+            2 => PathUse::Execute,
             _ => return Err(invalid()),
         };
         request.words[1] = purpose as u64;

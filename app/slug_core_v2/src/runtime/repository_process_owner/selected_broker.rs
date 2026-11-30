@@ -73,6 +73,9 @@ impl SelectedBroker {
                 _ if purpose == PathUse::Metadata => {
                     Err(invalid("selected runtime path lacks certified metadata"))
                 }
+                _ if purpose == PathUse::Execute => {
+                    Err(invalid("selected descendant lacks a certified executable"))
+                }
                 _ => Err(invalid("selected runtime path lacks a certified read")),
             }
         });

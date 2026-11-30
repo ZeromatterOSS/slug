@@ -298,6 +298,36 @@ pub(super) enum ForkedTrace {
 }
 
 impl TraceGroup {
+    pub(super) fn task_pid(&self, id: TaskId) -> io::Result<libc::pid_t> {
+        self.tasks[id.slot]
+            .filter(|task| task.id == id)
+            .map(|task| task.tid)
+            .ok_or_else(invalid)
+    }
+
+    pub(super) fn attest_executable(&self, id: TaskId, path: &std::ffi::CStr) -> io::Result<()> {
+        let (task, _) = self.stopped(id)?;
+        self.proc.verify_executable(task.tid, path)
+    }
+
+    pub(super) fn confirms_child_signal(&self, id: TaskId, child: libc::pid_t) -> io::Result<bool> {
+        let (task, stop) = self.stopped(id)?;
+        if stop != Stop::Boundary(libc::SIGCHLD) {
+            return Ok(false);
+        }
+        let mut info = MaybeUninit::<libc::siginfo_t>::uninit();
+        ptrace(
+            libc::PTRACE_GETSIGINFO as u32,
+            task.tid,
+            0,
+            info.as_mut_ptr() as usize,
+        )?;
+        let info = unsafe { info.assume_init() };
+        Ok(info.si_signo == libc::SIGCHLD
+            && info.si_code == libc::CLD_EXITED
+            && unsafe { info.si_pid() } == child)
+    }
+
     /// Binds the PID returned by this supervisor's fresh trusted fork.
     /// The caller owns the namespace and retains backing through outer reap.
     fn new(main: libc::pid_t, deadline: Instant, proc: TraceProc) -> io::Result<Self> {

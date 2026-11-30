@@ -11,6 +11,7 @@ use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
 use slug_loading_v2::GuestNamespaceOperation;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
+use slug_loading_v2::ObservedSelectedToolSource;
 use slug_workspace_v2::ElfMetadataOutcome;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
@@ -225,22 +226,8 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         .sources()
         .find(|source| source.operand().role == SelectedToolRole::Generator)
         .ok_or(PhysicalRootError::Mode)?;
-    if let Some(selected) = program.label_selection() {
-        let spelling = program.selection().spelling();
-        let node = runtime
-            .facts
-            .lookup(spelling, GuestNamespaceOperation::ReadRegular)
-            .map_err(|_| PhysicalRootError::Snapshot)?;
-        if selected.selected_file().as_path() != Path::new(spelling)
-            || node.path() != spelling
-            || !node.read_only()
-            || node.mode() & 0o111 == 0
-            || !matches!(node.binding(), GuestNamespaceBinding::ToolImage { .. })
-            || node.kind()
-                != GuestNamespaceNodeKind::RegularFile(program.metadata().digest().digest())
-        {
-            return Err(PhysicalRootError::Snapshot);
-        }
+    if program.label_selection().is_some() {
+        check_label_executable(&runtime.facts, program)?;
     }
     let overlay_paths = runtime.facts.nodes().iter().filter(|node| {
         node.read_only() && matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
@@ -324,6 +311,27 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         _facts: runtime.facts,
         _scope: runtime.scope,
     })
+}
+
+fn check_label_executable(
+    facts: &ObservedGuestNamespaceFacts,
+    program: &ObservedSelectedToolSource,
+) -> Result<(), PhysicalRootError> {
+    let selected = program.label_selection().ok_or(PhysicalRootError::Mode)?;
+    let spelling = program.selection().spelling();
+    let node = facts
+        .lookup(spelling, GuestNamespaceOperation::ReadRegular)
+        .map_err(|_| PhysicalRootError::Snapshot)?;
+    if selected.selected_file().as_path() != Path::new(spelling)
+        || node.path() != spelling
+        || !node.read_only()
+        || node.mode() & 0o111 == 0
+        || !matches!(node.binding(), GuestNamespaceBinding::ToolImage { .. })
+        || node.kind() != GuestNamespaceNodeKind::RegularFile(program.metadata().digest().digest())
+    {
+        return Err(PhysicalRootError::Snapshot);
+    }
+    Ok(())
 }
 
 struct Setup {
@@ -429,6 +437,19 @@ impl ProcessLaunch for Setup {
     ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
         let checked = self.interpreters.as_ref().ok_or(PhysicalRootError::Mode)?;
         let root = self.candidate.as_ref().ok_or(PhysicalRootError::Mode)?;
+        if purpose == PathUse::Execute {
+            let program = checked
+                .facts
+                .profile()
+                .tool_sources()
+                .sources()
+                .find(|source| {
+                    source.operand().role != SelectedToolRole::Generator
+                        && source.selection().spelling().as_bytes() == path.to_bytes()
+                })
+                .ok_or(PhysicalRootError::Mode)?;
+            check_label_executable(&checked.facts, program)?;
+        }
         read_open::open_runtime(
             &root.mount,
             &checked.facts,

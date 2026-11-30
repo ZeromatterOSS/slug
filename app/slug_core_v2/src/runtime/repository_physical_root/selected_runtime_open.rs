@@ -26,6 +26,7 @@ pub(in crate::runtime) enum OpenResult<T> {
 pub(in crate::runtime) enum PathUse {
     Read = 0,
     Metadata = 1,
+    Execute = 2,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +105,7 @@ pub(super) fn open_runtime<'a>(
     check(scope, active)?;
     let spelling = path.to_str().map_err(|_| PhysicalRootError::Mode)?;
     let operation = match purpose {
-        PathUse::Read => GuestNamespaceOperation::ReadRegular,
+        PathUse::Read | PathUse::Execute => GuestNamespaceOperation::ReadRegular,
         PathUse::Metadata => GuestNamespaceOperation::Stat,
     };
     let node = facts.lookup_with(spelling, operation, &mut |node, _| {
@@ -145,7 +146,7 @@ pub(super) fn open_runtime<'a>(
         &canonical,
         match purpose {
             PathUse::Read => OFlag::O_RDONLY,
-            PathUse::Metadata => OFlag::O_PATH,
+            PathUse::Metadata | PathUse::Execute => OFlag::O_PATH,
         },
         ResolveFlag::RESOLVE_NO_SYMLINKS,
     )?;

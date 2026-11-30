@@ -16,7 +16,7 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Paired workspace][runtime-volume] and [Cargo startup][selected-trace] passed.
+[Paired workspace][runtime-volume] and [Cargo descendants][selected-trace] passed.
 Runtime closure, descendants, publication and self-query remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -177,7 +177,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [root-mapping]: wp1225-root-load-correctness-2026-11-30.json
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
-[selected-trace]: wp1225-selected-label-cargo-2026-11-30.json
+[selected-trace]: wp1225-selected-descendant-2026-11-30.json
 [runtime-volume]: wp1225-selected-workspace-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md

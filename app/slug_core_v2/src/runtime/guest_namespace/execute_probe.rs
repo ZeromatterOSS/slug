@@ -553,11 +553,25 @@ ext=module_extension(implementation=impl)
     run(&unowned, "unowned");
 }
 
-#[test]
-#[ignore = "requires installed native helper, GNU loader assets and pinned host Cargo"]
-fn installed_selected_label_cargo_uses_certified_search_and_config() {
+fn install_pinned_cargo(fixture: &Fixture) {
     const CARGO_SHA: &str = "6d3e324c36d9e908a21584f2bbf76a560fa87778fa7bbabc8042b8fa16da031c";
     let cargo = std::env::var_os("SLUG_RUNTIME_CARGO").expect("select pinned Cargo");
+    let root = fixture.workspace.path();
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::create_dir(root.join("lib")).unwrap();
+    fs::write(
+        root.join("BUILD.bazel"),
+        "exports_files(['marker', 'bin/cargo'])\n",
+    )
+    .unwrap();
+    let tool = root.join("bin/cargo");
+    fs::copy(&cargo, &tool).unwrap();
+    let mut digest = sha2::Sha256::new();
+    std::io::copy(&mut fs::File::open(&tool).unwrap(), &mut digest).unwrap();
+    assert_eq!(hex::encode(digest.finalize()), CARGO_SHA);
+}
+
+fn cargo_policy(fixture: &Fixture, certify_root: bool) -> RuntimeSourceDeclarationPolicy {
     let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
     let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
     let mut files = vec![loader.clone(), Path::new("/etc/ld.so.cache").to_owned()];
@@ -579,6 +593,22 @@ fn installed_selected_label_cargo_uses_certified_search_and_config() {
     }
     let files: Vec<_> = files.iter().map(|path| path.as_path()).collect();
     let aliases: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
+    let missing = [
+        Path::new("/etc/ld.so.preload"),
+        &openssl_absence,
+        Path::new("/.cargo"),
+    ];
+    host_leaf_policy(
+        fixture,
+        &files,
+        &aliases,
+        &missing[..if certify_root { 3 } else { 2 }],
+    )
+}
+
+#[test]
+#[ignore = "requires installed native helper, GNU loader assets and pinned host Cargo"]
+fn installed_selected_label_cargo_uses_certified_search_and_config() {
     for (certify_tree, certify_root) in [(true, true), (true, false), (false, true)] {
         let program = if certify_tree {
             "ctx.path(Label('//:marker')).dirname.get_child('bin/cargo')"
@@ -599,30 +629,8 @@ def impl(ctx):
 ext=module_extension(implementation=impl)
 "#,
         ));
-        let root = fixture.workspace.path();
-        fs::create_dir(root.join("bin")).unwrap();
-        fs::create_dir(root.join("lib")).unwrap();
-        fs::write(
-            root.join("BUILD.bazel"),
-            "exports_files(['marker', 'bin/cargo'])\n",
-        )
-        .unwrap();
-        let tool = root.join("bin/cargo");
-        fs::copy(&cargo, &tool).unwrap();
-        let mut digest = sha2::Sha256::new();
-        std::io::copy(&mut fs::File::open(&tool).unwrap(), &mut digest).unwrap();
-        assert_eq!(hex::encode(digest.finalize()), CARGO_SHA);
-        let missing = [
-            Path::new("/etc/ld.so.preload"),
-            &openssl_absence,
-            Path::new("/.cargo"),
-        ];
-        let policy = host_leaf_policy(
-            &fixture,
-            &files,
-            &aliases,
-            &missing[..if certify_root { 3 } else { 2 }],
-        );
+        install_pinned_cargo(&fixture);
+        let policy = cargo_policy(&fixture, certify_root);
         run_selected(&fixture, &policy, |result| {
             match (certify_tree && certify_root, result) {
                 (true, Ok(workspace)) => assert_eq!(
@@ -646,6 +654,160 @@ ext=module_extension(implementation=impl)
     }
 }
 
+#[test]
+#[ignore = "requires installed native helper, host GNU as/ld, loader assets and pinned Cargo"]
+fn installed_selected_vfork_reaps_two_certified_cargo_children() {
+    let input = tempfile::tempdir().unwrap();
+    let source = input.path().join("launcher.S");
+    let object = input.path().join("launcher.o");
+    let launcher = input.path().join("launcher");
+    fs::write(
+        &source,
+        r#"
+.text
+.global _start
+_start:
+    mov %rsp, %r12
+    mov $2, %ebp
+spawn:
+    mov $56, %eax
+    mov $16657, %edi # CLONE_VM | CLONE_VFORK | SIGCHLD
+    lea child_stack_end(%rip), %rsi
+    xor %edx, %edx
+    xor %r10d, %r10d
+    xor %r8d, %r8d
+    syscall
+    test %rax, %rax
+    js failure
+    jz child
+    mov %rax, %rdi
+    mov %rax, %r15
+    lea status(%rip), %rsi
+    xor %edx, %edx
+    xor %r10d, %r10d
+    mov $61, %eax
+    syscall
+    cmp %r15, %rax
+    jne failure
+    cmpl $0, status(%rip)
+    jne failure
+    dec %ebp
+    jnz spawn
+    mov $37, %edi
+    jmp finish
+child:
+    mov 32(%r12), %rdi
+    lea child_argv(%rip), %rsi
+    mov %rdi, 0(%rsi)
+    mov 24(%r12), %rax
+    mov %rax, 8(%rsi)
+    mov 0(%r12), %rax
+    lea 16(%r12,%rax,8), %rdx
+    mov $59, %eax
+    syscall
+failure:
+    mov $99, %edi
+finish:
+    mov $231, %eax
+    syscall
+.bss
+.balign 16
+child_stack: .skip 16384
+child_stack_end:
+child_argv: .skip 24
+status: .skip 4
+.section .note.GNU-stack,"",@progbits
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("/usr/bin/as")
+            .arg("-o")
+            .arg(&object)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("/usr/bin/ld")
+            .arg("-o")
+            .arg(&launcher)
+            .arg(&object)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sha = hex::encode(sha2::Sha256::digest(fs::read(&launcher).unwrap()));
+    for accepted in [true, false] {
+        let next = if accepted {
+            "cargo"
+        } else {
+            "marker.get_child('bin/unselected')"
+        };
+        let fixture = Fixture::new(&format!(
+            r#"
+def impl(ctx):
+    generator=ctx.path('bin/launcher')
+    ctx.download(url='file://{}',output=generator,sha256='{sha}',executable=True)
+    ctx.file('.cargo/config.toml', '[net]\noffline = true\n', executable=False)
+    ctx.file('cargo-home/config.toml', '[term]\ncolor = "never"\n', executable=False)
+    ctx.file('home/.keep', '', executable=False)
+    marker=ctx.path(Label('//:marker')).dirname
+    cargo=marker.get_child('bin/cargo')
+    ctx.execute([generator, cargo, '--version', {next}], environment={{
+        'CARGO_HOME':str(ctx.path('cargo-home')),
+        'HOME':str(ctx.path('home')),
+        'LC_ALL':'C',
+    }})
+ext=module_extension(implementation=impl)
+"#,
+            launcher.display()
+        ));
+        install_pinned_cargo(&fixture);
+        if !accepted {
+            fs::copy(&launcher, fixture.workspace.path().join("bin/unselected")).unwrap();
+        }
+        let policy = cargo_policy(&fixture, true);
+        let tools = slug_loading_v2::SelectedExtensionToolSourcesKey::new(
+            fixture.key.clone(),
+            SelectedToolSourcesPolicy::new(
+                &[
+                    SelectedToolOperand {
+                        role: SelectedToolRole::Generator,
+                        argument_index: 0,
+                    },
+                    SelectedToolOperand {
+                        role: SelectedToolRole::Cargo,
+                        argument_index: 1,
+                    },
+                ],
+                ElfMetadataPolicy::default(),
+            )
+            .unwrap(),
+        );
+        let key = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
+            tools.requests_key().clone(),
+        ));
+        let view = fixture
+            .runtime
+            .prepare_selected_guest_namespace_view(key, Some(policy), Some(guest(11)))
+            .unwrap();
+        run_selected_view(&fixture, view, |result| {
+            match (accepted, result) {
+            (true, Ok(workspace)) => assert_eq!(workspace.output_for_test(), (
+                37,
+                b"cargo 1.91.0-nightly (24bb93c38 2025-09-10)\ncargo 1.91.0-nightly (24bb93c38 2025-09-10)\n".as_slice(),
+                b"".as_slice(),
+            )),
+            (false, Err(PhysicalRootError::Io(error))) => assert_eq!(error.to_string(), "selected descendant lacks a certified executable"),
+            (_, Err(error)) => panic!("selected Cargo descendant: {error:?}"),
+            _ => panic!("selected runner accepted an unselected executable from the tool tree"),
+        }
+        });
+    }
+}
+
 fn run_selected(
     fixture: &Fixture,
     policy: &RuntimeSourceDeclarationPolicy,
@@ -654,6 +816,16 @@ fn run_selected(
     ),
 ) {
     let view = prepare(fixture, policy, guest(11));
+    run_selected_view(fixture, view, verify);
+}
+
+fn run_selected_view(
+    fixture: &Fixture,
+    view: PreparedGuestNamespaceViewLease,
+    verify: impl FnOnce(
+        Result<crate::runtime::repository_physical_root::SelectedWorkspace, PhysicalRootError>,
+    ),
+) {
     let workspace = fixture.key.workspace().clone();
     let resources = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),

@@ -237,3 +237,32 @@ pub(super) fn open_executable(plan: &RunPlan, expected: (u64, u64)) -> Result<Fi
     }
     Ok(file)
 }
+
+pub(super) fn certify_descendant(path: &CStr, broker: &mut OpenChannel) -> io::Result<()> {
+    let OpenResult::File(owned) = broker.request_executable(path)? else {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    };
+    let root = File::open("/")?;
+    let local = File::from(openat2(
+        &root,
+        path,
+        OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+            .resolve(
+                ResolveFlag::RESOLVE_IN_ROOT
+                    | ResolveFlag::RESOLVE_NO_XDEV
+                    | ResolveFlag::RESOLVE_NO_SYMLINKS,
+            ),
+    )?);
+    let flags = readonly::check_readonly(&local).map_err(|error| native(STAGE, error).error)?;
+    let expected = owned.metadata()?;
+    let actual = local.metadata()?;
+    if !actual.is_file()
+        || actual.mode() & 0o111 == 0
+        || flags & libc::ST_NOEXEC as u64 != 0
+        || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino())
+    {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
+    Ok(())
+}

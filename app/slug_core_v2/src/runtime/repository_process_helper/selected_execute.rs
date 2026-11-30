@@ -11,12 +11,17 @@ use nix::sys::socket::socketpair;
 use super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::selected_runtime_volume::OpenChannel;
 use super::super::selected_runtime_volume::OpenResult;
+use super::trace::Birth;
 use super::trace::ForkedTrace;
 use super::trace::SyscallListener;
 use super::trace::TraceEvent;
 use super::trace::TraceGroup;
 use super::trace::TraceProc;
 use super::*;
+
+#[path = "selected_descendant.rs"]
+mod descendant;
+use descendant::Descendant;
 
 const STAGE: u64 = 21;
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
@@ -128,6 +133,13 @@ fn denied() -> io::Error {
     io::Error::from_raw_os_error(libc::EPERM)
 }
 
+fn resume(group: &mut TraceGroup, task: trace::TaskId, signal: bool) -> io::Result<()> {
+    if group.resume(task, signal)?.is_pending() {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 fn supervise(
     mut group: TraceGroup,
     executable_fd: u64,
@@ -139,22 +151,64 @@ fn supervise(
     let mut running = false;
     let mut terminal = None;
     let mut writable = [false; FD_LIMIT as usize];
+    let mut main = None;
+    let mut descendant: Option<Descendant> = None;
     loop {
         match group.poll()? {
             Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
-            Poll::Ready(TraceEvent::Initial(task) | TraceEvent::SyscallExit { task, .. }) => {
+            Poll::Ready(TraceEvent::Initial(task)) if main.is_none() => {
+                main = Some(task);
+                resume(&mut group, task, false)?;
+            }
+            Poll::Ready(TraceEvent::Initial(task))
+                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+            {
+                resume(&mut group, task, false)?;
+            }
+            Poll::Ready(TraceEvent::Spawn {
+                parent,
+                child,
+                kind: Birth::Vfork,
+                stopped,
+            }) if main == Some(parent)
+                && running
+                && descendant.as_ref().is_none_or(Descendant::waited) =>
+            {
+                descendant = Some(Descendant::new(&group, child, writable)?);
+                if stopped {
+                    resume(&mut group, child, false)?;
+                }
+            }
+            Poll::Ready(TraceEvent::SyscallExit {
+                task,
+                value,
+                failed,
+            }) if main == Some(task) => {
                 if exec_entry && !running {
                     return Err(denied());
                 }
-                if group.resume(task, false)?.is_pending() {
-                    return Err(denied());
+                if let Some(child) = descendant.as_mut() {
+                    child.parent_syscall_exit(value, failed)?;
                 }
+                resume(&mut group, task, false)?;
+            }
+            Poll::Ready(TraceEvent::SyscallExit { task, .. })
+                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+            {
+                descendant.as_ref().unwrap().child_syscall_exit()?;
+                resume(&mut group, task, false)?;
             }
             Poll::Ready(TraceEvent::SyscallEntry(task)) => {
                 let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
                     return Err(denied());
                 };
-                if !running {
+                if main != Some(task) {
+                    descendant
+                        .as_mut()
+                        .filter(|child| child.task == task)
+                        .ok_or_else(denied)?
+                        .admit(entry, broker, scratch)?;
+                } else if !running {
                     let call = entry.call();
                     let [fd, _, _, _, flags, _] = call.args;
                     let mut byte = [0];
@@ -169,16 +223,52 @@ fn supervise(
                     entry.allow()?;
                     exec_entry = true;
                 } else {
-                    admit(entry, executable_path, broker, scratch, &mut writable)?;
+                    match libc::c_long::from(entry.call().number) {
+                        libc::SYS_clone => {
+                            let flags = (libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD) as u64;
+                            if entry.call().args[0] != flags
+                                || descendant.as_ref().is_some_and(|child| !child.waited())
+                            {
+                                return Err(denied());
+                            }
+                            entry.allow()?;
+                        }
+                        libc::SYS_wait4 => descendant.as_mut().ok_or_else(denied)?.wait(entry)?,
+                        _ => admit(entry, executable_path, broker, scratch, &mut writable)?,
+                    }
                 }
             }
-            Poll::Ready(TraceEvent::Exec(task)) if exec_entry && !running => {
+            Poll::Ready(TraceEvent::Exec(task)) if main == Some(task) && exec_entry && !running => {
                 running = true;
-                if group.resume(task, false)?.is_pending() {
-                    return Err(denied());
-                }
+                resume(&mut group, task, false)?;
             }
-            Poll::Ready(TraceEvent::Exit { status, .. }) if running && libc::WIFEXITED(status) => {
+            Poll::Ready(TraceEvent::Exec(task))
+                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+            {
+                descendant.as_mut().unwrap().exec(&group)?;
+                resume(&mut group, task, false)?;
+            }
+            Poll::Ready(TraceEvent::Signal {
+                task,
+                number: libc::SIGCHLD,
+            }) if main == Some(task) => {
+                descendant
+                    .as_mut()
+                    .ok_or_else(denied)?
+                    .signal(&mut group, task)?;
+            }
+            Poll::Ready(TraceEvent::Exit { task, status })
+                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+            {
+                descendant.as_mut().unwrap().exit(status)?;
+                resume(&mut group, main.ok_or_else(denied)?, false)?;
+            }
+            Poll::Ready(TraceEvent::Exit { task, status })
+                if main == Some(task)
+                    && running
+                    && libc::WIFEXITED(status)
+                    && descendant.as_ref().is_none_or(Descendant::waited) =>
+            {
                 terminal = Some(status);
             }
             Poll::Ready(TraceEvent::Reaped) => return terminal.ok_or_else(denied),

@@ -106,6 +106,7 @@ query plus locked generate remain open.
 [selected-executable-link]: wp1225-selected-executable-link-2026-11-30.json
 [selected-proc-maps]: wp1225-selected-proc-maps-2026-11-30.json
 [selected-label-cargo]: wp1225-selected-label-cargo-2026-11-30.json
+[selected-descendant]: wp1225-selected-descendant-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -388,6 +389,12 @@ command-owned config. A `bin`-only Label or uncertified root config search
 refuses. Descriptor `statx` and bounded process-local calls cover startup.
 Native droppable mappings retain writer exclusions through birth, unmap and
 fixed replacement. [Cargo startup receipt][selected-label-cargo].
+
+Exact vfork-style clone admits one certified Label child on inherited streams.
+The guarded exec binds its role and sealed inode, then confirms the kernel
+executable link. The parent awaits child exit and consumes the exact wait4 PID
+before another birth. The upstream generator uses pipes and blocking poll for
+its versions. [Cargo descendant receipt][selected-descendant].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
