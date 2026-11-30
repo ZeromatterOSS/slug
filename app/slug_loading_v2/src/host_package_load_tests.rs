@@ -33390,6 +33390,53 @@ rust_toolchain(name = 'explicit', allocator_library = ':allocator', global_alloc
 }
 
 #[tokio::test]
+async fn public_starlark_rule_builtin_none_uses_omitted_defaults() {
+    const DEFS: &[u8] = br#"def _impl(ctx): fail('implementation must stay lazy')
+probe = rule(implementation = _impl)
+def forwarded(name, constraints = None, tags = None, testonly = None):
+    probe(
+        name = name,
+        target_compatible_with = constraints,
+        exec_compatible_with = constraints,
+        tags = tags,
+        testonly = testonly,
+    )
+"#;
+    const BUILD: &[u8] = br#"load(':defs.bzl', 'probe', 'forwarded')
+package(default_visibility = ['//visibility:public'], default_testonly = True)
+probe(name = 'omitted')
+forwarded(name = 'none')
+forwarded(name = 'explicit', constraints = [], tags = ['chosen'], testonly = False)
+"#;
+    let outcome =
+        load_repository_package_fixture(&[("BUILD.bazel", BUILD), ("defs.bzl", DEFS)], 973).await;
+    let package = repository_package_terminal(&outcome);
+    for attribute in [
+        "target_compatible_with",
+        "exec_compatible_with",
+        "tags",
+        "testonly",
+    ] {
+        let omitted = starlark_attr(package, "omitted", attribute);
+        let forwarded = starlark_attr(package, "none", attribute);
+        assert_eq!(forwarded, omitted, "{attribute}");
+        assert_eq!(forwarded.provenance, AttributeProvenance::Default);
+        assert_eq!(
+            starlark_attr(package, "explicit", attribute).provenance,
+            AttributeProvenance::Explicit,
+        );
+    }
+    assert_eq!(
+        starlark_attr(package, "none", "testonly").value,
+        CoercedAttributeValue::Boolean(true),
+    );
+    assert_eq!(
+        starlark_attr(package, "explicit", "target_compatible_with").value,
+        CoercedAttributeValue::LabelList(Arc::from([])),
+    );
+}
+
+#[tokio::test]
 async fn public_starlark_rule_direct_none_preserves_mandatory_and_other_boundaries() {
     const DEFS: &[u8] = b"def _impl(ctx): fail('implementation must stay lazy')\nprobe = rule(implementation = _impl, attrs = {'required': attr.string(mandatory = True), 'value': attr.string(default = 'fallback'), '_private': attr.string(default = 'hidden')})\n";
     for (variant, call, expected) in [

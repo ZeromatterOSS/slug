@@ -8534,12 +8534,8 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                             declaration.name
                         );
                     }
-                    // Bazel ignores direct None for visibility and ordinary public
-                    // attributes after validating their names, so defaults apply
-                    // without explicit provenance.
-                    let explicit = if declaration.name == "visibility"
-                        || (!builtin && !declaration.name.starts_with('_'))
-                    {
+                    // Direct None on a public attribute uses the omitted default.
+                    let explicit = if builtin || !declaration.name.starts_with('_') {
                         explicit.filter(|value| !value.is_none())
                     } else {
                         explicit

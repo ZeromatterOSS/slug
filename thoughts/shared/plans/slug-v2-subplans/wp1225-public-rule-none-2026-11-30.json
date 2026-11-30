@@ -1,0 +1,134 @@
+{
+  "source": "696e162a48a4f906469dfe54a962772d111936a8",
+  "prior": [
+    "wp1225-repository-allowed-values-2026-11-30.json",
+    "wp1225-rust-proc-macro-replay-2026-11-30.json"
+  ],
+  "scope": "Direct None passed to admitted public Starlark rule attributes uses the omitted value after name and callability checks. The existing binder retains schema, initializer precedence, default provenance, and explicit list values.",
+  "source_anchors": [
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a packages/AttributeProvider.java:204–244",
+    "rules_rust 0.73.0 cargo/private/cargo_build_script_wrapper.bzl:195–207"
+  ],
+  "oracle": {
+    "invocation": "cquery --output=starlark --starlark:file=show.bzl on each target in the two fresh workspaces with the same pinned file registry.",
+    "fixture": {
+      "BUILD.bazel": "load(\":defs.bzl\", \"forwarded\", \"probe\")\n\npackage(default_testonly = True)\n\nprobe(name = \"omitted\")\nforwarded(name = \"none\")\nforwarded(name = \"explicit\", constraints = [], tags = [\"chosen\"], testonly = False)\n",
+      "MODULE.bazel": "module(name = \"public_builtin_none\")\n",
+      "defs.bzl": "ProbeInfo = provider(fields = [\"observed\"])\n\ndef _impl(ctx):\n    return [ProbeInfo(observed = [\n        ctx.attr.target_compatible_with,\n        ctx.attr.exec_compatible_with,\n        ctx.attr.tags,\n        ctx.attr.testonly,\n    ])]\n\nprobe = rule(implementation = _impl)\n\ndef forwarded(name, constraints = None, tags = None, testonly = None):\n    probe(\n        name = name,\n        target_compatible_with = constraints,\n        exec_compatible_with = constraints,\n        tags = tags,\n        testonly = testonly,\n    )\n",
+      "show.bzl": "def format(target):\n    info = [value for key, value in providers(target).items() if key.endswith(\"%ProbeInfo\")]\n    return \"%s\" % info[0].observed\n"
+    },
+    "rows": [
+      [
+        "omitted",
+        "[[], [], [], True]"
+      ],
+      [
+        "none",
+        "[[], [], [], True]"
+      ],
+      [
+        "explicit",
+        "[[], [], [\"chosen\"], False]"
+      ]
+    ],
+    "compatibility": "Exact omission, computed package default, explicit value, and public provider projection in the fixture."
+  },
+  "validation": {
+    "review": "Independent design correction preserved private attributes. Final source review accepted.",
+    "toolchain": "Pinned nightly-2025-09-14 locked offline release O3 on the native host.",
+    "loading_cases": 12,
+    "image_sha256": "22b1ab437cd93d2dd1de0a4f24327506b9d00a3bcafb3f83c4247e45e8353b2e",
+    "test_sha256": "19d2fd6a7ad321eebd691b7aa2ca4cfb1d24780481cdd499d48792fac73d460c"
+  },
+  "cargo": {
+    "bazel": "Seven authenticated NativeLink actions. The exec-configured script is the runner's exact input. The Rustc input tree contains the exact generated source and compiler environment emitted by that runner.",
+    "digests": {
+      "worker_records": 7,
+      "script": "1c25422c029d22edfdb338dea5bedab49d8c0eed965c9460e630150faf22c362/449648",
+      "generated_source": "4341cb023c9cd491d9e660e9d8002a16ac4c3772a8bdee835490e7827036dc56/49",
+      "compiler_env": "c4cce1ed37c3f7038549498a9a6ba07eb3a71c48785eebc2772faabd036d83b8/43",
+      "published": [
+        "3ad5fee6af82cd5015fa6bd3ef6fa3ee0f11d632838c62be4912c5a71353c99e",
+        3887104
+      ]
+    },
+    "slug": "The installed image analyzes the unmodified build-script wrapper past the previous bind failure. The pinned copy_common.bzl:54 now demands ctx.target_platform_has_constraint. Generated-source execution and full Slug bootstrap remain open."
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/test-profile.json",
+      245,
+      "cdbb5b1ddf06bf43e9ae4992d02dbf3a37c47b37ce022d8f3d34e9eb8568fac2"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/tests.tail",
+      1497,
+      "68578d6e01ba22320e7122fd4bbc53f58659fd33495e49f075c221384b5eca5c"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/image-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/replay-generated-inputs.json",
+      401,
+      "46f974fbf11dd69b003c1e4c65e6298055e40f471ebfb41ba280640eec517480"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/verify-cargo.py",
+      3540,
+      "fa47cb7b37fc7543d5fd14d4a76b308bf53ac20975614d36d5d80d1fc5c29bb8"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.S94nu4/summary.json",
+      1417,
+      "5453f33bcefbbb0db5a8af0dcc75bb536d9ba12b4cbd58e8fbe2c10252c5ed4e"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.S94nu4/slug/cquery.stderr",
+      529,
+      "c11e6c2c0cb126a9a271586811ec3ea7ff7d5ad3eb30b4989bea06e7d619a53b"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-script-replay.S94nu4/bazel/result.json",
+      663,
+      "bf28b3c49cb7bb925522231f7081caf43bb8564fa0db9ceeed18e4fd138200b7"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/bazel/omitted.stdout",
+      19,
+      "c683890d7e8529832e71750c5f57dd1116329f12540707c2f47ef3b7d2786522"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/bazel/none.stdout",
+      19,
+      "c683890d7e8529832e71750c5f57dd1116329f12540707c2f47ef3b7d2786522"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/bazel/explicit.stdout",
+      28,
+      "ca5390ccf1c916231c928ef24bb7d83283fdeec72e83378e6ea0537a27da06e9"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/candidate/omitted.stdout",
+      19,
+      "c683890d7e8529832e71750c5f57dd1116329f12540707c2f47ef3b7d2786522"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/candidate/none.stdout",
+      19,
+      "c683890d7e8529832e71750c5f57dd1116329f12540707c2f47ef3b7d2786522"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/parity/candidate/explicit.stdout",
+      28,
+      "ca5390ccf1c916231c928ef24bb7d83283fdeec72e83378e6ea0537a27da06e9"
+    ]
+  ]
+}
