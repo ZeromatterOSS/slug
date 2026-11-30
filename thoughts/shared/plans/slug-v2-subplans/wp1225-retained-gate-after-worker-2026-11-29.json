@@ -1,0 +1,182 @@
+{
+  "slug_source": "b9fa20ae77af5a4672b14a533ff9a0d3229c1f97",
+  "prior": [
+    "wp1225-cas-worker-acceptance-2026-11-29.json",
+    "wp1225-retained-repeat-build-2026-11-29.json",
+    "wp1225-current-retained-recheck-2026-11-29.json",
+    "wp1225-frozen-proof-window-2026-11-29.json"
+  ],
+  "scope": "Same pinned Rust fixture and Host volume. Both tools authenticate a retained daemon with exact CrateInfo before timing. First Build starts a fresh verifying NativeLink with empty remote CAS and AC. Repeat Build retains the same daemon, workspace, endpoint and populated store. Bazel uses its preinstalled 9.2 distribution. Slug uses the pushed release O3 code.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "images_sha256": {
+    "Slug O3": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "Bazel 9.2": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "NativeLink 1.7.1": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "stock_rebuild_elapsed": "35.59s",
+  "stock_reproduction": {
+    "outer_differing_sections": [
+      ".note.gnu.build-id",
+      ".rodata",
+      ".strtab",
+      ".symtab"
+    ],
+    "helper_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab",
+      ".symtab"
+    ],
+    "outer_rodata_equal_after_embedded_helper": true,
+    "helper_bytes": 807432,
+    "program_headers_equal": true,
+    "qualified_sha256": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "rebuilt_sha256": "d0df119462de444685fa2146f6d2aca441d8a0d9f384b9e73a52d1a38a49402e"
+  },
+  "sample_interval_seconds": 0.005,
+  "validation": "Exact CrateInfo, four pinned worker outputs per lane, unchanged published and executable probe. All eight Slug required input closures match. Six sealed Source archive backings stay resident across both retained Slug phases. Four action-cache rows are byte-identical within each lane and both Slug repeats report four hits and no uploads.",
+  "lane_columns": [
+    "lane",
+    "daemon_generation",
+    "prime_ns",
+    "first_build_ns",
+    "first_queue_ns",
+    "first_peak_kib",
+    "repeat_build_ns",
+    "repeat_peak_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      [
+        2082369,
+        "193017492"
+      ],
+      10737724322,
+      3256086786,
+      1929115570,
+      1049012,
+      40107451,
+      1069372
+    ],
+    [
+      "1-slug",
+      [
+        2083818,
+        "193018942"
+      ],
+      10783380752,
+      6631080191,
+      4923632949,
+      653756,
+      4221645575,
+      676772
+    ],
+    [
+      "2-slug",
+      [
+        2085719,
+        "193021126"
+      ],
+      10884057015,
+      6287620815,
+      4614778165,
+      653672,
+      4165464578,
+      675764
+    ],
+    [
+      "3-bazel",
+      [
+        2087561,
+        "193023281"
+      ],
+      10754646223,
+      3162796037,
+      1822141461,
+      1083912,
+      41252743,
+      1103236
+    ]
+  ],
+  "pair_columns": [
+    "first_wall_ratio",
+    "first_rss_ratio",
+    "repeat_wall_ratio",
+    "repeat_rss_ratio",
+    "first_queue_lag_ms"
+  ],
+  "pairs": [
+    [
+      2.037,
+      0.623,
+      105.26,
+      0.633,
+      2994.52
+    ],
+    [
+      1.988,
+      0.603,
+      100.97,
+      0.613,
+      2792.64
+    ]
+  ],
+  "evidence_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "evidence": [
+    [
+      "/var/tmp/.rg.pzjj1Y/summary.json",
+      2274,
+      "d52320a742db1de988a5c648cacd460b66045a926c98f5ee149f3f817958322e"
+    ],
+    [
+      "/var/tmp/.rg.pzjj1Y/0-bazel/repeat.json",
+      842,
+      "5201a35e52d3a73daa5cedc912628c1f5e23ab7b402e6878cef9707931c47f4c"
+    ],
+    [
+      "/var/tmp/.rg.pzjj1Y/1-slug/repeat.json",
+      843,
+      "5fe9e7812f243cd42444c61c6a45f46a389e1c20c5879e2324376ea9ff046f65"
+    ],
+    [
+      "/var/tmp/.rg.pzjj1Y/2-slug/repeat.json",
+      843,
+      "4808e2bf1b8f6283fe0ac0dffcd3b12631afc98884dda73923967e966f0c918f"
+    ],
+    [
+      "/var/tmp/.rg.pzjj1Y/3-bazel/repeat.json",
+      842,
+      "3b3ba4c9e6f461b85ea21f8ef92028a5410d75ee916637e6ce58d77f28edf8d9"
+    ],
+    [
+      "/var/tmp/slug-wp425-bazel-after-cas-worker.S2AWkJ/comparison.tail",
+      730,
+      "84900c46bd60cc0e3e32300444d9b0d67d77b7b6c163904d9a64e5e37bf5136a"
+    ],
+    [
+      "/var/tmp/slug-wp425-bazel-after-cas-worker.S2AWkJ/verified-closures.json",
+      1785,
+      "582e245f19fe37f1c9b77c696edbb059af9dd38589a0465600d8db89a5c1ee82"
+    ],
+    [
+      "/var/tmp/slug-wp425-bazel-after-cas-worker.S2AWkJ/restoration.json",
+      492,
+      "f6149f84030585ba298f3cf9cc59406b473c36d31e47c1e3e6df2c2917604d3c"
+    ],
+    [
+      "/var/tmp/slug-wp425-bazel-after-cas-worker.S2AWkJ/retained.py",
+      14704,
+      "7d779eb19870eddc8c058b5a3210deef68184415cd8756aa876eaa32ba94e75e"
+    ],
+    [
+      "/var/tmp/slug-wp425-bazel-after-cas-worker.S2AWkJ/check-helper-reproduction.py",
+      2329,
+      "1ef7c50f19daaff9c3d66df9293e8b2980351fbbc39c2033d13aab31e634baf9"
+    ]
+  ],
+  "decision": "Retained first Build fails the 1.25× wall gate and passes the RSS gate. First-queue delay accounts for about 89% of paired first-Build excess. Keep General production disabled and focus the next comparison on verified Native/DICE preparation before queueing. Cache-hot timing is a separate observed Build lifecycle."
+}
