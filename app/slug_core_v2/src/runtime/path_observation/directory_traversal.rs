@@ -93,7 +93,11 @@ fn open_directory(path: &Path) -> Option<OwnedFd> {
     .ok()
 }
 
-fn identity(directory: &OwnedFd) -> Option<DirectoryIdentity> {
+pub(in crate::runtime) fn same_open_directory(left: &impl AsRawFd, right: &impl AsRawFd) -> bool {
+    identity(left).is_some_and(|left| identity(right).as_ref() == Some(&left))
+}
+
+fn identity(directory: &impl AsRawFd) -> Option<DirectoryIdentity> {
     let mut value = std::mem::MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: the owned descriptor is live, the empty name is NUL-terminated
     // and AT_EMPTY_PATH selects the descriptor. The output is writable.

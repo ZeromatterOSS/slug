@@ -205,9 +205,6 @@ impl<'a> ActiveSelectedExtension<'a> {
             request.runtime_sources.as_ref().map(Dupe::dupe),
             request.guest_namespace,
         )?;
-        // The authorized replay owns the earlier facts and captured result.
-        // Its source staging files can retire before admitting the next view.
-        drop(self.view);
         let mut stages = selected_tool_source::prepare::setup::Stages::new(
             runtime,
             policy,
@@ -216,6 +213,12 @@ impl<'a> ActiveSelectedExtension<'a> {
             Some(&self.stage_parent),
         )?;
         stages.bind_namespace_scope(scope);
+        if self.view.is_valid() {
+            stages.previous_images = self.view.0.get().sources.tools().captured_images();
+        }
+        // Keep only candidates for exact unchanged tool images. Scratch and
+        // other storage stay specific to the completed process.
+        drop(self.view);
         // The next boundary can select a different argv layout. Revoke the
         // previous selector's raw proof cells before installing that plan.
         let command = self.guard.command.as_mut().unwrap();

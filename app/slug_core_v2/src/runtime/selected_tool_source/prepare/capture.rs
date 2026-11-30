@@ -22,7 +22,7 @@ pub(super) struct Completion<'a, 'request> {
     pub(super) hook: Option<&'a dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
 }
 impl Completion<'_, '_> {
-    fn verify_before_capture(
+    fn verify_frontiers(
         &self,
         command: &NativeDemandCommand<'_>,
         reachable: &SelectedWorkspaceDemands,
@@ -100,12 +100,10 @@ impl Completion<'_, '_> {
         validate_runtime()
     }
 
-    pub(super) fn complete(
-        self,
-        runtime: &WorkspaceRuntime,
+    fn verify_current(
+        &self,
         command: &NativeDemandCommand<'_>,
-        stages: &mut setup::Stages,
-    ) -> Result<PreparedLease, NativeDemandSessionError> {
+    ) -> Result<(), NativeDemandSessionError> {
         let reachable = self.selected.sidecars().demands();
         if let (PreparationMode::Namespace { key, .. }, Some(facts)) =
             (self.mode, &self.namespace_facts)
@@ -120,72 +118,68 @@ impl Completion<'_, '_> {
             reachable,
             self.deadline,
         )?;
-        #[cfg(test)]
-        if let Some(hook) = self.hook {
-            hook(ToolPhase::BeforeCapture)?;
-        }
         super::super::super::source_preparation::attempt::verify(
             command,
             self.owner,
             reachable,
             self.deadline,
         )?;
-        self.verify_before_capture(command, reachable)?;
+        self.verify_frontiers(command, reachable)
+    }
 
-        let Self {
-            mode,
-            key,
-            plan,
-            runtime_plan,
-            runtime_profile,
-            namespace_facts,
-            data_plan,
-            catalog,
-            runtime_catalog,
-            data_catalog,
-            certificate,
-            selected,
-            owner,
-            deadline,
-            #[cfg(test)]
-            hook,
-        } = self;
-        let reachable = selected.sidecars().demands();
+    pub(super) fn complete(
+        self,
+        runtime: &WorkspaceRuntime,
+        command: &NativeDemandCommand<'_>,
+        stages: &mut setup::Stages,
+    ) -> Result<PreparedLease, NativeDemandSessionError> {
+        #[cfg(test)]
+        if let Some(hook) = self.hook {
+            hook(ToolPhase::BeforeCapture)?;
+        }
+        self.verify_current(command)?;
+        let reachable = self.selected.sidecars().demands();
 
         let mut image_for_role = [None; 3];
-        for (index, source) in certificate.sources().enumerate() {
+        for (index, source) in self.certificate.sources().enumerate() {
             let Some(metadata) = source.label_metadata() else {
                 continue;
             };
-            let earlier = certificate
-                .sources()
-                .take(index)
-                .enumerate()
-                .find(|(_, earlier)| {
-                    earlier
-                        .label_metadata()
-                        .is_some_and(|earlier| earlier.image() == metadata.image())
-                });
+            let earlier =
+                self.certificate
+                    .sources()
+                    .take(index)
+                    .enumerate()
+                    .find(|(_, earlier)| {
+                        earlier
+                            .label_metadata()
+                            .is_some_and(|earlier| earlier.image() == metadata.image())
+                    });
             if let Some((earlier, _)) = earlier {
                 image_for_role[index] = image_for_role[earlier];
                 continue;
             }
-            stages.images[index] = Some(
-                catalog.capture(
+            let reused = stages.previous_images.iter().flatten().find(|captured| {
+                captured.with_read_root(|_, previous| previous == metadata.image())
+            });
+            stages.images[index] = Some(match reused {
+                Some(image) => image.dupe(),
+                None => self.catalog.capture(
                     command,
                     index,
                     metadata.image().dupe(),
                     stages.image_stages[index]
                         .as_mut()
                         .expect("prepared image stage"),
-                    deadline,
+                    self.deadline,
                     #[cfg(test)]
                     Some(&|path| {
-                        hook.map_or(Ok(()), |hook| hook(ToolPhase::CaptureActivity(path)))
+                        self.hook
+                            .map_or(Ok(()), |hook| hook(ToolPhase::CaptureActivity(path)))
                             .is_ok()
                     }),
                 )?,
-            );
+            });
             stages.image_stages[index].take();
             image_for_role[index] = Some(index);
         }
@@ -195,10 +189,10 @@ impl Completion<'_, '_> {
             .expect("prepared scratch stage")
             .capture_retaining(
                 command,
-                key.checkpoint(),
-                certificate.prefix().dupe(),
+                self.key.checkpoint(),
+                self.certificate.prefix().dupe(),
                 reachable,
-                deadline,
+                self.deadline,
             )?;
         stages.captured_scratch = Some(scratch);
         let tools = stages
@@ -206,7 +200,7 @@ impl Completion<'_, '_> {
             .take()
             .expect("tool owner credit")
             .freeze_preserving(CertifiedToolInputOwner {
-                certificate,
+                certificate: self.certificate.dupe(),
                 scratch: stages.captured_scratch.as_ref().unwrap().dupe(),
                 images: std::array::from_fn(|i| stages.images[i].as_ref().map(Dupe::dupe)),
                 image_for_role,
@@ -224,91 +218,58 @@ impl Completion<'_, '_> {
             }
         };
         stages.tools = Some(tools.dupe());
-        let certificate = tools.certificate();
-        if let Some(profile) = &runtime_profile {
+        if let Some(profile) = &self.runtime_profile {
             stages.runtime_storage.as_mut().unwrap().capture(
                 command,
                 profile,
-                runtime_catalog.unwrap(),
+                self.runtime_catalog.unwrap(),
                 &tools,
             )?;
         }
+        let data = self
+            .namespace_facts
+            .as_ref()
+            .and_then(|facts| facts.data_sources());
+        if let Some(data) = data {
+            stages.data_storage.as_mut().unwrap().capture(
+                command,
+                data,
+                self.data_catalog.expect("current data catalogue"),
+            )?;
+        }
         #[cfg(test)]
-        if let Some(hook) = hook {
+        if let Some(hook) = self.hook {
             hook(ToolPhase::AfterCapture)?;
         }
-        super::super::super::source_preparation::attempt::verify(
-            command, owner, reachable, deadline,
-        )?;
-        verify_final(
-            command,
-            key,
-            plan,
-            &certificate,
-            reachable,
-            &catalog,
-            deadline,
-        )?;
-        if let (
-            PreparationMode::Runtime { key, .. }
-            | PreparationMode::Namespace {
-                runtime_key: key, ..
-            },
-            Some(profile),
-        ) = (mode, &runtime_profile)
-        {
-            runtime_sources::prepare::verify_final(
-                command,
-                key,
-                runtime_plan.unwrap(),
-                profile,
-                reachable,
-                &catalog,
-                runtime_catalog.unwrap(),
-                deadline,
-            )?;
-        }
-        if let (PreparationMode::Namespace { key, .. }, Some(facts)) = (mode, &namespace_facts) {
-            guest_namespace::validate(command, key, facts, runtime_profile.as_ref().unwrap())?;
-        }
-        let data_lease = if let (Some(storage), Some(facts), Some(data_catalog), Some(data_plan)) = (
-            stages.data_storage.as_mut(),
-            &namespace_facts,
-            &data_catalog,
-            &data_plan,
-        ) {
-            let data = facts
-                .data_sources()
-                .ok_or_else(|| refusal("missing normal data sources"))?;
-            storage.capture(command, data, data_catalog)?;
-            selected_label_data::prepare::verify_final(
-                command,
-                data_catalog_key(mode),
-                data_plan,
-                data,
-                reachable,
-                &catalog,
-                runtime_catalog.unwrap(),
-                data_catalog,
-                deadline,
-            )?;
-            Some(stages.data_storage.as_mut().unwrap().finish(data.dupe())?)
-        } else {
-            None
-        };
+        // A complete fresh observation of the richest admitted frontier covers
+        // every captured family. Private partial stages survive any refusal.
+        self.verify_current(command).map_err(|error| {
+            // The tool frontier includes these prefix rows. Preserve the
+            // post-capture stale-input classification when they fail first.
+            if selected_scratch_source::is_stale_source(&error) {
+                NativeDemandSessionError::InputImage(
+                    input_image::InputImageCaptureError::StaleSource,
+                )
+            } else {
+                error
+            }
+        })?;
+        let data_lease = data
+            .map(|data| stages.data_storage.as_mut().unwrap().finish(data.dupe()))
+            .transpose()?;
         stages.data = data_lease.as_ref().map(Dupe::dupe);
-        let (_, _, terminal) = selected.sidecars.into_parts();
+        let (_, _, terminal) = self.selected.sidecars.into_parts();
         terminal
             .reset_to_idle()
             .map_err(NativeDemandSessionError::Effect)?;
-        return if let Some(profile) = runtime_profile {
+        return if let Some(profile) = self.runtime_profile {
             let sources = stages
                 .runtime_storage
                 .as_mut()
                 .expect("runtime prepared storage")
                 .finish(profile, tools)?;
             stages.runtime = Some(sources.dupe());
-            if let Some(facts) = namespace_facts {
+            if let Some(facts) = self.namespace_facts {
                 guest_namespace::finish_retaining(
                     facts,
                     sources,

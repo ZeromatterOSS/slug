@@ -12,6 +12,8 @@
 
 #[cfg(target_os = "linux")]
 mod directory_traversal;
+#[cfg(target_os = "linux")]
+pub(super) use directory_traversal::same_open_directory;
 mod file_digest;
 #[cfg(target_os = "linux")]
 pub(in crate::runtime) mod rooted;

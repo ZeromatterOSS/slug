@@ -511,13 +511,6 @@ impl WorkspaceRuntime {
     }
 }
 
-fn data_catalog_key(mode: &PreparationMode) -> &slug_loading_v2::RuntimeSourceProfileKey {
-    match mode {
-        PreparationMode::Namespace { runtime_key, .. } => runtime_key,
-        _ => unreachable!(),
-    }
-}
-
 pub(in crate::runtime::dice) fn finalize<T>(
     runtime: &WorkspaceRuntime,
     guard: &mut NativeDemandAbortGuard<'_>,

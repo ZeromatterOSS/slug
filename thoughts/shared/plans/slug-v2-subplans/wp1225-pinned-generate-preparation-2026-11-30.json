@@ -1,0 +1,72 @@
+{
+  "base": "5e8006ec5cac56f97c2951149c8c7b1b5f46a0b6",
+  "prior": "wp1225-pinned-generate-inputs-2026-11-30.json",
+  "change": "Verify a covering frontier after capture. Bracket ELF reads with the exact shared image proof. Reuse a sealed tool image only after a fresh observation with the same certificate.",
+  "fixture": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "rules_rust": "0.73.0",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
+  },
+  "query": {
+    "ready_ms": 12608,
+    "complete_ms": 17099
+  },
+  "generate": {
+    "ready_ms": 19245,
+    "work_deadline_ms": 27000,
+    "terminal": "Confined process reaches the work deadline with the original supervisor."
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "core_build_seconds": 27,
+    "installed_build_seconds": 8,
+    "loading": 66,
+    "core": 106,
+    "elf_and_directory": 15,
+    "installed_image_sha256": "7a0a55f052af988db9377121fec00259d7002cf8a84730639bcb7b93dcf0df5a",
+    "installed_ms": {
+      "archive": 1023,
+      "cargo": 2233,
+      "descendant": 3264,
+      "dynamic": 2688,
+      "execute": 1662,
+      "generator": 7184,
+      "runtime": 456,
+      "rust": 2270,
+      "scratch": 89
+    }
+  },
+  "open": "Genuine Generate completion, same-command publication and production self-query. General stays Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-generate-preparation.2ki6z_jw",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "preparation-only.json": [
+      483,
+      "4861a747bad546c80f66f3cc93aafa1eea0c891ba2bac140f44c9b3932db51cd"
+    ],
+    "preparation-only.stdout": [
+      494,
+      "dcffbbb5941c16f6ae4456667ccb0ce45c78d60be3e6e23bc44d8c381e63f790"
+    ],
+    "preparation-only.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "elf-covered-rows.json": [
+      485,
+      "f1a3179402969177e09d64489be66101ccd09c482d99b02642ccd767c0c1a0dc"
+    ],
+    "elf-covered-rows.stdout": [
+      753,
+      "9f0446140ee39bcc01ac53e4c494480365d109365289d3cc4b1c889b1cda0a43"
+    ],
+    "elf-covered-rows.stderr": [
+      632,
+      "68bda11a2c1fb811cb92cead023b29a202d8a06088160518e8c916cdcbb32c89"
+    ]
+  }
+}

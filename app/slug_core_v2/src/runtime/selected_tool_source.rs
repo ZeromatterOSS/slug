@@ -58,6 +58,10 @@ impl fmt::Debug for CertifiedSelectedToolInputsLease {
     }
 }
 impl CertifiedSelectedToolInputsLease {
+    pub(super) fn captured_images(&self) -> [Option<input_image::CapturedInputImageLease>; 3] {
+        std::array::from_fn(|index| self.0.get().images[index].as_ref().map(Dupe::dupe))
+    }
+
     #[cfg(test)]
     pub(super) fn test_scratch_path(&self) -> &std::path::Path {
         self.0.get().scratch.test_path()

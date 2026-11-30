@@ -9,6 +9,7 @@ pub(in crate::runtime::dice) struct Stages {
     pub(super) runtime_storage: Option<runtime_sources::prepare::Storage>,
     // Successful partial captures outlive the inner closure and common restore.
     pub(super) images: [Option<input_image::CapturedInputImageLease>; 3],
+    pub(in crate::runtime::dice) previous_images: [Option<input_image::CapturedInputImageLease>; 3],
     pub(super) captured_scratch: Option<selected_scratch_source::SelectedScratchSourceLease>,
     pub(super) failed_tools: Option<CertifiedToolInputOwner>,
     pub(super) tools: Option<CertifiedSelectedToolInputsLease>,
@@ -121,6 +122,7 @@ impl Stages {
             image_stages,
             owner_credit: Some(owner_credit),
             images: std::array::from_fn(|_| None),
+            previous_images: std::array::from_fn(|_| None),
             captured_scratch: None,
             failed_tools: None,
             tools: None,

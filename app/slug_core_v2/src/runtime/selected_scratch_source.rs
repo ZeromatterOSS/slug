@@ -53,6 +53,10 @@ impl std::error::Error for ScratchSourceFailure {}
 fn failure(reason: ScratchSourceFailure) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::Error::new(reason))
 }
+pub(super) fn is_stale_source(error: &NativeDemandSessionError) -> bool {
+    matches!(error, NativeDemandSessionError::Computation(error)
+        if matches!(error.downcast_ref::<ScratchSourceFailure>(), Some(ScratchSourceFailure::StaleSource)))
+}
 fn io_failure(error: io::Error) -> NativeDemandSessionError {
     failure(ScratchSourceFailure::Io(error))
 }

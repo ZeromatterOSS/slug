@@ -271,6 +271,30 @@ fn data_view_current_source_mode_frontier_policy_a_b_a_and_stale_refusal() {
         f.restored();
         fs::write(&path, previous).unwrap();
     }
+    let data = f.workspace.path().join("data");
+    let previous = fs::read(&data).unwrap();
+    let captured = Cell::new(false);
+    let stale = f.runtime.prepare_selected_guest_namespace_view_inner(
+        k.clone(),
+        Some(p.dupe()),
+        Some(enabled(2)),
+        Some(&|phase| {
+            if matches!(phase, selected_tool_source::ToolPhase::AfterCapture) {
+                captured.set(true);
+                fs::write(&data, b"changed after data capture").unwrap();
+            }
+            Ok(())
+        }),
+    );
+    assert!(captured.get());
+    assert!(matches!(
+        stale,
+        Err(NativeDemandSessionError::InputImage(
+            input_image::InputImageCaptureError::StaleSource
+        ))
+    ));
+    f.restored();
+    fs::write(&data, previous).unwrap();
     let repaired = run(&f, &p, &k, enabled(2));
     assert_eq!(read(&repaired, &paths[0]), b"root-A");
     drop(a);

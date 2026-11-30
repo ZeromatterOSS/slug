@@ -578,12 +578,16 @@ fn request_post_plan_source_change_keeps_all_stages_through_restore_then_repairs
             Ok(())
         }),
     );
-    assert!(matches!(
-        result,
-        Err(NativeDemandSessionError::InputImage(
-            input_image::InputImageCaptureError::StaleSource
-        ))
-    ));
+    assert!(
+        matches!(
+            result,
+            Err(NativeDemandSessionError::InputImage(
+                input_image::InputImageCaptureError::StaleSource
+            ))
+        ),
+        "{:?}",
+        result.as_ref().err()
+    );
     assert!(changed.get() && restored.get());
     assert!(paths.borrow().iter().all(|p| !p.exists()));
     assert_eq!(f.runtime.image_resources.logical_bytes_used(), 0);

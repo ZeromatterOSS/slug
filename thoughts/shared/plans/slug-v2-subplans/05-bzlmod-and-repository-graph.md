@@ -508,6 +508,11 @@ The pinned Generate input namespace composes and passes native freshness checks.
 Capture reaches the original work deadline.
 [Generate inputs receipt](wp1225-pinned-generate-inputs-2026-11-30.json).
 
+One covering frontier verifies all captured families. Tool ELF reads share
+the same current image proof, and an unchanged sealed tool image survives
+replay after fresh verification. Generate launches on the original clock.
+[Preparation receipt](wp1225-pinned-generate-preparation-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

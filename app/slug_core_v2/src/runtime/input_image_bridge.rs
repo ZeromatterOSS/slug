@@ -322,29 +322,66 @@ fn observe_authorized_image_paths(
     _credit: slug_workspace_v2::ImageDescriptorReservation,
     active: &dyn Fn() -> bool,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    let budget = command.runtime.image_resources.descriptor_budget();
-    observe_image_rows(command, demands, _credit, active, |demand| {
-        let PathObservationOperation::InputImage(scope) = demand.operation() else {
-            unreachable!()
+    let resources = &command.runtime.image_resources;
+    let observe =
+        |row: &mut dyn FnMut(
+            usize,
+            &RetainedImageSource,
+            &PathObservationDemand,
+        )
+            -> Result<PathObservationResult, NativeDemandSessionError>| {
+            observe_image_rows(command, demands, _credit, active, |demand| {
+                let index = declarations
+                    .iter()
+                    .position(|request| request.allows(demand))
+                    .expect("whole batch authorized");
+                row(
+                    index,
+                    sources[index].as_ref().expect("retained authorized source"),
+                    demand,
+                )
+            })
         };
-        let index = declarations
-            .iter()
-            .position(|request| request.allows(demand))
-            .expect("whole batch authorized");
-        let source = sources[index].as_ref().expect("retained authorized source");
-        let result = if matches!(
-            scope.operation(),
-            ImageObservationOperation::BoundedElfMetadata { .. }
-        ) {
-            observe_declared_elf(command, source, demand, active)?
-        } else {
-            source
-                .scoped()
-                .observe(demand, budget, active)
-                .map_err(NativeDemandSessionError::InputImage)?
-        };
-        Ok(result)
-    })
+    let read = |source: &RetainedImageSource, demand: &PathObservationDemand| {
+        source
+            .scoped()
+            .observe(demand, resources.descriptor_budget(), active)
+            .map_err(NativeDemandSessionError::InputImage)
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let elf = std::array::from_fn(|index| match sources[index].as_ref() {
+            Some(RetainedImageSource::Elf(authorized)) => Some(authorized),
+            _ => None,
+        });
+        input_image::elf_metadata::observe_elf_batch(
+            elf,
+            resources,
+            active,
+            NativeDemandSessionError::InputImage,
+            |batch| {
+                observe(&mut |index, source, demand| {
+                    let PathObservationOperation::InputImage(scope) = demand.operation() else {
+                        unreachable!()
+                    };
+                    if matches!(
+                        scope.operation(),
+                        ImageObservationOperation::BoundedElfMetadata { .. }
+                    ) {
+                        return batch
+                            .observe(index, demand)
+                            .map_err(NativeDemandSessionError::InputImage);
+                    }
+                    match batch.verified_row(index, demand) {
+                        Some(observed) => Ok(observed),
+                        None => read(source, demand),
+                    }
+                })
+            },
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    observe(&mut |_, source, demand| read(source, demand))
 }
 
 pub(in crate::runtime::dice) fn observe_image_rows(
@@ -540,34 +577,6 @@ pub(super) fn capture_selected_image_retaining(
 
 fn image_error(message: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::Computation(anyhow::anyhow!(message))
-}
-
-fn observe_declared_elf(
-    command: &NativeDemandCommand<'_>,
-    source: &RetainedImageSource,
-    demand: &PathObservationDemand,
-    active: &dyn Fn() -> bool,
-) -> Result<PathObservationResult, NativeDemandSessionError> {
-    #[cfg(target_os = "linux")]
-    {
-        let RetainedImageSource::Elf(authorized) = source else {
-            return Err(image_error("missing ELF declaration"));
-        };
-        input_image::elf_metadata::observe_elf_metadata(
-            authorized,
-            demand,
-            &command.runtime.image_resources,
-            active,
-        )
-        .map_err(NativeDemandSessionError::InputImage)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (command, source, demand, active);
-        Err(NativeDemandSessionError::InputImage(
-            input_image::InputImageCaptureError::UnsupportedPlatform,
-        ))
-    }
 }
 
 #[path = "input_image_bridge/prepare.rs"]

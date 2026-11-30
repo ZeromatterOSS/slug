@@ -20,6 +20,21 @@ use slug_workspace_v2::PathObservationNamespace;
 
 use super::*;
 
+fn observe_elf_metadata(
+    authorized: &AuthorizedElfObservation,
+    demand: &PathObservationDemand,
+    resources: &WorkspaceImageResources,
+    active: &dyn Fn() -> bool,
+) -> Result<PathObservationResult, InputImageCaptureError> {
+    observe_elf_batch(
+        [Some(authorized), None, None],
+        resources,
+        active,
+        |error| error,
+        |batch| batch.observe(0, demand),
+    )
+}
+
 fn set16(bytes: &mut [u8], at: usize, value: u16) {
     bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }
@@ -659,6 +674,8 @@ async fn actual_image_need_authorizes_only_exact_current_member_scope_and_budget
     let temporary = tempfile::tempdir().unwrap();
     std::fs::create_dir(temporary.path().join("input")).unwrap();
     std::fs::write(temporary.path().join("input/tool"), elf()).unwrap();
+    let sibling = temporary.path().join("input/sibling");
+    std::fs::write(&sibling, b"certified sibling").unwrap();
     let resources = WorkspaceImageResources::new(ImageDescriptorBudget::new(8 << 20), 2 << 30);
     let certificate = certificate(temporary.path(), &resources).await;
     let file = ImageChargedPath::pin_existing(
@@ -721,6 +738,40 @@ async fn actual_image_need_authorizes_only_exact_current_member_scope_and_budget
         observe_elf_metadata(&authorized, &wrong, &resources, &|| true),
         Err(InputImageCaptureError::Unauthorized)
     ));
+    let second = AuthorizedElfObservation::new(
+        source(temporary.path()),
+        certificate.clone(),
+        authorized.file.clone(),
+        selected,
+        &resources,
+    )
+    .unwrap();
+    let observations = [Some(&authorized), Some(&second), None];
+    let both = observe_elf_batch(
+        observations,
+        &resources,
+        &|| true,
+        |error| error,
+        |batch| Ok([batch.observe(0, &query)?, batch.observe(1, &query)?]),
+    )
+    .unwrap();
+    assert!(both.iter().all(|observed| observed == &result));
+    let stale_sibling = observe_elf_batch(
+        observations,
+        &resources,
+        &|| true,
+        |error| error,
+        |batch| {
+            let observed = [batch.observe(0, &query)?, batch.observe(1, &query)?];
+            std::fs::write(&sibling, b"changed sibling").unwrap();
+            Ok(observed)
+        },
+    );
+    assert!(matches!(
+        stale_sibling,
+        Err(InputImageCaptureError::StaleSource)
+    ));
+    drop((both, second));
     std::fs::write(temporary.path().join("input/tool"), b"changed").unwrap();
     assert!(matches!(
         observe_elf_metadata(&authorized, &query, &resources, &|| true),

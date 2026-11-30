@@ -87,7 +87,92 @@ impl AuthorizedElfObservation {
     }
 }
 
-pub(in crate::runtime) fn observe_elf_metadata(
+pub(in crate::runtime) struct ElfObservationBatch<'a> {
+    sources: [Option<&'a AuthorizedElfObservation>; 3],
+    resources: &'a WorkspaceImageResources,
+    active: &'a dyn Fn() -> bool,
+}
+
+impl ElfObservationBatch<'_> {
+    fn verify_frontiers(&self) -> Result<(), InputImageCaptureError> {
+        for (index, authorized) in self.sources.iter().enumerate() {
+            let Some(authorized) = authorized else {
+                continue;
+            };
+            authorized.source.check_current_anchor(self.active)?;
+            let covered = self.sources[..index].iter().flatten().any(|previous| {
+                previous.certificate == authorized.certificate
+                    && crate::runtime::path_observation::same_open_directory(
+                        &previous.source.root,
+                        &authorized.source.root,
+                    )
+            });
+            if !covered {
+                super::capture::verify_frontier(
+                    &authorized.source,
+                    &authorized.certificate,
+                    self.resources,
+                    self.active,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each returned row was physically reobserved at batch entry and must
+    /// still agree at exit. The chosen declaration must own that exact row.
+    pub(in crate::runtime) fn verified_row(
+        &self,
+        index: usize,
+        demand: &PathObservationDemand,
+    ) -> Option<PathObservationResult> {
+        let authorized = self.sources.get(index).copied().flatten()?;
+        Some(
+            authorized
+                .certificate
+                .observations()
+                .get(demand)?
+                .as_ref()
+                .clone(),
+        )
+    }
+
+    pub(in crate::runtime) fn observe(
+        &self,
+        index: usize,
+        demand: &PathObservationDemand,
+    ) -> Result<PathObservationResult, InputImageCaptureError> {
+        let authorized = self
+            .sources
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(InputImageCaptureError::Unauthorized)?;
+        observe_in_frontier(authorized, demand, self.resources, self.active)
+    }
+}
+
+/// Hold the exact current frontiers through the entire declared observation
+/// batch. Each executable still earns its own descriptor and full-byte proof.
+pub(in crate::runtime) fn observe_elf_batch<R, E>(
+    sources: [Option<&AuthorizedElfObservation>; 3],
+    resources: &WorkspaceImageResources,
+    active: &dyn Fn() -> bool,
+    map_error: impl Fn(InputImageCaptureError) -> E,
+    observe: impl FnOnce(&ElfObservationBatch<'_>) -> Result<R, E>,
+) -> Result<R, E> {
+    let batch = ElfObservationBatch {
+        sources,
+        resources,
+        active,
+    };
+    batch.verify_frontiers().map_err(&map_error)?;
+    let observed = observe(&batch)?;
+    batch.verify_frontiers().map_err(&map_error)?;
+    Ok(observed)
+}
+
+fn observe_in_frontier(
     authorized: &AuthorizedElfObservation,
     demand: &PathObservationDemand,
     resources: &WorkspaceImageResources,
@@ -123,12 +208,7 @@ pub(in crate::runtime) fn observe_elf_metadata(
     }
     #[cfg(target_os = "linux")]
     {
-        super::capture::verify_frontier(
-            &authorized.source,
-            &authorized.certificate,
-            resources,
-            active,
-        )?;
+        authorized.source.check_current_anchor(active)?;
         let relative = authorized
             .file
             .as_path()
@@ -156,12 +236,7 @@ pub(in crate::runtime) fn observe_elf_metadata(
         if !same_stat(&before, &after) || !same_stat(&after, &named) {
             return Err(InputImageCaptureError::StaleSource);
         }
-        super::capture::verify_frontier(
-            &authorized.source,
-            &authorized.certificate,
-            resources,
-            active,
-        )?;
+        authorized.source.check_current_anchor(active)?;
         if !active() {
             return Err(InputImageCaptureError::Cancelled);
         }
