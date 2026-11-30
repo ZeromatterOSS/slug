@@ -8,7 +8,7 @@ pub(super) struct PreparedOwnerInvocation {
     pub(super) factors: Arc<SelectedExtensionEvalFactors>,
     pub(super) modules: Arc<[PreparedInvocationModule]>,
     pub(super) owner: Arc<()>,
-    pub(super) ready: Option<Arc<SelectedExtensionDownloadVerified>>,
+    pub(super) ready: Option<SelectedExtensionDownloadVerified>,
     pub(super) module: FrozenBzlModule,
     pub(super) observations: PathObservationEpoch,
     pub(super) root_usage: Option<RootModuleExtensionUsage>,

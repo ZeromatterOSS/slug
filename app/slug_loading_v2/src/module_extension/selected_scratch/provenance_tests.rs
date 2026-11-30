@@ -7,7 +7,7 @@ async fn scratch_provenance_inputs(
     resources: &slug_bzlmod_v2::SelectedScratchResources,
     snapshot: RepositoryEnvironmentSnapshot,
     observe_dynamic: bool,
-    verified: Option<Arc<SelectedExtensionDownloadVerified>>,
+    verified: Option<SelectedExtensionDownloadVerified>,
 ) -> dice::DiceTransaction {
     let workspace = NormalizedAbsolutePath::new(REPO_RULE_WORKSPACE).unwrap();
     let names = RepositoryEnvironmentNameFrontier::from_unsorted(
@@ -349,13 +349,12 @@ async fn selected_scratch_getenv_download_need_replay_retains_exact_verified_lin
         "Need must discard overwritten provisional bytes"
     );
     scratch_provenance_no_publication(&tracker, &key);
-    let verified = Arc::new(
-        SelectedExtensionDownloadVerified::new(
-            request.clone(),
-            Arc::from(SCRATCH_PROVENANCE_DOWNLOAD_BYTES),
-        )
-        .unwrap(),
-    );
+    let verified = SelectedExtensionDownloadVerified::new(
+        request.clone(),
+        &resources,
+        SCRATCH_PROVENANCE_DOWNLOAD_BYTES,
+    )
+    .unwrap();
     tx = scratch_provenance_inputs(
         tx,
         tracker.clone(),
@@ -378,7 +377,7 @@ async fn selected_scratch_getenv_download_need_replay_retains_exact_verified_lin
         .unwrap()
         .blob()
         .unwrap();
-    assert!(Arc::ptr_eq(blob.download().unwrap(), &verified));
+    assert!(blob.download().unwrap().shares_payload(&verified));
     assert_eq!(blob.bytes().as_ptr(), verified.bytes().as_ptr());
     assert_eq!(
         value.prefix().process().arguments()[2].spelling(),
@@ -432,18 +431,17 @@ async fn selected_scratch_download_prefix_history_holds_payload_until_engine_dro
     let SourcePreparationOutcome::Need(need) = cold else {
         panic!("expected normal download Need")
     };
-    let verified = Arc::new(
-        SelectedExtensionDownloadVerified::new(
-            need.selected_extension_downloads()
-                .iter()
-                .next()
-                .unwrap()
-                .1
-                .clone(),
-            Arc::from(SCRATCH_PROVENANCE_DOWNLOAD_BYTES),
-        )
-        .unwrap(),
-    );
+    let verified = SelectedExtensionDownloadVerified::new(
+        need.selected_extension_downloads()
+            .iter()
+            .next()
+            .unwrap()
+            .1
+            .clone(),
+        &resources,
+        SCRATCH_PROVENANCE_DOWNLOAD_BYTES,
+    )
+    .unwrap();
     tx = scratch_provenance_inputs(
         tx,
         tracker.clone(),
@@ -480,7 +478,10 @@ async fn selected_scratch_download_prefix_history_holds_payload_until_engine_dro
         .unwrap();
     scratch_test_value(&b);
     assert!(!HostSelectedExtensionScratchPrefixKey::equality(&a, &b));
-    assert_eq!(resources.payload_budget().used_bytes(), 2 * per_prefix);
+    assert_eq!(
+        resources.payload_budget().used_bytes(),
+        2 * per_prefix - verified.bytes().len()
+    );
     drop(a);
     drop(b);
     drop(old_transaction);
@@ -490,6 +491,8 @@ async fn selected_scratch_download_prefix_history_holds_payload_until_engine_dro
         resources.payload_budget().used_bytes() >= per_prefix,
         "draining live requests must not pretend historical values retired"
     );
+    assert_eq!(verified.bytes(), SCRATCH_PROVENANCE_DOWNLOAD_BYTES);
+    drop(verified);
     drop(dice);
     // Cancellation drain is distinct from the dedicated actor dropping its
     // historical graph after the last engine sender closes.
@@ -504,11 +507,6 @@ async fn selected_scratch_download_prefix_history_holds_payload_until_engine_dro
     .expect("actual cached prefix allocations must retire after engine shutdown");
     assert_eq!(resources.payload_budget().used_bytes(), 0);
     assert_eq!(resources.descriptor_budget().used_bytes(), 0);
-    assert_eq!(
-        verified.bytes().as_ref(),
-        SCRATCH_PROVENANCE_DOWNLOAD_BYTES,
-        "baseline verified storage remains outside the process-payload credit"
-    );
 }
 
 #[tokio::test]

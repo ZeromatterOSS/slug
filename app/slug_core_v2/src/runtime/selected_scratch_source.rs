@@ -657,7 +657,6 @@ pub(super) fn validate(
             let request = verified.request();
             if !observed.download_requests().contains(request)
                 || request.output().as_path() != Path::new(path.relative())
-                || blob.bytes() != verified.bytes().as_ref()
                 || !command
                     .download_results
                     .get(request.owner())

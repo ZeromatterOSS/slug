@@ -27,10 +27,14 @@ use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
 use sha2::Digest;
 use sha2::Sha256;
+use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use crate::HostRepositoryRelativePath;
 use crate::HostSelectedExtensionOwner;
+use crate::SelectedScratchError;
+use crate::SelectedScratchResources;
+use crate::selected_extension_scratch::PayloadReservation;
 
 pub const SELECTED_EXTENSION_DOWNLOAD_LIMIT: usize = 32 * 1024 * 1024;
 
@@ -42,6 +46,7 @@ pub enum SelectedExtensionDownloadError {
     NonUnicodeOutput,
     Oversize,
     ChecksumMismatch,
+    Resource(SelectedScratchError),
     ForeignWorkspace,
     DuplicateOwner,
     UnauthorizedEntry,
@@ -58,6 +63,7 @@ impl fmt::Display for SelectedExtensionDownloadError {
             Self::NonUnicodeOutput => "selected extension download output is not Unicode",
             Self::Oversize => "selected extension download exceeds the 32 MiB limit",
             Self::ChecksumMismatch => "selected extension download SHA-256 mismatch",
+            Self::Resource(error) => return error.fmt(f),
             Self::ForeignWorkspace => "selected extension download belongs to another workspace",
             Self::DuplicateOwner => "selected extension download contains duplicate owners",
             Self::UnauthorizedEntry => "selected extension download has an unauthorized entry",
@@ -155,40 +161,104 @@ impl fmt::Debug for SelectedExtensionDownloadRequest {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Allocative, Dupe)]
-pub struct SelectedExtensionDownloadVerified {
+#[derive(Allocative)]
+struct DownloadPayload {
     request: Arc<SelectedExtensionDownloadRequest>,
-    bytes: Arc<[u8]>,
+    // Destroy the backing before releasing its exact retained credit.
+    bytes: Vec<u8>,
+    credit: PayloadReservation,
 }
+
+impl PartialEq for DownloadPayload {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.request == rhs.request && self.bytes == rhs.bytes
+    }
+}
+impl Eq for DownloadPayload {}
+
+#[derive(Clone, PartialEq, Eq, Allocative, Dupe)]
+pub struct SelectedExtensionDownloadVerified(BudgetedImageBlock<DownloadPayload>);
 
 impl SelectedExtensionDownloadVerified {
     pub fn new(
         request: Arc<SelectedExtensionDownloadRequest>,
-        bytes: Arc<[u8]>,
+        resources: &SelectedScratchResources,
+        bytes: &[u8],
     ) -> Result<Self, SelectedExtensionDownloadError> {
-        if bytes.len() > SELECTED_EXTENSION_DOWNLOAD_LIMIT {
-            return Err(SelectedExtensionDownloadError::Oversize);
+        Self::capture(request, resources, bytes.len(), |output| {
+            output.copy_from_slice(bytes);
+            Ok(())
+        })
+    }
+
+    /// The producer fills the sole retained backing. Consumers can only borrow
+    /// bytes or share the complete owner and its reservation.
+    pub fn capture<E: From<SelectedExtensionDownloadError>>(
+        request: Arc<SelectedExtensionDownloadRequest>,
+        resources: &SelectedScratchResources,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        use SelectedExtensionDownloadError::Resource;
+        if len > SELECTED_EXTENSION_DOWNLOAD_LIMIT {
+            return Err(SelectedExtensionDownloadError::Oversize.into());
         }
-        if Sha256::digest(&*bytes).as_slice() != request.sha256() {
-            return Err(SelectedExtensionDownloadError::ChecksumMismatch);
+        let descriptor = resources
+            .descriptor_budget()
+            .try_reserve(0)
+            .map_err(|error| Resource(error.into()))?;
+        let credit = resources.payload_budget().reserve(len).map_err(Resource)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Resource(SelectedScratchError::Allocation))?;
+        if bytes.capacity() > len {
+            return Err(Resource(SelectedScratchError::Allocation).into());
         }
-        Ok(Self { request, bytes })
+        bytes.resize(len, 0);
+        fill(&mut bytes)?;
+        if Sha256::digest(&bytes).as_slice() != request.sha256() {
+            return Err(SelectedExtensionDownloadError::ChecksumMismatch.into());
+        }
+        Ok(Self(
+            descriptor
+                .freeze(DownloadPayload {
+                    request,
+                    bytes,
+                    credit,
+                })
+                .map_err(|error| Resource(error.into()))?,
+        ))
     }
 
     pub fn request(&self) -> &Arc<SelectedExtensionDownloadRequest> {
-        &self.request
+        &self.0.get().request
     }
 
-    pub fn bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+    pub fn bytes(&self) -> &[u8] {
+        &self.0.get().bytes
+    }
+
+    pub fn same_resources(&self, resources: &SelectedScratchResources) -> bool {
+        self.0.same_budget(resources.descriptor_budget())
+            && self
+                .0
+                .get()
+                .credit
+                .budget
+                .same_instance(resources.payload_budget())
+    }
+
+    pub fn shares_payload(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.get(), other.0.get())
     }
 }
 
 impl fmt::Debug for SelectedExtensionDownloadVerified {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SelectedExtensionDownloadVerified")
-            .field("request", &self.request)
-            .field("byte_count", &self.bytes.len())
+            .field("request", self.request())
+            .field("byte_count", &self.bytes().len())
             .finish()
     }
 }
@@ -197,7 +267,7 @@ impl fmt::Debug for SelectedExtensionDownloadVerified {
 pub enum SelectedExtensionDownloadEpoch {
     Unauthorized,
     AuthorizedEmpty,
-    Ready(Arc<SelectedExtensionDownloadVerified>),
+    Ready(SelectedExtensionDownloadVerified),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -244,14 +314,14 @@ impl InjectedKey for SelectedExtensionDownloadEpochKey {
 pub struct SelectedExtensionDownloadTransaction {
     workspace: NormalizedAbsolutePath,
     authorized: Arc<[Arc<HostSelectedExtensionOwner>]>,
-    entries: Arc<[Arc<SelectedExtensionDownloadVerified>]>,
+    entries: Arc<[SelectedExtensionDownloadVerified]>,
 }
 
 impl SelectedExtensionDownloadTransaction {
     pub fn new(
         workspace: NormalizedAbsolutePath,
         authorized: impl IntoIterator<Item = Arc<HostSelectedExtensionOwner>>,
-        entries: impl IntoIterator<Item = Arc<SelectedExtensionDownloadVerified>>,
+        entries: impl IntoIterator<Item = SelectedExtensionDownloadVerified>,
     ) -> Result<Self, SelectedExtensionDownloadError> {
         let authorized = authorized.into_iter().collect::<Vec<_>>();
         for (index, owner) in authorized.iter().enumerate() {
@@ -261,15 +331,15 @@ impl SelectedExtensionDownloadTransaction {
         }
         let entries = entries.into_iter().collect::<Vec<_>>();
         for (index, entry) in entries.iter().enumerate() {
-            if entry.request.workspace != workspace {
+            if entry.request().workspace != workspace {
                 return Err(SelectedExtensionDownloadError::ForeignWorkspace);
             }
-            if !authorized.contains(&entry.request.owner) {
+            if !authorized.contains(&entry.request().owner) {
                 return Err(SelectedExtensionDownloadError::UnauthorizedEntry);
             }
             if entries[..index]
                 .iter()
-                .any(|previous| previous.request.owner == entry.request.owner)
+                .any(|previous| previous.request().owner == entry.request().owner)
             {
                 return Err(SelectedExtensionDownloadError::DuplicateOwner);
             }
@@ -297,7 +367,7 @@ impl SelectedExtensionDownloadTransaction {
         &self.authorized
     }
 
-    pub fn entries(&self) -> &[Arc<SelectedExtensionDownloadVerified>] {
+    pub fn entries(&self) -> &[SelectedExtensionDownloadVerified] {
         &self.entries
     }
 
@@ -310,10 +380,10 @@ impl SelectedExtensionDownloadTransaction {
     pub fn get(
         &self,
         owner: &HostSelectedExtensionOwner,
-    ) -> Option<&Arc<SelectedExtensionDownloadVerified>> {
+    ) -> Option<&SelectedExtensionDownloadVerified> {
         self.entries
             .iter()
-            .find(|entry| entry.request.owner.as_ref() == owner)
+            .find(|entry| entry.request().owner.as_ref() == owner)
     }
 }
 
@@ -458,26 +528,48 @@ mod tests {
     #[test]
     fn selected_download_verified_bytes_are_bounded_authenticated_and_shared() {
         let request = request("crate+", "cargo-bazel", "file:///tmp/generator", b"abc");
-        let source: Arc<[u8]> = Arc::from(&b"abc"[..]);
+        let resources = download_resources(3);
         let verified =
-            SelectedExtensionDownloadVerified::new(request.clone(), source.clone()).unwrap();
-        assert!(Arc::ptr_eq(verified.bytes(), &source));
+            SelectedExtensionDownloadVerified::new(request.clone(), &resources, b"abc").unwrap();
         let copied = verified.dupe();
-        assert!(Arc::ptr_eq(verified.bytes(), copied.bytes()));
+        assert!(verified.shares_payload(&copied));
+        assert!(verified.same_resources(&resources));
+        assert!(!verified.same_resources(&download_resources(3)));
+        drop(verified);
+        assert_eq!(resources.payload_budget().used_bytes(), 3);
         assert_eq!(
-            SelectedExtensionDownloadVerified::new(request, Arc::from(&b"abd"[..])).unwrap_err(),
+            SelectedExtensionDownloadVerified::capture(
+                request.clone(),
+                &resources,
+                1,
+                |_| -> Result<(), SelectedExtensionDownloadError> { panic!("unadmitted read") },
+            )
+            .unwrap_err(),
+            SelectedExtensionDownloadError::Resource(SelectedScratchError::PayloadResourceLimit)
+        );
+        assert!(!format!("{copied:?}").contains("abc"));
+        drop(copied);
+        assert_eq!(
+            SelectedExtensionDownloadVerified::new(request, &resources, b"abd").unwrap_err(),
             SelectedExtensionDownloadError::ChecksumMismatch
         );
-        assert!(!format!("{verified:?}").contains("abc"));
+        assert_eq!(resources.payload_budget().used_bytes(), 0);
+        assert_eq!(resources.descriptor_budget().used_bytes(), 0);
+    }
+
+    fn download_resources(bytes: usize) -> SelectedScratchResources {
+        SelectedScratchResources::new(
+            crate::SelectedScratchPayloadBudget::new(bytes),
+            slug_workspace_v2::ImageDescriptorBudget::new(4096),
+        )
     }
 
     #[test]
     fn selected_download_epoch_and_transaction_distinguish_authorized_and_revoked() {
         let request = request("crate+", "cargo-bazel", "file:///tmp/generator", b"abc");
-        let verified = Arc::new(
-            SelectedExtensionDownloadVerified::new(request.clone(), Arc::from(&b"abc"[..]))
-                .unwrap(),
-        );
+        let resources = download_resources(3);
+        let verified =
+            SelectedExtensionDownloadVerified::new(request.clone(), &resources, b"abc").unwrap();
         let workspace = request.workspace().clone();
         let cold = SelectedExtensionDownloadTransaction::empty(workspace.clone());
         assert!(!cold.is_authorized(request.owner()));

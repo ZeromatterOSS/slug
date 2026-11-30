@@ -61,10 +61,11 @@ fn finish(b: SelectedScratchPrefixBuilder) -> Result<SelectedScratchPrefix, Sele
     )
 }
 fn verified(
+    resources: &SelectedScratchResources,
     output: &str,
     bytes: &[u8],
     executable: bool,
-) -> Arc<SelectedExtensionDownloadVerified> {
+) -> SelectedExtensionDownloadVerified {
     let mut digest = [0; 32];
     digest.copy_from_slice(&Sha256::digest(bytes));
     let request = Arc::new(
@@ -78,7 +79,7 @@ fn verified(
         )
         .unwrap(),
     );
-    Arc::new(SelectedExtensionDownloadVerified::new(request, Arc::from(bytes)).unwrap())
+    SelectedExtensionDownloadVerified::new(request, resources, bytes).unwrap()
 }
 fn env(value: &str) -> RepositoryEnvironmentSnapshot {
     RepositoryEnvironmentSnapshot::from_canonical(vec![RepositoryEnvironmentEntry::new(
@@ -208,7 +209,7 @@ fn ordered_overwrite_and_modes_are_structural_a_b_a() {
 #[test]
 fn shared_download_pin_counts_occurrences_but_payload_once() {
     let r = resources(8);
-    let v = verified("generator", b"12345678", true);
+    let v = verified(&r, "generator", b"12345678", true);
     let mut b = builder(&r, SelectedScratchPolicy::plain());
     let p = b.path("generator").unwrap();
     b.download(&p, &v).unwrap();
@@ -229,7 +230,7 @@ fn shared_download_pin_counts_occurrences_but_payload_once() {
         writes[0].bytes().as_ptr(),
         writes[1].bytes().as_ptr()
     ));
-    assert!(Arc::ptr_eq(writes[0].download().unwrap(), &v));
+    assert!(writes[0].download().unwrap().shares_payload(&v));
     assert_eq!(
         prefix
             .entries()
@@ -250,15 +251,15 @@ fn shared_download_pin_counts_occurrences_but_payload_once() {
     let mut b = builder(&r, SelectedScratchPolicy::plain());
     let p = b.path("a").unwrap();
     assert_eq!(
-        b.download(&p, &verified("b", b"x", true)),
+        b.download(&p, &verified(&r, "b", b"x", true)),
         Err(SelectedScratchError::DownloadMismatch)
     );
     let mut b = builder(&r, SelectedScratchPolicy::plain());
     let p = b.path("a").unwrap();
-    b.download(&p, &verified("a", b"x", false)).unwrap();
+    b.download(&p, &verified(&r, "a", b"x", false)).unwrap();
     let q = b.path("b").unwrap();
     assert_eq!(
-        b.download(&q, &verified("b", b"x", false)),
+        b.download(&q, &verified(&r, "b", b"x", false)),
         Err(SelectedScratchError::Unsupported(
             SelectedScratchUnsupported::DistinctDownloads
         ))

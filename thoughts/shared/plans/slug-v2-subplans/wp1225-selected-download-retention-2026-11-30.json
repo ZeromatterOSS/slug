@@ -1,0 +1,96 @@
+{
+  "base": "83714dad6895251b60fe1302f4893aa73a683d1e",
+  "candidate_rust_patch_sha256": "857aa7845a5a4c98fadf006e16357be05b36a9079f9edc04e0b4f61b8923adde",
+  "prior": "wp1225-selected-download-distdir-2026-11-30.json",
+  "compatibility": "Slug-native memory and lifetime accounting. Selected request equality and the complete verified bytes continue to govern replay.",
+  "owner": "A BudgetedImageBlock owns the byte buffer, the exact workspace scratch payload credit and its descriptor credit. Capture reserves before allocation and reads into the final buffer. Scratch attaches the verified owner under the same resource instance and counts ordered occurrences independently. A/B/A, epoch retirement, cancellation, short reads, growth, checksum mismatch and held history are covered.",
+  "limits": {
+    "temporary_source_bytes": 16777216,
+    "selected_artifact_bytes": 33554432,
+    "workspace_scratch_payload_bytes": 268435456
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "bzlmod": {
+      "passed": 22,
+      "seconds": 0.0,
+      "sha256": "de4280542d3db6c41af28a5f1acac45ca5a9710ded658fe81a5e80273d261900"
+    },
+    "loading": {
+      "passed": 16,
+      "seconds": 0.13,
+      "sha256": "37ec9d19d5b0be41c7cea94748956731bf5242f67b6649e9a7bf736744c8f0e7"
+    },
+    "core": {
+      "passed": 57,
+      "seconds": 1.77,
+      "sha256": "a506a7afdb664348baeef045251048ea8d4ed35cf0e3bb065a1b3fa64de4c6a7"
+    },
+    "owner_compile_seconds": 137,
+    "core_recompile_seconds": 26,
+    "installed_compile_seconds": 0,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    }
+  },
+  "installed": {
+    "image_sha256": "19f2b9c42c2412572cf1550c87631f7d7d68fd651e8cfb7b53edd63047654c16",
+    "generator": {
+      "bytes": 19234336,
+      "exit": 0,
+      "stderr_bytes": 0
+    },
+    "self_query": {
+      "target": "//app/slug_cli_v2:slug",
+      "exit": 2,
+      "stderr_bytes": 706,
+      "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, selected scratch path lacks get_child"
+    }
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/bzlmod.tail",
+      2656,
+      "a0a7df14a7d95553951011830933e9700f9b511dd7c11be2a1020b65d9c96ea2"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/loading.tail",
+      1831,
+      "12722e61fd5a02bd71d709cb3142c1b9920059372f1456cd7553640ed7ff25c5"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/core.tail",
+      6972,
+      "545384d032e79dea048e3a88f59083963be90469dc7bcc548f20e41152793ffd"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/oracle/slug.json",
+      248,
+      "6dea4d25502971220c3fe54fae91760d0c035b2dea7628d2627abb27b84e53ec"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/self/source-agreement.sha256",
+      2000,
+      "5d913704de6f0935b72f4b6189ca2eee0e8349ce2c7e46e5de224efd77927ae6"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/self/result.json",
+      490,
+      "1aade5cb4d707bd81c583e79e9b826faa687fe6c06d5ff75e1fbfd099c42b620"
+    ],
+    [
+      "/var/tmp/slug-wp425-download-owner.klrEtP/self/cquery.stderr",
+      706,
+      "3f782176d7165243429ed25f4d6bb4e0998470e577381c87c84dc4e86332a287"
+    ]
+  ]
+}

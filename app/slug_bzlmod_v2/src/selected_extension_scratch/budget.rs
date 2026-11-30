@@ -40,7 +40,7 @@ impl SelectedScratchPayloadBudget {
     pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-    pub(super) fn reserve(&self, bytes: usize) -> Result<PayloadReservation, SelectedScratchError> {
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<PayloadReservation, SelectedScratchError> {
         let mut used = self.used_bytes();
         loop {
             let next = used
@@ -67,8 +67,8 @@ impl SelectedScratchPayloadBudget {
 }
 
 #[derive(Debug, Allocative)]
-pub(super) struct PayloadReservation {
-    pub(super) budget: SelectedScratchPayloadBudget,
+pub(crate) struct PayloadReservation {
+    pub(crate) budget: SelectedScratchPayloadBudget,
     bytes: usize,
 }
 impl Drop for PayloadReservation {

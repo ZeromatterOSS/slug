@@ -52,9 +52,12 @@ use the command's ordered distdirs before transport. The authentic Linux root
 uses the musl generator and GNU nightly-2025-09-14 Cargo and rustc. Both GNU
 binaries name `/lib64/ld-linux-x86-64.so.2` and `$ORIGIN/../lib`. The locked
 query needs their certified loader and runtime files, including the Host
-`/lib64` alias. The 19,234,336-byte generator exceeds the command's 16 MiB
-temporary Source bank. Before command-scope activation, charge the verified
-payload to the retained scratch service from allocation through last release.
+`/lib64` alias. [Verified downloads][download-owner] reserve workspace scratch
+payload bytes before allocation and hold credit through the final epoch or
+scratch reference. Core uses the command Source scope for acquisition. Its
+16 MiB temporary bank fits the pinned 19,234,336-byte generator.
+
+[download-owner]: wp1225-selected-download-retention-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

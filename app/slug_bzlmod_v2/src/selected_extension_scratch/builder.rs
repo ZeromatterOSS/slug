@@ -436,8 +436,10 @@ impl SelectedScratchPrefixBuilder {
                 .map_err(|_| SelectedScratchError::Allocation)?;
             owned.extend_from_slice(bytes);
             let blob = SelectedScratchBlob(descriptor.freeze(BlobInner {
-                storage: BlobStorage::Owned(owned),
-                payload,
+                storage: BlobStorage::Owned {
+                    bytes: owned,
+                    payload,
+                },
             })?);
             self.install(path, &blob, executable)?;
             self.operations.push(SelectedScratchOperation::File {
@@ -452,10 +454,13 @@ impl SelectedScratchPrefixBuilder {
     pub fn download(
         &mut self,
         path: &SelectedScratchPath,
-        verified: &Arc<SelectedExtensionDownloadVerified>,
+        verified: &SelectedExtensionDownloadVerified,
     ) -> Result<(), SelectedScratchError> {
         let result = (|| {
             let request = verified.request();
+            if !verified.same_resources(self.resources()) {
+                return Err(SelectedScratchError::ForeignResources);
+            }
             if request.workspace() != self.origin.get().workspace.normalized_ref()
                 || request.owner() != &self.origin.get().owner
                 || request.output().as_path().to_str() != Some(path.relative())
@@ -472,7 +477,7 @@ impl SelectedScratchPrefixBuilder {
             )?;
             let existing = self.operations.iter().find_map(|op| match op {
                 SelectedScratchOperation::Download { blob, .. }
-                    if Arc::ptr_eq(blob.download().unwrap(), verified) =>
+                    if blob.download().unwrap().shares_payload(verified) =>
                 {
                     Some(blob.dupe())
                 }
@@ -482,13 +487,8 @@ impl SelectedScratchPrefixBuilder {
                 Some(blob) => blob,
                 None => {
                     let descriptor = self.resources().descriptor_budget().try_reserve(0)?;
-                    let payload = self
-                        .resources()
-                        .payload_budget()
-                        .reserve(verified.bytes().len())?;
                     SelectedScratchBlob(descriptor.freeze(BlobInner {
                         storage: BlobStorage::Download(verified.dupe()),
-                        payload,
                     })?)
                 }
             };

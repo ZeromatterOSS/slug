@@ -582,6 +582,25 @@ pub(super) fn capture_selected_bcr_patch(
 /// extension a repository or a physical output path. The temporary capture is
 /// unlinked when the verified bytes have been transferred to the caller.
 pub(super) fn capture_selected_extension_artifact(
+    request: Arc<slug_bzlmod_v2::SelectedExtensionDownloadRequest>,
+    resources: &slug_bzlmod_v2::SelectedScratchResources,
+    runtime: &tokio::runtime::Runtime,
+    active: &dyn Fn() -> bool,
+    scope: Option<&Arc<SourceServiceScope>>,
+    distdirs: &super::ArchiveDistdirPolicy,
+) -> Result<slug_bzlmod_v2::SelectedExtensionDownloadVerified, String> {
+    let capture = capture_selected_extension_file(
+        request.url(),
+        *request.sha256(),
+        runtime,
+        active,
+        scope,
+        Some((distdirs, request.output())),
+    )?;
+    transfer_selected_capture(capture, request, resources, active, scope)
+}
+
+pub(super) fn capture_selected_extension_file(
     url: &str,
     sha256: [u8; 32],
     runtime: &tokio::runtime::Runtime,
@@ -591,7 +610,7 @@ pub(super) fn capture_selected_extension_artifact(
         &super::ArchiveDistdirPolicy,
         &slug_bzlmod_v2::HostRepositoryRelativePath,
     )>,
-) -> Result<Arc<[u8]>, String> {
+) -> Result<tempfile::NamedTempFile, String> {
     if let Some((distdirs, output)) = local
         && let Some(capture) = distdirs
             .try_capture_into(
@@ -605,10 +624,10 @@ pub(super) fn capture_selected_extension_artifact(
             )
             .map_err(|error| selected_extension_capture_error(error.message))?
     {
-        return transfer_selected_capture(capture, sha256, active, scope);
+        return Ok(capture);
     }
     if let Some(scope) = scope {
-        let capture = scoped::capture_one(
+        return scoped::capture_one(
             url,
             sha256,
             SELECTED_EXTENSION_CAPTURE_LIMIT,
@@ -617,24 +636,22 @@ pub(super) fn capture_selected_extension_artifact(
             active,
             scope,
         )
-        .map_err(selected_extension_capture_error)?;
-        return transfer_selected_capture(capture, sha256, active, Some(scope));
+        .map_err(selected_extension_capture_error);
     }
-    let environment = NativeEnvironment::new();
-    capture_selected_extension_artifact_with(url, sha256, runtime, active, &environment)
+    capture_selected_extension_file_with(url, sha256, runtime, active, &NativeEnvironment::new())
 }
 
-fn capture_selected_extension_artifact_with(
+fn capture_selected_extension_file_with(
     url: &str,
     sha256: [u8; 32],
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
     environment: &impl Environment,
-) -> Result<Arc<[u8]>, String> {
+) -> Result<tempfile::NamedTempFile, String> {
     if !active() {
         return Err("selected extension artifact capture cancelled".into());
     }
-    let capture = capture_one(
+    capture_one(
         url,
         sha256,
         SELECTED_EXTENSION_CAPTURE_LIMIT,
@@ -643,17 +660,25 @@ fn capture_selected_extension_artifact_with(
         active,
         environment,
     )
-    .map_err(selected_extension_capture_error)?;
-    transfer_selected_capture(capture, sha256, active, None)
+    .map_err(selected_extension_capture_error)
 }
 
 fn transfer_selected_capture(
     mut capture: tempfile::NamedTempFile,
-    sha256: [u8; 32],
+    request: Arc<slug_bzlmod_v2::SelectedExtensionDownloadRequest>,
+    resources: &slug_bzlmod_v2::SelectedScratchResources,
     active: &dyn Fn() -> bool,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<Arc<[u8]>, String> {
-    source_service::check(scope)?;
+) -> Result<slug_bzlmod_v2::SelectedExtensionDownloadVerified, String> {
+    use crate::runtime::dice::source_service::SourceBufferSite;
+    use crate::runtime::dice::source_service::SourceBufferUnit;
+
+    let live = || -> anyhow::Result<()> {
+        source_service::check(scope).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(active(), "selected extension artifact capture cancelled");
+        Ok(())
+    };
+    live().map_err(|error| error.to_string())?;
     let size = capture
         .as_file()
         .metadata()
@@ -662,86 +687,63 @@ fn transfer_selected_capture(
     if size > SELECTED_EXTENSION_CAPTURE_LIMIT {
         return Err("selected extension artifact exceeds 33554432 byte capture limit".into());
     }
+    let size = size as usize;
     capture
         .as_file_mut()
         .rewind()
         .map_err(|_| "selected extension artifact capture unreadable")?;
-    if let Some(scope) = scope {
-        return scoped::transfer_selected_capture(capture, size as usize, sha256, active, scope);
-    }
-    let _vec_credit = source_service::buffer(scope, size as usize)?;
-    let _scratch_credit = source_service::buffer(scope, 64 * 1024)?;
-    let mut bytes = if scope.is_none() {
-        Vec::with_capacity(size as usize)
-    } else {
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size as usize).map_err(|_| {
-            scope
-                .unwrap()
-                .poison(source_service::SourceServiceError::Allocation)
-                .to_string()
-        })?;
-        if bytes.capacity() > size as usize {
-            return Err(scope
-                .unwrap()
-                .poison(source_service::SourceServiceError::Allocation)
-                .to_string());
-        }
-        bytes
-    };
-    let mut buffer = [0u8; 64 * 1024];
-    let mut hasher = Sha256::new();
-    loop {
-        source_service::check(scope)?;
-        if !active() {
-            return Err("selected extension artifact capture cancelled".into());
-        }
-        let count = match capture.as_file_mut().read(&mut buffer) {
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("selected extension artifact capture unreadable".into()),
-        };
-        if count == 0 {
-            break;
-        }
-        let next = bytes
-            .len()
-            .checked_add(count)
-            .filter(|size| *size as u64 <= SELECTED_EXTENSION_CAPTURE_LIMIT)
-            .ok_or("selected extension artifact exceeds 33554432 byte capture limit")?;
-        if let Some(scope) = scope {
-            if next > size as usize {
-                return Err(scope
-                    .poison(source_service::SourceServiceError::BufferLimit)
-                    .to_string());
+    let result = slug_bzlmod_v2::SelectedExtensionDownloadVerified::capture(
+        request,
+        resources,
+        size,
+        |bytes| -> anyhow::Result<()> {
+            let file = capture.as_file_mut();
+            // The destination borrows the charged final allocation. Read in
+            // bounded chunks to observe cancellation without an I/O copy.
+            for chunk in bytes.chunks_mut(64 * 1024) {
+                live()?;
+                file.read_exact(chunk).map_err(|error| match error.kind() {
+                    io::ErrorKind::UnexpectedEof => {
+                        anyhow::anyhow!("selected extension artifact capture changed length")
+                    }
+                    _ => anyhow::anyhow!("selected extension artifact capture unreadable"),
+                })?;
             }
+            live()?;
+            match file.read_exact(&mut [0]) {
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+                Err(_) => Err(anyhow::anyhow!(
+                    "selected extension artifact capture unreadable"
+                )),
+                Ok(()) => {
+                    if let Some(scope) = scope {
+                        return Err(scope
+                            .poison_buffer_limit_at(
+                                SourceBufferSite::SelectedPayloadGrowth,
+                                size + 1,
+                                size,
+                                SourceBufferUnit::Bytes,
+                            )
+                            .into());
+                    }
+                    Err(anyhow::anyhow!(
+                        "selected extension artifact capture changed length"
+                    ))
+                }
+            }
+        },
+    )
+    .map_err(|error| {
+        if matches!(
+            error.downcast_ref::<slug_bzlmod_v2::SelectedExtensionDownloadError>(),
+            Some(slug_bzlmod_v2::SelectedExtensionDownloadError::ChecksumMismatch)
+        ) {
+            "selected extension artifact SHA-256 mismatch".into()
+        } else {
+            error.to_string()
         }
-        bytes.extend_from_slice(&buffer[..count]);
-        debug_assert_eq!(bytes.len(), next);
-        hasher.update(&buffer[..count]);
-    }
-    if !active() {
-        return Err("selected extension artifact capture cancelled".into());
-    }
-    if hasher.finalize().as_slice() != sha256 {
-        return Err("selected extension artifact SHA-256 mismatch".into());
-    }
-    source_service::check(scope)?;
-    if scope.is_some() && bytes.len() != size as usize {
-        return Err("selected extension artifact capture changed length".into());
-    }
-    let _arc_credit = source_service::buffer(
-        scope,
-        bytes
-            .len()
-            .checked_add(64)
-            .ok_or("capture allocation overflow")?,
-    )?;
-    let result = Arc::from(bytes);
-    source_service::check(scope)?;
-    if !active() {
-        return Err("selected extension artifact capture cancelled".into());
-    }
+    })?;
+    live().map_err(|error| error.to_string())?;
     Ok(result)
 }
 

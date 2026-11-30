@@ -14,9 +14,9 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [O3 Core][installed-sweep] and [source scratch][source-archive-phases] receipts.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-[Cargo compiler][repo-values], [root BUILD mapping][root-mapping] and
-[selected downloads][selected-distdir] passed. Crate-universe still blocks
-self-query. Finish correctness before profiling.
+[Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
+[downloads][selected-distdir] and [payload retention][download-owner] passed.
+Crate-universe still blocks self-query. Finish correctness before profiling.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -37,8 +37,7 @@ and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
 [Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs]
 reuse committed cells. [Preparation][first-execute] and [digest window][source-digest-window] measured.
-[Grouped Archive digests][native-retry-cohorts] model up to 54 ms overlap.
-[Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
+[Grouped digests][native-retry-cohorts], [terminal inputs][root-cohorts] and [refills][readback-refill].
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].
@@ -177,6 +176,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [repo-values]: wp1225-generated-route-diagnostic-2026-11-30.json
 [root-mapping]: wp1225-root-load-correctness-2026-11-30.json
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
+[download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

@@ -138,6 +138,44 @@ ext=module_extension(implementation=impl)
         data
     }
 
+    pub(in crate::runtime) async fn selected_owner()
+    -> Arc<slug_bzlmod_v2::HostSelectedExtensionOwner> {
+        let dice = Arc::new(Dice::builder().build(dice::DetectCycles::Enabled));
+        let source_workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
+        let mut transaction = transaction(&dice, MODULE, EXTENSION_A, true, None).await;
+        let mapping = transaction
+            .compute(&slug_bzlmod_v2::HostRootRepositoryMappingKey::new(
+                source_workspace.clone(),
+            ))
+            .await
+            .unwrap();
+        let slug_bzlmod_v2::SourcePreparationOutcome::Complete(mapping) = mapping else {
+            panic!("source fixture mapping unexpectedly needs preparation")
+        };
+        let requested = mapping
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .view()
+            .unwrap()
+            .mapping()
+            .find(|(name, _)| name.as_str() == "first")
+            .unwrap()
+            .1
+            .clone();
+        let demand = transaction
+            .compute(&slug_bzlmod_v2::HostSelectedExtensionDemandKey::new(
+                source_workspace,
+                requested,
+            ))
+            .await
+            .unwrap();
+        let slug_bzlmod_v2::SourcePreparationOutcome::Complete(demand) = demand else {
+            panic!("source fixture owner unexpectedly needs preparation")
+        };
+        demand.as_ref().as_ref().unwrap().owner().clone()
+    }
+
     pub(in crate::runtime) async fn transaction(
         dice: &Arc<Dice>,
         module: &str,

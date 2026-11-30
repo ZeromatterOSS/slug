@@ -7,6 +7,7 @@ mod builder;
 mod tests;
 mod types;
 
+pub(crate) use budget::PayloadReservation;
 pub use budget::SelectedScratchPayloadBudget;
 pub use budget::SelectedScratchResources;
 pub use builder::SelectedScratchPrefixBuilder;

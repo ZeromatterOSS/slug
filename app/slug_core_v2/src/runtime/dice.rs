@@ -884,7 +884,7 @@ struct AcceptedNativeDemandSnapshot {
     path_observations: PathObservationEpoch,
     repository_environment_frontier: slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     download_results:
-        SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
+        SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
     selected: SelectedWorkspaceDemands,
     events: AcceptedEventEpoch,
     #[cfg(target_os = "linux")]
@@ -1193,7 +1193,7 @@ struct NativeDemandCommand<'a> {
     repository_environment_frontier: slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     repository_environment_cells_committed: bool,
     download_results:
-        SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
+        SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
     issued_downloads:
         SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadRequest>>,
     #[cfg(test)]
@@ -8732,27 +8732,22 @@ impl NativeDemandCommand<'_> {
                 {
                     continue;
                 }
-                let bytes = super::repository_archive_http::capture_selected_extension_artifact(
-                    request.url(),
-                    *request.sha256(),
+                let verified = super::repository_archive_http::capture_selected_extension_artifact(
+                    request.clone(),
+                    &self.runtime.scratch_resources,
                     &self.runtime.runtime,
                     &|| {
                         self.runtime
                             .repository_materializer
                             .session_is_active(self.repository_session)
                     },
-                    self.runtime.source_scope(),
-                    Some((&self.inputs.request.archive_distdirs, request.output())),
+                    self.command_source_scope(),
+                    &self.inputs.request.archive_distdirs,
                 )
                 .map_err(NativeDemandSessionError::DownloadCapture)?;
                 self.check_source_scope()?;
-                let verified = SelectedExtensionDownloadVerified::new(request.clone(), bytes)
-                    .map_err(|error| {
-                        NativeDemandSessionError::DownloadCapture(error.to_string())
-                    })?;
-                self.check_source_scope()?;
                 self.download_results
-                    .insert(owner.clone(), Arc::new(verified));
+                    .insert(owner.clone(), verified);
                 self.issued_downloads.insert(owner.clone(), request);
                 advanced = true;
             }
@@ -9930,7 +9925,7 @@ fn inject_repository_execute_epoch(
 fn install_selected_extension_download_transaction(
     data: &mut UserComputationData,
     workspace: &Path,
-    results: &SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
+    results: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
 ) -> anyhow::Result<()> {
     let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
         .context("normalizing selected extension download workspace")?;
@@ -9947,8 +9942,8 @@ fn install_selected_extension_download_transaction(
 fn inject_selected_extension_downloads(
     updater: &mut DiceTransactionUpdater,
     workspace: &Path,
-    desired: &SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
-    replaced: &SmallMap<Arc<HostSelectedExtensionOwner>, Arc<SelectedExtensionDownloadVerified>>,
+    desired: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
+    replaced: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
 ) -> anyhow::Result<()> {
     let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
         .context("normalizing selected extension download workspace")?;
@@ -13349,53 +13344,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
         let runtime = test_runtime(&root).unwrap();
-        let owner = runtime.runtime.block_on(async {
-            let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
-            let source_workspace = NormalizedAbsolutePath::new(
-                crate::runtime::generated_repository_definition::tests::WORKSPACE,
-            )
-            .unwrap();
-            let mut transaction =
-                crate::runtime::generated_repository_definition::tests::transaction(
-                    &dice,
-                    crate::runtime::generated_repository_definition::tests::MODULE,
-                    crate::runtime::generated_repository_definition::tests::EXTENSION_A,
-                    true,
-                    None,
-                )
-                .await;
-            let mapping = transaction
-                .compute(&slug_bzlmod_v2::HostRootRepositoryMappingKey::new(
-                    source_workspace.clone(),
-                ))
-                .await
-                .unwrap();
-            let slug_bzlmod_v2::SourcePreparationOutcome::Complete(mapping) = mapping else {
-                panic!("source fixture mapping unexpectedly needs preparation")
-            };
-            let requested = mapping
-                .as_ref()
-                .as_ref()
-                .unwrap()
-                .view()
-                .unwrap()
-                .mapping()
-                .find(|(name, _)| name.as_str() == "first")
-                .unwrap()
-                .1
-                .clone();
-            let demand = transaction
-                .compute(&slug_bzlmod_v2::HostSelectedExtensionDemandKey::new(
-                    source_workspace,
-                    requested,
-                ))
-                .await
-                .unwrap();
-            let slug_bzlmod_v2::SourcePreparationOutcome::Complete(demand) = demand else {
-                panic!("source fixture owner unexpectedly needs preparation")
-            };
-            demand.as_ref().as_ref().unwrap().owner().clone()
-        });
+        let owner = runtime.runtime.block_on(crate::runtime::generated_repository_definition::tests::selected_owner());
         let content = b"portable-generator-proof";
         let artifact = root.join("generator.bin");
         fs::write(&artifact, content).unwrap();
@@ -13461,7 +13410,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             .get(&owner)
             .unwrap()
             .clone();
-        assert_eq!(captured.bytes().as_ref(), content);
+        assert_eq!(captured.bytes(), content);
 
         command.begin_attempt().unwrap();
         let prepared = runtime.runtime.block_on(async {
@@ -13573,10 +13522,10 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             .unwrap(),
         );
         let b = replace(other_request);
-        assert_eq!(b.bytes().as_ref(), other_bytes);
+        assert_eq!(b.bytes(), other_bytes);
         let restored_a = replace(request.clone());
-        assert_eq!(restored_a.bytes().as_ref(), content);
-        assert!(!Arc::ptr_eq(&captured, &restored_a));
+        assert_eq!(restored_a.bytes(), content);
+        assert!(!captured.shares_payload(&restored_a));
 
         let mut warm = NativeDemandAbortGuard::new(
             runtime
@@ -13584,10 +13533,7 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                 .unwrap()
                 .into_command(),
         );
-        assert!(Arc::ptr_eq(
-            warm.command().download_results.get(&owner).unwrap(),
-            &restored_a
-        ));
+        assert!(warm.command().download_results.get(&owner).unwrap().shares_payload(&restored_a));
         warm.begin_attempt().unwrap();
         runtime.runtime.block_on(async {
             let mut updater = runtime

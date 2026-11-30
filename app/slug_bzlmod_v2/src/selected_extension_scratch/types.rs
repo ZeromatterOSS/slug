@@ -197,23 +197,24 @@ impl SelectedScratchPath {
 
 #[derive(Allocative)]
 pub(super) enum BlobStorage {
-    Owned(Vec<u8>),
-    Download(Arc<SelectedExtensionDownloadVerified>),
+    Owned {
+        bytes: Vec<u8>,
+        payload: PayloadReservation,
+    },
+    Download(SelectedExtensionDownloadVerified),
 }
 #[derive(Allocative)]
 pub(super) struct BlobInner {
-    // Owned bytes/pin drop BEFORE releasing payload credit.
     pub storage: BlobStorage,
-    pub payload: PayloadReservation,
 }
 impl BlobInner {
     fn bytes(&self) -> &[u8] {
         match &self.storage {
-            BlobStorage::Owned(bytes) => bytes,
+            BlobStorage::Owned { bytes, .. } => bytes,
             BlobStorage::Download(v) => v.bytes(),
         }
     }
-    fn download(&self) -> Option<&Arc<SelectedExtensionDownloadVerified>> {
+    fn download(&self) -> Option<&SelectedExtensionDownloadVerified> {
         match &self.storage {
             BlobStorage::Download(v) => Some(v),
             _ => None,
@@ -233,17 +234,17 @@ impl SelectedScratchBlob {
     pub fn bytes(&self) -> &[u8] {
         self.0.get().bytes()
     }
-    pub fn download(&self) -> Option<&Arc<SelectedExtensionDownloadVerified>> {
+    pub fn download(&self) -> Option<&SelectedExtensionDownloadVerified> {
         self.0.get().download()
     }
     pub fn same_resources(&self, r: &SelectedScratchResources) -> bool {
         self.0.same_budget(r.descriptor_budget())
-            && self
-                .0
-                .get()
-                .payload
-                .budget
-                .same_instance(r.payload_budget())
+            && match &self.0.get().storage {
+                BlobStorage::Owned { payload, .. } => {
+                    payload.budget.same_instance(r.payload_budget())
+                }
+                BlobStorage::Download(verified) => verified.same_resources(r),
+            }
     }
 }
 impl fmt::Debug for SelectedScratchBlob {

@@ -1,11 +1,8 @@
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::time::Duration;
 use std::time::Instant;
 
-use sha2::Digest;
-use sha2::Sha256;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::*;
@@ -154,7 +151,7 @@ fn natural_archive_length_and_dns_cardinality_producers_keep_exact_boundaries() 
         let address = format!("file:/{}", "a".repeat(length - 6));
         assert_eq!(address.len(), length);
         assert!(
-            crate::runtime::repository_archive_http::capture_selected_extension_artifact(
+            crate::runtime::repository_archive_http::capture_selected_extension_file(
                 &address,
                 [0; 32],
                 &runtime,
@@ -206,59 +203,6 @@ fn natural_archive_length_and_dns_cardinality_producers_keep_exact_boundaries() 
             assert!(first.complete());
         }
     }
-}
-
-#[test]
-fn normal_file_download_records_payload_reservation_with_original_bank_facts() {
-    let (owner, recorder) = armed();
-    let size = 200 * 1024;
-    let baseline = owner.snapshot().live_buffer_bytes;
-    let limit = owner.limits().live_buffer_bytes;
-    let held = owner
-        .reserve_buffer(limit - baseline - (size + 64 - 1))
-        .unwrap();
-    let live = owner.snapshot().live_buffer_bytes;
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    let chunk = [0x5a; 4096];
-    let mut hash = Sha256::new();
-    for _ in 0..50 {
-        file.write_all(&chunk).unwrap();
-        hash.update(chunk);
-    }
-    let digest: [u8; 32] = hash.finalize().into();
-    let address = url::Url::from_file_path(file.path()).unwrap().to_string();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let error = crate::runtime::repository_archive_http::capture_selected_extension_artifact(
-        &address,
-        digest,
-        &runtime,
-        &|| true,
-        Some(&owner),
-        None,
-    )
-    .unwrap_err();
-    assert_eq!(error, SourceServiceError::BufferLimit.to_string());
-    assert_eq!(
-        origin(&recorder),
-        SourceBufferOrigin {
-            site: SourceBufferSite::SelectedPayload,
-            kind: SourceBufferKind::ReservationCeiling,
-            unit: SourceBufferUnit::Bytes,
-            requested: Some(size + 64),
-            bound: Some(limit),
-            live_bytes: live,
-            bank_ceiling_bytes: limit,
-        }
-    );
-    assert!(origin(&recorder).complete());
-    assert_eq!(owner.snapshot().source_attempts, 1);
-    assert_eq!(owner.snapshot().transferred_bytes, size as u64);
-    assert_eq!(owner.snapshot().live_buffer_bytes, live); // All capture phase credits retired.
-    drop(held);
-    assert_eq!(owner.snapshot().live_buffer_bytes, baseline);
 }
 
 #[test]

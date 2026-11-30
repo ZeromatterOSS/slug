@@ -984,7 +984,7 @@ async fn observe_selected_getenv(
 async fn selected_download_preflight(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionOwnerPureKey,
-) -> Result<Option<Arc<SelectedExtensionDownloadVerified>>, CompactString> {
+) -> Result<Option<SelectedExtensionDownloadVerified>, CompactString> {
     let transaction = ctx
         .per_transaction_data()
         .data
@@ -1836,7 +1836,7 @@ impl SelectedWatchInvocation {
 struct SelectedDownloadInvocation {
     workspace: NormalizedAbsolutePath,
     selected_owner: Arc<HostSelectedExtensionOwner>,
-    ready: Option<Arc<SelectedExtensionDownloadVerified>>,
+    ready: Option<SelectedExtensionDownloadVerified>,
     scratch: Mutex<SelectedDownloadScratch>,
 }
 
@@ -1851,7 +1851,7 @@ impl SelectedDownloadInvocation {
     fn new(
         workspace: NormalizedAbsolutePath,
         selected_owner: Arc<HostSelectedExtensionOwner>,
-        ready: Option<Arc<SelectedExtensionDownloadVerified>>,
+        ready: Option<SelectedExtensionDownloadVerified>,
     ) -> Self {
         Self {
             workspace,
@@ -2607,6 +2607,17 @@ mod label_tests;
 
 #[cfg(test)]
 mod tests {
+
+    fn verified_test_download(
+        request: Arc<SelectedExtensionDownloadRequest>,
+        bytes: &[u8],
+    ) -> SelectedExtensionDownloadVerified {
+        let resources = slug_bzlmod_v2::SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(bytes.len()),
+            slug_workspace_v2::ImageDescriptorBudget::new(4096),
+        );
+        SelectedExtensionDownloadVerified::new(request, &resources, bytes).unwrap()
+    }
     use std::collections::hash_map::DefaultHasher;
     use std::hash::Hasher;
     use std::path::PathBuf;
@@ -6715,7 +6726,7 @@ ext = module_extension(implementation=impl, tag_classes={{'watch': watch_tag, 'p
             .1
             .clone();
         let verified =
-            Arc::new(SelectedExtensionDownloadVerified::new(request, Arc::from(BYTES)).unwrap());
+            verified_test_download(request, BYTES);
         transaction = selected_factor_host_inputs_with_download(
             transaction,
             tracker.clone(),
@@ -7143,7 +7154,7 @@ ext = module_extension(implementation=impl, tag_classes={'watch': watch_tag}, en
                 .all(|row| row.batch.is_none())
         );
         let verified =
-            Arc::new(SelectedExtensionDownloadVerified::new(request, Arc::from(BYTES)).unwrap());
+            verified_test_download(request, BYTES);
         transaction = selected_factor_host_inputs_with_download(
             transaction,
             tracker.clone(),
@@ -7706,9 +7717,7 @@ ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTO
                 .all(|event| !format!("{event:?}").contains("selected-download"))
         );
 
-        let verified = Arc::new(
-            SelectedExtensionDownloadVerified::new(request.clone(), Arc::from(BYTES)).unwrap(),
-        );
+        let verified = verified_test_download(request.clone(), BYTES);
         transaction = selected_factor_host_inputs_with_download(
             transaction,
             tracker.clone(),
@@ -7890,9 +7899,7 @@ ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTO
             )
             .unwrap(),
         );
-        let ready = Arc::new(
-            SelectedExtensionDownloadVerified::new(request.clone(), Arc::from(&b"x"[..])).unwrap(),
-        );
+        let ready = verified_test_download(request.clone(), b"x");
         let completed = Arc::new(SelectedDownloadInvocation::new(
             workspace,
             selected_owner,

@@ -445,75 +445,59 @@ fn assert_captures_deleted(environment: &TestEnvironment) {
     assert!(captures.iter().all(|path| !path.exists()), "{captures:?}");
 }
 
+fn assert_capture_bytes(mut capture: tempfile::NamedTempFile, expected: &[u8]) {
+    capture.rewind().unwrap();
+    let mut bytes = Vec::new();
+    capture.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, expected);
+}
+
 #[cfg(target_os = "linux")]
-#[test]
-fn scoped_selected_capture_uses_one_payload_under_actual_root_bank() {
-    use slug_workspace_v2::NormalizedAbsolutePath;
+fn download_request(
+    url: &str,
+    digest: [u8; 32],
+) -> Arc<slug_bzlmod_v2::SelectedExtensionDownloadRequest> {
+    let owner = runtime()
+        .block_on(crate::runtime::generated_repository_definition::tests::selected_owner());
+    Arc::new(
+        slug_bzlmod_v2::SelectedExtensionDownloadRequest::new(
+            slug_workspace_v2::NormalizedAbsolutePath::new("/selected-transfer-test").unwrap(),
+            owner,
+            slug_bzlmod_v2::host_repository_relative_path("tool".into()).unwrap(),
+            url,
+            digest,
+            true,
+        )
+        .unwrap(),
+    )
+}
 
-    use crate::runtime::dice::source_service::SourceServiceLimits;
+#[cfg(target_os = "linux")]
+fn download_resources(bytes: usize) -> slug_bzlmod_v2::SelectedScratchResources {
+    slug_bzlmod_v2::SelectedScratchResources::new(
+        slug_bzlmod_v2::SelectedScratchPayloadBudget::new(bytes),
+        slug_workspace_v2::ImageDescriptorBudget::new(4096),
+    )
+}
 
-    let mut source = tempfile::NamedTempFile::new().unwrap();
-    let chunk = [0x5a; 64 * 1024];
-    let mut hash = Sha256::new();
-    for _ in 0..160 {
-        source.write_all(&chunk).unwrap();
-        hash.update(chunk);
-    }
-    let digest = hash.finalize().into();
-    let file = url::Url::from_file_path(source.path()).unwrap().to_string();
-    let mut limits = SourceServiceLimits::actual_root();
-    // Keep the original one-payload versus two-copy discriminator at 16 MiB.
-    limits.live_buffer_bytes = SourceServiceLimits::default().live_buffer_bytes;
+#[cfg(target_os = "linux")]
+fn selected_source_scope() -> Arc<SourceServiceScope> {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let owner = SourceServiceScope::new_for_test(
-        NormalizedAbsolutePath::new("/selected-transfer-test").unwrap(),
+    SourceServiceScope::new_for_test(
+        slug_workspace_v2::NormalizedAbsolutePath::new("/selected-transfer-test").unwrap(),
         deadline,
         deadline + Duration::from_secs(1),
-        limits,
+        crate::runtime::dice::source_service::SourceServiceLimits::default(),
     )
-    .unwrap();
-    let recorder = owner.arm_registry_association_for_test().unwrap();
-    let baseline = owner.snapshot().live_buffer_bytes;
-    let size = 10 * 1024 * 1024;
-    let one_payload = baseline + size + 64 + chunk.len();
-    assert!(one_payload <= limits.live_buffer_bytes);
-    assert!(one_payload + size > limits.live_buffer_bytes);
-    let bytes = capture_selected_extension_artifact(
-        &file,
-        digest,
-        &runtime(),
-        &|| true,
-        Some(&owner),
-        None,
-    )
-    .unwrap();
-    assert_eq!(bytes.len(), size);
-    assert!(bytes.iter().all(|b| *b == 0x5a));
-    assert_eq!(Sha256::digest(&*bytes).as_slice(), digest);
-    assert_eq!(owner.snapshot().peak_buffer_bytes, one_payload);
-    assert_eq!(owner.snapshot().live_buffer_bytes, baseline);
-    assert!(owner.check().is_ok());
-    let clone = bytes.clone();
-    assert!(Arc::ptr_eq(&clone, &bytes));
-    drop(bytes);
-    let weak = Arc::downgrade(&owner);
-    drop(owner);
-    assert!(weak.upgrade().is_some());
-    drop(recorder);
-    assert!(weak.upgrade().is_none());
-    assert_eq!(&clone[..chunk.len()], &chunk);
+    .unwrap()
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn scoped_selected_maximum_payload_fits_explicit_actual_bank_and_retires_credit() {
-    use slug_workspace_v2::NormalizedAbsolutePath;
-
-    use crate::runtime::dice::source_service::SourceServiceLimits;
-
+fn scoped_selected_maximum_payload_fits_original_bank_and_retires_credit() {
     let mut source = tempfile::NamedTempFile::new().unwrap();
     let chunk = [0x6b; 64 * 1024];
-    let size = usize::try_from(SELECTED_EXTENSION_CAPTURE_LIMIT).unwrap();
+    let size = SELECTED_EXTENSION_CAPTURE_LIMIT as usize;
     assert_eq!(size, 32 << 20);
     let mut hash = Sha256::new();
     for _ in 0..size / chunk.len() {
@@ -522,106 +506,62 @@ fn scoped_selected_maximum_payload_fits_explicit_actual_bank_and_retires_credit(
     }
     let digest = hash.finalize().into();
     let file = url::Url::from_file_path(source.path()).unwrap().to_string();
-    let limits = SourceServiceLimits::actual_root();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let owner = SourceServiceScope::new_for_test(
-        NormalizedAbsolutePath::new("/selected-maximum-transfer-test").unwrap(),
-        deadline,
-        deadline + Duration::from_secs(1),
-        limits,
-    )
-    .unwrap();
-    let recorder = owner.arm_registry_association_for_test().unwrap();
-    let baseline = owner.snapshot().live_buffer_bytes;
-    let expected_peak = baseline + size + 64 + chunk.len();
-    assert!(expected_peak > SourceServiceLimits::default().live_buffer_bytes);
-    assert!(expected_peak <= limits.live_buffer_bytes);
-    // Exercise the same scoped file capture and transfer callees as the normal
-    // selected helper, retaining the actual temporary path to check deletion.
-    let capture = scoped::capture_one(
-        &file,
-        digest,
-        SELECTED_EXTENSION_CAPTURE_LIMIT,
-        "selected extension artifact",
+    let scope = selected_source_scope();
+    let resources = download_resources(size);
+    let verified = capture_selected_extension_artifact(
+        download_request(&file, digest),
+        &resources,
         &runtime(),
         &|| true,
-        &owner,
+        Some(&scope),
+        &crate::runtime::ArchiveDistdirPolicy::default(),
     )
     .unwrap();
-    let capture_path = capture.path().to_path_buf();
-    assert!(capture_path.exists());
-    assert_eq!(owner.snapshot().source_attempts, 1);
-    assert_eq!(owner.snapshot().transferred_bytes, size as u64);
-    assert_eq!(owner.snapshot().live_buffer_bytes, baseline);
-    let bytes = transfer_selected_capture(capture, digest, &|| true, Some(&owner)).unwrap();
-    assert!(!capture_path.exists());
-    assert_eq!(bytes.len(), size);
-    assert_eq!(Sha256::digest(&*bytes).as_slice(), digest);
-    assert_eq!(owner.snapshot().peak_buffer_bytes, expected_peak);
-    assert_eq!(owner.snapshot().live_buffer_bytes, baseline);
-    assert!(owner.check().is_ok());
-    assert!(!recorder.snapshot().buffer.first_error_is_buffer_limit);
-    assert!(recorder.snapshot().buffer.origin.is_none());
-    let clone = bytes.clone();
-    assert!(Arc::ptr_eq(&clone, &bytes));
-    drop(bytes);
-    let weak = Arc::downgrade(&owner);
-    drop(owner);
-    assert!(weak.upgrade().is_some());
-    drop(recorder);
+    assert_eq!(scope.limits().live_buffer_bytes, 16 << 20);
+    assert_eq!(scope.snapshot().source_attempts, 1);
+    assert_eq!(scope.snapshot().transferred_bytes, size as u64);
+    assert!(scope.snapshot().peak_buffer_bytes < scope.limits().live_buffer_bytes);
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    assert_eq!(resources.payload_budget().used_bytes(), size);
+    assert_eq!(Sha256::digest(verified.bytes()).as_slice(), digest);
+    let held = verified.clone();
+    assert!(held.shares_payload(&verified));
+    let weak = Arc::downgrade(&scope);
+    drop(verified);
+    drop(scope);
     assert!(weak.upgrade().is_none());
-    assert_eq!(&clone[..chunk.len()], &chunk);
+    assert_eq!(resources.payload_budget().used_bytes(), size);
+    assert_eq!(&held.bytes()[..chunk.len()], &chunk);
+    drop(held);
+    assert_eq!(resources.payload_budget().used_bytes(), 0);
+    assert_eq!(resources.descriptor_budget().used_bytes(), 0);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn scoped_selected_transfer_credit_boundary_refuses_before_body_read() {
-    use std::cell::Cell;
-
-    use slug_workspace_v2::NormalizedAbsolutePath;
-
-    use crate::runtime::dice::source_service::SourceServiceError;
-    use crate::runtime::dice::source_service::SourceServiceLimits;
-
-    let required = 4 + 64 + 64 * 1024;
-    for capacity in [required - 1, required] {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let owner = SourceServiceScope::new_for_test(
-            NormalizedAbsolutePath::new("/transfer-credit").unwrap(),
-            deadline,
-            deadline + Duration::from_secs(1),
-            SourceServiceLimits {
-                live_buffer_bytes: capacity,
-                ..SourceServiceLimits::default()
-            },
-        )
-        .unwrap();
+    let scope = selected_source_scope();
+    let request = download_request("file:///fixture/selected", Sha256::digest(b"abcd").into());
+    for capacity in [3, 4] {
+        let resources = download_resources(capacity);
         let mut capture = tempfile::NamedTempFile::new().unwrap();
         capture.write_all(b"abcd").unwrap();
         let path = capture.path().to_owned();
         let mut shared = capture.as_file().try_clone().unwrap();
-        let calls = Cell::new(0);
-        let result = transfer_selected_capture(
-            capture,
-            Sha256::digest(b"abcd").into(),
-            &|| {
-                calls.set(calls.get() + 1);
-                true
-            },
-            Some(&owner),
-        );
-        if capacity < required {
-            assert!(result.unwrap_err().contains("BufferLimit"));
-            assert_eq!(owner.check(), Err(SourceServiceError::BufferLimit));
-            assert_eq!(calls.get(), 0);
+        let result =
+            transfer_selected_capture(capture, request.clone(), &resources, &|| true, Some(&scope));
+        if capacity < 4 {
+            assert!(result.unwrap_err().contains("PayloadResourceLimit"));
             assert_eq!(shared.stream_position().unwrap(), 0);
         } else {
-            assert_eq!(&*result.unwrap(), b"abcd");
-            assert_eq!(owner.snapshot().peak_buffer_bytes, required);
-            assert!(owner.check().is_ok());
+            let result = result.unwrap();
+            assert_eq!(result.bytes(), b"abcd");
+            assert_eq!(resources.payload_budget().used_bytes(), 4);
         }
         assert!(!path.exists());
-        assert_eq!(owner.snapshot().live_buffer_bytes, 0);
+        assert!(scope.check().is_ok());
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        assert_eq!(resources.payload_budget().used_bytes(), 0);
     }
 }
 
@@ -667,9 +607,11 @@ fn scoped_selected_transfer_partial_integrity_mutation_and_cancellation_never_pu
         )
         .unwrap();
         let calls = Cell::new(0);
+        let resources = download_resources(size);
         let result = transfer_selected_capture(
             capture,
-            digest,
+            download_request("file:///fixture/selected", digest),
+            &resources,
             &|| {
                 let call = calls.get() + 1;
                 calls.set(call);
@@ -693,7 +635,7 @@ fn scoped_selected_transfer_partial_integrity_mutation_and_cancellation_never_pu
             Some(&owner),
         );
         match case {
-            "empty" | "valid" => assert_eq!(&*result.unwrap(), content.as_slice()),
+            "empty" | "valid" => assert_eq!(result.unwrap().bytes(), content.as_slice()),
             "shrink" => assert_eq!(
                 result.unwrap_err(),
                 "selected extension artifact capture changed length"
@@ -715,6 +657,7 @@ fn scoped_selected_transfer_partial_integrity_mutation_and_cancellation_never_pu
                 "selected extension artifact capture cancelled"
             ),
         }
+        assert_eq!(resources.payload_budget().used_bytes(), 0);
         assert!(!path.exists());
         assert_eq!(owner.snapshot().live_buffer_bytes, 0);
     }
@@ -728,24 +671,22 @@ fn selected_extension_file_capture_retains_only_verified_bytes() {
     let file = url::Url::from_file_path(source.path()).unwrap().to_string();
     let digest = Sha256::digest(b"generator bytes").into();
     let environment = TestEnvironment::new([]);
-    let bytes =
-        capture_selected_extension_artifact_with(&file, digest, &runtime(), &|| true, &environment)
+    let capture =
+        capture_selected_extension_file_with(&file, digest, &runtime(), &|| true, &environment)
             .unwrap();
-    assert_eq!(&*bytes, b"generator bytes");
+    assert_capture_bytes(capture, b"generator bytes");
     assert_captures_deleted(&environment);
 
-    let error =
-        capture_selected_extension_artifact(&file, [0; 32], &runtime(), &|| true, None, None)
-            .unwrap_err();
+    let error = capture_selected_extension_file(&file, [0; 32], &runtime(), &|| true, None, None)
+        .unwrap_err();
     assert_eq!(error, "selected extension artifact SHA-256 mismatch");
 
     source
         .as_file()
         .set_len(SELECTED_EXTENSION_CAPTURE_LIMIT + 1)
         .unwrap();
-    let error =
-        capture_selected_extension_artifact(&file, digest, &runtime(), &|| true, None, None)
-            .unwrap_err();
+    let error = capture_selected_extension_file(&file, digest, &runtime(), &|| true, None, None)
+        .unwrap_err();
     assert_eq!(
         error,
         "selected extension artifact exceeds 33554432 byte capture limit"
@@ -786,7 +727,7 @@ fn selected_extension_distdir_checks_url_then_output_before_next_directory() {
         },
     )
     .unwrap();
-    let bytes = capture_selected_extension_artifact(
+    let capture = capture_selected_extension_file(
         "https://fixture.invalid/remote.bin",
         Sha256::digest(body).into(),
         &runtime(),
@@ -795,7 +736,7 @@ fn selected_extension_distdir_checks_url_then_output_before_next_directory() {
         Some((&dirs, &output)),
     )
     .unwrap();
-    assert_eq!(&*bytes, body);
+    assert_capture_bytes(capture, body);
     let counters = scope.snapshot();
     assert_eq!(counters.source_attempts, 2);
     assert_eq!(counters.live_buffer_bytes, 0);
@@ -810,7 +751,7 @@ fn selected_extension_redirect_capture_is_single_url_and_checksum_pinned() {
         Reply::fixed(200, body),
     ]);
     let environment = TestEnvironment::new([("artifact.test".into(), vec![server.address])]);
-    let bytes = capture_selected_extension_artifact_with(
+    let capture = capture_selected_extension_file_with(
         &url("artifact.test", &server, "/first"),
         Sha256::digest(body).into(),
         &runtime(),
@@ -818,7 +759,7 @@ fn selected_extension_redirect_capture_is_single_url_and_checksum_pinned() {
         &environment,
     )
     .unwrap();
-    assert_eq!(&*bytes, body);
+    assert_capture_bytes(capture, body);
     assert_eq!(server.requests().len(), 2);
     assert_eq!(environment.captures().len(), 1);
     assert_captures_deleted(&environment);
@@ -828,7 +769,7 @@ fn selected_extension_redirect_capture_is_single_url_and_checksum_pinned() {
 fn selected_extension_capture_redacts_url_and_cleans_on_cancellation() {
     let environment = TestEnvironment::new([]);
     let credential_url = "https://user:credential@secret.test/artifact?token=hidden";
-    let error = capture_selected_extension_artifact_with(
+    let error = capture_selected_extension_file_with(
         credential_url,
         [0; 32],
         &runtime(),
@@ -844,7 +785,7 @@ fn selected_extension_capture_redacts_url_and_cleans_on_cancellation() {
     let server = Server::new(vec![Reply::fixed(200, b"uncaptured")]);
     let environment = TestEnvironment::new([("cancel.test".into(), vec![server.address])]);
     let probes = AtomicUsize::new(0);
-    let error = capture_selected_extension_artifact_with(
+    let error = capture_selected_extension_file_with(
         &url("cancel.test", &server, "/artifact"),
         Sha256::digest(b"uncaptured").into(),
         &runtime(),
@@ -868,7 +809,7 @@ fn selected_extension_capture_rejects_declared_http_oversize_without_bytes() {
         hold: Duration::ZERO,
     }]);
     let environment = TestEnvironment::new([("large.test".into(), vec![server.address])]);
-    let error = capture_selected_extension_artifact_with(
+    let error = capture_selected_extension_file_with(
         &url("large.test", &server, "/artifact"),
         [0; 32],
         &runtime(),
