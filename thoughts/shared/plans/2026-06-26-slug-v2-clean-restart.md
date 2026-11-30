@@ -48,7 +48,8 @@ Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
 Production activation, broader Rust compiler and toolchain coverage, complete
-Slug closure, Stage 10 and whole-goal memory fit remain open.
+Slug closure, Stage 10 and whole-goal memory fit remain open. Finish correctness
+gates before resuming broader performance work.
 
 ### Bootstrap command queue
 

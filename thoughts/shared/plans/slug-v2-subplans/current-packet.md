@@ -6,19 +6,17 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result
 
-[Source frames][compact-frames] and [BCR paths][bcr-paths] cut allocations 52% and 67%.
-[Sealed SHA][sealed-sha] and [compact layout][compact-layout] saved 157 ms and 136 ms.
-[Ordered File][ordered-files] saved 73 ms to first queue.
-[Archive SHA][archive-handoff] saves 291 ms on repeat. [CrateInfo][earned-digests]
-earns zero. [Native recurrence][native-recurrence] matched 273 slots.
-[TAR][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
-[Restore][source-restore] 107 MiB. [Hello][bootstrap-launch] 138 ms.
-[Helper bundle][confined-helper] saves 33 ms over 57 launches.
+[Layout and timing][compact-layout] receipts cover [source frames][compact-frames],
+[BCR paths][bcr-paths], [SHA][sealed-sha], [File order][ordered-files],
+[archive SHA][archive-handoff], [CrateInfo][earned-digests] and [reuse][native-recurrence].
+[TAR][archive-placement], [packed copies][packed-read], [restore][source-restore],
+[startup][bootstrap-launch] and [helper bundle][confined-helper] measured.
 [O3 Core][installed-sweep] covered 1,222 cases.
 [Source scratch][source-archive-phases] queues 8–228 ms earlier.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-[Cargo compiler passed. Self-query blocked.][repo-values]
+[Cargo compiler passed][repo-values]. [Root BUILD mapping restored][root-mapping].
+Slug self-query blocks in crate-universe. Finish correctness before profiling.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -176,6 +174,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
 [macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
 [repo-values]: wp1225-generated-route-diagnostic-2026-11-30.json
+[root-mapping]: wp1225-root-load-correctness-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

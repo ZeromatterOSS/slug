@@ -1171,13 +1171,27 @@ async fn root_build_command_local_preserves_selected_input_mapping_and_epoch() {
     for (demand, observed) in observed_route(&value).observations().observations() {
         assert!(Arc::ptr_eq(observed, epoch.get(demand).unwrap()));
     }
+    let SourcePreparationOutcome::Complete(legacy) = tx
+        .compute(
+            &HostRootRepositoryLoadRouteKey::for_root_build(workspace.clone(), apparent.clone())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("legacy root BUILD route must complete")
+    };
+    assert_eq!(&legacy, observed_route(&value).result());
+
     let ordinary = tx
         .compute(&HostRootRepositoryLoadRouteKey::new(workspace, apparent).unwrap())
         .await
         .unwrap();
-    assert!(
-        matches!(ordinary, SourcePreparationOutcome::Complete(value) if value.as_ref().is_err())
-    );
+    // Ordinary consumers retain the separately admitted direct override route.
+    assert!(matches!(ordinary, SourcePreparationOutcome::Complete(value)
+            if matches!(value.as_ref(), Ok(route)
+                if matches!(route.source(), HostRepositorySourceRoute::Root(root)
+                    if root.command_local_repo_spec() == Some(&request.repo_spec)))));
 }
 
 #[tokio::test]

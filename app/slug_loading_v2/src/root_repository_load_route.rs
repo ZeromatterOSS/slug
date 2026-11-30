@@ -23,6 +23,7 @@ use slug_bzlmod_v2::HostRepositorySourceInputDispositionView;
 use slug_bzlmod_v2::HostRepositorySourceRoute;
 use slug_bzlmod_v2::HostSelectedObservationFrontier;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RootRepositoryRoute;
 use slug_bzlmod_v2::RootRepositoryRouteError;
 use slug_bzlmod_v2::RootRepositoryRouteKey;
 use slug_bzlmod_v2::RootRepositoryRouteObservationError;
@@ -327,8 +328,8 @@ struct FallbackState {
 }
 
 enum RootPredecessor {
-    Builtin {
-        canonical_repo: CanonicalRepoName,
+    Canonical {
+        route: RootRepositoryRoute,
         observations: PathObservationEpoch,
     },
     GeneratedFallback(FallbackState),
@@ -337,7 +338,7 @@ enum RootPredecessor {
 impl RootPredecessor {
     fn observations(&self) -> &PathObservationEpoch {
         match self {
-            Self::Builtin { observations, .. } => observations,
+            Self::Canonical { observations, .. } => observations,
             Self::GeneratedFallback(fallback) => &fallback.observations,
         }
     }
@@ -422,13 +423,17 @@ async fn root_predecessor(
             }
         },
     };
+    // BUILD loads from command-local modules need the selected defining
+    // repository's mapping. The direct route only supplies path authority.
     match result.as_ref() {
         Ok(route)
-            if key.admission == RootRepositoryLoadAdmission::Ordinary
-                && route.is_builtin_bazel_tools() =>
+            if match key.admission {
+                RootRepositoryLoadAdmission::Ordinary => route.is_builtin_bazel_tools(),
+                RootRepositoryLoadAdmission::RootBuild => route.command_local_repo_spec().is_some(),
+            } =>
         {
-            Ok(ControlFlow::Continue(RootPredecessor::Builtin {
-                canonical_repo: route.canonical_repo().clone(),
+            Ok(ControlFlow::Continue(RootPredecessor::Canonical {
+                route: route.clone(),
                 observations,
             }))
         }
@@ -637,71 +642,53 @@ async fn load_predecessor(
         Ok(observations) => observations,
         Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
     };
-    if let Err(error) = result.as_ref() {
-        return complete(
-            key,
-            Err(HostRootRepositoryLoadRouteErrorKind::LoadRoute(
-                error.clone(),
-            )),
-            observations,
-        );
-    }
-    let route = result
-        .as_ref()
-        .as_ref()
-        .expect("canonical error handled above");
-    match predecessor {
-        RootPredecessor::Builtin { .. }
-            if route.route().view().kind() == HostCanonicalRepositoryRouteKind::Builtin =>
-        {
-            complete(
+    let route = match result.as_ref() {
+        Ok(route) => route,
+        Err(error) => {
+            return complete(
                 key,
-                Ok(HostRootRepositoryLoadRoute {
-                    apparent_repo: key.apparent_repo.clone(),
-                    source: HostRepositorySourceRoute::canonical(route.input().clone()),
-                }),
+                Err(HostRootRepositoryLoadRouteErrorKind::LoadRoute(
+                    error.clone(),
+                )),
                 observations,
-            )
+            );
         }
-        RootPredecessor::Builtin { .. } => complete(
-            key,
-            Err(HostRootRepositoryLoadRouteErrorKind::Projection(
+    };
+    let view = route.route().view();
+    let admission = match predecessor {
+        RootPredecessor::Canonical { route: root, .. } => match root.command_local_repo_spec() {
+            Some(spec)
+                if command_local_input_admitted(key, &target, route.input())
+                    && view.repo_spec() == Some(spec) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(HostRootRepositoryLoadRouteErrorKind::Projection(
+                "command-local root route disagrees with the selected canonical source".into(),
+            )),
+            None if view.kind() == HostCanonicalRepositoryRouteKind::Builtin => Ok(()),
+            None => Err(HostRootRepositoryLoadRouteErrorKind::Projection(
                 "built-in root route resolved to a non-built-in canonical source".into(),
             )),
-            observations,
-        ),
+        },
         RootPredecessor::GeneratedFallback(_)
-            if route.route().view().kind() == HostCanonicalRepositoryRouteKind::Generated =>
+            if view.kind() == HostCanonicalRepositoryRouteKind::Generated
+                || command_local_input_admitted(key, &target, route.input()) =>
         {
-            complete(
-                key,
-                Ok(HostRootRepositoryLoadRoute {
-                    apparent_repo: key.apparent_repo.clone(),
-                    source: HostRepositorySourceRoute::canonical(route.input().clone()),
-                }),
-                observations,
-            )
+            Ok(())
         }
-        RootPredecessor::GeneratedFallback(_)
-            if command_local_input_admitted(key, &target, route.input()) =>
-        {
-            complete(
-                key,
-                Ok(HostRootRepositoryLoadRoute {
-                    apparent_repo: key.apparent_repo.clone(),
-                    source: HostRepositorySourceRoute::canonical(route.input().clone()),
-                }),
-                observations,
-            )
-        }
-        RootPredecessor::GeneratedFallback(fallback) => complete(
-            key,
-            Err(HostRootRepositoryLoadRouteErrorKind::Root(
-                fallback.original,
-            )),
-            observations,
+        RootPredecessor::GeneratedFallback(fallback) => Err(
+            HostRootRepositoryLoadRouteErrorKind::Root(fallback.original),
         ),
-    }
+    };
+    complete(
+        key,
+        admission.map(|()| HostRootRepositoryLoadRoute {
+            apparent_repo: key.apparent_repo.clone(),
+            source: HostRepositorySourceRoute::canonical(route.input().clone()),
+        }),
+        observations,
+    )
 }
 
 async fn compute_load_route(
@@ -714,22 +701,9 @@ async fn compute_load_route(
         Ok(ControlFlow::Continue(predecessor)) => predecessor,
     };
     match predecessor {
-        RootPredecessor::Builtin {
-            canonical_repo,
-            observations,
-        } => {
-            let target = canonical_repo.clone();
-            load_predecessor(
-                ctx,
-                key,
-                RootPredecessor::Builtin {
-                    canonical_repo,
-                    observations,
-                },
-                target,
-                mode,
-            )
-            .await
+        RootPredecessor::Canonical { ref route, .. } => {
+            let target = route.canonical_repo().clone();
+            load_predecessor(ctx, key, predecessor, target, mode).await
         }
         RootPredecessor::GeneratedFallback(fallback) => {
             let (fallback, target) = match mapping_predecessor(ctx, key, fallback, mode).await {

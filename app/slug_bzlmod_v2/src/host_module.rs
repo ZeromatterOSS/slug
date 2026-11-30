@@ -1465,6 +1465,18 @@ impl RootRepositoryRoute {
     }
 
     #[doc(hidden)]
+    pub fn command_local_repo_spec(&self) -> Option<&RepoSpec> {
+        match &self.data.source {
+            RootRepositorySource::DirectLocal(route)
+                if route.local_path_policy == HostRepositoryLocalPathPolicy::CommandAbsolute =>
+            {
+                Some(&route.repo_spec)
+            }
+            _ => None,
+        }
+    }
+
+    #[doc(hidden)]
     pub fn for_selected_extension_definition(
         workspace: NormalizedAbsolutePath,
         source: &HostSelectedExtensionDefinitionSource,
