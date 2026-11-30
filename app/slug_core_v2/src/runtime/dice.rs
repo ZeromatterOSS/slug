@@ -7092,7 +7092,7 @@ impl WorkspaceRuntime {
             slug_loading_v2::SelectedExtensionProcessInput,
             &Arc<source_service::SourceServiceScope>,
         )>,
-        mut first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
+        first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError>
     where
@@ -7113,6 +7113,23 @@ impl WorkspaceRuntime {
             }
             guard.command.as_mut().unwrap().selected_extension_process = Some(input.dupe());
         }
+        self.drive_guarded_command_attempts(
+            root,
+            guard,
+            selected_process.as_ref().map(|(_, scope)| *scope),
+            first_preparation,
+            callback_output,
+        )
+    }
+
+    fn drive_guarded_command_attempts<'a, R: NativeCommandRoot>(
+        &'a self,
+        root: R,
+        mut guard: NativeDemandAbortGuard<'a>,
+        selected_scope: Option<&Arc<source_service::SourceServiceScope>>,
+        mut first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
+        callback_output: Option<&NativeCallbackOutput<'_>>,
+    ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
         if root.requires_workspace_status_inputs() {
             let raw = match self.process_host.workspace_status_inputs() {
                 Ok(raw) => raw,
@@ -7140,7 +7157,7 @@ impl WorkspaceRuntime {
         let prepares_first = first_preparation.is_some();
         loop {
             attempts += 1;
-            if let Some((_, scope)) = &selected_process {
+            if let Some(scope) = selected_scope {
                 if let Err(error) = scope.check() {
                     return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
                         error,
@@ -7153,7 +7170,7 @@ impl WorkspaceRuntime {
             let attempt_root = root.clone();
             // Fixed Diagnostic acquisition owns its own scoped waits. Use the
             // command clock for fresh and shared native scopes across retries.
-            let command_scope = (guard.command().owns_command_scope || selected_process.is_some())
+            let command_scope = (guard.command().owns_command_scope || selected_scope.is_some())
                 .then(|| guard.command().command_scope.clone())
                 .flatten();
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
@@ -7294,7 +7311,7 @@ impl WorkspaceRuntime {
                                 },
                             )
                             .await?;
-                        if let Some((_, scope)) = &selected_process {
+                        if let Some(scope) = selected_scope {
                             scope.check().map_err(|error|
                                 NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
                         }
@@ -7421,7 +7438,7 @@ impl WorkspaceRuntime {
                         .map(NativeCommandOutcome::Prepared);
                 }
                 CommandAttemptResult::Retry(needs) => {
-                    if let Some((_, scope)) = &selected_process {
+                    if let Some(scope) = selected_scope {
                         if let Err(error) = scope.check() {
                             return guard.abort(NativeDemandSessionError::Computation(
                                 anyhow::Error::new(error),
@@ -7432,7 +7449,7 @@ impl WorkspaceRuntime {
                     root.progress_observed(&needs, guard.command(), attempts, None);
                     let progress = guard.progress(&needs).and_then(|progress| {
                         if prepares_first {
-                            let (_, scope) = selected_process.as_ref()
+                            let scope = selected_scope
                                 .expect("selected preparation requires a command scope");
                             selected_tool_source::refresh_baseline_after_progress(
                                 &mut guard, progress, scope.work_deadline(),

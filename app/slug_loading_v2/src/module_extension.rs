@@ -2081,14 +2081,21 @@ fn invocation_context_methods(builder: &mut MethodsBuilder) {
     }
     fn watch<'v>(
         this: Value<'v>,
-        #[starlark(require = pos)] label: Value<'v>,
+        #[starlark(require = pos)] path: Value<'v>,
     ) -> anyhow::Result<Value<'v>> {
+        if let (Some(context), Some(path)) = (
+            selected_scratch::CheckpointContext::from_value(this),
+            path.unpack_str(),
+        ) {
+            context.watch_replayed_path(path)?;
+            return Ok(Value::new_none());
+        }
         let this = invocation_context_receiver(this)
             .ok_or_else(|| anyhow::anyhow!("invalid module_ctx receiver"))?;
         let watch = this.selected_watch.as_ref().ok_or_else(|| {
             anyhow::anyhow!("module_ctx.watch is only supported for a selected module extension")
         })?;
-        let label = StarlarkLabel::from_value(label)
+        let label = StarlarkLabel::from_value(path)
             .ok_or_else(|| anyhow::anyhow!("module_ctx.watch requires a Label"))?;
         watch.call(label.canonical())?;
         Ok(Value::new_none())

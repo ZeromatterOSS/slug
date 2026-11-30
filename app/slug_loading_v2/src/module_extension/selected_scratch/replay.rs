@@ -1,8 +1,12 @@
 //! Private process checkpoint and replay input for live Core attempts.
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
+use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
+use slug_workspace_v2::FileContentDigest;
 
 use super::*;
+use crate::module_extension::guest_namespace::GuestNamespaceNodeKind;
+use crate::module_extension::guest_namespace::GuestNamespaceOperation;
 use crate::module_extension::guest_namespace::ObservedGuestNamespaceFacts;
 
 #[derive(Debug, Allocative)]
@@ -82,8 +86,40 @@ impl SelectedExtensionReplay {
         }
     }
 
-    fn observed(&self) -> &ObservedSelectedExtensionScratchPrefix {
+    pub(super) fn observed(&self) -> &ObservedSelectedExtensionScratchPrefix {
         self.0.get().facts.profile().tool_sources().prefix()
+    }
+
+    pub(super) fn root_file_digest(
+        &self,
+        event_index: usize,
+        recipe: &SelectedLabelSourceRecipe,
+        path: &ImageChargedPath,
+    ) -> Option<FileContentDigest> {
+        let selection = self
+            .observed()
+            .label_sources()
+            .iter()
+            .find(|label| label.event_index() == event_index)?
+            .selection();
+        if selection.recipe() != recipe
+            || selection.selected_file() != path
+            || !recipe.label().package().repo().is_root()
+            || selection.image_key().namespace() != PathObservationNamespace::Host
+        {
+            return None;
+        }
+        let spelling = path.as_path().to_str()?;
+        let node = self
+            .0
+            .get()
+            .facts
+            .lookup(spelling, GuestNamespaceOperation::ReadRegular)
+            .ok()?;
+        match node.kind() {
+            GuestNamespaceNodeKind::RegularFile(digest) if node.path() == spelling => Some(digest),
+            _ => None,
+        }
     }
 
     pub(super) fn at(&self, index: usize) -> Option<&Self> {

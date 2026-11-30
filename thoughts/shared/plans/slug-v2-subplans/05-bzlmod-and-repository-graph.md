@@ -513,6 +513,11 @@ the same current image proof, and an unchanged sealed tool image survives
 replay after fresh verification. Generate launches on the original clock.
 [Preparation receipt](wp1225-pinned-generate-preparation-2026-11-30.json).
 
+Terminal replay retains the source session. The generated path watch reuses
+its issued Label, and the lockfile read matches the prior certified digest.
+The wakeup candidate publishes the pinned hub with 222 byte-identical files.
+[Publication receipt](wp1225-pinned-publication-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

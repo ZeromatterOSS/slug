@@ -14,6 +14,7 @@ use slug_bzlmod_v2::SelectedScratchResources;
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageChargedPath;
 use slug_workspace_v2::ImageDescriptorReservation;
+use slug_workspace_v2::PathObservationKey;
 
 use super::*;
 mod context;
@@ -485,9 +486,11 @@ async fn evaluate(
                     .with_selected_watch(watch.clone())
                     .with_selected_path(path.clone())
                     .with_selected_getenv(getenv.clone());
-            let context = invocation
-                .heap()
-                .alloc_simple(CheckpointContext::new(base, recorder.clone()));
+            let context = invocation.heap().alloc_simple(CheckpointContext::new(
+                base,
+                recorder.clone(),
+                observations.dupe(),
+            ));
             let repository_rules =
                 RepositoryRuleInvocationState::new().with_bzl_manifest(&module.manifest);
             let mut eval = Evaluator::new(&invocation);
@@ -608,6 +611,28 @@ async fn evaluate(
             };
             observations = next;
             ready_paths = ready_paths.append(prepared)?;
+            continue;
+        }
+        if let Some(demand) = recorder.pending_read()? {
+            let observed = match ctx
+                .compute(&PathObservationKey::new(demand.dupe()))
+                .await
+                .map_err(|_| SelectedScratchPrefixError::operational())?
+            {
+                PathOutcome::Need(need) => {
+                    return Ok(SourcePreparationOutcome::Need(
+                        SourcePreparationNeeds::path(need),
+                    ));
+                }
+                PathOutcome::Complete(result) => result,
+            };
+            let bytes = PathObservationEpoch::from_shared([(demand, observed)])
+                .map_err(|_| SelectedScratchPrefixError::operational())?;
+            let mut credit = resources
+                .descriptor_budget()
+                .try_reserve(0)
+                .map_err(|_| SelectedScratchPrefixError::operational())?;
+            observations = merge_checkpoint_frontier(&mut credit, &observations, &bytes)?;
             continue;
         }
         if !completing && !calls.is_empty() {

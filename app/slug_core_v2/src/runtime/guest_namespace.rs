@@ -20,6 +20,8 @@ use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
 use crate::runtime::input_image;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use crate::runtime::repository_physical_root::SelectedProcessReplay;
 
 #[path = "guest_namespace/attempt.rs"]
 pub(super) mod attempt;
@@ -176,22 +178,15 @@ impl<'a> ActiveSelectedExtension<'a> {
     pub(super) fn prepare_next(
         mut self,
         key: SelectedGuestNamespaceFactsKey,
-        replay: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+        replay: &SelectedProcessReplay,
     ) -> Result<Self, NativeDemandSessionError> {
         let command = self.guard.command();
         let runtime = command.runtime;
         let scope = replay.command_scope();
-        let records = replay
-            .records()
-            .map_err(|_| failure("inactive selected process replay"))?;
+        let records = self.verify_replay(replay)?;
         let requested_tools = key.profile_key().tool_sources_key();
         let checkpoint = requested_tools.checkpoint();
-        if !command
-            .command_scope
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, scope))
-            || !records.was_prepared_with(self.view.facts())
-            || checkpoint.process_index() != records.completed()
+        if checkpoint.process_index() != records.completed()
             || checkpoint.workspace() != scope.workspace()
             || checkpoint.owner() != records.result().prefix().owner()
             || checkpoint.policy() != records.result().prefix().policy()
@@ -216,12 +211,76 @@ impl<'a> ActiveSelectedExtension<'a> {
         if self.view.is_valid() {
             stages.previous_images = self.view.0.get().sources.tools().captured_images();
         }
-        // Keep only candidates for exact unchanged tool images. Scratch and
-        // other storage stay specific to the completed process.
+        // Scratch and the other private captures stay specific to the
+        // completed process. Only exact tool image candidates carry forward.
         drop(self.view);
-        // The next boundary can select a different argv layout. Revoke the
-        // previous selector's raw proof cells before installing that plan.
-        let command = self.guard.command.as_mut().unwrap();
+        Self::install_replay(&mut self.guard, records)?;
+        let view = prepare_in_command(
+            runtime,
+            &mut self.guard,
+            tools,
+            mode,
+            &mut stages,
+            None,
+            scope.work_deadline(),
+        )?;
+        Ok(Self {
+            guard: self.guard,
+            view,
+            stage_parent: self.stage_parent,
+        })
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn finish<R: NativeCommandRoot>(
+        mut self,
+        root: R,
+        replay: &SelectedProcessReplay,
+    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        let records = self.verify_replay(replay)?;
+        Self::install_replay(&mut self.guard, records)?;
+        let runtime = self.guard.command().runtime;
+        match runtime.drive_guarded_command_attempts(
+            root,
+            self.guard,
+            Some(replay.command_scope()),
+            None,
+            None,
+        )? {
+            NativeCommandOutcome::Complete(command) => Ok(command),
+            NativeCommandOutcome::Prepared(_) => unreachable!("command lacks a preparation plan"),
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn verify_replay<'replay>(
+        &self,
+        replay: &'replay SelectedProcessReplay,
+    ) -> Result<&'replay slug_loading_v2::SelectedExtensionReplay, NativeDemandSessionError> {
+        let records = replay
+            .records()
+            .map_err(|_| failure("inactive selected process replay"))?;
+        if !self
+            .guard
+            .command()
+            .command_scope
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, replay.command_scope()))
+            || !records.was_prepared_with(self.view.facts())
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        Ok(records)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn install_replay(
+        guard: &mut NativeDemandAbortGuard<'a>,
+        records: &slug_loading_v2::SelectedExtensionReplay,
+    ) -> Result<(), NativeDemandSessionError> {
+        let command = guard.command.as_mut().unwrap();
+        let runtime = command.runtime;
+        // Revoke the completed process's raw tool proof cells before replay.
         if let Some(previous) = &command.scratch_metadata {
             runtime.runtime.block_on(async {
                 let data = runtime
@@ -238,20 +297,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         command.selected_extension_process = Some(
             slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
         );
-        let view = prepare_in_command(
-            runtime,
-            &mut self.guard,
-            tools,
-            mode,
-            &mut stages,
-            None,
-            scope.work_deadline(),
-        )?;
-        Ok(Self {
-            guard: self.guard,
-            view,
-            stage_parent: self.stage_parent,
-        })
+        Ok(())
     }
 }
 

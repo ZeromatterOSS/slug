@@ -633,6 +633,8 @@ def write_proof(ctx):
 proof = repository_rule(implementation=write_proof, attrs={{'value':attr.string()}})
 def impl(ctx):
     ctx.watch(Label('//:marker'))
+    marker = ctx.path(Label('//:marker'))
+    marker_path = str(marker)
     tool=ctx.path('bin/generator')
     ctx.download(url='{url}',output=tool,sha256='{sha}',executable=True)
     result = ctx.path('result')
@@ -647,7 +649,8 @@ def impl(ctx):
     second = ctx.execute([tool, result, 'replay'])
     if second.return_code != 23 or second.stdout != 'replacement' or second.stderr:
         fail('incorrect second process result')
-    proof(name='proof', value=second.stdout + ':' + ctx.read('output/final'))
+    ctx.watch(marker_path)
+    proof(name='proof', value=second.stdout + ':' + ctx.read('output/final') + ':' + ctx.read(marker))
     print('selected-replay-completed')
 ext=module_extension(implementation=impl)
 "#,
@@ -657,7 +660,13 @@ ext=module_extension(implementation=impl)
         let policy = host_leaf_policy(&fixture.runtime, &[&asset], &[], &[]);
         let mut request = NativeDemandRequestInputBundle::normalized_initial();
         request.runtime_sources = Some(policy.dupe());
-        request.guest_namespace = Some(guest(11));
+        request.guest_namespace = Some(
+            guest(11)
+                .with_label_data(slug_bzlmod_v2::GuestLabelDataPolicy::IssuedFileLeaves {
+                    max_witnesses: 8,
+                })
+                .unwrap(),
+        );
         request.lockfile_mode = LockfileMode::Off;
         request.archive_distdirs = crate::runtime::ArchiveDistdirPolicy::from_request(
             fixture.workspace.path(),
@@ -787,8 +796,6 @@ ext=module_extension(implementation=impl)
                     let second =
                         execute_selected_view(&fixture.runtime, command, next_view, Some(&replay))
                             .unwrap();
-                    active.discard().unwrap();
-                    assert_selected_process_input_revoked(&fixture);
                     let output = second.result();
                     assert_eq!(
                         process_output(output),
@@ -828,7 +835,19 @@ ext=module_extension(implementation=impl)
                             )
                             .is_err()
                     );
-                    fixture.restored();
+                    let same_command = active.finish(proof_query(&fixture), &completed).unwrap();
+                    assert_eq!(
+                        same_command
+                            .accepted
+                            .terminal_for_test()
+                            .result()
+                            .as_ref()
+                            .as_ref()
+                            .unwrap()
+                            .stdout(),
+                        "@proof//:value\n"
+                    );
+                    assert_selected_process_input_revoked(&fixture);
                     verify_selected_publication(&fixture, &request, &replay, &completed);
                     fixture.replace(&source.replace("replacement", "changed-next-bytes"));
                     assert!(prepare().is_err());
@@ -1612,7 +1631,7 @@ fn verify_selected_publication(
     };
     assert_eq!(
         fs::read(generation_root.join("value")).unwrap(),
-        b"replacement:certified"
+        b"replacement:certified:marker"
     );
     let revoked = ordinary();
     assert!(
@@ -1624,6 +1643,25 @@ fn verify_selected_publication(
             .is_err()
     );
     assert_eq!(completion_count(&revoked), 0);
+
+    // Reusing the old process record must fail after an equal-length edit.
+    let marker = fixture.workspace.path().join("marker");
+    fs::write(&marker, "MARKER").unwrap();
+    let changed = runtime.drive_selected_extension_replay(request.clone(), key, complete);
+    assert!(
+        matches!(
+            changed,
+            Err(NativeDemandSessionError::Effect(
+                CommandEffectError::Closure(
+                    dice::ActivationClosureError::UnavailableRoot { .. }
+                        | dice::ActivationClosureError::Dirty { .. },
+                )
+            ))
+        ),
+        "changed Label body must prevent publication: {changed:?}"
+    );
+    assert!(generated().is_empty());
+    fs::write(&marker, "marker").unwrap();
 }
 
 fn assert_selected_process_input_revoked(fixture: &Fixture) {

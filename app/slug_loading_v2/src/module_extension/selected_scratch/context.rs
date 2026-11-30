@@ -1,10 +1,16 @@
 //! Private synchronous recorder. Its method table never changes ordinary Pure.
+use sha2::Digest;
+use sha2::Sha256;
 use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchOperandSpec;
 use slug_bzlmod_v2::SelectedScratchPath;
 use slug_bzlmod_v2::SelectedScratchPrefixBuilder;
 use slug_bzlmod_v2::SelectedScratchProcessSpec;
 use slug_bzlmod_v2::SelectedScratchRead;
+use slug_workspace_v2::PathObservationDemand;
+use slug_workspace_v2::PathObservationOperation;
+use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
 
 use super::*;
 use crate::module_extension::selected_path::PreparedSelectedLabelPath;
@@ -54,6 +60,7 @@ struct RecorderState {
     poison: Option<SelectedScratchPrefixError>,
     boundary: bool,
     completed: usize,
+    pending_read: Option<PathObservationDemand>,
 }
 
 impl RecorderState {
@@ -126,6 +133,7 @@ impl CheckpointRecorder {
                 poison: None,
                 boundary: false,
                 completed: 0,
+                pending_read: None,
             }),
             inherited: inherited.clone(),
             policy: key.policy.clone(),
@@ -154,6 +162,29 @@ impl CheckpointRecorder {
             anyhow::bail!("scratch read text exceeds the descriptor budget");
         }
         Ok(())
+    }
+
+    fn replayed_record(&self) -> anyhow::Result<Option<&SelectedExtensionReplay>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("private preparation recorder unavailable"))?;
+        Ok(self.replay.as_ref().and_then(|replay| {
+            let index = state.completed.checked_sub(1)?;
+            if state.boundary || state.poison.is_some() {
+                return None;
+            }
+            replay.at(index)
+        }))
+    }
+
+    pub(super) fn pending_read(
+        &self,
+    ) -> Result<Option<PathObservationDemand>, SelectedScratchPrefixError> {
+        self.state
+            .lock()
+            .map(|mut state| state.pending_read.take())
+            .map_err(|_| SelectedScratchPrefixError::operational())
     }
 
     fn with_builder<T>(
@@ -287,11 +318,84 @@ impl CheckpointRecorder {
 pub(in crate::module_extension) struct CheckpointContext {
     pub(crate) base: InvocationContext,
     recorder: Arc<CheckpointRecorder>,
+    observations: PathObservationEpoch,
 }
 impl CheckpointContext {
-    pub(super) fn new(base: InvocationContext, recorder: Arc<CheckpointRecorder>) -> Self {
-        Self { base, recorder }
+    pub(super) fn new(
+        base: InvocationContext,
+        recorder: Arc<CheckpointRecorder>,
+        observations: PathObservationEpoch,
+    ) -> Self {
+        Self {
+            base,
+            recorder,
+            observations,
+        }
     }
+    pub(crate) fn watch_replayed_path(&self, spelling: &str) -> anyhow::Result<()> {
+        // A generator may return the spelling of a file it received as an
+        // issued Label. Reuse the same Label watch and its host observation.
+        let selection = self
+            .recorder
+            .replayed_record()?
+            .and_then(|record| {
+                record
+                    .observed()
+                    .label_sources()
+                    .iter()
+                    .map(SelectedScratchLabelSource::selection)
+                    .find(|source| {
+                        source.recipe().transforms().is_empty()
+                            && source.recipe().label().package().repo().is_root()
+                            && source.selected_file().as_path().to_str() == Some(spelling)
+                    })
+            })
+            .ok_or_else(|| self.recorder.unsupported())?;
+        self.base
+            .selected_watch
+            .as_ref()
+            .ok_or_else(|| self.recorder.unsupported())?
+            .call(selection.recipe().label())
+    }
+
+    fn read_replayed_label(&self, path: &LabelPathValue) -> anyhow::Result<&[u8]> {
+        if !Arc::ptr_eq(&path.recorder, &self.recorder) {
+            return Err(self.recorder.unsupported());
+        }
+        let expected = self
+            .recorder
+            .replayed_record()?
+            .and_then(|record| {
+                record.root_file_digest(
+                    path.event.event_index(),
+                    path.prepared.recipe(),
+                    path.prepared.path(),
+                )
+            })
+            .ok_or_else(|| self.recorder.unsupported())?;
+        let demand = PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            path.prepared.path().normalized_ref().dupe(),
+            PathObservationOperation::FileBytes,
+        );
+        let Some(row) = self.observations.get(&demand) else {
+            self.recorder
+                .state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("private preparation recorder unavailable"))?
+                .pending_read = Some(demand);
+            anyhow::bail!("replayed Label read requires file bytes");
+        };
+        if let PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) = row.as_ref()
+            && bytes.len() as u64 == expected.size_bytes()
+            && Sha256::digest(bytes).as_slice() == expected.sha256()
+        {
+            return Ok(bytes);
+        }
+        self.recorder.poison(ReplayError::ChangedInvocation.into());
+        anyhow::bail!("replayed Label bytes changed since the process ran")
+    }
+
     pub(crate) fn path<'v>(
         &self,
         path: Value<'v>,
@@ -571,6 +675,14 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
         if !matches!(watch, "auto" | "no") {
             return Err(this.recorder.unsupported());
+        }
+        if let Some(path) = LabelPathValue::from_value(path) {
+            if watch != "auto" {
+                return Err(this.recorder.unsupported());
+            }
+            let bytes = this.read_replayed_label(path)?;
+            this.recorder.charge_read_text(bytes)?;
+            return Ok(eval.heap().alloc(latin1_text(bytes)));
         }
         let path = this.output(path)?;
         match this.recorder.with_builder(|builder| builder.read(&path))? {
