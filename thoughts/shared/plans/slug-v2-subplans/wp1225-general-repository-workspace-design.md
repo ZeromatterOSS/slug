@@ -9,6 +9,32 @@ neither confinement nor Starlark API/source observation. Detached-anchor cloning
 failed with EINVAL and is rejected. Every later mount lease is minted from an
 actually attached root before its namespace exits.
 
+## Selected runtime composition
+
+The [write-limit replay](wp1225-frozen-archive-image-2026-11-30.json)
+found 205 identical installed Query entries and one additional 120,420-byte
+Generate leaf. Qualify a Slug-native read-only union of one retained fully
+sealed runtime and one fully sealed sparse delta in the original user
+namespace. Use lower-only composition with stable device identity and no
+writable overlay layer. Keep each process's scratch root fresh. Mint the
+retained lower lease from the attached runtime before scratch attachment.
+Keep it within the authenticated replay and the original command clock.
+
+Core compares sorted certified paths, kinds, modes, hashes and link literals.
+Require the retained tree to be a subset and verify current source authority
+for reused entries. Seed added files and required ancestors, charging every
+file write. Place no mutable input in either lower layer. Discard the
+candidate and build the full projection when the subset or freshness proof is
+unavailable. Bound the retained backing, mount descriptors and delta together.
+Keep full-seal checks for both lower layers and unchanged rooted broker checks
+for the combined tree. The host overlay probe verifies feasibility only.
+
+Qualify the real helper with same-scope addition, changed mode or bytes,
+removed paths, changed symlink, foreign replay and premature scope closure.
+Check metadata and alias/absence agreement through the broker, old scratch
+invisibility and last-owner release after reap. Then rerun the pinned General
+diagnostic on the original cap.
+
 ## Compatibility and semantic owner
 
 Evaluate actual originals through one general API; remove GCC ProbeForm/argv/

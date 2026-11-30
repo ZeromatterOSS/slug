@@ -30,7 +30,21 @@
     "raw_stderr_bytes": 644,
     "raw_stderr_sha256": "a395035ec2bf91faab6d6c74c09de031b75a8cf046dee72d08ada57efdfc9d1b"
   },
-  "open": "Preserve the shared write cap. Stock Generate and production self-query remain open. General stays Disabled.",
+  "runtime_projection": {
+    "query_nodes": 205,
+    "shared_regular_bytes": 845040177,
+    "generate_addition": "Cargo.lock, regular 0644, 120420 bytes",
+    "comparison": "All installed Query paths match by kind, mode, file digest or literal symlink target.",
+    "elapsed_ms": 17617,
+    "native_probe": "Unprivileged readonly overlay of two sealed tmpfs layers. Both files and the root agree on device with xino=on. A detached clone retains identity and bytes. Writes fail with EROFS.",
+    "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned",
+    "raw": {
+      "configured-self-runtime-projection.stderr": [944, "346c15533207d1bfda1553a7f997217321ea19d7e01b1bcfc986a3fbda926d16"],
+      "probe-readonly-runtime-overlay.py": [3386, "4bd788ae22be1eccd38640c6cee065a7854ac88bf1a67e935c1b0b9e48e98c7b"],
+      "readonly-runtime-overlay.stdout": [41, "85a1a86d3d0eb86e368d6bae5fa002b46edf8493fc0690f798c4c42922f0ffd5"]
+    }
+  },
+  "open": "Qualify sealed runtime composition under the shared write cap. Stock Generate and production self-query remain open. General stays Disabled.",
   "raw_root": "/var/tmp/slug-wp425-frozen-archive-image._eh_7ut1",
   "raw_columns": [
     "bytes",
