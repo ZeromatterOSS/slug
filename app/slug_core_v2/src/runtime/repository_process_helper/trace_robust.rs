@@ -30,7 +30,7 @@ pub(super) fn unproved_writer() -> io::Error {
 /// No tracee returns to userspace between these stop checks and the guarded
 /// kernel entry. The authority policy must separately exclude outside writes
 /// and untracked sharing. PI and tagged robust links are outside this proof.
-pub(super) fn stopped_writers(
+pub(super) fn quiescent_writers(
     group: &TraceGroup,
     reader: Task,
     call: SyscallEntry,
@@ -51,9 +51,8 @@ pub(super) fn stopped_writers(
     if call.number != libc::SYS_openat as u32 {
         return Err(unproved_writer());
     }
-    // Re-attest every registered owner before reading any links. A cached
-    // userspace stop is insufficient for a task already in exit cleanup.
-    // The ptrace readback requires a current kernel trace stop.
+    // Before following links, attest each owner as stopped or inactive in
+    // its exact admitted wait, with exit cleanup still ahead of it.
     let owners = group.tasks.iter().flatten().filter_map(|task| {
         (task.address_space == reader.address_space)
             .then_some(task.writers.robust_list)
@@ -61,10 +60,12 @@ pub(super) fn stopped_writers(
             .map(|head| (task, head.get()))
     });
     for (task, _) in owners.clone() {
-        if !matches!(task.state, TaskState::Stopped(_))
-            || observed_rseq(task.tid)? != task.writers.rseq
-        {
-            return Err(unproved_writer());
+        match task.state {
+            TaskState::Stopped(_) if observed_rseq(task.tid)? == task.writers.rseq => {}
+            TaskState::Running(Step::FutexWait(call)) => {
+                group.proc.attest_wait(group, task.tid, call)?
+            }
+            _ => return Err(unproved_writer()),
         }
     }
 

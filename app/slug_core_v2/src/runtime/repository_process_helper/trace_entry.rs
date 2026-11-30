@@ -30,7 +30,7 @@ impl TraceGroup {
             || self.tasks.iter().flatten().any(|task| {
                 !matches!(
                     task.state,
-                    TaskState::Stopped(_) | TaskState::Running(Step::FutexWait)
+                    TaskState::Stopped(_) | TaskState::Running(Step::FutexWait(_))
                 )
             })
         {
@@ -69,7 +69,7 @@ impl ExclusiveEntry<'_> {
                 .get(arg)
                 .filter(|addr| **addr != 0)
                 .ok_or_else(invalid)?;
-            let indirect = robust::stopped_writers(self.group, self.task, self.call)?;
+            let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
             let text = read_c_string(self.task.tid, address as usize, output)?;
             let range = WriteRange::new(address, text.to_bytes_with_nul().len() as u64)?;
             if self
@@ -114,7 +114,8 @@ impl ExclusiveEntry<'_> {
         {
             return Err(invalid());
         }
-        self.group.start_step(self.task, Step::FutexWait, 0)?;
+        self.group
+            .start_step(self.task, Step::FutexWait(self.call), 0)?;
         self.decided = true;
         Ok(())
     }

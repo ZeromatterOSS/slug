@@ -152,7 +152,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     let pathname = std::str::from_utf8(path.to_bytes()).unwrap();
     assert!(!fs::exists(pathname).unwrap());
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut group = match TraceGroup::fork(deadline).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
         ForkedTrace::Child => fixture_child(path, birth),
         ForkedTrace::Parent(group) => group,
     };
@@ -302,6 +302,8 @@ enum PathFixture {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RobustFixture {
     Parked,
+    ParkedOverlap,
+    ParkedExit,
     Empty,
     Disjoint,
     PendingOverlap,
@@ -318,6 +320,8 @@ impl PathFixture {
             Self::RegisterTid => c"/tmp/registered-tid",
             Self::Robust(fixture) => match fixture {
                 RobustFixture::Parked => c"/tmp/robust-parked",
+                RobustFixture::ParkedOverlap => c"/tmp/robust-parked-overlap",
+                RobustFixture::ParkedExit => c"/tmp/robust-parked-exit",
                 RobustFixture::Empty => c"/tmp/robust-empty",
                 RobustFixture::Disjoint => c"/tmp/robust-disjoint",
                 RobustFixture::PendingOverlap => c"/tmp/robust-pending",
@@ -330,12 +334,14 @@ impl PathFixture {
     fn admits_robust_open(self) -> bool {
         matches!(
             self,
-            Self::Robust(RobustFixture::Empty | RobustFixture::Disjoint)
+            Self::Robust(RobustFixture::Parked | RobustFixture::Empty | RobustFixture::Disjoint)
         )
     }
 
     fn keeps_robust_peer_stopped(self) -> bool {
-        matches!(self, Self::Robust(kind) if kind != RobustFixture::Parked)
+        matches!(self, Self::Robust(kind) if !matches!(
+            kind, RobustFixture::Parked | RobustFixture::ParkedOverlap | RobustFixture::ParkedExit
+        ))
     }
 }
 
@@ -390,11 +396,15 @@ fn initialize_robust_links(mapping: *mut c_void, fixture: RobustFixture) {
         let head = mapping.cast::<u64>().add(ROBUST_HEAD_WORD);
         let node = mapping.cast::<u64>().add(ROBUST_NODE_WORD);
         let (first, offset, pending) = match fixture {
-            RobustFixture::Parked | RobustFixture::Empty | RobustFixture::DirectHeadOverlap => {
+            RobustFixture::Empty | RobustFixture::DirectHeadOverlap => {
                 (head, 8, std::ptr::null_mut())
             }
-            RobustFixture::Disjoint => (node, 8, std::ptr::null_mut()),
-            RobustFixture::PendingOverlap => (head, 8 - (ROBUST_NODE_WORD as i64 * 8), node),
+            RobustFixture::Parked | RobustFixture::ParkedExit | RobustFixture::Disjoint => {
+                (node, 8, std::ptr::null_mut())
+            }
+            RobustFixture::PendingOverlap | RobustFixture::ParkedOverlap => {
+                (head, 8 - (ROBUST_NODE_WORD as i64 * 8), node)
+            }
             RobustFixture::MetadataOverlap => (node, 0, std::ptr::null_mut()),
             RobustFixture::Cycle => (node, 8, std::ptr::null_mut()),
         };
@@ -466,7 +476,46 @@ fn path_fixture_child(fixture: PathFixture) -> ! {
         if create(path.cast()) != 0 || (fixture == PathFixture::Race && create(path.cast()) != 0) {
             libc::_exit(84);
         }
+        if fixture == PathFixture::Robust(RobustFixture::Parked)
+            && libc::syscall(
+                libc::SYS_futex,
+                mapping,
+                (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as libc::c_long,
+                1usize,
+                0usize,
+                0usize,
+                0usize,
+            ) != 1
+        {
+            libc::_exit(89);
+        }
         libc::_exit(if fixture.admits_robust_open() { 0 } else { 85 });
+    }
+}
+
+fn wait_exited_without_consuming(tid: libc::pid_t, deadline: Instant) {
+    loop {
+        let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    tid as libc::id_t,
+                    info.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG | libc::__WALL,
+                )
+            },
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+        let info = unsafe { info.assume_init() };
+        if unsafe { info.si_pid() } == tid {
+            assert_eq!(info.si_code, libc::CLD_KILLED);
+            return;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -475,7 +524,7 @@ fn run_path_fixture(fixture: PathFixture) {
     let raced = RACED.to_str().unwrap();
     assert!(!fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
     let deadline = Instant::now() + Duration::from_secs(3);
-    let mut group = match TraceGroup::fork(deadline).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
         ForkedTrace::Child => path_fixture_child(fixture),
         ForkedTrace::Parent(group) => group,
     };
@@ -487,6 +536,7 @@ fn run_path_fixture(fixture: PathFixture) {
     let mut guarded_open = None;
     let mut peer_held = false;
     let mut registering_robust = false;
+    let mut peer_woke = false;
     loop {
         match next_event(&mut group) {
             TraceEvent::Spawn {
@@ -531,6 +581,16 @@ fn run_path_fixture(fixture: PathFixture) {
                         }
                         libc::SYS_futex => guard.park_futex().unwrap(),
                         number => panic!("unexpected writer registration {number}"),
+                    }
+                    if fixture == PathFixture::Robust(RobustFixture::ParkedExit) {
+                        let tid = group.tasks[task.slot].unwrap().tid;
+                        group.proc.attest_wait(&group, tid, call).unwrap();
+                        assert_eq!(unsafe { libc::kill(tid, libc::SIGKILL) }, 0);
+                        wait_exited_without_consuming(tid, deadline);
+                        assert!(group.proc.attest_wait(&group, tid, call).is_err());
+                        retire(&mut group, deadline);
+                        assert!(!fs::exists(inspected).unwrap());
+                        break;
                     }
                     peer_held = true;
                     assert!(group.resume(leader, false).unwrap().is_ready());
@@ -590,7 +650,23 @@ fn run_path_fixture(fixture: PathFixture) {
                 assert!(fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
                 assert!(group.resume(peer.unwrap(), false).unwrap().is_ready());
             }
-            TraceEvent::SyscallExit { task, failed, .. } => {
+            TraceEvent::SyscallExit {
+                task,
+                value,
+                failed,
+            } => {
+                if Some(task) == peer
+                    && peer_held
+                    && fixture == PathFixture::Robust(RobustFixture::Parked)
+                {
+                    assert!(!failed);
+                    assert_eq!(
+                        value, 0,
+                        "the original futex wait must return after the wake"
+                    );
+                    peer_woke = true;
+                    continue;
+                }
                 if Some(task) == peer && registering_robust && fixture.keeps_robust_peer_stopped() {
                     assert!(!failed);
                     registering_robust = false;
@@ -603,6 +679,17 @@ fn run_path_fixture(fixture: PathFixture) {
             TraceEvent::Exit { task, status: 0 }
                 if fixture.admits_robust_open() && task == leader =>
             {
+                if fixture == PathFixture::Robust(RobustFixture::Parked) && !peer_woke {
+                    let TraceEvent::SyscallExit {
+                        task,
+                        value: 0,
+                        failed: false,
+                    } = next_event(&mut group)
+                    else {
+                        panic!("one wake must complete the parked wait");
+                    };
+                    assert_eq!(Some(task), peer);
+                }
                 retire(&mut group, deadline);
                 assert_eq!(fs::read(inspected).unwrap(), b"descendant");
                 break;
@@ -623,11 +710,7 @@ fn native_selected_trace_guards_shared_path_through_kernel_open() {
 #[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
 fn native_selected_trace_refuses_shared_kernel_writer_ranges() {
     retire_fixture_privileges();
-    for fixture in [
-        PathFixture::CloneTid,
-        PathFixture::RegisterTid,
-        PathFixture::Robust(RobustFixture::Parked),
-    ] {
+    for fixture in [PathFixture::CloneTid, PathFixture::RegisterTid] {
         run_path_fixture(fixture);
     }
 }
@@ -643,6 +726,19 @@ fn native_selected_trace_proves_stopped_robust_futex_targets() {
         RobustFixture::MetadataOverlap,
         RobustFixture::DirectHeadOverlap,
         RobustFixture::Cycle,
+    ] {
+        run_path_fixture(PathFixture::Robust(fixture));
+    }
+}
+
+#[test]
+#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
+fn native_selected_trace_attests_parked_robust_owners_without_interrupting_wait() {
+    retire_fixture_privileges();
+    for fixture in [
+        RobustFixture::Parked,
+        RobustFixture::ParkedOverlap,
+        RobustFixture::ParkedExit,
     ] {
         run_path_fixture(PathFixture::Robust(fixture));
     }

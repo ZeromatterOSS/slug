@@ -96,6 +96,7 @@ query plus locked generate remain open.
 [selected-trace-guard]: wp1225-selected-trace-guard-2026-11-30.json
 [kernel-writers]: wp1225-selected-kernel-writers-2026-11-30.json
 [robust-futex]: wp1225-selected-robust-futex-2026-11-30.json
+[parked-robust]: wp1225-selected-parked-robust-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -317,7 +318,13 @@ metadata that survives the checks. Direct writes and robust targets must be
 disjoint from list metadata and pathname bytes. Native empty and nonempty lists
 pass. Overlaps and cycles refuse. [Robust futex receipt][robust-futex].
 
-Parked robust owners, external writers, finite syscall/FD/ABI coverage and
+An untimed private futex waiter can coexist with guarded openat. PID 1 reads
+the exact inactive syscall and exit flag from one pinned proc task directory
+before checking robust targets. A single wake completes the original wait.
+An overlapping pending target and an exited waiter refuse.
+[Parked futex receipt][parked-robust].
+
+External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their
 real errno. Unowned access invalidates the attempt even if a child handles

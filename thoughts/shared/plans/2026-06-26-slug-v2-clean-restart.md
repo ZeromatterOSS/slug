@@ -48,11 +48,12 @@ Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
 Protected O3 checks passed paired runtime/scratch attachment and guarded openat
-with stopped robust-futex owners. The self-query still stops at crate-universe's
-first scratch path operation. Runtime closure, access mediation, confined
-execution and capture, broader Rust coverage, Slug closure, Stage 10 and
-whole-goal memory fit remain open. Finish correctness before resuming broader
-performance work. [Robust futex receipt](./slug-v2-subplans/wp1225-selected-robust-futex-2026-11-30.json).
+with stopped or privately parked robust-futex owners. The self-query still
+stops at crate-universe's first scratch path operation. Runtime closure,
+access mediation, confined execution and capture, broader Rust coverage,
+Slug closure, Stage 10 and whole-goal memory fit remain open. Finish
+correctness before resuming broader performance work.
+[Parked futex receipt](./slug-v2-subplans/wp1225-selected-parked-robust-2026-11-30.json).
 
 ### Bootstrap command queue
 

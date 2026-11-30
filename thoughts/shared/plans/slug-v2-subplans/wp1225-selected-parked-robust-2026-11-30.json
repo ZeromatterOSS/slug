@@ -1,0 +1,77 @@
+{
+  "base": "1a7d96bc36b787ac04452f0ee5e2dd8ee53b41c8",
+  "prior": "wp1225-selected-robust-futex-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 OPENAT proof for private untimed futex waits.",
+  "owner": "Pin PID 1 procfs. Close the pin in the fork child. Confirm the exact inactive syscall from a pinned task directory, then read the monotone PF_EXITING flag before following robust links. The native v7.2 ABI sets the flag before robust cleanup. The tracer leaves the original wait queued.",
+  "proof": "A nonempty disjoint parked list permits a guarded open. A single wake completes the original waiter. An overlapping pending target refuses. After an actual SIGKILL and observed exit, the same waiter fails attestation.",
+  "kernel": [
+    "https://github.com/torvalds/linux/blob/v7.2/lib/syscall.c#L65-L82",
+    "https://github.com/torvalds/linux/blob/v7.2/kernel/exit.c#L891-L924",
+    "https://github.com/torvalds/linux/blob/v7.2/fs/proc/array.c#L555-L566"
+  ],
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "core": {
+      "passed": 90,
+      "elapsed_ms": 5543,
+      "executable_sha256": "e74fa003a521ce3b439a9e9f30bc50ffcb350aea6c3d8645941737841cfcd4bb"
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "native_trace_ms": {
+      "native_selected_trace_attests_parked_robust_owners_without_interrupting_wait": 65,
+      "native_selected_trace_proves_stopped_robust_futex_targets": 117,
+      "native_selected_trace_refuses_shared_kernel_writer_ranges": 36,
+      "native_selected_trace_guards_shared_path_through_kernel_open": 25,
+      "native_selected_trace_stops_fork_clone_and_vfork_before_create": 117
+    },
+    "protected_control_ms": {
+      "runtime": 104,
+      "scratch": 93,
+      "archive": 1025
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "85e954eed45654002eb53f96d26696e59d26f00c3523b03c76ff526b9dd4de07",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7482,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "09f7560dad570990db211dd88cf53b1d013282c6a140ecb4756d41390a916817",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, scratch path lacks get_child"
+  },
+  "open": "External writers, other waits and syscall shapes, FD admission, runtime closure, execution/capture and query plus locked generate. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-parked-robust.qhRDEN/native_selected_trace_attests_parked_robust_owners_without_interrupting_wait.stdout",
+      274,
+      "66a248af05206584c00e09537f8c60479f3702f4893700338495639c38e518bf"
+    ],
+    [
+      "/var/tmp/slug-wp425-parked-robust.qhRDEN/core.stdout",
+      11340,
+      "2fcf41e45cdd4ac2c351ea81024e392d0a35ee19528157440f1ed505edac0678"
+    ],
+    [
+      "/var/tmp/slug-wp425-parked-robust.qhRDEN/self/source-agreement.sha256",
+      674,
+      "b0cbfa42def35f5e05f730386d6e8d5999422cba9fb92a30e5850c95341da087"
+    ],
+    [
+      "/var/tmp/slug-wp425-parked-robust.qhRDEN/self/cquery.stderr",
+      818,
+      "09f7560dad570990db211dd88cf53b1d013282c6a140ecb4756d41390a916817"
+    ]
+  ]
+}

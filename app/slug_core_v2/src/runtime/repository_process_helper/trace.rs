@@ -13,6 +13,10 @@ use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 #[path = "trace_entry.rs"]
 mod entry;
 
+#[path = "trace_proc.rs"]
+mod procfs;
+pub(super) use procfs::TraceProc;
+
 #[path = "trace_robust.rs"]
 mod robust;
 #[path = "trace_writers.rs"]
@@ -189,7 +193,7 @@ enum Stop {
 enum Step {
     Boundary,
     Syscall { number: u32, effect: Effect },
-    FutexWait,
+    FutexWait(SyscallEntry),
 }
 
 impl Step {
@@ -266,6 +270,7 @@ pub(super) struct TraceGroup {
     generation: u64,
     exclusive: Option<TaskId>,
     deadline: Instant,
+    proc: TraceProc,
     retiring: bool,
     reaped: bool,
     _tracer_thread: PhantomData<*mut ()>,
@@ -279,7 +284,7 @@ pub(super) enum ForkedTrace {
 impl TraceGroup {
     /// Binds the PID returned by this supervisor's fresh trusted fork.
     /// The caller owns the namespace and retains backing through outer reap.
-    fn new(main: libc::pid_t, deadline: Instant) -> io::Result<Self> {
+    fn new(main: libc::pid_t, deadline: Instant, proc: TraceProc) -> io::Result<Self> {
         if main <= 1 || unsafe { libc::getpid() } != 1 {
             return Err(invalid());
         }
@@ -288,6 +293,7 @@ impl TraceGroup {
             generation: 0,
             exclusive: None,
             deadline,
+            proc,
             retiring: false,
             reaped: false,
             _tracer_thread: PhantomData,
@@ -298,15 +304,19 @@ impl TraceGroup {
 
     /// The first child must come from the kernel fork directly. A libc fork
     /// wrapper can register a robust-list writer before the initial stop.
-    pub(super) fn fork(deadline: Instant) -> io::Result<ForkedTrace> {
+    pub(super) fn fork(deadline: Instant, proc: TraceProc) -> io::Result<ForkedTrace> {
         if unsafe { libc::getpid() } != 1 {
             return Err(invalid());
         }
         match unsafe { libc::syscall(libc::SYS_fork) } {
-            0 => Ok(ForkedTrace::Child),
+            0 => {
+                drop(proc);
+                Ok(ForkedTrace::Child)
+            }
             pid if pid > 1 => Ok(ForkedTrace::Parent(Self::new(
                 pid as libc::pid_t,
                 deadline,
+                proc,
             )?)),
             _ => Err(io::Error::last_os_error()),
         }
@@ -523,7 +533,7 @@ impl TraceGroup {
     }
 
     fn finish_step(&mut self, id: TaskId, step: Step) -> io::Result<()> {
-        if step == Step::FutexWait {
+        if matches!(step, Step::FutexWait(_)) {
             return Ok(());
         }
         if self.exclusive.take() != Some(id) {
@@ -595,7 +605,7 @@ impl TraceGroup {
         }
         ptrace(libc::PTRACE_SYSCALL as u32, task.tid, 0, deliver as usize)?;
         self.set_state(task.id, TaskState::Running(step));
-        if step != Step::FutexWait {
+        if !matches!(step, Step::FutexWait(_)) {
             self.exclusive = Some(task.id);
         }
         Ok(())
