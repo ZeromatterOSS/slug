@@ -522,7 +522,8 @@ fn utils_digest(result: &ConfiguredNodeResult) -> [u8; 32] {
 }
 
 fn prove_callback_mode(observed: bool) {
-    let (root, _archives) = workspace();
+    let (root, archives) = workspace();
+    let archive_parent = archives.path().parent().unwrap();
     let runtime = test_runtime(&root).unwrap();
     let fast = configured(false);
     // Establish the warm-source baseline once before comparing the selected
@@ -581,7 +582,7 @@ fn prove_callback_mode(observed: bool) {
             .keys()
             .any(
                 |demand| demand.namespace() == PathObservationNamespace::Host
-                    && demand.path().as_path() == Path::new("/tmp")
+                    && demand.path().as_path() == archive_parent
                     && matches!(
                         demand.operation(),
                         PathObservationOperation::DirectoryTraversal
@@ -589,7 +590,7 @@ fn prove_callback_mode(observed: bool) {
                     )
                     && fresh_inputs.path_observations.get(demand).is_some()
             ),
-        "the Host ancestor remains observed through traversal or its metadata fallback"
+        "the archive parent {archive_parent:?} remains observed through traversal or its metadata fallback"
     );
     check(&fresh, "rust_fresh_consumer", "A", false);
     assert!(

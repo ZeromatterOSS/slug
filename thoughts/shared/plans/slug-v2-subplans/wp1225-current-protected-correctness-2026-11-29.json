@@ -1,0 +1,104 @@
+{
+  "source": "dec4453c7a66e30da30fdea6949d77cca15d823c",
+  "prior": [
+    "wp1225-current-correctness-recheck-2026-11-29.json",
+    "wp1225-selected-source-bridge-acceptance-2026-11-08.json",
+    "wp1225-installed-lease-quota-sweep-2026-11-29.json",
+    "wp1225-cas-worker-acceptance-2026-11-29.json",
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-current-public-rust-analysis-2026-11-29.json"
+  ],
+  "toolchain": "Pinned nightly-2025-09-14, locked offline O3 artifacts, unprivileged native host.",
+  "images_sha256": {
+    "Broad Core O3 tests": "3bfca7b9eaf2133281e79f507f0a2164126bd1d009607207caad9b06a57c6ff4",
+    "Protected Slug O3": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "Corrected callback O3 tests": "ce8c519fa414632908fade731b664c2686d44d21954b22c8fc7e7a5233f341b8",
+    "REAPI O3 tests": "f4b0ed1e0a56a48fd4a90f4c74b35808ef663fd7bc6d9a5f892c12873a664515",
+    "NativeLink 1.7.1": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "ordinary_core": {
+    "artifact_sha256": "3bfca7b9eaf2133281e79f507f0a2164126bd1d009607207caad9b06a57c6ff4",
+    "count": 1222,
+    "ignored": 113,
+    "wall_seconds": 626.418,
+    "names_sha256": "9430408bc28b8c6afc8c684ae0c2eccaf82df6b18624c7ece084292c824556c8",
+    "failed": 3,
+    "timeouts": 0,
+    "invalid_runs": 0,
+    "passed": 1219
+  },
+  "callback_correction": {
+    "file": "app/slug_core_v2/src/runtime/tests/rust_toolchain_callback_tests.rs",
+    "sha256": "5eb8a7cbab9d4491b552185183e727de8fc77980c4f73cd889de03c3825ccad6",
+    "cause": "The fixture required a Host observation of literal /tmp even when it emitted archive URLs below a private /var/tmp root. The original image passes with /tmp.",
+    "change": "Require the actual archive parent in both accepted epochs, preserving the exact traversal or metadata fallback and byte-equal observation comparisons.",
+    "replays": {
+      "selectors": [
+        "runtime::dice::tests::rust_toolchain_callback_tests::original_rust_callback_legacy_publishes_aliases_invokes_fresh_consumers_and_restores_imports",
+        "runtime::dice::tests::rust_toolchain_callback_tests::original_rust_callback_observed_publishes_aliases_invokes_fresh_consumers_and_restores_imports",
+        "runtime::dice::tests::rust_toolchain_callback_tests::original_rust_callback_publishes_aliases_invokes_fresh_consumers_and_restores_imports"
+      ],
+      "default_temporary_root": {
+        "passed": 3,
+        "wall_ns": 3068249980
+      },
+      "private_temporary_root": {
+        "passed": 3,
+        "wall_ns": 3188975664
+      }
+    },
+    "covered_core_inventory": 1222
+  },
+  "scope": "The exact current nonignored inventory runs serially with a fresh process, private fixture temporary directory and finite deadline per case. The test requiring an empty SOURCE_DATE_EPOCH receives it alone. The baseline completed the same inventory as the prior timed-out run. Its three environment-dependent assertions are covered by the corrected test-only reruns under both roots.",
+  "shard_ordered_sha256": "1e5e2968dfd96d9f0592e74684f7fbe23393ec19584c584fdceead8d2fad92bf",
+  "shard_receipt_directory": "/var/tmp/.qc.ET9zE4",
+  "protected_freshness": {
+    "workspace-recapture": {
+      "selector": "runtime::dice::repository_workspace_driver::tests::source_snapshot_tests::native_original_workspace_source_is_recaptured_across_commands",
+      "wall_ns": 113077883
+    },
+    "post-miss-drift": {
+      "selector": "action_chain::tests::nativelink_chain_rechecks_producer_sources_after_a_cache_miss",
+      "wall_ns": 64759903,
+      "ac_entries": 0
+    },
+    "held-reader": {
+      "selector": "action_chain::tests::nativelink_chain_refuses_readback_while_a_source_reader_is_held",
+      "wall_ns": 52189624,
+      "ac_entries": 0
+    }
+  },
+  "checks": [
+    "One retained original Workspace rule observes changed external Host bytes and a changed selected tool. It verifies current-only Source observation membership, a fresh lease and instance, actual process effect, exact output and bank retirement.",
+    "Fresh verifying NativeLink negatives mutate the producer Host input after the Action Cache miss and hold a source reader across staging, respectively. Both refuse before Execute, publish no workspace outputs and leave the Action Cache empty."
+  ],
+  "independent_review": "Core final review accepted actual lease transfer, rooted quota transition, supervision, confinement and release. Loading final review accepted after the current protected Workspace source replay closed its one freshness evidence gap. The callback review verified that the actual archive parent check still requires the exact repeated Host observation.",
+  "status": "Current protected correctness evidence is complete for the reviewed packet controls. Production remains Disabled. Retained Build wall time remains above the 1.25× activation threshold. Broader Rust compiler and toolchain coverage and full Slug closure remain open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.qc.ET9zE4/complete.json",
+      311,
+      "1b5cabbcae52722fad1fa23dcfc3bb6c703ab9bcc569aa47fb19cae3d4308118"
+    ],
+    [
+      "/var/tmp/.qc.ET9zE4/freshness.json",
+      564,
+      "91371545994d36ed6bb59351bbdaf9c76d4f69861493fe3430d7354552a2f855"
+    ],
+    [
+      "/var/tmp/.qc.ET9zE4/callback.json",
+      634,
+      "dad44916a70761fe03e8d91bd1627d181e2c4515dc018bba7ae58fe695ad1e1c"
+    ],
+    [
+      "/var/tmp/.qc.ET9zE4/evidence.json",
+      2704,
+      "142f692a64227c6d16e219cd1eb463b04354000945729fdecb9f0211e3385db6"
+    ]
+  ]
+}
