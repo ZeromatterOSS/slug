@@ -41,7 +41,7 @@ and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
 [File/Archive roots][root-cohorts] take 0.90–0.91 s. [Reader refills][readback-refill] saved 205 ms.
-[Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
+[Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
@@ -185,7 +185,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-retry-cohorts]: wp1225-grouped-archive-read-census-2026-11-29.json
 [root-cohorts]: wp1225-current-repository-root-cohorts-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
-[upload-phases]: wp1225-after-ack-source-upload-phases-2026-11-29.json
+[upload-phases]: wp1225-verified-upload-body-sha-2026-11-30.json
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
 [archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
 [need-repo]: wp1225-need-repository-phases-2026-11-29.json

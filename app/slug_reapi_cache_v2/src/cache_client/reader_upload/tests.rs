@@ -15,6 +15,7 @@ use super::*;
 #[derive(Default)]
 struct State {
     bytes: AtomicUsize,
+    eof_reads: AtomicUsize,
     largest_read: AtomicUsize,
     dropped: AtomicBool,
 }
@@ -62,8 +63,11 @@ impl AsyncRead for Reader {
         if std::mem::take(&mut self.interrupted) {
             return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
         }
-        if self.data.is_empty() && self.error_at_end {
-            return Poll::Ready(Err(io::Error::other("reader failed")));
+        if self.data.is_empty() {
+            self.state.eof_reads.fetch_add(1, Ordering::SeqCst);
+            if self.error_at_end {
+                return Poll::Ready(Err(io::Error::other("reader failed")));
+            }
         }
         let len = self.data.len().min(buf.remaining()).min(self.step);
         buf.put_slice(&self.data[..len]);
@@ -86,7 +90,7 @@ async fn record(
         "instance/uploads/id/blobs/digest".into(),
         2,
         |mut rx| async move {
-            while let Some(request) = rx.recv().await {
+            while let Some(request) = rx.next().await {
                 recorded.lock().unwrap().push(request);
             }
             Ok(bytestream::WriteResponse {
@@ -101,7 +105,7 @@ async fn record(
 
 #[tokio::test]
 async fn verified_reader_offsets_eof_and_empty_finish_match_wire_contract() {
-    for data in [b"abcde".as_slice(), b""] {
+    for data in [b"abcde".as_slice(), b"abcd", b""] {
         let mut reader = Reader::new(data);
         reader.step = 1;
         reader.interrupted = true;
@@ -146,6 +150,105 @@ async fn source_corruption_truncation_growth_and_read_failure_never_finish() {
         assert!(state.bytes.load(Ordering::SeqCst) <= 6);
         assert!(state.dropped.load(Ordering::SeqCst));
     }
+}
+
+#[tokio::test]
+async fn final_read_failure_or_growth_takes_precedence_over_a_bad_checksum() {
+    let expected = ReapiDigest::of_bytes(b"abcd");
+    for (data, fail, message) in [
+        (b"abce".as_slice(), true, "reader failed"),
+        (b"abcex", false, "exceeds declared"),
+    ] {
+        let mut reader = Reader::new(data);
+        reader.error_at_end = fail;
+        let (result, requests) = record(reader, &expected, 4).await;
+        assert!(result.unwrap_err().to_string().contains(message));
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| !request.finish_write));
+    }
+}
+
+#[tokio::test]
+async fn pending_checksum_blocks_eof_and_an_early_response_cannot_finish() {
+    let reader = Reader::new(b"abcd");
+    let state = reader.state.clone();
+    let expected = ReapiDigest::of_bytes(b"abcd");
+    let (respond, response) = oneshot::channel();
+    let mut future = Box::pin(upload(
+        reader,
+        &expected,
+        "resource".into(),
+        2,
+        |mut rx| async move {
+            assert_eq!(rx.next().await.unwrap().data, b"ab");
+            // Model a transport task preempted after dequeue and before verification.
+            let last = rx.receiver.recv().await.unwrap();
+            assert_eq!(last.data, b"cd");
+            assert!(!last.finish_write);
+            response.await.unwrap();
+            assert!(rx.receiver.try_recv().is_err());
+            Ok(bytestream::WriteResponse { committed_size: 4 })
+        },
+    ));
+    for _ in 0..3 {
+        assert!(futures::poll!(&mut future).is_pending());
+    }
+    assert_eq!(state.bytes.load(Ordering::SeqCst), 4);
+    assert_eq!(state.eof_reads.load(Ordering::SeqCst), 0);
+    respond.send(()).unwrap();
+    let Poll::Ready(result) = futures::poll!(&mut future) else {
+        panic!("upload did not reject an early response");
+    };
+    assert!(result.unwrap_err().to_string().contains("before local"));
+    assert!(state.dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_full_nonfinal_frame_releases_its_slot_before_yielding_the_same_payload() {
+    let chunk_bytes = TransferPolicy::default().chunk_bytes;
+    let (sender, receiver) = mpsc::channel(1);
+    let (done, mut checksum) = oneshot::channel();
+    let mut requests = UploadRequests {
+        receiver,
+        checksum: Some(Checksum {
+            hash: Sha256::new(),
+            size: 2 * chunk_bytes as u64,
+            done,
+        }),
+    };
+    let first = vec![1; chunk_bytes];
+    let second = vec![2; chunk_bytes];
+    let mut hash = Sha256::new();
+    hash.update(&first);
+    hash.update(&second);
+    let owned_data = first.as_ptr();
+    sender
+        .try_send(bytestream::WriteRequest {
+            data: first,
+            ..Default::default()
+        })
+        .unwrap();
+    {
+        let mut next = std::pin::pin!(requests.next());
+        assert!(futures::poll!(&mut next).is_pending());
+        sender
+            .try_send(bytestream::WriteRequest {
+                data: second,
+                write_offset: chunk_bytes as i64,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(next.await.unwrap().data.as_ptr(), owned_data);
+    }
+    assert!(matches!(
+        checksum.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    assert_eq!(
+        requests.next().await.unwrap().write_offset,
+        chunk_bytes as i64
+    );
+    assert_eq!(checksum.await.unwrap(), hash.finalize());
 }
 
 #[tokio::test]

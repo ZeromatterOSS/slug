@@ -162,11 +162,8 @@ impl CacheClient {
             resource.clone(),
             self.policy.chunk_bytes,
             |requests| async {
-                let requests = stream::unfold(requests, |mut requests| async {
-                    requests.recv().await.map(|request| (request, requests))
-                });
                 client
-                    .write(requests)
+                    .write(requests.into_stream())
                     .await
                     .map(tonic::Response::into_inner)
                     .map_err(CacheError::Transport)
