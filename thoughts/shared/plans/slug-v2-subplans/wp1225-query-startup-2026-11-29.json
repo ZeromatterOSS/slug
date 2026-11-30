@@ -35,7 +35,7 @@
   "source_review": {
     "bazel": "9.2.0 src/main/cpp/blaze.cc RunClientServerMode launches the server if the launcher has no connection.",
     "zabel": "src/main.zig main uses two 4 KiB stack buffers, a command arena and a separate watch dispatch. src/cli/invocation.zig parseStartup scans borrowed argument slices. src/memory/command.zig separates retry backing from command-owned allocations.",
-    "slug": "app/slug_cli_v2/src/commands/mod.rs dispatch_with_startup collects arguments then clones retained strings. Query startup also selects the registry before work, so the registry must be matched when comparing launch paths."
+    "slug": "The measured baseline collects arguments then clones the strings it forwards. Match the registry when comparing Query launch paths."
   },
   "comparison_control": "A preliminary run with Slug using its default registry instead of the pinned local directory measured about 2.9 s per Slug Query. The reported pairs all explicitly use the same local registry.",
   "sha256": {
@@ -327,5 +327,24 @@
       ]
     ]
   },
-  "raw_sha256": "50a76e919efb886d71d94cc18718b2a0e97d5317600f5e33e5655f6523746002"
+  "raw_sha256": "50a76e919efb886d71d94cc18718b2a0e97d5317600f5e33e5655f6523746002",
+  "argv_ownership": {
+    "baseline": "8cc060e39369661e9a589ff8872e2f72f51244a2",
+    "change": "Compact the owned argument vector in place. Transfer the command and output-base strings, and borrow generic server paths through dispatch.",
+    "scope": "Eight output-checked executions per stock O3 CLI in ABBA order. A glibc interposer counts malloc, calloc and realloc requests. All Queries use the pinned local registry.",
+    "allocation_calls_before_after": {
+      "version": [26, 23],
+      "split_and_repeated_output_base": [61, 55],
+      "unconfigured_serve": [22, 18]
+    },
+    "one_shot_query_calls_min_max": [[210846, 210871], [210831, 210886]],
+    "finding": "Query allocation counts overlap. The result establishes dispatcher savings for the short paths.",
+    "retained_check": "Both CLIs reused a verified daemon generation across a BUILD edit with both output-base spellings and a path containing spaces.",
+    "cli_tests": {
+      "scope": "Four exact O3 tests for startup arguments, retained Query, help and version.",
+      "passed": 4,
+      "artifact_sha256": "0031bca662cd17723c0c3ef98df0e962391f14d5b0e01f7df097d985e36a5b39"
+    },
+    "raw": ["/var/tmp/slug-wp425-startup-argv.HeNWWM/allocations.json", 1884, "a17e89d252d295687e4416007927d8cc495f1a07f65279c9e53fc66199f62445"]
+  }
 }

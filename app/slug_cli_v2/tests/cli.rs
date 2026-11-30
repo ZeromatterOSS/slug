@@ -32,6 +32,44 @@ fn slug() -> Command {
     })
 }
 
+#[test]
+fn startup_output_base_preserves_last_complete_option_and_argument_order() {
+    for (args, expected) in [
+        (
+            &[
+                "--output_base=old",
+                "test",
+                "//:first",
+                "--output_base",
+                "new path",
+                "//:second",
+                "--output_base",
+            ][..],
+            "--output_base=new path",
+        ),
+        (
+            &[
+                "--output_base",
+                "old path",
+                "test",
+                "//:first",
+                "--output_base=",
+                "//:second",
+            ][..],
+            "--output_base=",
+        ),
+    ] {
+        let output = slug().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["error"], "planned_placeholder");
+        assert_eq!(
+            diagnostic["argv"],
+            serde_json::json!([expected, "//:first", "//:second"])
+        );
+    }
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

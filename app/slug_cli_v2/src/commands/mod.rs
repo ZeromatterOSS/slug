@@ -171,59 +171,51 @@ where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let mut args = args.into_iter().map(Into::into);
-    let _program = args.next();
-    let all_args: Vec<String> = args.collect();
+    let mut args: Vec<String> = args.into_iter().skip(1).map(Into::into).collect();
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
     if let RuntimeStartup::Installed { helper } = startup
-        && all_args
+        && args
             .first()
             .is_some_and(|arg| arg == installed_daemon::CHILD_ROLE)
     {
-        return serve_status(installed_daemon::child(&all_args[1..], helper));
+        return serve_status(installed_daemon::child(&args[1..], helper));
     }
-    // Collect startup flags (--output_base and its value) that appear before
-    // the subcommand, then dispatch the remaining args.
-    let mut startup_output_base: Option<String> = None;
-    let mut rest: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < all_args.len() {
-        let arg = &all_args[i];
-        if let Some(value) = arg.strip_prefix("--output_base=") {
-            startup_output_base = Some(value.to_string());
-            i += 1;
-            continue;
+    // Preserve the last complete output-base option, wherever it appears.
+    let mut output_base = None;
+    let mut expect_output_base = false;
+    args.retain_mut(|arg| {
+        if std::mem::take(&mut expect_output_base) {
+            let mut value = std::mem::take(arg);
+            value.insert_str(0, "--output_base=");
+            output_base = Some(value);
+            return false;
         }
         if arg == "--output_base" {
-            if i + 1 < all_args.len() {
-                startup_output_base = Some(all_args[i + 1].clone());
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
+            expect_output_base = true;
+            return false;
         }
-        rest.push(arg.clone());
-        i += 1;
+        if arg.starts_with("--output_base=") {
+            output_base = Some(std::mem::take(arg));
+            return false;
+        }
+        true
+    });
+    if args.first().is_some_and(|f| f == "--serve") {
+        return serve_daemon(&args[1..]);
     }
-    if rest.first().is_some_and(|f| f == "--serve") {
-        return serve_daemon(&rest[1..]);
-    }
-    // Extract the command (first non-flag in rest).
-    let command = rest.iter().position(|a| !a.starts_with('-'));
+    let command = args.iter().position(|a| !a.starts_with('-'));
     let Some(command_idx) = command else {
         help::print_help();
         return 0;
     };
-    let command = rest[command_idx].clone();
-    rest.drain(..=command_idx);
-    // Inject --output_base back into the build args if it was a startup flag.
-    if let Some(ob) = &startup_output_base {
-        rest.insert(0, format!("--output_base={ob}"));
+    let command = std::mem::take(&mut args[command_idx]);
+    args.drain(..=command_idx);
+    if let Some(output_base) = output_base {
+        args.insert(0, output_base);
     }
     match command.as_str() {
         "help" | "--help" | "-h" => {
@@ -234,12 +226,12 @@ where
             version::print_version();
             0
         }
-        "build" => build::run_with_startup(rest, startup),
-        "query" => query::run_with_startup(rest, startup),
-        "cquery" => cquery::run_with_startup(rest, startup),
-        "aquery" => aquery::run_with_startup(rest, startup),
-        "test" => test::run(rest),
-        "run" => run::run_with_startup(rest, startup),
+        "build" => build::run_with_startup(args, startup),
+        "query" => query::run_with_startup(args, startup),
+        "cquery" => cquery::run_with_startup(args, startup),
+        "aquery" => aquery::run_with_startup(args, startup),
+        "test" => test::run(args),
+        "run" => run::run_with_startup(args, startup),
         other => {
             eprintln!(
                 "{{\"error\":\"unknown_command\",\"command\":\"{}\",\"known_commands\":[\"version\",\"help\",\"build\",\"query\",\"cquery\",\"aquery\",\"test\",\"run\"]}}",
@@ -295,13 +287,13 @@ fn serve_daemon(args: &[String]) -> i32 {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if let Some(value) = arg.strip_prefix("--socket=") {
-            socket = Some(value.to_string());
+            socket = Some(value);
         } else if arg == "--socket" {
-            socket = iter.next().cloned();
+            socket = iter.next().map(String::as_str);
         } else if let Some(value) = arg.strip_prefix("--workspace=") {
-            workspace = Some(value.to_string());
+            workspace = Some(value);
         } else if arg == "--workspace" {
-            workspace = iter.next().cloned();
+            workspace = iter.next().map(String::as_str);
         }
     }
     let (Some(socket), Some(workspace)) = (socket, workspace) else {
