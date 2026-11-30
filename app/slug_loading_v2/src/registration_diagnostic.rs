@@ -205,6 +205,26 @@ pub(crate) fn write_canonical_repository_effect(
     f.write_str(out.text())
 }
 
+pub(crate) fn write_generated_repository_route(
+    f: &mut fmt::Formatter<'_>,
+    apparent_repo: Option<&slug_identity_v2::ApparentRepoName>,
+    error: &HostCanonicalRepositoryRouteError,
+) -> fmt::Result {
+    let mut out = Buffer::new();
+    let result = (|| {
+        if let Some(apparent_repo) = apparent_repo {
+            write!(
+                out,
+                "root repository load route '@{}': ",
+                apparent_repo.as_str()
+            )?;
+        }
+        walk_with_mode(&mut out, Node::Route(error), true)
+    })();
+    debug_assert!(result.is_ok() || out.stopped);
+    f.write_str(out.text())
+}
+
 enum Node<'a> {
     RootLoad(&'a HostRootRepositoryLoadRouteError),
     ApparentMapping(&'a HostCanonicalRepositoryApparentMappingError),

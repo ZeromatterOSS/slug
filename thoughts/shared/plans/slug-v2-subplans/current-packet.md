@@ -175,7 +175,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
 [macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
-[repo-values]: wp1225-production-crate-scratch-2026-11-30.json
+[repo-values]: wp1225-generated-route-diagnostic-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

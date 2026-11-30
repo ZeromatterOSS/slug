@@ -81,10 +81,22 @@ impl HostCanonicalRepositoryRouteError {
         };
         Some(error)
     }
+
+    pub(super) fn has_generated_lookup(&self) -> bool {
+        matches!(
+            self.kind,
+            HostCanonicalRepositoryRouteErrorKind::Generated { .. }
+                | HostCanonicalRepositoryRouteErrorKind::GeneratedCompute { .. }
+                | HostCanonicalRepositoryRouteErrorKind::Missing { .. }
+        )
+    }
 }
 
 impl fmt::Display for HostCanonicalRepositoryRouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.has_generated_lookup() {
+            return crate::registration_diagnostic::write_generated_repository_route(f, None, self);
+        }
         write!(
             f,
             "canonical repository route '{}': {:?}",

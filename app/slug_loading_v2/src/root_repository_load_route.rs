@@ -122,6 +122,15 @@ impl HostRootRepositoryLoadRouteError {
 
 impl fmt::Display for HostRootRepositoryLoadRouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let HostRootRepositoryLoadRouteErrorKind::LoadRoute(error) = &self.kind
+            && let Some(route) = error.generated_route_error()
+        {
+            return crate::registration_diagnostic::write_generated_repository_route(
+                f,
+                Some(&self.apparent_repo),
+                route,
+            );
+        }
         match &self.kind {
             HostRootRepositoryLoadRouteErrorKind::Root(error) => error.fmt(f),
             HostRootRepositoryLoadRouteErrorKind::LoadRoute(error)

@@ -42,9 +42,11 @@ is inferred.
 
 ## Selected extension scratch/process decision
 
-The [current production cquery](wp1225-production-crate-scratch-2026-11-30.json)
+The [current production cquery](wp1225-generated-route-diagnostic-2026-11-30.json)
 reaches crate universe and stops at its first scratch path operation. The
-selected scratch and process lifecycle remain the bootstrap prerequisite.
+command-owned runner currently reserves roots against a repository `RepoSpec`.
+An extension needs a scratch root authenticated by its selected invocation
+before it emits any specs.
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

@@ -756,6 +756,21 @@ async fn registration_diagnostic_generated_retains_identity_without_graph_render
     let text = first.diagnostic().to_string();
     assert!(text.ends_with("LoadingCompute: LEAF") && !text.contains("GRAPH_POISON"));
     assert!(first.to_string().contains("GRAPH_POISON_A")); // Discriminating old-format control.
+    let Registration::CanonicalRoute(load) = first.kind() else {
+        panic!("expected generated load");
+    };
+    let root = crate::root_repository_load_route::tests::diagnostic_load(load.clone());
+    for text in [load.to_string(), root.to_string()] {
+        assert!(text.ends_with("LoadingCompute: LEAF"));
+        assert!(!text.contains("GRAPH_POISON"));
+    }
+    let long = generated_from_missing(&a, Generated::LoadingCompute("é\\n".repeat(LIMIT).into()));
+    let Registration::CanonicalRoute(load) = long.kind() else {
+        panic!("expected generated load");
+    };
+    let long = load.to_string();
+    assert!(long.ends_with(OUTPUT_STOP));
+    assert!(long.len() <= LIMIT);
     for (kind, tail) in [
         (
             Generated::DemandCompute("cause".into()),

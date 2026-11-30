@@ -78,6 +78,17 @@ impl HostCanonicalRepositoryLoadRouteError {
         )
     }
 
+    pub(super) fn generated_route_error(&self) -> Option<&HostCanonicalRepositoryRouteError> {
+        match &self.kind {
+            HostCanonicalRepositoryLoadRouteErrorKind::Route(error)
+                if error.has_generated_lookup() =>
+            {
+                Some(error)
+            }
+            _ => None,
+        }
+    }
+
     #[doc(hidden)]
     pub fn direct_local_include_cycle(
         &self,
@@ -104,6 +115,9 @@ impl fmt::Display for HostCanonicalRepositoryLoadRouteError {
             && let Some(cycle) = definition.nonregistry_include_cycle()
         {
             return cycle.fmt(f);
+        }
+        if let Some(error) = self.generated_route_error() {
+            return error.fmt(f);
         }
         let HostCanonicalRepositoryLoadRouteErrorKind::Effect(effect) = &self.kind else {
             return write!(
