@@ -40,7 +40,7 @@ and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed path and Host cells. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
-[CPU samples and ThinLTO][readback-phases] put 38% pre-queue CPU in SHA. [Reader refills][readback-refill] saved 205 ms.
+[File/Archive roots][root-cohorts] take 0.90–0.91 s. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].
@@ -138,8 +138,8 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Six-archive, General glob and [O3 recheck][installed-quota] passed. Activation,
-Rust REAPI and Slug closure [remain open][readiness]. Count shared address spaces once.
+Six-archive, General glob and [O3 recheck][installed-quota] passed. Review activation
+correctness before profiling. Rust REAPI and Slug closure [remain open][readiness].
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] primes both daemons with empty CAS/AC.
 Wall 1.99×–2.04× vs 1.25×, RSS 0.60×–0.62×. First queue is 2.79–2.99 s later.
@@ -182,7 +182,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [retry-inputs]: wp1225-native-environment-cells-2026-11-29.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
 [native-retry-cohorts]: wp1225-grouped-archive-read-census-2026-11-29.json
-[readback-phases]: wp1225-current-cpu-and-thin-lto-2026-11-29.json
+[root-cohorts]: wp1225-current-repository-root-cohorts-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
 [upload-phases]: wp1225-after-ack-source-upload-phases-2026-11-29.json
 [native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json

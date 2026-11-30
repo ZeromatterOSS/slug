@@ -1,0 +1,88 @@
+{
+  "source": "2e9aa461bef8d660f7d3159907312777b372e64a",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": [
+    "wp1225-retained-native-operation-repeat-2026-11-29.json",
+    "wp1225-current-cpu-and-thin-lto-2026-11-29.json",
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-installed-lease-quota-sweep-2026-11-29.json"
+  ],
+  "scope": "Three protected Slug lanes use separate authenticated retained daemons. Each daemon runs exact pinned Rust CrateInfo followed by Build against a fresh verifying NativeLink 1.7.1 CAS/AC. Core, server, helper and CLI entry points use pinned nightly-2025-09-14 with opt-level 3.",
+  "validation": "All lanes verify the four pinned action outputs, the executable and the exact four required CAS input closures. Each run checks the six sealed Archive backings and packed Source bytes. The probe is temporary. The stock rebuilt image has matching ELF program headers and executable sections, equivalent embedded helper loadable sections and no probe symbol.",
+  "geometry": "Each command has 273 accepted native rows across 57 General and four Source roots. In each lane 52 roots repeat a complete reservation, File/pinned Archive sequence and finalization. Their 105 File payloads and six typed pinned Archive requests/results match. No File or Archive row selects a materialization entry. One Archive row declares a Source prefix. One separate root owns all 25 Execute calls. Four other General roots are outside the cohort. General root fingerprints include the absolute workspace, so the match is established within each lane.",
+  "cohort_ns_order": [
+    "reservation",
+    "file",
+    "pinned_archive",
+    "finalization"
+  ],
+  "lanes": [
+    {
+      "probe_sha256": "0a7ab55691f2a305a58bf144868daf83b2aa6f4ae2a456e2385db3d5b3a24c02",
+      "lane": "0-slug",
+      "build_ns": 6254823262,
+      "cohort_ns": [
+        137667204,
+        105563520,
+        364096538,
+        289695824
+      ],
+      "source_ns": 482594081
+    },
+    {
+      "probe_sha256": "0a7ab55691f2a305a58bf144868daf83b2aa6f4ae2a456e2385db3d5b3a24c02",
+      "lane": "1-slug",
+      "build_ns": 6247347624,
+      "cohort_ns": [
+        139082599,
+        109851972,
+        366576446,
+        293416663
+      ],
+      "source_ns": 477236593
+    },
+    {
+      "probe_sha256": "231202388d42a9e40117e21ee142a1702ad7c0c0c0b33c2e9b16b76ee6247404",
+      "lane": "0-slug",
+      "build_ns": 6293827086,
+      "cohort_ns": [
+        136983421,
+        119419075,
+        372354929,
+        297716875
+      ],
+      "source_ns": 487416040
+    }
+  ],
+  "timing_scope": "Operation time includes the actual work through acceptance and excludes probe fingerprinting. The first two lanes measure the cohort. The third adds terminal instrumentation. These diagnostic Build times serve neither the retained wall gate nor a reuse speedup claim.",
+  "terminal_observation": "The third lane records 57 selected General requests in each command, joined to actual roots by current lease and observation instance. All 52 cohort roots join in Build. None of the 57 had a scoped path observation group or associated Host or own-root path. Path rows are counted before deduplication and describe observations of selected materialization output. The census leaves consumed rule inputs unverified.",
+  "review": "Independent design review returned REPLAN for retained General root adoption under the current contract. Core excludes General from prior-accepted preflight. Adoption binds a current reservation, physical root and original Source scope. Matching output and terminal path geometry supplies neither current dependencies nor new command authority. Keep fresh roots and Execute.",
+  "source_comparison": {
+    "Bazel 9.2 RepositoryFetchFunction and DigestWriter": "Checks full predeclared rule semantics and current recorded inputs before an existing marker hit. Cache publication adds distinct reproducibility and physical output checks.",
+    "Zabel persisted_repository_rule_output_cache.zig": "Separates the output namespace and backing lifetime from the record of marker inputs and current external bindings."
+  },
+  "decision": "Finish independent activation correctness review and remaining correctness proofs before further optimization. A future retained-root proposal needs a bounded Loading record of inputs actually consumed on success, exact Bzlmod semantics independent of the lease, and current Core validation under the new scope with ordinary execution intact. The paired retained Bazel wall gate remains open.",
+  "closures_sha256": "d36c4a3dce104a8402887a2d27e5296249937a0a676b60dc122597788b9d5922",
+  "stock_reproduction": {
+    "outer_differing_sections": [
+      ".note.gnu.build-id",
+      ".rodata",
+      ".strtab",
+      ".symtab"
+    ],
+    "helper_differing_sections": [
+      ".note.gnu.build-id",
+      ".strtab"
+    ],
+    "outer_rodata_equal_after_embedded_helper": true,
+    "helper_bytes": 807432,
+    "program_headers_equal": true,
+    "qualified_sha256": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "rebuilt_sha256": "dd90f8685986f630f1a66940462aa3a7eea593e7198dcd0d1eb5cf21a1bdd30a"
+  },
+  "raw_manifest": [
+    "/var/tmp/slug-wp425-cohort-validation.9RwqlK/raw-manifest.json",
+    10655,
+    "2a7d77961ec2f63039dfac7494b296e60cb5ce505ce5e08dc585f2393ae34cdf"
+  ]
+}
