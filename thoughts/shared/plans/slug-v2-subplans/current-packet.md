@@ -34,7 +34,7 @@ Retire readback before cleanup. EOF permits reuse
 1 MiB requests, sorted failures and Source checks. H1/H2 Registry uses weak
 capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71).
 [NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
-Quota transfer, reader release and Host proc passed (`63f755beb75d`, `67e975d54431`).
+[Quota, reader release and nested Host proc][installed-quota] passed.
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
@@ -213,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [installed-sweep]: wp1225-remaining-core-2026-11-29.json
+[installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
 [execute-phases]: wp1225-payload-supervisor-phases-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json

@@ -43,8 +43,8 @@ action projection across cold, warm, edition change and restoration on one
 runtime within the fixed bank. Same-URL HTTPS freshness with an omitted
 checksum, repeated Workspace publication and the native Archive envelope passed.
 The installed candidate matched pinned Rust cquery and same-host Rust aquery
-through both ordinary routes. Continue the installed integration sweep and
-activation gates.
+through both ordinary routes. The integration sweep and nested Host proc
+checks passed. Retained Build timing and independent activation review remain.
 
 Production activation, Rust REAPI execution, complete Slug closure, Stage 10
 and whole-goal memory fit remain open.

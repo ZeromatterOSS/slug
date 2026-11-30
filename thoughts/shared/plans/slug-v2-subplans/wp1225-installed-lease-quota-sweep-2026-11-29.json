@@ -139,16 +139,23 @@
   },
   "confinement": {
     "selector": "native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limits",
-    "outcome": "Current full nested-Host-proc test is unproved. The normal host aliases /run/host/proc to /proc. The private wrapper establishes distinct proc mounts but maps the trusted host bwrap owner to unmapped uid 65534. The Core image admission then refuses the fixture before a payload starts. The installed end-to-end qualification passed its own narrower confinement checks.",
-    "receipt": [
-      "runtime::repository_physical_root::mount_lease::launch::tests::native_general_runner_confines_host_proc_devices_sockets_fds_and_process_limits",
-      1,
-      101,
-      16654895,
-      false
+    "core_source": "6bbaba2449aa960e7c5600fb6e8575f13cae53d2",
+    "core_sha256": "195ca1c2bc6f29ddaef58891f9bddecad0696e6bc8a748c431f6f86e2a1aeca9",
+    "installed_source": "55ce0f754bbc5f97e572b50f2c3f2451d698a309",
+    "installed_o3_sha256": "5fcecd0f2234300258ced6b5d46737dc6f1e1df2574b139e6de13122cfc8166a",
+    "environment": "Rootless Podman 5.8.7, Ubuntu 24.04, Linux 7.2.7. UID/GID 60000, zero outer capability sets, NNP and no network. The host proc filesystem is bound read-only under /run/host/proc. The container PID namespace supplies its own /proc. Both test images are mounted read-only and both launcher files retain UID 0 inside the fixture.",
+    "fixture_image": "sha256:c9d8b63c6210aa4e952cc56af2644044690cdaa334642f1db764f3ea2cd07087",
+    "bubblewrap_0_12_sha256": "6da06f152b0865172d73348c34cb88487c326ce2f21cd980fc25ff10c4dbcdfb",
+    "fixture_recovery": "Rootless image ownership corrects the earlier unmapped launcher owner. The outer OCI mask prevented Bubblewrap from mounting private proc. A minimal mount control qualified unmask=ALL for this disposable fixture before the exact replay. The payload still verifies Slug's seccomp, proc mask, capability, device and other confinement checks.",
+    "outcome": "The exact ignored selector passed after inventory preflight and a 45 s supervisor. It verified distinct Host proc masking, system call and device refusal, descriptor closure, process limits, exact backing quota and release. The installed O3 cquery repeated the protected two-Execute fixture with a nested Host proc assertion and matched the prior stdout and stderr byte for byte.",
+    "raw": [
+      ["/var/tmp/slug-wp425-nested-proc.iWRo4t/current-core.tail", 852, "683988264499384c95b3da4bdf39b8825ca5f5ea384dd6d642d519e25feeb18f"],
+      ["/var/tmp/slug-wp425-nested-proc.iWRo4t/current-installed.stdout", 105, "6d3a1a5d8a71f7667122e938f1d2073a029e79245a99ab4322c8da19bbb82bb4"],
+      ["/var/tmp/slug-wp425-nested-proc.iWRo4t/current-installed.stderr", 15, "3cd317cec612fc37967ce58f87e0a1c1e763ca260e78d1b3903508cc643ccefd"],
+      ["/var/tmp/slug-wp425-nested-proc.iWRo4t/run-container.sh", 1397, "7f84143067e229c10b0fb6418e097ba148e921b9a67bd26cc0bccaf83950973a"]
     ]
   },
-  "decision": "Carry the current lease, quota and lifecycle results into the broader integration sweep. Requalify the distinct nested proc route on a host that preserves the launcher UID requirement. The retained wall gate and independent activation review remain open.",
+  "decision": "The broader ordinary integration and distinct nested proc checks passed. The retained wall gate and independent activation review remain open.",
   "raw_columns": [
     "path",
     "bytes",
