@@ -46,8 +46,8 @@
     321.409,
     294.354
   ],
-  "validation": "32 O3 cache tests passed, including retirement while the only IO driver stops polling a pending connection. The earlier multithreaded configuration also improved eight pairs. Active-response EOF stalls and production Source deadline recovery still need candidate coverage.",
-  "next": "Verify response retirement before Source cleanup at the original deadline. Resolve bounded worker ownership and independent review before production integration.",
+  "validation": "32 O3 cache tests passed, including retirement while the only IO driver stops polling a pending connection. The earlier multithreaded configuration also improved eight pairs.",
+  "next": "Review one prepaid worker per active verification scope and a cancellation check at every response, including empty frames. Keep the current two-response limit and join before reopening Source reads.",
   "prior_trial": "wp1225-cas-stream-sha-worker-trial-2026-11-29.json",
   "raw_columns": [
     "path",
@@ -188,6 +188,48 @@
         "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/retained.tail",
         432,
         "9c7577e752d7df134bfdbff1f403807f8dff963bd341b57f0ccf53c273079816"
+      ]
+    ]
+  },
+  "deadline_lifecycle": {
+    "profile": "O3 release test on the Host scratch volume. The release-symbols build filled the shared target while archiving Core.",
+    "proof": {
+      "exact": "action_chain::readback_retirement_tests::nativelink_source_readback_retires_at_original_deadline_and_build_recovers",
+      "artifact_sha256": "d1fc5722c312cd4bb1fa516524694d19973beff85df11c2b925760f92c89fefe",
+      "modes": [
+        [
+          "baseline",
+          27.126,
+          true
+        ],
+        [
+          "candidate",
+          27.126,
+          true
+        ]
+      ]
+    },
+    "checks": "A real repository executable is read from NativeLink. A verified one-byte companion makes it the second sorted stream and the relay observes the worker while serving the executable. Held EOF trips the original 27-second work deadline. The client future, worker and peer response retire within the original cleanup window. Cache lookup, Execute and publication stay closed on failure. The same workspace succeeds after EOF and returns Source bytes, FDs and backing to baseline.",
+    "raw": [
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/lifecycle-summary.json",
+        352,
+        "109106045a652d9989eff42500440a226156677bb3220c9996af732f4f254e9c"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/lifecycle.patch",
+        6116,
+        "9901eb0ec48845993f792883e208361aa393c246ca38fd62f54ed9921c905237"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/test-lifecycle.py",
+        2320,
+        "3565268592572b5038c23ea157c2209b6bf0584c0a313cfec058ea724f0c9b2f"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/lifecycle.tail",
+        43,
+        "59c051705001fcb4193b4af4e25395c78f620c56f54307b25bdbb4709de8a39b"
       ]
     ]
   }
