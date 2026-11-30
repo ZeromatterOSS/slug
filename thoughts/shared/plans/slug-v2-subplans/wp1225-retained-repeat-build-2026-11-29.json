@@ -1,0 +1,121 @@
+{
+  "source": "a3156ca874c9413da977ac40c8f31ff220dbee87",
+  "prior": [
+    "wp1225-current-retained-recheck-2026-11-29.json",
+    "wp1225-native-environment-cells-2026-11-29.json",
+    "wp1225-earned-archive-digest-handoff-2026-11-29.json"
+  ],
+  "scope": "Pinned Bazel 9.2 and the installed uninstrumented O3 Slug image. Four isolated lanes in Bazel, Slug, Slug, Bazel order. Each authenticates one daemon through exact CrateInfo, first Build with empty NativeLink 1.7.1 CAS and Action Cache, then repeats the identical Build with the same endpoint and caches.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "images": {
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "slug": "ff12f81152c78340e49928b39b0d5f1941af06994d85e8defb4b92082275f5c3",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "columns": [
+    "lane",
+    "CrateInfo_ns",
+    "first_build_ns",
+    "first_queue_ns",
+    "repeat_build_ns",
+    "first_verified_peak_kib",
+    "repeat_verified_peak_kib"
+  ],
+  "lanes": [
+    [
+      "0-bazel",
+      10649806941,
+      2582620928,
+      1244564216,
+      41783558,
+      981688,
+      1004608
+    ],
+    [
+      "1-slug",
+      10711695619,
+      6599592402,
+      4687132175,
+      4383167166,
+      653192,
+      674056
+    ],
+    [
+      "2-slug",
+      10716395957,
+      6524741931,
+      4626082210,
+      4433860109,
+      649492,
+      678004
+    ],
+    [
+      "3-bazel",
+      10435240589,
+      3093878080,
+      1763211978,
+      38183143,
+      841212,
+      861272
+    ]
+  ],
+  "verification": "Each first Build produces four verified worker outputs and the exact published probe. Slug retains six sealed XZ backings and all eight required input closures. The repeat keeps the same daemon generation, four byte-identical Action Cache records and identical published probe.",
+  "empty_store_control": {
+    "elapsed_ns": 40795864,
+    "scope": "One Bazel lane retained a daemon and local output base after Build but used a different empty NativeLink endpoint with --nouse_action_cache. Repeat reported zero packages loaded and zero targets configured. The second store remained empty. The original harness expected four new worker results, so this lane is outside the matched same-cache comparison.",
+    "bazel_source": "9.2.0 src/main/java/com/google/devtools/build/lib/runtime/BlazeWorkspace.java drops the persistent action cache reference when useActionCache is false."
+  },
+  "decision": "Profile the cache-hot Slug Build from command entry through native preparation, cache lookup, verified output readback and publication. Repeated execution is unnecessary in the measured case. Keep the existing rooted checks and do not use the same-cache run as evidence for the empty-cache retained gate.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.rg.t3FPV8/summary.json",
+      2268,
+      "4307e027de493f7b7b3936d87879b4697f7750f1364e567c8dcd3bc1baa6f6d4"
+    ],
+    [
+      "/var/tmp/slug-wp425-repeat-build-gate.8VFQ0s/same-cache/retained.py",
+      14704,
+      "7d779eb19870eddc8c058b5a3210deef68184415cd8756aa876eaa32ba94e75e"
+    ],
+    [
+      "/var/tmp/slug-wp425-repeat-build-gate.8VFQ0s/same-cache/verified-closures.json",
+      1785,
+      "582e245f19fe37f1c9b77c696edbb059af9dd38589a0465600d8db89a5c1ee82"
+    ],
+    [
+      "/var/tmp/.rg.t3FPV8/0-bazel/repeat.json",
+      842,
+      "653179fb59fa8346bfedd775b6be4172d623f5c827a2c3ef543a7af1c65732f5"
+    ],
+    [
+      "/var/tmp/.rg.t3FPV8/1-slug/repeat.json",
+      843,
+      "1ff9485bc05692b8ccc1ca47b28a25e7c8fd2ac127b36c0b8f61e59ef905ac3f"
+    ],
+    [
+      "/var/tmp/.rg.t3FPV8/2-slug/repeat.json",
+      843,
+      "43f211b8cd5464e6440791690ed779d6abf2a8a8832c30ed9643d5ab346ab632"
+    ],
+    [
+      "/var/tmp/.rg.t3FPV8/3-bazel/repeat.json",
+      841,
+      "35210d5387a57f687978dc93724dc7d077a37e04151903dc3e5fcfce175be536"
+    ],
+    [
+      "/var/tmp/.rg.3q2MzV/0-bazel/repeat/measurement.json",
+      297,
+      "a3f90ea3255b7c7a51c2218096c20afe15f4217a3d1d5be0b1e092b11e5645d5"
+    ],
+    [
+      "/var/tmp/.rg.3q2MzV/0-bazel/repeat/build.stderr",
+      341,
+      "465c791609b879823217964b4685eef41290f212dee0ff96aab2e067bc6ed707"
+    ]
+  ]
+}

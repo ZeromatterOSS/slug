@@ -25,6 +25,7 @@
     [2.043147, 0.601077, 2789070540, 2558729062.5],
     [2.194805, 0.629621, 2968930325, 2827164369]
   ],
+  "repeat_same_remote_cache": "wp1225-retained-repeat-build-2026-11-29.json",
   "clock": "Client wall uses a monotonic clock. Component boundaries use verified NativeLink action metadata projected onto the wall window. The totals can differ by several microseconds.",
   "decision": "Keep the retained wall gate open. About 83 percent of the matched wall excess comes before the first queue. The prior pre-upload profile bounds all attempt injection at 112 ms. Keep targeting native preparation, where RootCompute and native progress consumed 1.06 and 2.05 seconds before the first upload.",
   "raw_columns": ["path", "bytes", "sha256"],
