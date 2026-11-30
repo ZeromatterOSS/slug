@@ -94,6 +94,7 @@ impl RepositoryWorkspaceProgress {
                 transcript,
                 dependencies: None,
                 body_ledger: Some(body_ledger),
+                completion_scratch_bytes: 0,
                 credit,
             },
             delete_work: DeleteWork::default(),
@@ -117,6 +118,10 @@ impl RepositoryWorkspaceProgress {
 
     pub(super) fn transcript(&self) -> &RepositoryWorkspaceTranscript {
         self.transcript.transcript()
+    }
+
+    pub(super) fn completion_scratch_bytes(&self) -> usize {
+        self.transcript.completion_scratch_bytes
     }
 
     fn check_scope(&self, supplied: &Arc<SourceServiceScope>) -> Result<(), PhysicalRootError> {

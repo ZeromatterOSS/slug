@@ -1,0 +1,32 @@
+{
+  "base": "7c8c58e15",
+  "class": "Slug-native repository metadata accounting",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "change": "Keep body lookup tables under a separate native reservation and both completion peak checks. Release their credit before returning the retained transcript.",
+  "tests": {
+    "workspace_protocol": 90,
+    "core_snapshot": 4,
+    "wire": 9,
+    "installed_native": 2,
+    "stock_installed_sha256": "3b19050fd5b2031ccc522ca74cbdc4795a3cf57c37ff2f53245e50628872f10f"
+  },
+  "configured_candidate": {
+    "retention_cap_bytes": 16777216,
+    "prior_refusal_state_versions": 73,
+    "prior_projected_metadata_bytes": 16931322,
+    "now_projected_state_versions": 229,
+    "now_projected_retained_metadata_bytes": 5590275,
+    "now_current_scratch_bytes": 11236352,
+    "now_aggregate_shortfall_bytes": 49411,
+    "stop": "File in @@rules_rust++crate+slug_crates after 207 prior records. Query and Generate passed with the local wakeup helper.",
+    "elapsed_ms": 20048
+  },
+  "open": "Bound current lookup capacity by retained body allocations and incoming occurrences. Stock Generate times out. General remains Disabled.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "retention-bzlmod.stdout": [11421, "3cabc36bf843a282d4e173d4724999f2c9f656f0d315d0941a1f60c54e0817b1"],
+    "retention-core.stdout": [716, "5e5437a61cc06eeaa3142f83dcba26c6a97d42d0e6dabac4d5e7ad53ceb7ccc5"],
+    "pinned/configured-retention-attribution.stderr": [1014, "198f1582d8dd14a69294ee102e7f89695a7e5755de8fb8efe49072bc7ab543f1"],
+    "pinned/configured-retention-final-bound.stderr": [847, "749066aa60045281e8d3267746c5d4d49e0e76226cd91e8ee3cf78b8632e05a7"]
+  }
+}

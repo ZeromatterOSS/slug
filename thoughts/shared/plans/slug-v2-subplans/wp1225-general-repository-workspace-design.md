@@ -1015,8 +1015,11 @@ state_versions * minimum_state_metadata <= retained_metadata <= metadata_limit
 ```
 
 The existing16MiB metadata limit therefore supplies a finite layout-derived
-history bound. All state/record tables, transfer overlap, operation/result
-metadata and canonicalization scratch remain charged. Residual command budgets
+history bound. State and record tables, transfer overlap and operation/result
+metadata remain charged. Body canonicalization tables have a Core reservation
+through completion and count for the local and command-wide metadata peaks.
+Completed history excludes that released scratch. The [pinned cquery replay](wp1225-completion-scratch-2026-11-30.json)
+now reaches File record 208 of the crate hub. Residual command budgets
 subtract other transcripts' complete metadata/body charges once; they do not
 subtract version counts again from a metadata-derived residual ceiling.
 Keep every initial state, predecessor, successor and record; sealed, equal and

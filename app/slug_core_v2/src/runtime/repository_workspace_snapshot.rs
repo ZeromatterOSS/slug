@@ -111,6 +111,7 @@ pub(super) struct CreditedWorkspaceTranscript {
     pub(super) transcript: RepositoryWorkspaceTranscript,
     pub(super) dependencies: Option<Arc<NativeReadViewDependencies>>,
     pub(super) body_ledger: Option<Arc<NativeBodyLedger>>,
+    pub(super) completion_scratch_bytes: usize,
     pub(super) credit: resources::ResourceCredit,
 }
 impl CreditedWorkspaceTranscript {
@@ -213,20 +214,15 @@ impl CapturedWorkspaceSnapshot<'_> {
         } else {
             None
         };
-        let storage = if body_ledger.is_some() {
-            transcript.completion_body_covered_storage_partition(
+        let (storage, scratch) = if body_ledger.is_some() {
+            transcript.completion_body_covered_storage_parts(
                 request,
                 result,
                 snapshot.mode,
                 &snapshot.entries,
             )
         } else {
-            transcript.completion_storage_partition(
-                request,
-                result,
-                snapshot.mode,
-                &snapshot.entries,
-            )
+            transcript.completion_storage_parts(request, result, snapshot.mode, &snapshot.entries)
         }
         .map_err(PhysicalRootError::Protocol)?;
         let forecast = match &dependencies {
@@ -243,6 +239,7 @@ impl CapturedWorkspaceSnapshot<'_> {
             0,
             0,
         )?;
+        let completion_scratch = snapshot.resources.reserve(scratch, 0, 0)?;
         let entries = std::mem::take(&mut input.snapshot.entries);
         let completed = transcript
             .complete(
@@ -252,6 +249,7 @@ impl CapturedWorkspaceSnapshot<'_> {
                 entries,
             )
             .map_err(PhysicalRootError::Protocol)?;
+        drop(completion_scratch);
         if let Some(ledger) = &body_ledger {
             // Completed transcript is a local declared AFTER the still-armed
             // input guard, so refusal drops all canonical raw owners first.
@@ -265,6 +263,7 @@ impl CapturedWorkspaceSnapshot<'_> {
             transcript: completed,
             dependencies,
             body_ledger,
+            completion_scratch_bytes: scratch,
             credit: permanent,
         })
     }

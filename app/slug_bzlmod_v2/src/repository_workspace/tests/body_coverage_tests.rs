@@ -288,6 +288,12 @@ fn epoch_body_projections_replace_only_the_validated_slot_and_preserve_sources()
         .publish_completed(b1)
         .unwrap();
     let a2 = write(&a1, b"AA").unwrap();
+    let transcript_headroom =
+        epoch.limits().unwrap().metadata_bytes() - a2.retention().metadata_bytes();
+    assert_eq!(
+        epoch.publish_body_covered_storage_partition(&a2, transcript_headroom),
+        Err(RepositoryWorkspaceError::RetentionLimit),
+    );
     assert_eq!(
         difference(
             epoch.storage_partition().unwrap(),
@@ -298,7 +304,9 @@ fn epoch_body_projections_replace_only_the_validated_slot_and_preserve_sources()
     assert_eq!(
         difference(
             epoch.publish_storage_partition(&a2).unwrap(),
-            epoch.publish_body_covered_storage_partition(&a2).unwrap()
+            epoch
+                .publish_body_covered_storage_partition(&a2, 0)
+                .unwrap()
         ),
         6
     );

@@ -923,7 +923,10 @@ impl RepositoryWorkspaceCommand {
         self.check_transcript_body_coverage(progress.transcript(), &self.scope, &|| true)?;
         let forecast = self
             .epoch()
-            .publish_body_covered_storage_partition(progress.transcript())
+            .publish_body_covered_storage_partition(
+                progress.transcript(),
+                progress.completion_scratch_bytes(),
+            )
             .map_err(PhysicalRootError::Protocol)?
             .owned_bytes();
         let credit =

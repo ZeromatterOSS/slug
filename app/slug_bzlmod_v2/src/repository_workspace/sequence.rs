@@ -56,6 +56,19 @@ impl RepositoryWorkspaceRetention {
         }
         Ok(())
     }
+
+    fn check_completion(
+        self,
+        limits: RepositoryWorkspaceRetentionLimits,
+        process: bool,
+        scratch: usize,
+    ) -> Result<(), RepositoryWorkspaceError> {
+        self.check(limits, process)?;
+        if add(self.metadata_bytes, scratch)? > limits.metadata_bytes {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -705,17 +718,16 @@ impl RepositoryWorkspaceTranscript {
         )?;
         retention.metadata_bytes = add(
             retention.metadata_bytes,
-            add(scratch, add(state_metadata, record_metadata)?)?,
+            add(state_metadata, record_metadata)?,
         )?;
-        retention.check(budget, mode == RepositoryWorkspaceMode::Process)?;
+        retention.check_completion(budget, mode == RepositoryWorkspaceMode::Process, scratch)?;
         if mode == RepositoryWorkspaceMode::Process && retention.body_bytes > process_body_limit {
             return Err(RepositoryWorkspaceError::RetentionLimit);
         }
         Ok((retention, refs, scratch))
     }
 
-    /// Conservative complete native lifetime guard, including the producer's
-    /// retained construction scratch. Projected source allocations are reported
+    /// Conservative complete native lifetime guard. Projected source allocations are reported
     /// separately; the borrowed walk reads lengths and never copies bodies.
     #[doc(hidden)]
     pub fn storage_partition(
@@ -757,7 +769,21 @@ impl RepositoryWorkspaceTranscript {
         mode: RepositoryWorkspaceMode,
         entries: &[RepositoryWorkspaceEntry],
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        let (retention, _, _) = self.completion_metadata(
+        let (storage, scratch) = self.completion_storage_parts(request, result, mode, entries)?;
+        storage.add_owned(scratch)
+    }
+
+    /// Split the successor forecast from its operation-local body lookup tables.
+    /// The two amounts must both be admitted before constructing the successor.
+    #[doc(hidden)]
+    pub fn completion_storage_parts(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+        result: &RepositoryWorkspaceResult,
+        mode: RepositoryWorkspaceMode,
+        entries: &[RepositoryWorkspaceEntry],
+    ) -> Result<(RepositoryWorkspaceStoragePartition, usize), RepositoryWorkspaceError> {
+        let (retention, _, scratch) = self.completion_metadata(
             request,
             result,
             mode,
@@ -798,7 +824,10 @@ impl RepositoryWorkspaceTranscript {
             request.visit_read_views(&mut |view| visit(view));
             next_sources.visit(&mut |view| visit(view));
         })?;
-        RepositoryWorkspaceStoragePartition::new(bytes, sources)
+        Ok((
+            RepositoryWorkspaceStoragePartition::new(bytes, sources)?,
+            scratch,
+        ))
     }
     pub fn completion_storage_bytes(
         &self,
@@ -894,7 +923,11 @@ impl RepositoryWorkspaceTranscript {
                         .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
                     let owner = body.control_storage_bytes();
                     retention.metadata_bytes = add(retention.metadata_bytes, owner)?;
-                    retention.check(budget, mode == RepositoryWorkspaceMode::Process)?;
+                    retention.check_completion(
+                        budget,
+                        mode == RepositoryWorkspaceMode::Process,
+                        scratch,
+                    )?;
                     if mode == RepositoryWorkspaceMode::Process
                         && retention.body_bytes > process_body_limit
                     {
@@ -1416,12 +1449,24 @@ impl RepositoryWorkspaceEpoch {
         &self,
         transcript: &RepositoryWorkspaceTranscript,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
+        self.publish_storage_with_completion_scratch(transcript, 0)
+    }
+
+    fn publish_storage_with_completion_scratch(
+        &self,
+        transcript: &RepositoryWorkspaceTranscript,
+        scratch: usize,
+    ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
         let slot = self.publish_slot(transcript)?;
         let (_, total) = self.projected_retention(
             Some(slot),
             transcript.retention,
             transcript.current().mode(),
         )?;
+        let limits = self.limits().ok_or(RepositoryWorkspaceError::Revoked)?;
+        if add(total.metadata_bytes, scratch)? > limits.metadata_bytes {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
         let sources = read_views::source_storage_bytes(|visit| {
             if let Some(active) = &self.active {
                 for (index, item) in active.transcripts.iter().enumerate() {

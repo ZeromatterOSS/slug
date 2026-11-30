@@ -71,6 +71,7 @@ fn native_three_launch_rolling_lease_handoff_waits_for_real_snapshot_and_record(
         transcript: RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap(),
         dependencies: None,
         body_ledger: None,
+        completion_scratch_bytes: 0,
         credit: initial_credit,
     };
     let mut root: Option<RepositoryPhysicalRootBuilder> = None;
@@ -305,6 +306,7 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
         transcript: RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap(),
         dependencies: None,
         body_ledger: None,
+        completion_scratch_bytes: 0,
         credit: initial_credit,
     };
     let request = initial.transcript().request(execute(&reservation)).unwrap();

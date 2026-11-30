@@ -187,7 +187,20 @@ impl RepositoryWorkspaceTranscript {
         mode: RepositoryWorkspaceMode,
         entries: &[RepositoryWorkspaceEntry],
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        let full = self.completion_storage_partition(request, result, mode, entries)?;
+        let (storage, scratch) =
+            self.completion_body_covered_storage_parts(request, result, mode, entries)?;
+        storage.add_owned(scratch)
+    }
+
+    #[doc(hidden)]
+    pub fn completion_body_covered_storage_parts(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+        result: &RepositoryWorkspaceResult,
+        mode: RepositoryWorkspaceMode,
+        entries: &[RepositoryWorkspaceEntry],
+    ) -> Result<(RepositoryWorkspaceStoragePartition, usize), RepositoryWorkspaceError> {
+        let (full, scratch) = self.completion_storage_parts(request, result, mode, entries)?;
         let mut payload = retained_payload(self)?;
         let mut visit = |body: &RepositoryWorkspaceBody| -> Result<(), RepositoryWorkspaceError> {
             payload = add(payload, body.len())?;
@@ -200,7 +213,7 @@ impl RepositoryWorkspaceTranscript {
                 visit(body)?;
             }
         }
-        without_payload(full, payload)
+        Ok((without_payload(full, payload)?, scratch))
     }
 
     #[doc(hidden)]
@@ -297,8 +310,9 @@ impl RepositoryWorkspaceEpoch {
     pub fn publish_body_covered_storage_partition(
         &self,
         transcript: &RepositoryWorkspaceTranscript,
+        completion_scratch: usize,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        let full = self.publish_storage_partition(transcript)?;
+        let full = self.publish_storage_with_completion_scratch(transcript, completion_scratch)?;
         let slot = self.publish_slot(transcript)?;
         let mut payload = retained_payload(transcript)?;
         if let Some(active) = &self.active {

@@ -829,18 +829,26 @@ fn argument_environment_archive_metadata_charge_actual_spare_storage_and_owner_a
 fn state_versions_metadata_and_retained_bodies_have_exact_plus_one_policies() {
     let t = transcript();
     let next = write(&t, b"abc").unwrap();
-    let budget =
-        RepositoryWorkspaceRetentionLimits::new(2, next.retention().metadata_bytes(), 3).unwrap();
+    let (_, scratch) = t
+        .completion_storage_parts(
+            next.records()[0].request(),
+            next.records()[0].result(),
+            RepositoryWorkspaceMode::Archive,
+            next.current().entries(),
+        )
+        .unwrap();
+    assert!(scratch > 0);
+    let peak_metadata = next.retention().metadata_bytes() + scratch;
+    let budget = RepositoryWorkspaceRetentionLimits::new(2, peak_metadata, 3).unwrap();
     let exact = RepositoryWorkspaceTranscript::new(reservation_with(7, 11, budget), 0o755).unwrap();
     let exact = write(&exact, b"abc").unwrap();
     assert_eq!(exact.retention().state_versions(), 2);
+    assert_eq!(exact.retention().metadata_bytes(), peak_metadata - scratch);
     assert_eq!(
         write(&exact, b"abc").unwrap_err(),
         RepositoryWorkspaceError::RetentionLimit
     );
-    let too_small =
-        RepositoryWorkspaceRetentionLimits::new(2, next.retention().metadata_bytes() - 1, 3)
-            .unwrap();
+    let too_small = RepositoryWorkspaceRetentionLimits::new(2, peak_metadata - 1, 3).unwrap();
     assert!(
         write(
             &RepositoryWorkspaceTranscript::new(reservation_with(7, 11, too_small), 0o755).unwrap(),
@@ -1542,6 +1550,14 @@ fn native_storage_forecast_covers_initial_unique_and_reused_completion() {
             root(),
             file("out", RepositoryWorkspaceBody::from_arc(Arc::from(body))),
         ];
+        let (retained, scratch) = t
+            .completion_storage_parts(
+                &request,
+                &RepositoryWorkspaceResult::Unit,
+                RepositoryWorkspaceMode::Archive,
+                &entries,
+            )
+            .unwrap();
         let forecast = t
             .completion_storage_bytes(
                 &request,
@@ -1550,6 +1566,7 @@ fn native_storage_forecast_covers_initial_unique_and_reused_completion() {
                 &entries,
             )
             .unwrap();
+        assert_eq!(forecast, retained.total_bytes().unwrap() + scratch);
         let next = t
             .complete(
                 request,
@@ -1558,7 +1575,7 @@ fn native_storage_forecast_covers_initial_unique_and_reused_completion() {
                 entries,
             )
             .unwrap();
-        assert!(forecast >= next.retained_storage_bytes().unwrap());
+        assert!(retained.total_bytes().unwrap() >= next.retained_storage_bytes().unwrap());
         t = next;
     }
     assert_eq!(
