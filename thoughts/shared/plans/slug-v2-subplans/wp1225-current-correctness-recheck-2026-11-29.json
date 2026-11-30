@@ -1,0 +1,151 @@
+{
+  "source": "2e9aa461bef8d660f7d3159907312777b372e64a",
+  "prior": [
+    "wp1225-current-repository-root-cohorts-2026-11-29.json",
+    "wp1225-remaining-core-2026-11-29.json",
+    "wp1225-installed-lease-quota-sweep-2026-11-29.json",
+    "wp1225-native-environment-cells-2026-11-29.json",
+    "wp1225-current-public-rust-analysis-2026-11-29.json",
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-file-bytes-lookahead-acceptance-2026-11-09.json"
+  ],
+  "toolchain": "Pinned nightly-2025-09-14, locked offline release O3, unprivileged host.",
+  "images_sha256": {
+    "Core tests": "3bfca7b9eaf2133281e79f507f0a2164126bd1d009607207caad9b06a57c6ff4",
+    "protected installed CLI": "1a11c7b5921baaa7c3e161d594e501308e9611a879c31a6c8296cf8d7f57e486",
+    "CLI tests": "401e28ffe842b74b25def62cf92b96a88e35e3dd851dd29b151f1199d334d4ac",
+    "default CLI": "0635a98a8acc273b23b0ae202cace4b88388646e353f80b790df90fb5d080c43"
+  },
+  "environment_replay": {
+    "test": "runtime::dice::repository_workspace_driver::tests::source_link_tests::native_authentic_cc_autoconf_warm_runtime_observes_environment_a_b_a_with_compacted_sources",
+    "wall_ns": 2313803678,
+    "proof": "Unchanged cc_autoconf uses two exact selected Source links and real compiler processes. One retained runtime checks the ordinary branch and Homebrew environment A/B/A, byte and identity restoration, and final release of backing, native FDs and retained credit.",
+    "sample_columns": [
+      "case",
+      "backing",
+      "peak_backing",
+      "retained",
+      "peak_retained",
+      "native_fds",
+      "peak_native_fds"
+    ],
+    "samples": [
+      [
+        0,
+        100663296,
+        4399828992,
+        2944817,
+        23253298,
+        5,
+        256
+      ],
+      [
+        1,
+        100663296,
+        4500492288,
+        2948969,
+        26218540,
+        5,
+        261
+      ],
+      [
+        2,
+        100663296,
+        4500492288,
+        2949243,
+        26223806,
+        5,
+        261
+      ],
+      [
+        3,
+        100663296,
+        4500492288,
+        2948969,
+        26223806,
+        5,
+        261
+      ]
+    ]
+  },
+  "ordinary_core": {
+    "current_focused_passed": 24,
+    "focused_scope": "Existing selectors for all 17 environment, retry and revision cases plus seven native-reader and retirement cases used by the current code changes.",
+    "current_broad_attempt": {
+      "ordinary_inventory": 1222,
+      "ignored": 113,
+      "selectors_sha256": "9430408bc28b8c6afc8c684ae0c2eccaf82df6b18624c7ece084292c824556c8",
+      "exit": 124,
+      "supervisor_seconds": 180,
+      "separate_empty_source_date_epoch_case_passed": true,
+      "coverage": "The single-process sweep exceeded its supervisor before a suite result. The prior complete 1220-case sweep remains the accepted broad evidence, with current deltas checked by the focused cases."
+    }
+  },
+  "default_cli": {
+    "passed": [
+      "cquery_one_shot_and_retained_daemon_restore_label_projection",
+      "cquery_starlark_label_daemon_recovers_after_missing",
+      "default_cquery_refuses_repository_execute_in_both_runtime_modes",
+      "typed_build_activation_publishes_cold_events_without_warm_daemon_replay"
+    ]
+  },
+  "evidence_review": "Independent correctness review identified the retained original environment replay as a missing current-source proof after the committed-cell change. The O3 exact replay passes. Current Cargo and application inputs match b9fa20ae7, whose protected Rust Build proof checks required CAS closures, pinned outputs, an executable and hit-only repeats.",
+  "open": "Production General remains Disabled. The integrated activation decision, compiler and toolchain coverage beyond the pinned Rust fixture, and the full Slug closure are open. The retained Bazel wall threshold is a separate open gate.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/core-profile.json",
+      299,
+      "5015dfae3151437c2a7ca742f6e3814bacd0c4c2a70839b8d07400cdd10093c6"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/preflight.tail",
+      190,
+      "208e83017052beda66f60b7a47ec59e46b6d7ca61ac7e51a7ce18495a3db1966"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/warm-authentic.tail",
+      1212,
+      "f9894b214f747577bfe5df319f13f5451fb835535751472a1f093b45a451ba00"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/cli-preflight.tail",
+      56,
+      "d3de99936612be438931e4aebac8c78ec23b081e8d66cc5460d0e9fa599e0e9b"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/cli-tests.tail",
+      411,
+      "13eaee1ab9a56541f81a9a11c1942e8c664dd5558773524690cea044209e21d9"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/neighbors-preflight.tail",
+      57,
+      "24f46c8c2cbc208303352e763695553b51b37fad0b67aeef3c7778a30329beae"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/neighbors.tail",
+      2918,
+      "6d34d03e09f286a547218b41129cf68a578c32bb51dc0a99348cae5d9918d1d0"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/ordinary-preflight.tail",
+      59,
+      "4363b8b7522fd091dea97fb48a6a3c0a183e9b3f5e731a938cb80c1cef9b0ab5"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/ordinary.tail",
+      2060,
+      "31109f5a7d0e0fda001034c72fac7dc5d58117de3bd8afa4752414c811983fec"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-correctness.Ydpzlr/empty-epoch.tail",
+      116,
+      "7a344916a91eaf7e40e65275b94dce2fedde369cdece1f44aec3b1fab325054a"
+    ]
+  ]
+}
