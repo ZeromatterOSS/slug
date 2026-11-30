@@ -27,6 +27,20 @@
     "ordered_replay_shards_sha256": "c1df347985fec16f5049330ae5227bbfae02117a545782e23f7fb01aa9f447d0",
     "raw": ["/tmp/slug-wp425-core-original-failures.Xfxenf/complete.json", 125, "7b5b8852b1031d3dd489ba353b0b8728d1d249d255ad81ef088f847f8ce1cf98"]
   },
+  "ordinary_qualification": {
+    "core_source": "6bbaba2449aa960e7c5600fb6e8575f13cae53d2",
+    "installed_slug_sha256": "04004c90bb367b13696f0664dac2382ae2c108cf04fe026967c4b49c197ec6bc",
+    "method": "Exact preflight and serial replay on the same Core assertion binary. The recorded workspace-status case receives empty SOURCE_DATE_EPOCH. Regenerate the ordinary set from the executable inventory.",
+    "ordinary": 1220,
+    "passed": 1220,
+    "ignored": 113,
+    "environment_recovery": "The initial clean environment omitted USER. All 19 failures required the native workspace-status identity. Replaying the exact failures with the host USER restored passed in 3.739 seconds.",
+    "ordered_replay_shards_sha256": ["eab0ba4187a7a9eac419b9ed84558ac1fe970d591672e56b6896b86e9de19a03", "e1d77c2139014369169c34620c924cfe49dd5404bb84d0c242ad37a1d546838d"],
+    "raw": [
+      ["/tmp/slug-wp425-core-qualification.yNWveB/complete.json", 312, "47ca6e6dfd1ed0d425f88fffbbffd5c605df4d9dc1685bdfa474d8e140b6ab29"],
+      ["/tmp/slug-wp425-core-host-user.449R5i/complete.json", 305, "77f2fb00671c52c6c2654cec3d525a181b61ba620dd70041208ce1861624ae98"]
+    ]
+  },
   "raw_columns": [
     "path",
     "bytes",
