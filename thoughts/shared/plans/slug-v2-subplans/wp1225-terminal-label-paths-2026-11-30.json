@@ -15,5 +15,17 @@
     "direct_dependent_seconds": 111.41,
     "independent_review": "Accepted capture after binding validation, success-only visibility, exact discriminator and original prefix assertions."
   },
+  "external_reads": {
+    "baseline": "3e7ec7d6b41e1c8b93e6fc4dd2fbf556f5049c5c",
+    "discriminator": "After an accepted File, a successful original reads external Label and Host bytes. Same-length changes to consumed rows change their exact records with equal paths and workspace realization. Unused rows leave the record equal. Each missing row requests its exact typed input.",
+    "scope": "This test injects prepared byte rows into the evaluator. Rooted byte acquisition uses the existing observation path. Host existence, which candidate selection and apparent mapping still need their own coverage.",
+    "loading_harness_sha256": "f5845e42a486b9927a225c2225b0a20238442414fade45f13d43f04792efe394",
+    "loading_compile_seconds": 32.18,
+    "loading_exact_passed": 48,
+    "loading_test_seconds": 0.09,
+    "direct_dependent": "slug_core_v2 O3 release library build passed",
+    "direct_dependent_seconds": 5.82,
+    "independent_review": "Accepted exact bytes, lookup order, and invocation-only scope."
+  },
   "decision": "Production General remains Disabled. Keep new reservation and Execute semantics. Retained root eligibility still requires complete consumed inputs, lease-independent rule identity and Core validation under current scope."
 }

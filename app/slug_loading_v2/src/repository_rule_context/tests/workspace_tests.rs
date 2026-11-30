@@ -102,14 +102,6 @@ fn attempt_selected(
     paths: &PreparedRepositoryLabelPaths,
     selected: RepositoryMaterializationResultEpoch,
 ) -> RepositoryRuleInvocationAttempt {
-    let manifest = invocation_manifest();
-    let module = freeze_bzl(&manifest, source, None);
-    let implementation = unsafe {
-        module
-            .get("implementation")
-            .unwrap()
-            .unchecked_frozen_value()
-    };
     let mut bindings = PreparedRepositoryWorkspaceBindings::new();
     for address in paths.keys() {
         if let Some(entry) = selected.entry_for_repository(address.repo()) {
@@ -122,11 +114,28 @@ fn attempt_selected(
     let input = workspace_input(epoch, demand)
         .unwrap()
         .with_workspace_bindings(bindings);
+    invoke_with_prepared(source, input, paths, &SmallMap::new())
+}
+
+fn invoke_with_prepared(
+    source: &str,
+    input: RepositoryRuleInvocationInput,
+    paths: &PreparedRepositoryLabelPaths,
+    sources: &PreparedRepositoryLabelSources,
+) -> RepositoryRuleInvocationAttempt {
+    let manifest = invocation_manifest();
+    let module = freeze_bzl(&manifest, source, None);
+    let implementation = unsafe {
+        module
+            .get("implementation")
+            .unwrap()
+            .unchecked_frozen_value()
+    };
     invoke_repository_rule_with_host_paths(
         implementation,
         &manifest,
         paths,
-        &SmallMap::new(),
+        sources,
         &SmallMap::new(),
         &SmallMap::new(),
         input,
@@ -140,6 +149,31 @@ fn attempt_selected(
 }
 fn entry(path: &str, mode: u16, node: RepositoryWorkspaceNode) -> RepositoryWorkspaceEntry {
     RepositoryWorkspaceEntry::new(path.into(), mode, node).unwrap()
+}
+
+fn complete_file(
+    epoch: &RepositoryWorkspaceEpoch,
+    need: &slug_bzlmod_v2::RepositoryWorkspaceOperationDemand,
+) -> RepositoryWorkspaceEpoch {
+    assert!(need.file_tail().is_empty());
+    let request = need.request();
+    let RepositoryWorkspaceOperation::File { path, body, mode } = request.operation() else {
+        panic!("expected a File observation");
+    };
+    let mut rows = request.predecessor().entries().to_vec();
+    rows.push(entry(
+        path,
+        *mode,
+        RepositoryWorkspaceNode::File(body.clone()),
+    ));
+    epoch
+        .complete(
+            request.as_ref().clone(),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Archive,
+            rows,
+        )
+        .unwrap()
 }
 #[tokio::test]
 async fn ordered_files_preserve_the_first_observation_and_replay() {
@@ -593,41 +627,20 @@ def implementation(ctx):
         panic!("File needs an accepted record before the external Label can resolve");
     };
     assert!(need.selected_entries().is_empty());
-    assert!(need.file_tail().is_empty());
-    let request = need.request();
-    let RepositoryWorkspaceOperation::File {
-        path: output,
-        body,
-        mode,
-    } = request.operation()
-    else {
-        panic!("expected a File observation");
-    };
-    let mut rows = request.predecessor().entries().to_vec();
-    rows.push(entry(
-        output,
-        *mode,
-        RepositoryWorkspaceNode::File(body.clone()),
-    ));
-    let epoch = epoch
-        .complete(
-            request.as_ref().clone(),
-            RepositoryWorkspaceResult::Unit,
-            RepositoryWorkspaceMode::Archive,
-            rows,
-        )
-        .unwrap();
+    let epoch = complete_file(&epoch, &need);
 
     let baseline = run(&epoch, &paths).unwrap();
-    assert_eq!(baseline.consumed_label_paths.len(), 1);
-    assert_eq!(baseline.consumed_label_paths.get(&used), paths.get(&used));
+    assert_eq!(baseline.consumed_inputs.label_paths.len(), 1);
+    assert_eq!(
+        baseline.consumed_inputs.label_paths.get(&used),
+        paths.get(&used)
+    );
+    assert!(baseline.consumed_inputs.label_reads.is_empty());
+    assert!(baseline.consumed_inputs.host_reads.is_empty());
 
     paths.insert(unused, path("other-replaced", instance));
     let unused_changed = run(&epoch, &paths).unwrap();
-    assert_eq!(
-        unused_changed.consumed_label_paths,
-        baseline.consumed_label_paths
-    );
+    assert_eq!(unused_changed.consumed_inputs, baseline.consumed_inputs);
     assert_eq!(
         unused_changed.workspace_realization,
         baseline.workspace_realization
@@ -635,14 +648,14 @@ def implementation(ctx):
 
     paths.insert(used.clone(), path("data-replaced", instance));
     let used_changed = run(&epoch, &paths).unwrap();
-    assert_eq!(used_changed.consumed_label_paths.len(), 1);
+    assert_eq!(used_changed.consumed_inputs.label_paths.len(), 1);
     assert_eq!(
-        used_changed.consumed_label_paths.get(&used),
+        used_changed.consumed_inputs.label_paths.get(&used),
         paths.get(&used)
     );
     assert_ne!(
-        used_changed.consumed_label_paths,
-        baseline.consumed_label_paths
+        used_changed.consumed_inputs.label_paths,
+        baseline.consumed_inputs.label_paths
     );
     assert_eq!(
         used_changed.workspace_realization,
@@ -663,6 +676,119 @@ def implementation(ctx):
     paths.shift_remove(&used);
     assert!(
         matches!(run(&epoch, &paths), Err(RepositoryRuleInvocationError::LabelPathNeed(needed)) if needed == used)
+    );
+}
+
+#[tokio::test]
+async fn general_terminal_reads_distinguish_used_bytes_from_prepared_bytes() {
+    let (epoch, demand) = binding(7).await;
+    let (dependency, selected) = materialized_dependency(&epoch);
+    let label = |raw| RepositoryLabelPathAddress::from_label(&CanonicalLabel::parse(raw).unwrap());
+    let used_label = label("@@dep//:data");
+    let unused_label = label("@@dep//:other");
+    let used_host = NormalizedAbsolutePath::new("/outside/input").unwrap();
+    let unused_host = NormalizedAbsolutePath::new("/outside/other").unwrap();
+    let path = |name| {
+        HostRepositoryLabelPathValue::new(
+            NormalizedAbsolutePath::new(dependency.display_root().as_path().join(name)).unwrap(),
+            PathObservationNamespace::Materialization(dependency.instance()),
+        )
+        .unwrap()
+    };
+    let paths = SmallMap::from_iter([
+        (used_label.clone(), path("data")),
+        (unused_label.clone(), path("other")),
+    ]);
+    let bytes = |value: &[u8]| Arc::<[u8]>::from(value);
+    let mut sources = SmallMap::from_iter([
+        (used_label.clone(), bytes(b"label")),
+        (unused_label.clone(), bytes(b"unused")),
+    ]);
+    let mut host_reads = SmallMap::from_iter([
+        (used_host.clone(), bytes(b"host")),
+        (unused_host.clone(), bytes(b"unused")),
+    ]);
+    let original = r#"
+def implementation(ctx):
+    ctx.file("out", "same", executable = False)
+    ctx.read(Label("@@dep//:data"))
+    ctx.read("/outside/input")
+"#;
+    let run = |epoch: &RepositoryWorkspaceEpoch,
+               sources: &PreparedRepositoryLabelSources,
+               host_reads: &SmallMap<NormalizedAbsolutePath, Arc<[u8]>>| {
+        let input = workspace_input(epoch, &demand)
+            .unwrap()
+            .with_workspace_bindings(SmallMap::from_iter([(
+                dependency.repository().clone(),
+                RepositoryWorkspaceSourceBinding::Materialized(
+                    selected
+                        .entry_for_repository(dependency.repository())
+                        .unwrap()
+                        .clone(),
+                ),
+            )]))
+            .with_host_reads(host_reads.clone());
+        invoke_with_prepared(original, input, &paths, sources).result
+    };
+    let Err(RepositoryRuleInvocationError::WorkspaceNeed(need)) =
+        run(&epoch, &sources, &host_reads)
+    else {
+        panic!("File must be observed before terminal reads");
+    };
+    assert!(need.selected_entries().is_empty());
+    let epoch = complete_file(&epoch, &need);
+    let baseline = run(&epoch, &sources, &host_reads).unwrap();
+    assert_eq!(baseline.consumed_inputs.label_paths.len(), 1);
+    assert_eq!(
+        baseline.consumed_inputs.label_paths.get(&used_label),
+        paths.get(&used_label)
+    );
+    assert_eq!(
+        baseline.consumed_inputs.label_reads,
+        SmallMap::from_iter([(used_label.clone(), bytes(b"label"))])
+    );
+    assert_eq!(
+        baseline.consumed_inputs.host_reads,
+        SmallMap::from_iter([(used_host.clone(), bytes(b"host"))])
+    );
+
+    sources.insert(unused_label, bytes(b"different"));
+    host_reads.insert(unused_host, bytes(b"different"));
+    let unused_changed = run(&epoch, &sources, &host_reads).unwrap();
+    assert_eq!(unused_changed.consumed_inputs, baseline.consumed_inputs);
+    assert_eq!(
+        unused_changed.workspace_realization,
+        baseline.workspace_realization
+    );
+
+    sources.insert(used_label.clone(), bytes(b"LABEL"));
+    host_reads.insert(used_host.clone(), bytes(b"HOST"));
+    let used_changed = run(&epoch, &sources, &host_reads).unwrap();
+    assert_eq!(
+        used_changed.consumed_inputs.label_paths,
+        baseline.consumed_inputs.label_paths
+    );
+    assert_eq!(
+        used_changed.consumed_inputs.label_reads,
+        SmallMap::from_iter([(used_label.clone(), bytes(b"LABEL"))])
+    );
+    assert_eq!(
+        used_changed.consumed_inputs.host_reads,
+        SmallMap::from_iter([(used_host.clone(), bytes(b"HOST"))])
+    );
+    assert_eq!(
+        used_changed.workspace_realization,
+        baseline.workspace_realization
+    );
+
+    host_reads.shift_remove(&used_host);
+    assert!(
+        matches!(run(&epoch, &sources, &host_reads), Err(RepositoryRuleInvocationError::HostReadNeed(needed)) if needed == used_host)
+    );
+    sources.shift_remove(&used_label);
+    assert!(
+        matches!(run(&epoch, &sources, &host_reads), Err(RepositoryRuleInvocationError::RepositorySourceNeed(needed)) if needed == used_label)
     );
 }
 

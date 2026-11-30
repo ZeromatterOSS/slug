@@ -513,7 +513,7 @@ pub(crate) struct RepositoryRuleInvocation {
     pub(crate) execute_transcript: RepositoryExecuteTranscript,
     pub(crate) workspace_realization: Option<slug_bzlmod_v2::RepositoryWorkspaceRealization>,
     #[cfg(test)]
-    consumed_label_paths: PreparedRepositoryLabelPaths,
+    consumed_inputs: workspace::ConsumedInputs,
 }
 
 pub(crate) struct RepositoryRuleInvocationAttempt {
@@ -619,8 +619,8 @@ impl RepositoryRuleInvocationState {
         let mut dynamic_environment = self.dynamic_environment.borrow().clone(); dynamic_environment.sort(); dynamic_environment.dedup();
         let workspace_realization = self.workspace.as_ref().map(|replay| replay.lock().expect("workspace replay poisoned").finish()).transpose()?;
         #[cfg(test)]
-        let consumed_label_paths = self.workspace.as_ref().map(|replay| {
-            std::mem::take(&mut replay.lock().expect("workspace replay poisoned").consumed_label_paths)
+        let consumed_inputs = self.workspace.as_ref().map(|replay| {
+            std::mem::take(&mut replay.lock().expect("workspace replay poisoned").consumed_inputs)
         }).unwrap_or_default();
         Ok(RepositoryRuleInvocation {
             workspace_realization,
@@ -630,7 +630,7 @@ impl RepositoryRuleInvocationState {
             dynamic_environment: dynamic_environment.into(),
             execute_transcript: RepositoryExecuteTranscript::empty(),
             #[cfg(test)]
-            consumed_label_paths,
+            consumed_inputs,
         })
     }
 

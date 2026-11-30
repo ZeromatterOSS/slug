@@ -71,6 +71,14 @@ struct PendingFileWrites {
     bytes: usize,
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, PartialEq, Eq, Allocative)]
+pub(super) struct ConsumedInputs {
+    pub(super) label_paths: PreparedRepositoryLabelPaths,
+    pub(super) label_reads: PreparedRepositoryLabelSources,
+    pub(super) host_reads: SmallMap<NormalizedAbsolutePath, Arc<[u8]>>,
+}
+
 #[derive(Debug, Allocative)]
 pub(super) struct WorkspaceReplay {
     input: WorkspaceInput,
@@ -85,7 +93,7 @@ pub(super) struct WorkspaceReplay {
         slug_bzlmod_v2::RepositorySourceSnapshotState,
     >,
     #[cfg(test)]
-    pub(super) consumed_label_paths: PreparedRepositoryLabelPaths,
+    pub(super) consumed_inputs: ConsumedInputs,
     #[allocative(skip)]
     pub(super) error: Option<RepositoryRuleInvocationError>,
 }
@@ -105,7 +113,7 @@ impl WorkspaceReplay {
             declarations: SmallMap::new(),
             sources: SmallMap::new(),
             #[cfg(test)]
-            consumed_label_paths: SmallMap::new(),
+            consumed_inputs: ConsumedInputs::default(),
             error: None,
         }
     }
@@ -454,7 +462,8 @@ pub(super) fn resolve_label(
     replay
         .lock()
         .expect("workspace replay poisoned")
-        .consumed_label_paths
+        .consumed_inputs
+        .label_paths
         .insert(address.clone(), path.clone());
     Ok(path.clone())
 }
@@ -505,6 +514,8 @@ pub(super) fn read_bytes(
     state: &RepositoryRuleInvocationState,
     value: Value<'_>,
 ) -> anyhow::Result<(HostRepositoryLabelPathValue, RepositoryWorkspaceBody)> {
+    #[cfg(test)]
+    let workspace_replay = state.workspace.as_ref().expect("General workspace read");
     let own = match own_relative(state, value) {
         Ok(relative) => Some(relative),
         Err(
@@ -555,6 +566,13 @@ pub(super) fn read_bytes(
             .ok_or_else(|| state.fail(RepositoryRuleInvocationError::HostReadNeed(path.clone())))?;
         let resolved = HostRepositoryLabelPathValue::new(path, PathObservationNamespace::Host)
             .map_err(|_| state.fail(RepositoryRuleInvocationError::PathArgument))?;
+        #[cfg(test)]
+        workspace_replay
+            .lock()
+            .expect("workspace replay poisoned")
+            .consumed_inputs
+            .host_reads
+            .insert(resolved.path().clone(), bytes.clone());
         return Ok((resolved, bytes.clone().into()));
     }
     let address = if let Some(label) = StarlarkLabel::from_value(value) {
@@ -567,10 +585,16 @@ pub(super) fn read_bytes(
         return Err(state.fail(RepositoryRuleInvocationError::WorkspaceUnsupported));
     };
     let resolved = resolve_label(state, &address).map_err(|error| state.fail(error))?;
-    let body = state
-        .prepared_sources
-        .get(&address)
-        .ok_or_else(|| state.fail(RepositoryRuleInvocationError::RepositorySourceNeed(address)))?;
+    let Some(body) = state.prepared_sources.get(&address) else {
+        return Err(state.fail(RepositoryRuleInvocationError::RepositorySourceNeed(address)));
+    };
+    #[cfg(test)]
+    workspace_replay
+        .lock()
+        .expect("workspace replay poisoned")
+        .consumed_inputs
+        .label_reads
+        .insert(address, body.clone());
     Ok((resolved, body.clone().into()))
 }
 pub(super) fn execute<'v>(
