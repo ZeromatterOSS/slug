@@ -21,6 +21,8 @@ mod selected_workspace;
 mod setup;
 #[path = "repository_process_helper/supervisor.rs"]
 mod supervisor;
+#[path = "repository_process_helper/trace.rs"]
+mod trace;
 
 #[derive(Debug)]
 struct Failure {

@@ -16,8 +16,8 @@
     target_pointer_width = "64"
 ))]
 
-const ARCH: u32 = 0xc000_003e; // AUDIT_ARCH_X86_64
-const X32: u32 = 0x4000_0000;
+pub(super) const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+pub(super) const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
 const NO_SYS: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
@@ -401,10 +401,10 @@ const UNCONDITIONAL: &[libc::c_long] = &[
 const fn build() -> ProcessPolicy {
     let mut b = Build::new();
     b.load(ARCH_OFFSET);
-    b.emit(JEQ, 1, 0, ARCH);
+    b.emit(JEQ, 1, 0, AUDIT_ARCH_X86_64);
     b.ret(KILL);
     b.load(NR);
-    b.emit(JSET, 0, 1, 0x8000_0000 | X32);
+    b.emit(JSET, 0, 1, 0x8000_0000 | X32_SYSCALL_BIT);
     b.ret(KILL);
     let mut i = 0;
     while i < UNCONDITIONAL.len() {

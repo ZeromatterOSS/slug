@@ -92,6 +92,7 @@ query plus locked generate remain open.
 [runtime-assets]: wp1225-runtime-startup-assets-2026-11-30.json
 [runtime-volume]: wp1225-selected-runtime-volume-2026-11-30.json
 [selected-workspace]: wp1225-selected-workspace-2026-11-30.json
+[selected-trace]: wp1225-selected-trace-admission-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -288,7 +289,12 @@ identity mappings, so neither quota loop runs and retained file data is unproved
 Upstream v6.12 credential checks support a mapping-related inference, not exact
 vendor7.2.7 attribution. No mapping writes or privilege retries occurred.
 
-The required execution context must supply mapped uid/gid and permitted tracing.
+The mapped native host now supports TRACEME after capability retirement.
+A bounded task table pairs each kernel birth with its initial stop and decodes
+native syscall entry and exit records. The O3 fixture observes fork, clone
+and vfork before file creation, verifies exec and drains the denied group.
+[Native trace receipt][selected-trace].
+
 Future implementation must prove the complete sharing-task/writer barrier through
 kernel argument consumption, descendant-before-access tracking, finite syscall/
 FD/ABI coverage and irreversible denial attribution. Seccomp inspect+CONTINUE

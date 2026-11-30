@@ -533,12 +533,14 @@ pub(super) fn finish_mounts(_plan: &RunPlan) -> Result<()> {
     attributes(c"/", false, RO | NOSUID | NODEV, 0)
 }
 
+pub(super) const MAX_PAYLOAD_TASKS: usize = 64;
+
 pub(super) fn limits(timeout_millis: u64) -> Result<()> {
     let cpu = timeout_millis.div_ceil(1000).min(27);
     for (resource, maximum) in [
         (libc::RLIMIT_AS, 512 * 1024 * 1024u64),
         (libc::RLIMIT_CPU, cpu),
-        (libc::RLIMIT_NPROC, 64),
+        (libc::RLIMIT_NPROC, MAX_PAYLOAD_TASKS as u64),
         (libc::RLIMIT_NOFILE, 64),
         (libc::RLIMIT_FSIZE, PROCESS_BYTES),
         (libc::RLIMIT_CORE, 0),
