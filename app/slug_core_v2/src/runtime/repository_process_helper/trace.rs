@@ -202,9 +202,14 @@ enum Step {
     Boundary,
     Syscall { number: u32, effect: Effect },
     FutexWait(SyscallEntry),
+    LocalWait,
 }
 
 impl Step {
+    fn holds_slot(self) -> bool {
+        !matches!(self, Self::FutexWait(_) | Self::LocalWait)
+    }
+
     fn accepts(self, event: TraceEvent) -> bool {
         match event {
             TraceEvent::SyscallEntry(_) | TraceEvent::Signal { .. } => self == Self::Boundary,
@@ -618,7 +623,7 @@ impl TraceGroup {
     }
 
     fn finish_step(&mut self, id: TaskId, step: Step) -> io::Result<()> {
-        if matches!(step, Step::FutexWait(_)) {
+        if !step.holds_slot() {
             return Ok(());
         }
         if self.exclusive.take() != Some(id) {
@@ -690,7 +695,7 @@ impl TraceGroup {
         }
         ptrace(libc::PTRACE_SYSCALL as u32, task.tid, 0, deliver as usize)?;
         self.set_state(task.id, TaskState::Running(step));
-        if !matches!(step, Step::FutexWait(_)) {
+        if step.holds_slot() {
             self.exclusive = Some(task.id);
         }
         Ok(())

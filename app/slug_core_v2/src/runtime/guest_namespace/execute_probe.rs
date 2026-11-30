@@ -656,7 +656,7 @@ ext=module_extension(implementation=impl)
 
 #[test]
 #[ignore = "requires installed native helper, host GNU as/ld, loader assets and pinned Cargo"]
-fn installed_selected_vfork_reaps_two_certified_cargo_children() {
+fn installed_selected_vfork_drains_owned_pipes_and_reaps() {
     let input = tempfile::tempdir().unwrap();
     let source = input.path().join("launcher.S");
     let object = input.path().join("launcher.o");
@@ -667,9 +667,23 @@ fn installed_selected_vfork_reaps_two_certified_cargo_children() {
 .text
 .global _start
 _start:
+    cmpq $2, (%rsp)
+    je burst
     mov %rsp, %r12
     mov $2, %ebp
 spawn:
+    mov $293, %eax # pipe2(O_CLOEXEC)
+    lea out_pipe(%rip), %rdi
+    mov $524288, %esi
+    syscall
+    test %eax, %eax
+    jne failure
+    mov $293, %eax
+    lea err_pipe(%rip), %rdi
+    mov $524288, %esi
+    syscall
+    test %eax, %eax
+    jne failure
     mov $56, %eax
     mov $16657, %edi # CLONE_VM | CLONE_VFORK | SIGCHLD
     lea child_stack_end(%rip), %rsi
@@ -680,8 +694,67 @@ spawn:
     test %rax, %rax
     js failure
     jz child
-    mov %rax, %rdi
     mov %rax, %r15
+    mov out_pipe+4(%rip), %edi
+    mov $3, %eax
+    syscall
+    mov err_pipe+4(%rip), %edi
+    mov $3, %eax
+    syscall
+    mov out_pipe(%rip), %eax
+    mov %eax, pollfds(%rip)
+    movl $1, pollfds+4(%rip)
+    mov err_pipe(%rip), %eax
+    mov %eax, pollfds+8(%rip)
+    movl $1, pollfds+12(%rip)
+poll_again:
+    cmpl $-1, pollfds(%rip)
+    jne poll_active
+    cmpl $-1, pollfds+8(%rip)
+    je drained
+poll_active:
+    mov $7, %eax
+    lea pollfds(%rip), %rdi
+    mov $2, %esi
+    mov $-1, %edx
+    syscall
+    test %eax, %eax
+    jle failure
+    lea pollfds(%rip), %r13
+    mov $1, %r14d
+check_pipe:
+    cmpl $-1, (%r13)
+    je next_pipe
+    cmpw $0, 6(%r13)
+    je next_pipe
+    mov (%r13), %edi
+    lea buffer(%rip), %rsi
+    mov $4096, %edx
+    xor %eax, %eax
+    syscall
+    test %rax, %rax
+    js failure
+    jz eof
+    mov %rax, %rdx
+    mov %r14d, %edi
+    mov $1, %eax
+    syscall
+    cmp %rdx, %rax
+    jne failure
+    jmp next_pipe
+eof:
+    mov (%r13), %edi
+    mov $3, %eax
+    syscall
+    movl $-1, (%r13)
+next_pipe:
+    add $8, %r13
+    inc %r14d
+    cmp $2, %r14d
+    jle check_pipe
+    jmp poll_again
+drained:
+    mov %r15, %rdi
     lea status(%rip), %rsi
     xor %edx, %edx
     xor %r10d, %r10d
@@ -696,6 +769,18 @@ spawn:
     mov $37, %edi
     jmp finish
 child:
+    mov $33, %eax # dup2 before exec retires the original CLOEXEC ends
+    mov out_pipe+4(%rip), %edi
+    mov $1, %esi
+    syscall
+    cmp $1, %eax
+    jne failure
+    mov $33, %eax
+    mov err_pipe+4(%rip), %edi
+    mov $2, %esi
+    syscall
+    cmp $2, %eax
+    jne failure
     mov 32(%r12), %rdi
     lea child_argv(%rip), %rsi
     mov %rdi, 0(%rsi)
@@ -705,6 +790,22 @@ child:
     lea 16(%r12,%rax,8), %rdx
     mov $59, %eax
     syscall
+    jmp failure
+burst:
+    mov $1, %edi
+    call write_burst
+    mov $2, %edi
+    call write_burst
+    xor %edi, %edi
+    jmp finish
+write_burst:
+    lea payload(%rip), %rsi
+    mov $131072, %edx
+    mov $1, %eax
+    syscall
+    cmp %rdx, %rax
+    jne failure
+    ret
 failure:
     mov $99, %edi
 finish:
@@ -716,6 +817,11 @@ child_stack: .skip 16384
 child_stack_end:
 child_argv: .skip 24
 status: .skip 4
+out_pipe: .skip 8
+err_pipe: .skip 8
+pollfds: .skip 16
+buffer: .skip 4096
+payload: .skip 131072
 .section .note.GNU-stack,"",@progbits
 "#,
     )
@@ -739,11 +845,15 @@ status: .skip 4
             .success()
     );
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&launcher).unwrap()));
-    for accepted in [true, false] {
-        let next = if accepted {
-            "cargo"
+    for case in ["cargo", "burst", "unselected"] {
+        let next = match case {
+            "unselected" => "marker.get_child('bin/unselected')",
+            _ => "cargo",
+        };
+        let tool = if case == "burst" {
+            "bin/burst"
         } else {
-            "marker.get_child('bin/unselected')"
+            "bin/cargo"
         };
         let fixture = Fixture::new(&format!(
             r#"
@@ -754,7 +864,7 @@ def impl(ctx):
     ctx.file('cargo-home/config.toml', '[term]\ncolor = "never"\n', executable=False)
     ctx.file('home/.keep', '', executable=False)
     marker=ctx.path(Label('//:marker')).dirname
-    cargo=marker.get_child('bin/cargo')
+    cargo=marker.get_child('{tool}')
     ctx.execute([generator, cargo, '--version', {next}], environment={{
         'CARGO_HOME':str(ctx.path('cargo-home')),
         'HOME':str(ctx.path('home')),
@@ -764,8 +874,13 @@ ext=module_extension(implementation=impl)
 "#,
             launcher.display()
         ));
-        install_pinned_cargo(&fixture);
-        if !accepted {
+        if case == "burst" {
+            fs::create_dir(fixture.workspace.path().join("bin")).unwrap();
+            fs::copy(&launcher, fixture.workspace.path().join(tool)).unwrap();
+        } else {
+            install_pinned_cargo(&fixture);
+        }
+        if case == "unselected" {
             fs::copy(&launcher, fixture.workspace.path().join("bin/unselected")).unwrap();
         }
         let policy = cargo_policy(&fixture, true);
@@ -794,13 +909,21 @@ ext=module_extension(implementation=impl)
             .prepare_selected_guest_namespace_view(key, Some(policy), Some(guest(11)))
             .unwrap();
         run_selected_view(&fixture, view, |result| {
-            match (accepted, result) {
-            (true, Ok(workspace)) => assert_eq!(workspace.output_for_test(), (
+            match (case, result) {
+            ("cargo", Ok(workspace)) => assert_eq!(workspace.output_for_test(), (
                 37,
                 b"cargo 1.91.0-nightly (24bb93c38 2025-09-10)\ncargo 1.91.0-nightly (24bb93c38 2025-09-10)\n".as_slice(),
                 b"".as_slice(),
             )),
-            (false, Err(PhysicalRootError::Io(error))) => assert_eq!(error.to_string(), "selected descendant lacks a certified executable"),
+            ("burst", Ok(workspace)) => {
+                let (status, stdout, stderr) = workspace.output_for_test();
+                assert_eq!(status, 37);
+                for stream in [stdout, stderr] {
+                    assert_eq!(stream.len(), 2 * 131072);
+                    assert!(stream.iter().all(|byte| *byte == 0));
+                }
+            }
+            ("unselected", Err(PhysicalRootError::Io(error))) => assert_eq!(error.to_string(), "selected descendant lacks a certified executable"),
             (_, Err(error)) => panic!("selected Cargo descendant: {error:?}"),
             _ => panic!("selected runner accepted an unselected executable from the tool tree"),
         }

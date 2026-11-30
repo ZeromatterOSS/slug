@@ -22,6 +22,9 @@ use super::*;
 #[path = "selected_descendant.rs"]
 mod descendant;
 use descendant::Descendant;
+#[path = "selected_descriptors.rs"]
+mod descriptors;
+use descriptors::Descriptors;
 
 const STAGE: u64 = 21;
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
@@ -133,10 +136,15 @@ fn denied() -> io::Error {
     io::Error::from_raw_os_error(libc::EPERM)
 }
 
-fn resume(group: &mut TraceGroup, task: trace::TaskId, signal: bool) -> io::Result<()> {
-    if group.resume(task, signal)?.is_pending() {
-        return Err(denied());
-    }
+fn schedule(
+    ready: &mut [Option<(trace::TaskId, bool)>; 2],
+    task: trace::TaskId,
+    signal: bool,
+) -> io::Result<()> {
+    *ready
+        .iter_mut()
+        .find(|slot| slot.is_none())
+        .ok_or_else(denied)? = Some((task, signal));
     Ok(())
 }
 
@@ -150,20 +158,29 @@ fn supervise(
     let mut exec_entry = false;
     let mut running = false;
     let mut terminal = None;
-    let mut writable = [false; FD_LIMIT as usize];
+    let mut descriptors = Descriptors::new();
     let mut main = None;
     let mut descendant: Option<Descendant> = None;
+    let mut ready = [None; 2];
     loop {
         match group.poll()? {
-            Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Pending => {
+                if let Some((task, signal)) = ready[0] {
+                    if group.resume(task, signal)?.is_ready() {
+                        ready[0] = ready[1].take();
+                        continue;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Poll::Ready(TraceEvent::Initial(task)) if main.is_none() => {
                 main = Some(task);
-                resume(&mut group, task, false)?;
+                schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::Initial(task))
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
-                resume(&mut group, task, false)?;
+                schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::Spawn {
                 parent,
@@ -174,9 +191,9 @@ fn supervise(
                 && running
                 && descendant.as_ref().is_none_or(Descendant::waited) =>
             {
-                descendant = Some(Descendant::new(&group, child, writable)?);
+                descendant = Some(Descendant::new(&group, child, &descriptors)?);
                 if stopped {
-                    resume(&mut group, child, false)?;
+                    schedule(&mut ready, child, false)?;
                 }
             }
             Poll::Ready(TraceEvent::SyscallExit {
@@ -190,13 +207,19 @@ fn supervise(
                 if let Some(child) = descendant.as_mut() {
                     child.parent_syscall_exit(value, failed)?;
                 }
-                resume(&mut group, task, false)?;
+                descriptors.finish(&group, task, value, failed)?;
+                schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::SyscallExit { task, .. })
-                if descendant.as_ref().is_some_and(|child| child.task == task) =>
-            {
-                descendant.as_ref().unwrap().child_syscall_exit()?;
-                resume(&mut group, task, false)?;
+            Poll::Ready(TraceEvent::SyscallExit {
+                task,
+                value,
+                failed,
+            }) if descendant.as_ref().is_some_and(|child| child.task == task) => {
+                descendant
+                    .as_mut()
+                    .unwrap()
+                    .child_syscall_exit(&group, value, failed)?;
+                schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::SyscallEntry(task)) => {
                 let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
@@ -234,19 +257,20 @@ fn supervise(
                             entry.allow()?;
                         }
                         libc::SYS_wait4 => descendant.as_mut().ok_or_else(denied)?.wait(entry)?,
-                        _ => admit(entry, executable_path, broker, scratch, &mut writable)?,
+                        _ => admit(entry, executable_path, broker, scratch, &mut descriptors)?,
                     }
                 }
             }
             Poll::Ready(TraceEvent::Exec(task)) if main == Some(task) && exec_entry && !running => {
                 running = true;
-                resume(&mut group, task, false)?;
+                schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::Exec(task))
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
                 descendant.as_mut().unwrap().exec(&group)?;
-                resume(&mut group, task, false)?;
+                schedule(&mut ready, main.ok_or_else(denied)?, false)?;
+                schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::Signal {
                 task,
@@ -255,13 +279,13 @@ fn supervise(
                 descendant
                     .as_mut()
                     .ok_or_else(denied)?
-                    .signal(&mut group, task)?;
+                    .signal(&group, task)?;
+                schedule(&mut ready, task, true)?;
             }
             Poll::Ready(TraceEvent::Exit { task, status })
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
                 descendant.as_mut().unwrap().exit(status)?;
-                resume(&mut group, main.ok_or_else(denied)?, false)?;
             }
             Poll::Ready(TraceEvent::Exit { task, status })
                 if main == Some(task)
@@ -282,7 +306,7 @@ fn admit(
     executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
-    writable: &mut [bool; FD_LIMIT as usize],
+    descriptors: &mut Descriptors,
 ) -> io::Result<()> {
     let call = entry.call();
     let [arg0, arg1, arg2, arg3, arg4, _] = call.args;
@@ -303,7 +327,7 @@ fn admit(
                 broker.request(path)
             })?;
             if let Some(fd) = fd {
-                *writable.get_mut(fd as usize).ok_or_else(denied)? = can_write;
+                descriptors.open(fd, can_write, arg2 & libc::O_CLOEXEC as u64 != 0)?;
             }
             return Ok(());
         }
@@ -320,22 +344,16 @@ fn admit(
         _ if trace::requires_broker(call) => {
             return selected_scratch::mutation::admit(entry, scratch);
         }
-        libc::SYS_write | libc::SYS_writev
-            if matches!(arg0, 1 | 2) || writable.get(arg0 as usize) == Some(&true) => {}
-        libc::SYS_pwrite64 | libc::SYS_ftruncate if writable.get(arg0 as usize) == Some(&true) => {}
-        libc::SYS_fchmod
-            if writable.get(arg0 as usize) == Some(&true) && call.args[1] & !0o777 == 0 => {}
+        libc::SYS_write | libc::SYS_writev => return descriptors.write(arg0, entry),
+        libc::SYS_pwrite64 | libc::SYS_ftruncate if descriptors.scratch_write(arg0) => {}
+        libc::SYS_fchmod if descriptors.scratch_write(arg0) && call.args[1] & !0o777 == 0 => {}
         libc::SYS_close if arg0 < FD_LIMIT => {
             // Clear conservatively at entry. Another descriptor cannot be
             // used before the kernel has finished this close.
-            writable[arg0 as usize] = false;
+            descriptors.close(arg0)?;
         }
-        libc::SYS_read
-        | libc::SYS_readv
-        | libc::SYS_pread64
-        | libc::SYS_fstat
-        | libc::SYS_lseek
-            if arg0 < FD_LIMIT => {}
+        libc::SYS_read | libc::SYS_readv => return descriptors.read(arg0, entry),
+        libc::SYS_pread64 | libc::SYS_fstat | libc::SYS_lseek if arg0 < FD_LIMIT => {}
         libc::SYS_newfstatat if arg0 < FD_LIMIT && arg3 == libc::AT_EMPTY_PATH as u64 => {
             if !entry.read_c_string(1, &mut [0])?.is_empty() {
                 return Err(denied());
@@ -348,13 +366,8 @@ fn admit(
                 return Err(denied());
             }
         }
-        libc::SYS_fcntl
-            if arg0 < FD_LIMIT
-                && matches!(arg2, 0 | 1)
-                && matches!(
-                    i32::try_from(call.args[1]),
-                    Ok(libc::F_GETFD | libc::F_GETFL | libc::F_SETFD)
-                ) => {}
+        libc::SYS_fcntl => return descriptors.fcntl(entry),
+        libc::SYS_pipe2 => return descriptors.pipe(entry),
         libc::SYS_mmap
             if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
                 && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
@@ -363,9 +376,7 @@ fn admit(
             if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
         libc::SYS_getrandom
             if call.args[1] <= 256 && arg2 & !u64::from(libc::GRND_NONBLOCK) == 0 => {}
-        // GNU Rust checks its three standard streams without waiting and
-        // initializes its own stack guard via pthread_getattr_np.
-        libc::SYS_poll if arg1 <= 3 && arg2 == 0 => {}
+        libc::SYS_poll => return descriptors.poll(entry),
         libc::SYS_sched_getaffinity if entry.targets_self(arg0) && (1..=4096).contains(&arg1) => {}
         libc::SYS_sigaltstack if arg0 == 0 || arg1 == 0 => {}
         libc::SYS_getcwd if (1..=OPEN_PATH_BYTES as u64).contains(&arg1) => {}

@@ -26,9 +26,9 @@ impl OpenCall {
 }
 
 impl TraceGroup {
-    /// Acquires the sole syscall decision while all other tasks are stopped or
-    /// in an admitted read-only kernel wait. Payload policy must separately
-    /// exclude asynchronous and externally shared writers.
+    /// Acquires the sole syscall decision. Other tasks may wait in a different
+    /// VM or in an admitted read-only kernel wait. Payload policy must
+    /// separately exclude asynchronous and externally shared writers.
     pub(in super::super) fn guarded_entry(
         &mut self,
         id: TaskId,
@@ -45,11 +45,10 @@ impl TraceGroup {
             }
         };
         if self.exclusive.is_some()
-            || self.tasks.iter().flatten().any(|task| {
-                !matches!(
-                    task.state,
-                    TaskState::Stopped(_) | TaskState::Running(Step::FutexWait(_))
-                )
+            || self.tasks.iter().flatten().any(|other| match other.state {
+                TaskState::Stopped(_) | TaskState::Running(Step::FutexWait(_)) => false,
+                TaskState::Running(Step::LocalWait) => other.address_space == task.address_space,
+                _ => true,
             })
         {
             return Ok(Poll::Pending);
@@ -60,6 +59,23 @@ impl TraceGroup {
             call,
             decided: false,
         }))
+    }
+
+    pub(in super::super) fn read_stopped(
+        &self,
+        id: TaskId,
+        address: u64,
+        bytes: &mut [u8],
+    ) -> io::Result<()> {
+        let (task, stop) = self.stopped(id)?;
+        if !matches!(stop, Stop::Boundary(_)) {
+            return Err(invalid());
+        }
+        let range = WriteRange::new(address, bytes.len() as u64)?;
+        if self.overlaps_direct_write(task.address_space, range) {
+            return Err(robust::unproved_writer());
+        }
+        peek_bytes(task.tid, address as usize, bytes)
     }
 }
 
@@ -77,6 +93,46 @@ impl ExclusiveEntry<'_> {
 
     pub(in super::super) fn targets_self(&self, pid: u64) -> bool {
         pid == 0 || pid == self.task.tid as u64
+    }
+
+    pub(in super::super) fn check_memory(&self, address: u64, len: usize) -> io::Result<()> {
+        self.group.check_active()?;
+        if address == 0 {
+            return Err(invalid());
+        }
+        let range = WriteRange::new(address, len as u64)?;
+        let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
+        self.check_range(range, &indirect)
+    }
+
+    pub(in super::super) fn read_bytes(&self, address: u64, bytes: &mut [u8]) -> io::Result<()> {
+        self.check_memory(address, bytes.len())?;
+        peek_bytes(self.task.tid, address as usize, bytes)
+    }
+
+    /// The selected policy has checked the pipe or child operand. Kernel
+    /// copies during the wait may touch only this VM, which has no peer task.
+    pub(in super::super) fn park_local(mut self) -> io::Result<()> {
+        if !matches!(
+            libc::c_long::from(self.call.number),
+            libc::SYS_read
+                | libc::SYS_readv
+                | libc::SYS_write
+                | libc::SYS_writev
+                | libc::SYS_poll
+                | libc::SYS_wait4
+        ) || self
+            .group
+            .tasks
+            .iter()
+            .flatten()
+            .any(|task| task.id != self.task.id && task.address_space == self.task.address_space)
+        {
+            return Err(invalid());
+        }
+        self.group.start_step(self.task, Step::LocalWait, 0)?;
+        self.decided = true;
+        Ok(())
     }
 
     pub(in super::super) fn read_c_string<'a>(
@@ -357,6 +413,20 @@ fn read_c_string(tid: libc::pid_t, mut address: usize, output: &mut [u8]) -> io:
         address = address.checked_add(take).ok_or_else(invalid)?;
     }
     Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG))
+}
+
+fn peek_bytes(tid: libc::pid_t, mut address: usize, mut output: &mut [u8]) -> io::Result<()> {
+    const WORD: usize = size_of::<libc::c_ulong>();
+    while !output.is_empty() {
+        let aligned = address & !(WORD - 1);
+        let bytes = peek_word(tid, aligned)?.to_ne_bytes();
+        let start = address - aligned;
+        let take = (WORD - start).min(output.len());
+        output[..take].copy_from_slice(&bytes[start..start + take]);
+        output = &mut output[take..];
+        address = address.checked_add(take).ok_or_else(invalid)?;
+    }
+    Ok(())
 }
 
 pub(super) fn peek_word(tid: libc::pid_t, address: usize) -> io::Result<u64> {

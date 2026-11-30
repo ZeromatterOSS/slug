@@ -1,4 +1,4 @@
-//! Selected versions can run on inherited streams while their vfork parent is stopped.
+//! Selected child and parent lifetimes meet at the kernel clone and wait results.
 use super::trace::TaskId;
 use super::*;
 
@@ -7,6 +7,11 @@ enum Phase {
     BeforeExec,
     EnteredExec,
     Running,
+    Exited,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
     CloneExit,
     AwaitWait,
     EnteredWait,
@@ -17,31 +22,29 @@ pub(super) struct Descendant {
     pub(super) task: TaskId,
     pid: libc::pid_t,
     phase: Phase,
+    wait: Wait,
     signal: bool,
     path: [u8; OPEN_PATH_BYTES],
     path_bytes: usize,
-    writable: [bool; FD_LIMIT as usize],
+    descriptors: Descriptors,
 }
 
 impl Descendant {
-    pub(super) fn new(
-        group: &TraceGroup,
-        task: TaskId,
-        writable: [bool; FD_LIMIT as usize],
-    ) -> io::Result<Self> {
+    pub(super) fn new(group: &TraceGroup, task: TaskId, parent: &Descriptors) -> io::Result<Self> {
         Ok(Self {
             task,
             pid: group.task_pid(task)?,
             phase: Phase::BeforeExec,
+            wait: Wait::CloneExit,
             signal: false,
             path: [0; OPEN_PATH_BYTES],
             path_bytes: 0,
-            writable,
+            descriptors: parent.fork()?,
         })
     }
 
     pub(super) fn waited(&self) -> bool {
-        self.phase == Phase::Waited
+        self.wait == Wait::Waited
     }
 
     pub(super) fn admit(
@@ -51,19 +54,38 @@ impl Descendant {
         scratch: &selected_scratch::Access<'_>,
     ) -> io::Result<()> {
         match self.phase {
-            Phase::BeforeExec if entry.call().number == libc::SYS_execve as u32 => {
+            Phase::BeforeExec => self.pre_exec(entry, broker),
+            Phase::Running => {
+                let path = CStr::from_bytes_with_nul(&self.path[..self.path_bytes])
+                    .map_err(|_| denied())?;
+                super::admit(entry, path, broker, scratch, &mut self.descriptors)
+            }
+            _ => Err(denied()),
+        }
+    }
+
+    fn pre_exec(
+        &mut self,
+        mut entry: trace::ExclusiveEntry<'_>,
+        broker: &mut OpenChannel,
+    ) -> io::Result<()> {
+        let call = entry.call();
+        match libc::c_long::from(call.number) {
+            libc::SYS_close => {
+                self.descriptors.close(call.args[0])?;
+                entry.allow()
+            }
+            libc::SYS_dup2 | libc::SYS_dup3 => self.descriptors.duplicate_stream(entry),
+            libc::SYS_fcntl => self.descriptors.fcntl(entry),
+            libc::SYS_rt_sigaction | libc::SYS_rt_sigprocmask => entry.allow(),
+            libc::SYS_execve => {
                 let path = entry.read_c_string(0, &mut self.path)?;
-                // The guard holds the shared VM and the exact sealed pathname
-                // through the kernel exec stop. The broker retains the mount.
+                // No sibling runs in the shared VM and the broker retains the
+                // sealed mount through this exact pathname's kernel exec.
                 super::super::selected_workspace::certify_descendant(path, broker)?;
                 self.path_bytes = path.to_bytes_with_nul().len();
                 self.phase = Phase::EnteredExec;
                 entry.allow()
-            }
-            Phase::Running => {
-                let path = CStr::from_bytes_with_nul(&self.path[..self.path_bytes])
-                    .map_err(|_| denied())?;
-                super::admit(entry, path, broker, scratch, &mut self.writable)
             }
             _ => Err(denied()),
         }
@@ -77,12 +99,18 @@ impl Descendant {
             CStr::from_bytes_with_nul(&self.path[..self.path_bytes]).map_err(|_| denied())?;
         group.attest_executable(self.task, path)?;
         self.phase = Phase::Running;
+        self.descriptors.exec();
         Ok(())
     }
 
-    pub(super) fn child_syscall_exit(&self) -> io::Result<()> {
+    pub(super) fn child_syscall_exit(
+        &mut self,
+        group: &TraceGroup,
+        value: i64,
+        failed: bool,
+    ) -> io::Result<()> {
         if matches!(self.phase, Phase::BeforeExec | Phase::Running) {
-            Ok(())
+            self.descriptors.finish(group, self.task, value, failed)
         } else {
             Err(denied())
         }
@@ -92,41 +120,43 @@ impl Descendant {
         if self.phase != Phase::Running || !libc::WIFEXITED(status) {
             return Err(denied());
         }
-        self.phase = Phase::CloneExit;
+        self.phase = Phase::Exited;
         Ok(())
     }
 
     pub(super) fn parent_syscall_exit(&mut self, value: i64, failed: bool) -> io::Result<()> {
-        let next = match self.phase {
-            Phase::CloneExit => Phase::AwaitWait,
-            Phase::EnteredWait => Phase::Waited,
-            Phase::AwaitWait | Phase::Waited => return Ok(()),
+        let next = match self.wait {
+            Wait::CloneExit if matches!(self.phase, Phase::Running | Phase::Exited) => {
+                Wait::AwaitWait
+            }
+            Wait::EnteredWait if self.phase == Phase::Exited => Wait::Waited,
+            Wait::AwaitWait | Wait::Waited => return Ok(()),
             _ => return Err(denied()),
         };
         if failed || value != i64::from(self.pid) {
             return Err(denied());
         }
-        self.phase = next;
+        self.wait = next;
         Ok(())
     }
 
     pub(super) fn wait(&mut self, entry: trace::ExclusiveEntry<'_>) -> io::Result<()> {
         let [pid, _, options, usage, _, _] = entry.call().args;
-        if self.phase != Phase::AwaitWait || pid != self.pid as u64 || options != 0 || usage != 0 {
+        if self.wait != Wait::AwaitWait || pid != self.pid as u64 || options != 0 || usage != 0 {
             return Err(denied());
         }
-        self.phase = Phase::EnteredWait;
-        entry.allow()
+        self.wait = Wait::EnteredWait;
+        entry.park_local()
     }
 
-    pub(super) fn signal(&mut self, group: &mut TraceGroup, parent: TaskId) -> io::Result<()> {
+    pub(super) fn signal(&mut self, group: &TraceGroup, parent: TaskId) -> io::Result<()> {
         if self.signal
-            || !matches!(self.phase, Phase::AwaitWait | Phase::Waited)
+            || self.phase != Phase::Exited
             || !group.confirms_child_signal(parent, self.pid)?
         {
             return Err(denied());
         }
         self.signal = true;
-        resume(group, parent, true)
+        Ok(())
     }
 }
