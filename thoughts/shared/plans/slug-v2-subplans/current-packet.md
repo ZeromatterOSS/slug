@@ -14,8 +14,8 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR parsing][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
-[Installed sweep][installed-sweep] refreshed lease, quota and lifecycle proofs.
-[Packed decode][source-archive-phases] takes 61–62 ms. Continue installed integration.
+[Installed sweep][installed-sweep] found 101 Core failures. Triage source-view fixtures.
+[Packed decode][source-archive-phases] takes 61–62 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -212,7 +212,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
 [bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
-[installed-sweep]: wp1225-installed-lease-quota-sweep-2026-11-29.json
+[installed-sweep]: wp1225-installed-integration-sweep-2026-11-29.json
 [execute-phases]: wp1225-payload-supervisor-phases-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json

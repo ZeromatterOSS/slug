@@ -1,0 +1,245 @@
+{
+  "source": "ad0bf9d1548f6b70a4db98aab0445cc2af97e73c",
+  "prior": [
+    "wp1225-current-public-rust-analysis-2026-11-29.json",
+    "wp1225-installed-lease-quota-sweep-2026-11-29.json"
+  ],
+  "scope": "Checkpoint the current exact ordinary Core and direct CLI Cargo integration sweep, preserving completed outcomes and pending cases. Ignored native and worker-dependent fixtures keep their existing designated supervisors.",
+  "toolchain": "Pinned nightly-2025-09-14. Cargo test profile for assertions. The separately qualified installed helper image was built at O3.",
+  "test_method": "Resolve test executables from Cargo artifact JSON. Batch preflight each complete ordinary name set and execute selectors serially. The first bounded Core pass filled its stdout cap. Later collection kept bounded per-group status and failure evidence. Three Core cases interrupted by aggregate batch deadlines are tracked separately. Individual retries use the same executable and exact selectors.",
+  "result_columns": [
+    "target",
+    "selected",
+    "passed",
+    "assertion failures",
+    "individual deadline",
+    "pending",
+    "test executable sha256"
+  ],
+  "results": [
+    [
+      "core",
+      1220,
+      1116,
+      101,
+      0,
+      3,
+      "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733"
+    ],
+    [
+      "cli",
+      68,
+      22,
+      1,
+      1,
+      44,
+      "f4a7e25739a524a1be995a79256fc5f408492c4b6d2aec7bddbad850a4d7886d"
+    ],
+    [
+      "graph_output",
+      5,
+      5,
+      0,
+      0,
+      0,
+      "7cbb1324da76447a2fd0fe329dfcebac2f5afcf2868d41581a1e224fe655d4dd"
+    ],
+    [
+      "requested_build",
+      4,
+      4,
+      0,
+      0,
+      0,
+      "745752fef8eaa2f7508956319710f1f9b56df6d229b4bf9ff87cec062056754d"
+    ]
+  ],
+  "core_failure_groups": [
+    [
+      "runtime::dice::guest_namespace",
+      18
+    ],
+    [
+      "runtime::dice::tests::build_command_tests",
+      13
+    ],
+    [
+      "runtime::dice::selected_scratch_source",
+      9
+    ],
+    [
+      "runtime::dice::selected_tool_source",
+      8
+    ],
+    [
+      "runtime::dice::source_preparation",
+      8
+    ],
+    [
+      "runtime::dice::runtime_sources",
+      7
+    ],
+    [
+      "runtime::root_apparent_repository_definition::tests",
+      5
+    ],
+    [
+      "runtime::dice::source_service",
+      4
+    ],
+    [
+      "runtime::root_apparent_repository_route::tests",
+      4
+    ],
+    [
+      "runtime::root_apparent_repository_source_input::tests",
+      3
+    ],
+    [
+      "runtime::root_apparent_repository_source_observation::tests",
+      2
+    ],
+    [
+      "runtime::root_apparent_repository_source_path_input::tests",
+      2
+    ]
+  ],
+  "core_cases_interrupted_by_batch_deadlines": [
+    "runtime::dice::tests::cquery_command_tests::cquery_executables_named_kind_upper_depths",
+    "runtime::dice::tests::cquery_deps_direct_normalized_one",
+    "runtime::dice::tests::cquery_deps_zero_and_one_reverse_topology"
+  ],
+  "core_individual_retries": [],
+  "failure_examples": {
+    "prior": "/tmp/slug-wp425-installed-integration.Sawjfv/core-0.stdout",
+    "findings": [
+      "The selected guest view family can refuse configured runtime source preparation.",
+      "A requested-output conflict fixture emitted the selected Loading DEBUG event again on a repair command.",
+      "The source byte certificate fixture returned an additional path Need where the test expected an authoritative metadata error."
+    ]
+  },
+  "qualification": "These are current assertions and diagnostics. Baseline causes still require controlled reproduction per family. The public Rust comparison and the focused native owner evidence cover their separate declared fixtures.",
+  "decision": "Finish pending suite cases and triage the source-view and configured command failures before activation. Keep the distinct Host-proc fixture and retained Build performance gates open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-preflight.stdout",
+      59,
+      "fa829948bf7f2a329af5163c9418671a1822a43f5951398d749e8cccb52c09dd"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-completed-before-timeout.json",
+      822,
+      "5043d29ca3c0769823dcf44d0596cbec19f3a0879ec19d05363dbc5291847f97"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery.json",
+      3119,
+      "0ac5f5e8d8b68c3e9c3872704b80be9666124bf9c26780c4a90397ba813a1efb"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery.tail",
+      421,
+      "3b65b3f1f0dd8621d835d7d593a27a2889c964dc9d3d04bcba370252038bcb81"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-executables.json",
+      298,
+      "c03ad1efdc706ad2b85c975a03aea910419b7c365ffd443a581f34f5f1725336"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-cargo.tail",
+      3685,
+      "29e7e616431b3f82979cdd031774b614aca83b1bf27b6882df2aa107709d0bab"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-batch-0-failures-0.json",
+      7004,
+      "00c676b9845908fe221841f1f5aaf1ee4888b9b20f7218f89628ce456ed59574"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-batch-0-failures-1.json",
+      1970,
+      "455541b4aa862656dc95c839ab0d36641a0b9b4cebd72de639ccd85a4aaf8670"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-batch-1-failures-0.json",
+      5396,
+      "d4e659ecbd4e3976f641c0fcaa717c773cb38261756ba63eef13aca5624fef4c"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery-2-0-failures-0.json",
+      399,
+      "3232c55e5b7681db156d898592a9d34a7f601f46f7346ee48c55bb6ff766486e"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery-2-3-failures-0.json",
+      1823,
+      "d258e12e775ca7477781d7a850f100f7786cb550932a999dbd103ac34f8d4b22"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery-3-0-failures-0.json",
+      374,
+      "3054373addd3fed93a793404022f1e86e48ce26e04b3e87453e869e25817badd"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery-5-0-failures-0.json",
+      3501,
+      "9013dcaffff21a6abe5451d458da1e979f7697024474fc0a8d452c9635908319"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-checkpoint-progress.json",
+      1183,
+      "d51ff99e86f2e4c871a6964c811667e7f0c0101b556a18c66dc7ff01a8511cc7"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-recovery-preflight.stdout",
+      57,
+      "97e8548c97b84a06a8ca31fee4d0c2e0722e877d8bad4b6eaf12b509cba42178"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-recovery-0-1-failures-0.json",
+      175,
+      "0089fef05ef2d1c0a73c12d5556dacdeff8dd5757cee0d8bf9cf32804b789334"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery.json",
+      399,
+      "e9c9d8188150e393f01b6a70a3df892480f1d4b57207f0d6154fcaa6e5cab663"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery-preflight.stdout",
+      56,
+      "5973eb858aa5727b937d3b66f199adc893ad134aa1ab7a4e2baab7fb7fed92ae"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery.tail",
+      35,
+      "946ade0ba24884ea8cf08ca00e24a9528742b1aa50bfb38b9793a4add397e49f"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery.json",
+      400,
+      "29b741ee333f35d7ccbdd2dd181c979501eb4b51cf8e2c123b6e507e61139da9"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery-preflight.stdout",
+      56,
+      "d3de99936612be438931e4aebac8c78ec23b081e8d66cc5460d0e9fa599e0e9b"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery.tail",
+      38,
+      "af06ecfa4f4a202e05dd35c06b1170ff289d1792f69a1b05adf3baf7fad1d038"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-0.stdout",
+      16384,
+      "ca628bfcb59b2bf7f591bc65fdc64a51e40f0b0faa6b0558c18dcc5f903968b0"
+    ]
+  ]
+}
