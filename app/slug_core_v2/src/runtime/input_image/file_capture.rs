@@ -47,8 +47,12 @@ impl CapturedInputFileLease {
         visitor(&owner.root, Path::new("leaf"), &owner.certificate)
     }
     #[cfg(test)]
+    pub(in crate::runtime) fn test_stage_path(&self) -> &Path {
+        self.0.get().stage_path()
+    }
+    #[cfg(test)]
     pub(in crate::runtime) fn test_path(&self) -> std::path::PathBuf {
-        self.0.get().stage.as_ref().unwrap().path().join("leaf")
+        self.test_stage_path().join("leaf")
     }
 }
 pub(in crate::runtime) fn capture_prepared_input_file(

@@ -118,6 +118,131 @@ fn retire(
     assert_eq!(budget.used_bytes(), 0);
 }
 
+fn exact_host_file_policy(f: &Fixture, path: &Path) -> RuntimeSourceDeclarationPolicy {
+    let budget = f.runtime.image_resources.descriptor_budget();
+    let workspace = ImageChargedPath::pin_existing(
+        f.runtime.repository_materializer.workspace().dupe(),
+        budget,
+    )
+    .unwrap();
+    RuntimeSourceDeclarationPolicy::new(
+        &workspace,
+        &[RuntimeSourceDeclarationInput {
+            source: RuntimeSourceSelectorInput::ExplicitHostFile {
+                path: path.to_str().unwrap(),
+            },
+            guest_mapping: slug_bzlmod_v2::RuntimeSourceGuestMappingInput::OriginalSource,
+        }],
+        RuntimeSourceLimits::default(),
+        budget,
+    )
+    .unwrap()
+}
+
+#[test]
+fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
+    let f = Fixture::new(&scratch_program(1));
+    let host = tempfile::tempdir().unwrap();
+    let source = host.path().join("loader");
+    let sibling = host.path().join("undeclared");
+    fs::File::create(&sibling)
+        .unwrap()
+        .set_len(8 << 30)
+        .unwrap();
+    let policy = exact_host_file_policy(&f, &source);
+    let mut views = Vec::new();
+    for (expected, mode) in [(b'A', 0o755), (b'B', 0o644), (b'A', 0o755)] {
+        fs::write(&source, [expected]).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+        let view = prepare(&f, &policy, guest(7));
+        let image = view.facts().profile().images().next().unwrap();
+        assert!(image.is_regular_file_root());
+        assert_eq!(image.anchor_root().as_path(), host.path());
+        assert_eq!(image.entries().len(), 1);
+        assert_eq!(image.entries()[0].mode(), mode);
+        assert_eq!(image.total_file_bytes(), 1);
+        for demand in image.observations().observations().keys() {
+            let slug_workspace_v2::PathObservationOperation::InputImage(request) =
+                demand.operation()
+            else {
+                unreachable!();
+            };
+            match request.operation() {
+                slug_workspace_v2::ImageObservationOperation::Lstat => {
+                    assert!(
+                        demand.path().as_path() == source || demand.path().as_path() == host.path()
+                    );
+                }
+                slug_workspace_v2::ImageObservationOperation::BoundedDigest { .. } => {
+                    assert_eq!(demand.path().as_path(), source);
+                }
+                other => panic!("exact file requested {other:?}"),
+            }
+        }
+        assert_eq!(read(&view, source.to_str().unwrap()), [expected]);
+        assert!(
+            view.sources().with_image_root(0, |_, _| ()).is_none(),
+            "the backing directory contains an internal file, not a guest tree"
+        );
+        f.restored();
+        views.push(view);
+    }
+    let [a, b, restored] = views.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(read(a, source.to_str().unwrap()), b"A");
+    assert_eq!(read(b, source.to_str().unwrap()), b"B");
+    assert_eq!(read(restored, source.to_str().unwrap()), b"A");
+    assert!(matches!(
+        a.list_directory(host.path().to_str().unwrap()),
+        Err(ViewError::Lookup(GuestLookupError::Unowned))
+    ));
+    assert!(matches!(
+        b.lookup(sibling.to_str().unwrap(), GuestNamespaceOperation::Stat),
+        Err(ViewError::Lookup(GuestLookupError::Unowned))
+    ));
+
+    fs::remove_file(&source).unwrap();
+    symlink(&sibling, &source).unwrap();
+    assert!(
+        f.runtime
+            .prepare_selected_guest_namespace_view(key(&f), Some(policy.dupe()), Some(guest(7)))
+            .is_err()
+    );
+    f.restored();
+    fs::remove_file(&source).unwrap();
+    fs::create_dir(&source).unwrap();
+    assert!(
+        f.runtime
+            .prepare_selected_guest_namespace_view(key(&f), Some(policy), Some(guest(7)))
+            .is_err()
+    );
+    f.restored();
+    assert_eq!(read(restored, source.to_str().unwrap()), b"A");
+    drop(views);
+    assert_eq!(f.runtime.image_resources.logical_bytes_used(), 0);
+}
+
+#[test]
+#[ignore = "actual Linux runtime loader source; finite supervisor and SLUG_RUNTIME_LOADER_SOURCE required"]
+fn exact_host_runtime_loader_reads_the_installed_elf_bytes() {
+    let path = std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE")
+        .expect("select the actual nofollow interpreter file");
+    let path = Path::new(&path);
+    assert!(fs::symlink_metadata(path).unwrap().is_file());
+    let digest = sha2::Sha256::digest(fs::read(path).unwrap());
+    let f = Fixture::new(&scratch_program(1));
+    let policy = exact_host_file_policy(&f, path);
+    let view = prepare(&f, &policy, guest(7));
+    let bytes = read(&view, path.to_str().unwrap());
+    assert_eq!(bytes.get(..4), Some(&b"\x7fELF"[..]));
+    assert_eq!(sha2::Sha256::digest(&bytes), digest);
+    let image = view.facts().profile().images().next().unwrap();
+    assert_eq!(image.entries().len(), 1);
+    assert_eq!(image.source_root().as_path(), path);
+    f.restored();
+}
+
 fn source_occurrences(profile: &slug_loading_v2::ObservedRuntimeSourceProfile) -> (usize, usize) {
     // Count complete normal source occurrences, not the final deduplicated table.
     let ancestors = |root: &Path| root.ancestors().skip(1).count();

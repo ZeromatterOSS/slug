@@ -449,7 +449,14 @@ pub(super) fn build(
             })?;
         }
         parents(scope.root, &mut |p| {
-            append(&mut nodes, &mut credit, scaffold(p, policy), policy, check)
+            let mut row = scaffold(p, policy);
+            if scope
+                .image
+                .is_some_and(ObservedInputImage::is_regular_file_root)
+            {
+                row.binding = GuestNamespaceBinding::DataScaffold;
+            }
+            append(&mut nodes, &mut credit, row, policy, check)
         })?;
     }
     if let Some(data) = &data_sources {

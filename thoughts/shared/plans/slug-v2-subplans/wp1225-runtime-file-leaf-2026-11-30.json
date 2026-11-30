@@ -1,0 +1,100 @@
+{
+  "base": "37d7e9ee5e074e2ad4735837537fac70f7075e8d",
+  "prior": "wp1225-selected-scratch-volume-2026-11-30.json",
+  "compatibility": "Inactive Slug-native exact Host runtime source.",
+  "owner": "Explicit declarations bind a nofollow parent and one file. Normal requests accept only exact file-root metadata and digest. Capture reuses the retained file lease. Sparse guest parents own no listing or sibling facts.",
+  "tree_footprint": {
+    "path": "/usr/lib64",
+    "entries": 19106,
+    "regular_file_bytes": 3973063981,
+    "symlinks": 1952
+  },
+  "image_byte_limit": 2147483648,
+  "host_loader": {
+    "source": "/usr/lib64/ld-linux-x86-64.so.2",
+    "alias": "usr/lib64",
+    "bytes": 1002568,
+    "sha256": "f0949392f14253241540dfeb152f5bd3cbd75f8a3e4f8d3fabc286a2daa27a68",
+    "test": "runtime::dice::guest_namespace::tests::exact_host_runtime_loader_reads_the_installed_elf_bytes",
+    "elapsed_ms": 280,
+    "exit": 0
+  },
+  "proof": "The real loader's bytes match. An unrelated 8 GiB sibling stays unowned. Mode/content A/B/A retains earlier views. Symlink and directory replacements refuse. The last view releases backing credit.",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "compile_seconds": [
+      94,
+      34
+    ],
+    "compile_order": [
+      "owners",
+      "installed"
+    ],
+    "owners": {
+      "workspace": {
+        "passed": 20,
+        "elapsed_ms": 9,
+        "executable_sha256": "1592c5a228059d0a70d92b5834b31203b89210e706e10d8c89e3c476a300d4a7"
+      },
+      "bzlmod": {
+        "passed": 13,
+        "elapsed_ms": 2,
+        "executable_sha256": "757a2898bfc2428b8942ecca000b430d6ecbbefbebfd30a3b2ff8ebab24b8e84"
+      },
+      "loading": {
+        "passed": 22,
+        "elapsed_ms": 186,
+        "executable_sha256": "73bb81351bdc1cb4d66189bea809b2784fb44c083cd659c8f85835966ff337a1"
+      },
+      "core": {
+        "passed": 52,
+        "elapsed_ms": 6607,
+        "executable_sha256": "3d081e0c4e061a98b153d57b185b1f0cc32db36fede8529bc66d69407a918ba0"
+      }
+    },
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "native_pass_ms": {
+      "scratch": 94,
+      "archive": 1028
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "a0af468f263767647322cb831590b28184416f24027f46c6e235840e02cb67d1",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7624,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "ae04013e1a5f7300dee8100dfb9f0e65e7afd43bcd322ca98925c3019cb2b2f1",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, scratch path lacks get_child"
+  },
+  "open": "Normal aliases and bounded union traversal, complete runtime certification, confined execution/capture and crate-universe query plus locked generate.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-runtime-file.YsLtrl/actual-loader.stdout",
+      222,
+      "c69c8e0a185237fcd4811c59f23d88e5891888ab7c02e2cadc1ffe2c4cd43a60"
+    ],
+    [
+      "/var/tmp/slug-wp425-runtime-file.YsLtrl/self/source-agreement.sha256",
+      1725,
+      "1b87f0195a6fc1fccbd68c6049fd7214aee20928e16d77e3b72d5efb04878585"
+    ],
+    [
+      "/var/tmp/slug-wp425-runtime-file.YsLtrl/self/cquery.stderr",
+      796,
+      "ae04013e1a5f7300dee8100dfb9f0e65e7afd43bcd322ca98925c3019cb2b2f1"
+    ]
+  ]
+}

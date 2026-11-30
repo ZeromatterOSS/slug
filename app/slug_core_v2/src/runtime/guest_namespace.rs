@@ -431,6 +431,16 @@ fn image_member_at_base<R>(
     if !same || node.mode() != e.mode() {
         return Err(reader::ViewError::Stale);
     }
+    if image.is_regular_file_root() {
+        if entry != 0
+            || image.entries().len() != 1
+            || e.path().as_path() != image.source_root().as_path()
+            || base.file_name().map(Path::new) != Some(base)
+        {
+            return Err(reader::ViewError::Stale);
+        }
+        return visitor(root, base);
+    }
     // Compose the certified relative base without allocating a second path:
     // strip the exact suffix from the normal absolute image root, then borrow
     // the member relative to that actual backing root. No ambient pathname IO.

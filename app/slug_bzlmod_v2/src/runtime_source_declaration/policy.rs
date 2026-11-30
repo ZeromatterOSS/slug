@@ -19,6 +19,10 @@ use super::types::*;
 #[derive(Debug, Eq, PartialEq, Hash, Allocative)]
 enum Selector {
     Host(ImageChargedPath),
+    HostFile {
+        parent: ImageChargedPath,
+        path: ImageChargedPath,
+    },
     Workspace(BudgetedImageBlock<Vec<RuntimeSourceComponent>>),
     Label(
         crate::SelectedToolRole,
@@ -41,6 +45,10 @@ pub enum RuntimeSourceSelectorRef<'a> {
     ExplicitHostDirectory {
         anchor: &'a ImageChargedPath,
     },
+    ExplicitHostFile {
+        parent: &'a ImageChargedPath,
+        path: &'a ImageChargedPath,
+    },
     WorkspaceRelativeDirectory {
         components: &'a [RuntimeSourceComponent],
     },
@@ -59,6 +67,9 @@ impl RuntimeSourceDeclaration {
     pub fn selector(&self) -> RuntimeSourceSelectorRef<'_> {
         match self.source.get() {
             Selector::Host(anchor) => RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor },
+            Selector::HostFile { parent, path } => {
+                RuntimeSourceSelectorRef::ExplicitHostFile { parent, path }
+            }
             Selector::Workspace(rows) => RuntimeSourceSelectorRef::WorkspaceRelativeDirectory {
                 components: rows.get(),
             },
@@ -90,6 +101,9 @@ impl RuntimeSourceDeclaration {
             }
             && match self.source.get() {
                 Selector::Host(p) => p.same_budget(budget),
+                Selector::HostFile { parent, path } => {
+                    parent.same_budget(budget) && path.same_budget(budget)
+                }
                 Selector::Workspace(rows) | Selector::Label(_, rows) => {
                     rows.same_budget(budget) && rows.get().iter().all(|r| r.same_budget(budget))
                 }
@@ -190,6 +204,16 @@ impl RuntimeSourceDeclarationPolicy {
                 RuntimeSourceSelectorInput::ExplicitHostDirectory { anchor } => {
                     Selector::Host(host_path(anchor, budget)?)
                 }
+                RuntimeSourceSelectorInput::ExplicitHostFile { path } => {
+                    let parent = Path::new(path)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .ok_or(RuntimeSourceDeclarationError::InvalidDeclaration)?;
+                    Selector::HostFile {
+                        parent: host_path(parent, budget)?,
+                        path: host_path(path, budget)?,
+                    }
+                }
                 RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative } => {
                     Selector::Workspace(components(relative, budget)?)
                 }
@@ -232,7 +256,14 @@ impl RuntimeSourceDeclarationPolicy {
         RuntimeSourcePlatform::LinuxX86_64
     }
     pub fn fact_tier(&self) -> RuntimeSourceFactTier {
-        RuntimeSourceFactTier::TreeOnly
+        if self
+            .declarations()
+            .any(|row| matches!(row.source.get(), Selector::HostFile { .. }))
+        {
+            RuntimeSourceFactTier::TreeAndFile
+        } else {
+            RuntimeSourceFactTier::TreeOnly
+        }
     }
     pub fn same_budget(&self, budget: &ImageDescriptorBudget) -> bool {
         self.0.same_budget(budget)
@@ -267,6 +298,7 @@ fn guest_prefix(
 fn source_text<'a>(input: RuntimeSourceSelectorInput<'a>) -> (&'a str, bool) {
     match input {
         RuntimeSourceSelectorInput::ExplicitHostDirectory { anchor } => (anchor, false),
+        RuntimeSourceSelectorInput::ExplicitHostFile { path } => (path, false),
         RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative } => (relative, true),
         RuntimeSourceSelectorInput::SelectedToolOriginLabelParent { children, .. } => {
             (children, true)
@@ -280,11 +312,12 @@ fn same_source_overlap(
     a: RuntimeSourceSelectorInput<'_>,
     b: RuntimeSourceSelectorInput<'_>,
 ) -> bool {
+    let (a_path, a_relative) = source_text(a);
+    let (b_path, b_relative) = source_text(b);
+    if !a_relative && !b_relative {
+        return overlaps(Path::new(a_path), Path::new(b_path));
+    }
     match (a, b) {
-        (
-            RuntimeSourceSelectorInput::ExplicitHostDirectory { anchor: a },
-            RuntimeSourceSelectorInput::ExplicitHostDirectory { anchor: b },
-        ) => overlaps(Path::new(a), Path::new(b)),
         (
             RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative: a },
             RuntimeSourceSelectorInput::WorkspaceRelativeDirectory { relative: b },

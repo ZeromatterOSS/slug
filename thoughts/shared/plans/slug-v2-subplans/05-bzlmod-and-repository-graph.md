@@ -60,8 +60,16 @@ payload bytes before allocation and hold credit through the final epoch or
 scratch reference. Core uses the command Source scope for acquisition. Its
 16 MiB temporary bank fits the pinned 19,234,336-byte generator.
 
+[Exact runtime files][runtime-file] cover the installed loader through the
+normal profile and retained view. The host's `/usr/lib64` tree has 3,973,063,981
+regular-file bytes, above the 2 GiB image limit. Exact Host declarations bind
+one nofollow file and its parent descriptor. Sparse guest parents own no
+sibling or listing facts. The `/lib64` alias still needs normal link facts
+and bounded union lookup.
+
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
+[runtime-file]: wp1225-runtime-file-leaf-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

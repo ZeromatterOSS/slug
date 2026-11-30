@@ -1,4 +1,4 @@
-//! Configured source trees, prepared with certified tools in one restored command.
+//! Configured source images, prepared with certified tools in one restored command.
 //! This private lease grants no execution or complete namespace authority.
 #![allow(dead_code)]
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
@@ -117,9 +117,36 @@ impl WorkspaceRuntime {
 struct RuntimeInputOwner {
     profile: ObservedRuntimeSourceProfile,
     tools: selected_tool_source::CertifiedSelectedToolInputsLease,
-    images: [Option<input_image::CapturedInputImageLease>; 64],
+    images: [Option<RuntimeCapture>; 64],
     unused: [Option<input_image::PreparedInputImageStage>; 64],
 }
+
+enum RuntimeCapture {
+    Tree(input_image::CapturedInputImageLease),
+    File(input_image::CapturedInputFileLease),
+}
+impl RuntimeCapture {
+    fn with_source<R>(
+        &self,
+        visitor: impl FnOnce(&std::fs::File, &std::path::Path, &ObservedInputImage) -> R,
+    ) -> R {
+        match self {
+            Self::Tree(image) => {
+                image.with_read_root(|root, actual| visitor(root, std::path::Path::new(""), actual))
+            }
+            Self::File(file) => file.with_read_leaf(visitor),
+        }
+    }
+
+    #[cfg(test)]
+    fn test_path(&self) -> &std::path::Path {
+        match self {
+            Self::Tree(image) => image.test_path(),
+            Self::File(file) => file.test_stage_path(),
+        }
+    }
+}
+
 #[derive(Clone, Dupe)]
 pub(super) struct CertifiedRuntimeSourcesLease(BudgetedImageBlock<RuntimeInputOwner>);
 impl fmt::Debug for CertifiedRuntimeSourcesLease {
@@ -184,11 +211,11 @@ impl CertifiedRuntimeSourcesLease {
                 .images
                 .get(declaration)?
                 .as_ref()?
-                .with_read_root(|root, actual| {
+                .with_source(|root, base, actual| {
                     if actual != expected {
                         return None;
                     }
-                    Some(visitor(root, std::path::Path::new(""), expected))
+                    Some(visitor(root, base, expected))
                 }),
             slug_loading_v2::RuntimeSourceImageBinding::CoveredTool { .. } => {
                 let (role, entry) = owner.profile.tool_root_member(declaration)?;
@@ -221,7 +248,7 @@ impl CertifiedRuntimeSourcesLease {
         }
     }
 
-    // Root-only legacy visitor must never falsely identify a covered subtree FD.
+    // Root-only visitors require a whole captured tree rooted at that FD.
     pub(super) fn with_image_root<R>(
         &self,
         declaration: usize,

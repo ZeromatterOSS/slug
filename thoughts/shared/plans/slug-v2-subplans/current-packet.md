@@ -16,8 +16,8 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Scratch setup][scratch-volume] passed. Confined execute/capture and the
-crate-universe self-query remain open. Finish correctness before profiling.
+[Scratch setup][scratch-volume] and [loader file][runtime-file] passed.
+Runtime aliases, execute/capture and self-query remain open. Correctness first.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -45,13 +45,13 @@ pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-grap
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
 [Frozen file overlap][native-placement] regressed at O3.
-[Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
+[Prompt ACKs][ack-connector] reduced [CAS stalls][cas-ack].
 [Early pre-upload][preupload-native], [ready width][native-frontier-width],
 [first reads][first-read-cost] and [eager seals][seal-digest-trial].
 [Repeat inflate][immutable-overlap], [sealed credit][capture-refund] and
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
-[Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
-[inventory edges][configured-edges] led to the [283 ms gain][package-projection].
+[Source overlap][retained-overlap], [retries][configured-outcomes],
+[edges][configured-edges] and [inventory][package-projection].
 [Execute phases][execute-phases], [upload width][bytestream-width], [reader frames][reader-jobs].
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
@@ -141,7 +141,7 @@ Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] uses empty CAS/AC after both primes.
 [Wall and first queue][prequeue-current] remain slower.
-[Query medians][startup-query] separate cold and retained daemons.
+[Cold and retained query][startup-query] medians.
 
 ## Evidence and history
 
@@ -178,6 +178,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
+[runtime-file]: wp1225-runtime-file-leaf-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

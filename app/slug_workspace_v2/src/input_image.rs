@@ -321,6 +321,10 @@ struct InputImageCertificate {
 pub struct ObservedInputImage(BudgetedImageBlock<InputImageCertificate>);
 
 impl ObservedInputImage {
+    pub fn matches_key(&self, key: &ObservedInputImageKey) -> bool {
+        &self.0.get().spec == key
+    }
+
     pub fn is_regular_file_root(&self) -> bool {
         self.0.get().spec.is_regular_file_root()
     }

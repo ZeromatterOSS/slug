@@ -67,12 +67,7 @@ pub(super) async fn compute(
             }
             PathOutcome::Complete(value) => value?,
         };
-        if !image.same_budget(r.descriptor_budget())
-            || image.namespace() != row.image_key().namespace()
-            || image.anchor_root() != row.image_key().anchor_root()
-            || image.source_root() != row.image_key().source_root()
-            || image.policy() != row.image_key().policy()
-        {
+        if !image.same_budget(r.descriptor_budget()) || !image.matches_key(row.image_key()) {
             return Err(RuntimeSourcesError::Operational);
         }
         // AliasDeny images count each original path once, exactly as ImageBuilder's

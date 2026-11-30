@@ -5,7 +5,7 @@ use super::*;
 
 pub(in crate::runtime::dice) struct Storage {
     stages: [Option<input_image::PreparedInputImageStage>; 64],
-    images: [Option<input_image::CapturedInputImageLease>; 64],
+    images: [Option<RuntimeCapture>; 64],
     failed_owner: Option<RuntimeInputOwner>,
     credit: Option<ImageDescriptorReservation>,
 }

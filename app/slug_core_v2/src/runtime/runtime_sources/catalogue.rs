@@ -171,29 +171,29 @@ impl Catalogue {
         index: usize,
         image: ObservedInputImage,
         stage: &mut input_image::PreparedInputImageStage,
-    ) -> Result<input_image::CapturedInputImageLease, NativeDemandSessionError> {
+    ) -> Result<RuntimeCapture, NativeDemandSessionError> {
         let row = self
             .plan
             .requests()
             .nth(index)
             .ok_or_else(|| refusal("unknown runtime capture"))?;
-        if image.namespace() != row.image_key().namespace()
-            || image.anchor_root() != row.image_key().anchor_root()
-            || image.source_root() != row.image_key().source_root()
-            || image.policy() != row.image_key().policy()
-        {
+        if !image.matches_key(row.image_key()) {
             return Err(refusal("foreign runtime capture certificate"));
         }
         let active = || selected_scratch_source::active(command, self.deadline).is_ok();
-        input_image::capture_prepared_input_image_retaining(
-            input_image::AuthorizedObservedInputImage::new(
-                self.source(command, index, &active)?,
-                image,
-            ),
-            &command.runtime.image_resources,
-            &active,
-            stage,
-        )
+        let file = image.is_regular_file_root();
+        let request = input_image::AuthorizedObservedInputImage::new(
+            self.source(command, index, &active)?,
+            image,
+        );
+        let resources = &command.runtime.image_resources;
+        if file {
+            input_image::capture_prepared_input_file_retaining(request, resources, &active, stage)
+                .map(RuntimeCapture::File)
+        } else {
+            input_image::capture_prepared_input_image_retaining(request, resources, &active, stage)
+                .map(RuntimeCapture::Tree)
+        }
         .map_err(NativeDemandSessionError::InputImage)
     }
 }
@@ -216,6 +216,16 @@ fn allows(key: &slug_workspace_v2::ObservedInputImageKey, demand: &PathObservati
         return matches!(scope.operation(), ImageObservationOperation::Lstat);
     }
     let limits = key.policy().limits();
+    if key.is_regular_file_root() {
+        return path == key.source_root().as_path()
+            && match scope.operation() {
+                ImageObservationOperation::Lstat => true,
+                ImageObservationOperation::BoundedDigest { max_bytes } => {
+                    max_bytes == limits.max_file_bytes
+                }
+                _ => false,
+            };
+    }
     match scope.operation() {
         ImageObservationOperation::Lstat => true,
         ImageObservationOperation::BoundedDigest { max_bytes } => {

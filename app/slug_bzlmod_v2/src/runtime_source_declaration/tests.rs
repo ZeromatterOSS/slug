@@ -116,6 +116,37 @@ fn ordered_policy_preserves_selector_mapping_limits_and_finite_fact_tier() {
 }
 
 #[test]
+fn exact_host_file_declarations_preserve_shape_and_reject_overlaps() {
+    let budget = ImageDescriptorBudget::new(1 << 20);
+    let workspace = workspace(&budget);
+    let limits = RuntimeSourceLimits::default();
+    let file = |path| RuntimeSourceDeclarationInput {
+        source: RuntimeSourceSelectorInput::ExplicitHostFile { path },
+        guest_mapping: RuntimeSourceGuestMappingInput::OriginalSource,
+    };
+    let row = file("/loader");
+    let policy = RuntimeSourceDeclarationPolicy::new(&workspace, &[row], limits, &budget).unwrap();
+    assert_eq!(policy.fact_tier(), RuntimeSourceFactTier::TreeAndFile);
+    assert!(matches!(
+        policy.declarations().next().unwrap().selector(),
+        RuntimeSourceSelectorRef::ExplicitHostFile { parent, path }
+            if parent.as_path() == std::path::Path::new("/")
+                && path.as_path() == std::path::Path::new("/loader")
+    ));
+    for rows in [
+        [file("/usr/lib/loader"), input("/usr/lib", "/runtime")],
+        [input("/usr/lib", "/runtime"), file("/usr/lib/loader")],
+        [row, row],
+        [row, file("/workspace/file")],
+    ] {
+        assert_eq!(
+            RuntimeSourceDeclarationPolicy::new(&workspace, &rows, limits, &budget).unwrap_err(),
+            RuntimeSourceDeclarationError::Overlap
+        );
+    }
+}
+
+#[test]
 fn strict_literals_and_whole_borrowed_admission_precede_owned_allocation() {
     let b = ImageDescriptorBudget::new(1 << 20);
     let w = workspace(&b);

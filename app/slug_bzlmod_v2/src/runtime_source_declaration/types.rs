@@ -14,6 +14,7 @@ pub enum RuntimeSourcePlatform {
 #[derive(Debug, Clone, Copy, Dupe, Eq, PartialEq, Hash, Allocative)]
 pub enum RuntimeSourceFactTier {
     TreeOnly,
+    TreeAndFile,
 }
 #[derive(Debug, Clone, Copy, Dupe, Eq, PartialEq, Hash, Allocative)]
 pub struct RuntimeSourceLimits {
@@ -118,6 +119,9 @@ pub enum RuntimeSourceGuestMappingInput<'a> {
 pub enum RuntimeSourceSelectorInput<'a> {
     ExplicitHostDirectory {
         anchor: &'a str,
+    },
+    ExplicitHostFile {
+        path: &'a str,
     },
     WorkspaceRelativeDirectory {
         relative: &'a str,

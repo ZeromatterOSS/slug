@@ -42,7 +42,8 @@ pub(in crate::runtime::dice) fn source(
         .nth(row.declaration_index())
         .expect("validated index");
     let source = match declaration.selector() {
-        RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor } => {
+        RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor }
+        | RuntimeSourceSelectorRef::ExplicitHostFile { parent: anchor, .. } => {
             // No ambient fallback: every ancestor is nofollow, and the selected
             // exact anchor must remain the same named filesystem object.
             let fd = input_image::open_image_anchor(anchor.normalized_ref())
@@ -97,7 +98,11 @@ pub(in crate::runtime::dice) fn preflight(
         .nth(row.declaration_index())
         .ok_or_else(|| refusal("foreign runtime declaration index"))?;
     let key = row.image_key();
-    if key.policy() != &declaration.image_policy() || key.source_root().as_path() == Path::new("/")
+    let selector = declaration.selector();
+    if key.policy() != &declaration.image_policy()
+        || key.source_root().as_path() == Path::new("/")
+        || key.is_regular_file_root()
+            != matches!(selector, RuntimeSourceSelectorRef::ExplicitHostFile { .. })
     {
         return Err(refusal("foreign runtime source scope"));
     }
@@ -116,7 +121,7 @@ pub(in crate::runtime::dice) fn preflight(
     if !row.guest_prefix().same_budget(budget) {
         return Err(refusal("foreign resolved runtime mapping budget"));
     }
-    match declaration.selector() {
+    match selector {
         RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor } => {
             let path = anchor.as_path();
             let workspace = command.runtime.workspace.as_path();
@@ -130,6 +135,21 @@ pub(in crate::runtime::dice) fn preflight(
                 || row.selected_label_source().is_some()
             {
                 return Err(refusal("foreign external runtime root"));
+            }
+        }
+        RuntimeSourceSelectorRef::ExplicitHostFile { parent, path } => {
+            let workspace = command.runtime.workspace.as_path();
+            if !parent.same_budget(budget)
+                || !path.same_budget(budget)
+                || path.as_path().parent() != Some(parent.as_path())
+                || path.as_path().starts_with(workspace)
+                || workspace.starts_with(path.as_path())
+                || key.namespace() != PathObservationNamespace::Host
+                || key.anchor_root() != parent.normalized_ref()
+                || key.source_root() != path.normalized_ref()
+                || row.selected_label_source().is_some()
+            {
+                return Err(refusal("foreign external runtime file"));
             }
         }
         RuntimeSourceSelectorRef::WorkspaceRelativeDirectory { components } => {
