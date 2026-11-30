@@ -163,6 +163,7 @@ impl RetainedArgsInputs {
             if values.len() >= CALLABLE_GRAPH_NODE_LIMIT {
                 return Err(ArgsExpansionError::Limit("input count".into()));
             }
+            let value = expansion_value(value);
             budget.audit(value)?;
             values.push(value.clone());
             Ok(())
@@ -196,6 +197,20 @@ impl PartialEq for RetainedArgsInputs {
     }
 }
 impl Eq for RetainedArgsInputs {}
+
+// A sealed native File carries all observable state in its immutable artifact.
+// Reuse that atom in the transient evaluator without importing its producer arena.
+fn expansion_value(value: &AnalysisValue) -> &AnalysisValue {
+    if let Some(origin) = value.original_origin()
+        && origin.original_slot().is_some()
+        && let crate::PublishedNode::Native(atom) = origin.node()
+        && matches!(atom.value().kind(), AnalysisValueKind::Artifact(_))
+    {
+        atom.value()
+    } else {
+        value
+    }
+}
 
 /// Scratch audit before native input copies; nested values remain cheap owned
 /// native handles. No callback or arbitrary representation participates.
@@ -256,6 +271,18 @@ impl NativeArgsBudget {
                 continue;
             }
             match value.kind() {
+                AnalysisValueKind::Artifact(artifact) => {
+                    // The transient File has a vtable word and aligned payload.
+                    // Reserve two words for the header and padding.
+                    bytes = bytes.saturating_add(
+                        std::mem::size_of::<AnalysisArtifact>() + 2 * std::mem::size_of::<usize>(),
+                    );
+                    if let AnalysisArtifact::Source(label) = artifact {
+                        for length in label.cloned_text_lengths() {
+                            bytes = bytes.saturating_add(length);
+                        }
+                    }
+                }
                 AnalysisValueKind::DottedVersion(v) => {
                     if depth
                         .checked_add(2)

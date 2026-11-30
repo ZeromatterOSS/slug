@@ -1,0 +1,129 @@
+{
+  "source": "84f55ac9cc953631abb45f85a62669d200fdc3bb",
+  "prior": [
+    "wp1225-platform-constraints-2026-11-30.json",
+    "wp1225-public-rule-none-2026-11-30.json"
+  ],
+  "anchors": [
+    "rules_rust 0.73.0 cargo/private/cargo_build_script.bzl:341\u2013357",
+    "Bazel 9.2.0 8220c6198837d5c13d53fea211cf3282aa12408a File API",
+    "06-analysis-toolchains-and-actions.md:123\u2013155"
+  ],
+  "change": "Args expansion projects authenticated original File slots through the existing sealed native artifact. The scratch audit charges the transient wrapper and cloned source-label text. Other original bindings, producer accounting, and existing limits are preserved.",
+  "baseline": {
+    "first_input": "File",
+    "producer_arena_visits": 116057,
+    "producer_arena_edges": 226834,
+    "producer_arena_bytes": 92596188,
+    "result": "Args native arena graph refusal before remote execution"
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3 on the unprivileged host.",
+    "owner_tests": 5,
+    "callback_tests": 6,
+    "boundary": "Source and derived File exact scratch byte cap and one byte over",
+    "review": "Independent design and code review completed. The accepted revision charges the transient heap header and padding.",
+    "test_sha256": [
+      "f7307634c064a4153cd98853bbceed8f4a1c4fad814e49e9dca789bd129e19f2",
+      "4e845ce09dab95c0102d614480313b3ecdb89bc3f5f03e7e00537246cc4aa5a1"
+    ],
+    "installed_sha256": "b0cdc9b7845d94841b389b11ef94135e1c3fe853fcb1c175467c17d48945ef57"
+  },
+  "generator": {
+    "target": "//generated:generate",
+    "cquery": "@@//generated:generate generated/generate.out_dir generated/generate.env",
+    "execution": "NativeLink 1.7.1, seven time- and worker-verified Slug actions on an empty cache.",
+    "script": "1c25422c029d22edfdb338dea5bedab49d8c0eed965c9460e630150faf22c362/449648",
+    "generated_source": "4341cb023c9cd491d9e660e9d8002a16ac4c3772a8bdee835490e7827036dc56/49",
+    "compiler_env": "c4cce1ed37c3f7038549498a9a6ba07eb3a71c48785eebc2772faabd036d83b8/43",
+    "parity": "All three artifacts match the authenticated pinned Bazel run."
+  },
+  "source_runfile": {
+    "execution": "Paired retained-daemon Bazel and Slug builds used fresh NativeLink caches. The build script read the declared payload at CARGO_MANIFEST_DIR and asserted its bytes.",
+    "worker_records_bazel_slug": [
+      6,
+      7
+    ],
+    "matched": [
+      "compiled script",
+      "generated source",
+      "compiler environment",
+      "normalized manifest mappings"
+    ],
+    "payload_mapping": "generated/payload.txt=_main/generated/payload.txt"
+  },
+  "consumer": {
+    "target": "//generated:script_probe",
+    "result": "Configured publication refuses before remote execution. Full Slug bootstrap correctness remains open.",
+    "complete_visits": 154601,
+    "limit_visits": 131072,
+    "action_cache_rows": 0
+  },
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-args-origin.KYvBpz/slug/build.stderr",
+      363,
+      "efb98bc9ee5e70921478bd1af6e6cccd93df307ed06249cc60ab46782fae7b6e"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/test-profile.json",
+      635,
+      "60809162b2d4a97fa4090b18f17bbae9f3527af881238339bd6bcaacc4e8e7f4"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/slug_build_api_v2.tail",
+      619,
+      "20b9a3e47256030670b9539e9a346032c745a0b77d43e95c1206c74de1383c58"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/args_callbacks.tail",
+      612,
+      "e7d911ee09b8553c909092b1b4ae5b0e88552c5477602292a6c73553eaa8601e"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/image-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-rule-none.NPRbUY/bazel-generated-inputs.json",
+      401,
+      "46f974fbf11dd69b003c1e4c65e6298055e40f471ebfb41ba280640eec517480"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/generator-verified.json",
+      499,
+      "465b0379188b27ec9f73c1a4f66650501d65b3b2b6e1e84686c33617efc9c138"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-runfile.DaMNam/summary.json",
+      1633,
+      "a3aa3af321dd3c675b4a04545b1a10d6caba70ea4ea0a5a13dcd6587a71bfa35"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/runfile-bazel.json",
+      423,
+      "9b9836edf582e10ead1219fd41a37c1262168fdcbf0e96d05511609349f63109"
+    ],
+    [
+      "/var/tmp/slug-wp425-args-file-qualified.o9hnco/runfile-slug.json",
+      423,
+      "0d1541e9381cc65f5d95b194d41ae2d9263047c21a544a7b37cf3680173192da"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-consumer.9fcPo7/slug/build.stderr",
+      1891,
+      "a56d5b012b1f2220138e9254165948fcc29e87fc8c7c7bf28af5b3cc6a2ca0c8"
+    ],
+    [
+      "/var/tmp/slug-wp425-cargo-consumer.9fcPo7/summary.json",
+      878,
+      "8fd79e624818eb3ae3cce532198ea02897a10953b714e610eea5d29a93fdbccd"
+    ]
+  ]
+}

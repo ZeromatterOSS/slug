@@ -131,6 +131,100 @@ fn input_capture_native_container_aliases_share_one_publication_state() {
 }
 
 #[test]
+fn args_projection_reuses_sealed_file_atoms_and_preserves_other_bindings() {
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+    use slug_identity_v2::CanonicalLabel;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let root =
+        crate::DerivedArtifactRoot::bin(SlugConfiguration::default_target(&host).unwrap()).unwrap();
+    let artifacts = [
+        AnalysisArtifact::Source(CanonicalLabel::parse("@@other+//pkg:input.txt").unwrap()),
+        AnalysisArtifact::Derived {
+            owner: crate::AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+                b"configuration".as_slice(),
+            ),
+            output: crate::ActionOutput::new(root, "tree", crate::ActionOutputKind::Directory),
+        },
+    ];
+    let mut builder = CallableGraphBuilder::new();
+    let natives = artifacts
+        .iter()
+        .cloned()
+        .map(AnalysisValue::artifact)
+        .chain([AnalysisValue::string("original string")]);
+    let stored = natives
+        .map(|value| {
+            let node = builder.reserve().unwrap();
+            let atom = builder.native_atom(value.clone()).unwrap();
+            builder.set_node(node, CallableNode::Native(atom)).unwrap();
+            builder
+                .set_original_slot(node, crate::PublishedRootSlot::new(node.index()).unwrap())
+                .unwrap();
+            (value, node)
+        })
+        .collect::<Vec<_>>();
+    let arena = builder.seal(Arc::new(TestOriginals(stored.len()))).unwrap();
+    let retained: Arc<[AnalysisValue]> = stored
+        .into_iter()
+        .map(|(value, node)| {
+            AnalysisValue::with_original_origin(value, arena.value(node).unwrap()).unwrap()
+        })
+        .collect();
+    let expanded = RetainedArgsInputs::Sequence(retained.clone())
+        .values()
+        .unwrap();
+    for (value, artifact) in expanded.iter().zip(&artifacts) {
+        assert!(value.original_origin().is_none());
+        assert!(matches!(value.kind(), AnalysisValueKind::Artifact(actual) if actual == artifact));
+        let text_bytes = match artifact {
+            AnalysisArtifact::Source(label) => label.cloned_text_lengths().iter().sum::<usize>(),
+            _ => 0,
+        };
+        let charge = std::mem::size_of::<AnalysisValue>()
+            + std::mem::size_of::<AnalysisArtifact>()
+            + 2 * std::mem::size_of::<usize>()
+            + text_bytes;
+        let mut budget = NativeArgsBudget {
+            bytes: CALLABLE_GRAPH_BYTE_LIMIT - charge,
+            ..NativeArgsBudget::default()
+        };
+        budget.audit(value).unwrap();
+        assert_eq!(budget.bytes(), CALLABLE_GRAPH_BYTE_LIMIT);
+        let mut budget = NativeArgsBudget {
+            bytes: CALLABLE_GRAPH_BYTE_LIMIT - charge + 1,
+            ..NativeArgsBudget::default()
+        };
+        assert_eq!(
+            budget.audit(value),
+            Err(ArgsExpansionError::Limit("native input bytes".into())),
+        );
+    }
+    assert!(
+        retained
+            .iter()
+            .all(|value| value.original_origin().is_some())
+    );
+    assert!(
+        expanded[2]
+            .original_origin()
+            .unwrap()
+            .same_original(retained[2].original_origin().unwrap())
+    );
+}
+
+#[test]
 fn run_environment_native_atoms_remain_outside_args_metadata_admission() {
     let value = AnalysisValue::run_environment_info(crate::RunEnvironmentInfo::empty());
     let inputs = RetainedArgsInputs::Sequence(Arc::from([value.clone()]));
