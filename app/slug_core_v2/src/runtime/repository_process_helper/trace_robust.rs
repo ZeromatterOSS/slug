@@ -47,8 +47,11 @@ pub(super) fn quiescent_writers(
         return Ok(RobustWrites::default());
     }
     // A resumed operation using this proof must not write to list metadata.
-    // OPENAT consumes the path and has no userspace output operand.
-    if call.number != libc::SYS_openat as u32 {
+    // Each open ABI consumes a path and has no userspace output operand.
+    if !matches!(
+        libc::c_long::from(call.number),
+        libc::SYS_open | libc::SYS_openat
+    ) {
         return Err(unproved_writer());
     }
     // Before following links, attest each owner as stopped or inactive in

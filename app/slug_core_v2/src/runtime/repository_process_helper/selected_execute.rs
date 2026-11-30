@@ -1,5 +1,7 @@
-//! Inactive single-child execution in the assembled selected workspace.
+//! Inactive selected execution in the assembled workspace.
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::MetadataExt;
 use std::task::Poll;
 
 use nix::errno::Errno;
@@ -25,6 +27,7 @@ use descendant::Descendant;
 #[path = "selected_descriptors.rs"]
 mod descriptors;
 use descriptors::Descriptors;
+use descriptors::Kind as DescriptorKind;
 
 const STAGE: u64 = 21;
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
@@ -311,11 +314,15 @@ fn admit(
     let call = entry.call();
     let [arg0, arg1, arg2, arg3, arg4, _] = call.args;
     match i64::from(call.number) {
-        libc::SYS_openat => {
-            let mut can_write = false;
+        libc::SYS_open | libc::SYS_openat => {
+            let mut kind = DescriptorKind::Read;
+            let mut cloexec = false;
             let fd = entry.broker_open(|request, path, proc, tid| {
+                cloexec = request.flags & libc::O_CLOEXEC as u32 != 0;
                 if let Some((result, is_writable)) = scratch.open(request, path)? {
-                    can_write = is_writable;
+                    if is_writable {
+                        kind = DescriptorKind::ScratchWrite;
+                    }
                     return Ok(result);
                 }
                 if !request.read_only_absolute(path) {
@@ -324,10 +331,14 @@ fn admit(
                 if path == c"/proc/self/maps" {
                     return proc.open_maps(tid).map(OpenResult::File);
                 }
+                if path == c"/dev/null" {
+                    kind = DescriptorKind::NullInput;
+                    return null_input().map(OpenResult::File);
+                }
                 broker.request(path)
             })?;
             if let Some(fd) = fd {
-                descriptors.open(fd, can_write, arg2 & libc::O_CLOEXEC as u64 != 0)?;
+                descriptors.open(fd, kind, cloexec)?;
             }
             return Ok(());
         }
@@ -372,10 +383,15 @@ fn admit(
             if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
                 && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
         libc::SYS_mmap if trace::admits_droppable(call) => {}
+        libc::SYS_mremap => {}
         libc::SYS_prlimit64
             if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
         libc::SYS_getrandom
-            if call.args[1] <= 256 && arg2 & !u64::from(libc::GRND_NONBLOCK) == 0 => {}
+            if arg1 <= 256
+                && matches!(
+                    u32::try_from(arg2),
+                    Ok(0 | libc::GRND_NONBLOCK | libc::GRND_INSECURE)
+                ) => {}
         libc::SYS_poll => return descriptors.poll(entry),
         libc::SYS_sched_getaffinity if entry.targets_self(arg0) && (1..=4096).contains(&arg1) => {}
         libc::SYS_sigaltstack if arg0 == 0 || arg1 == 0 => {}
@@ -383,6 +399,9 @@ fn admit(
         // The two captured streams are pipes. Terminal probes on them
         // return the kernel's ENOTTY without exposing an ambient terminal.
         libc::SYS_ioctl if matches!(arg0, 1 | 2) && arg1 == libc::TCGETS2 as u64 => {}
+        libc::SYS_ioctl if arg1 == libc::FIONBIO as u64 => {
+            return descriptors.set_nonblocking(entry);
+        }
         libc::SYS_futex
             if arg1 == (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as u64
                 && arg2 <= i32::MAX as u64 => {}
@@ -400,6 +419,28 @@ fn admit(
         _ => return Err(denied()),
     }
     entry.allow()
+}
+
+fn null_input() -> io::Result<File> {
+    // The launcher installs its trusted read-only null file on PID 1's
+    // stdin. The payload owns a different descriptor table after the fork.
+    let fd = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let metadata = file.metadata()?;
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if !metadata.file_type().is_char_device()
+        || metadata.rdev() != libc::makedev(1, 3)
+        || flags & libc::O_ACCMODE != libc::O_RDONLY
+    {
+        return Err(denied());
+    }
+    Ok(file)
 }
 
 fn access(

@@ -5,9 +5,10 @@ const MAX_PIPE_ENDS: usize = 6;
 const MAX_POLL_FDS: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Closed,
     Read,
+    NullInput,
     CapturedOutput,
     ScratchWrite,
     PipeRead,
@@ -39,7 +40,7 @@ pub(super) struct Descriptors {
 impl Descriptors {
     pub(super) fn new() -> Self {
         let mut slots = [CLOSED; FD_LIMIT as usize];
-        slots[0].kind = Kind::Read;
+        slots[0].kind = Kind::NullInput;
         slots[1].kind = Kind::CapturedOutput;
         slots[2].kind = Kind::CapturedOutput;
         Self {
@@ -66,19 +67,12 @@ impl Descriptors {
         }
     }
 
-    pub(super) fn open(&mut self, fd: i32, write: bool, cloexec: bool) -> io::Result<()> {
+    pub(super) fn open(&mut self, fd: i32, kind: Kind, cloexec: bool) -> io::Result<()> {
         let slot = self.slots.get_mut(fd as usize).ok_or_else(denied)?;
         if slot.kind != Kind::Closed {
             return Err(denied());
         }
-        *slot = Slot {
-            kind: if write {
-                Kind::ScratchWrite
-            } else {
-                Kind::Read
-            },
-            cloexec,
-        };
+        *slot = Slot { kind, cloexec };
         Ok(())
     }
 
@@ -154,7 +148,7 @@ impl Descriptors {
         let kind = self.kind(source);
         if !matches!(
             (target, kind),
-            (0, Kind::PipeRead) | (1 | 2, Kind::PipeWrite)
+            (0, Kind::PipeRead | Kind::NullInput) | (1 | 2, Kind::PipeWrite)
         ) || (call.number == libc::SYS_dup3 as u32 && (flags != 0 || source == target))
         {
             return Err(denied());
@@ -170,6 +164,19 @@ impl Descriptors {
                 slot,
             },
         )
+    }
+
+    pub(super) fn set_nonblocking(&self, entry: trace::ExclusiveEntry<'_>) -> io::Result<()> {
+        let [fd, _, value, ..] = entry.call().args;
+        if self.kind(fd) != Kind::PipeRead {
+            return Err(denied());
+        }
+        let mut bytes = [0; size_of::<libc::c_int>()];
+        entry.read_bytes(value, &mut bytes)?;
+        if !matches!(libc::c_int::from_ne_bytes(bytes), 0 | 1) {
+            return Err(denied());
+        }
+        entry.allow()
     }
 
     pub(super) fn poll(&self, entry: trace::ExclusiveEntry<'_>) -> io::Result<()> {

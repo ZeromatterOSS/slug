@@ -294,15 +294,28 @@ int main(int argc, char **argv) {
         open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         return 55;
     }
-    if (argv[1][0] == 'z') {
+    if (argv[1][0] == 'z' || argv[1][0] == 'r') {
         /* MAP_DROPPABLE can be zeroed independently of the trace stop. */
         const int droppable = 0x08;
         char *mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, droppable | MAP_ANONYMOUS, -1, 0);
         if (mapped == MAP_FAILED) return 56;
+        if (argv[1][0] == 'r') {
+            mremap(mapped, 4096, 8192, MREMAP_MAYMOVE);
+            return 59;
+        }
         strcpy(mapped, "/etc/ld.so.cache");
         open(mapped, O_RDONLY | O_CLOEXEC);
         return 57;
     }
+    char random_seed[16];
+    if (syscall(SYS_getrandom, random_seed, sizeof random_seed, 4 /* GRND_INSECURE */)
+        != sizeof random_seed) return 60;
+    char *memory = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) return 61;
+    memory[4095] = 's';
+    char *grown = mremap(memory, 4096, 8192, MREMAP_MAYMOVE);
+    if (grown == MAP_FAILED || grown[4095] != 's' || grown[8191] != 0) return 62;
+    if (munmap(grown, 8192)) return 63;
     puts("GNU dynamic output");
     return 37;
 }
@@ -336,6 +349,7 @@ int main(int argc, char **argv) {
         (true, "proc"),
         (true, "follow"),
         (true, "zero"),
+        (true, "remap"),
     ] {
         let fixture = Fixture::new(&format!(
             r#"
@@ -361,7 +375,7 @@ ext=module_extension(implementation=impl)
                     "selected runtime path lacks certified metadata"
                 )
             }
-            (true, "writer" | "zero", Err(PhysicalRootError::Io(error))) => {
+            (true, "writer" | "zero" | "remap", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
             }
             (true, "proc", Err(PhysicalRootError::Io(error))) => {
@@ -669,9 +683,26 @@ fn installed_selected_vfork_drains_owned_pipes_and_reaps() {
 _start:
     cmpq $2, (%rsp)
     je burst
+    mov 24(%rsp), %rax
+    cmpb $102, 2(%rax) # --foreign-ioctl
+    je foreign_ioctl
     mov %rsp, %r12
     mov $2, %ebp
 spawn:
+    mov $2, %eax # legacy open, O_CLOEXEC | O_LARGEFILE
+    lea null_path(%rip), %rdi
+    mov $557056, %esi
+    xor %edx, %edx
+    syscall
+    test %eax, %eax
+    js failure
+    mov %eax, null_fd(%rip)
+    mov %eax, %edi
+    mov $72, %eax # F_GETFD
+    mov $1, %esi
+    syscall
+    cmp $1, %eax
+    jne failure
     mov $293, %eax # pipe2(O_CLOEXEC)
     lea out_pipe(%rip), %rdi
     mov $524288, %esi
@@ -695,12 +726,19 @@ spawn:
     js failure
     jz child
     mov %rax, %r15
+    mov null_fd(%rip), %edi
+    mov $3, %eax
+    syscall
     mov out_pipe+4(%rip), %edi
     mov $3, %eax
     syscall
     mov err_pipe+4(%rip), %edi
     mov $3, %eax
     syscall
+    mov out_pipe(%rip), %edi
+    call nonblocking
+    mov err_pipe(%rip), %edi
+    call nonblocking
     mov out_pipe(%rip), %eax
     mov %eax, pollfds(%rip)
     movl $1, pollfds+4(%rip)
@@ -770,6 +808,12 @@ drained:
     jmp finish
 child:
     mov $33, %eax # dup2 before exec retires the original CLOEXEC ends
+    mov null_fd(%rip), %edi
+    xor %esi, %esi
+    syscall
+    test %eax, %eax
+    jne failure
+    mov $33, %eax
     mov out_pipe+4(%rip), %edi
     mov $1, %esi
     syscall
@@ -791,7 +835,26 @@ child:
     mov $59, %eax
     syscall
     jmp failure
+foreign_ioctl:
+    xor %edi, %edi
+    call nonblocking
+    jmp failure
+nonblocking:
+    mov $16, %eax # FIONBIO
+    mov $0x5421, %esi
+    lea enabled(%rip), %rdx
+    syscall
+    test %eax, %eax
+    jne failure
+    ret
 burst:
+    xor %edi, %edi
+    lea buffer(%rip), %rsi
+    mov $1, %edx
+    xor %eax, %eax
+    syscall
+    test %eax, %eax
+    jne failure
     mov $1, %edi
     call write_burst
     mov $2, %edi
@@ -811,12 +874,17 @@ failure:
 finish:
     mov $231, %eax
     syscall
+.section .rodata
+.balign 4
+enabled: .long 1
+null_path: .asciz "/dev/null"
 .bss
 .balign 16
 child_stack: .skip 16384
 child_stack_end:
 child_argv: .skip 24
 status: .skip 4
+null_fd: .skip 4
 out_pipe: .skip 8
 err_pipe: .skip 8
 pollfds: .skip 16
@@ -845,15 +913,20 @@ payload: .skip 131072
             .success()
     );
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&launcher).unwrap()));
-    for case in ["cargo", "burst", "unselected"] {
+    for case in ["cargo", "burst", "unselected", "foreign-ioctl"] {
         let next = match case {
             "unselected" => "marker.get_child('bin/unselected')",
             _ => "cargo",
         };
-        let tool = if case == "burst" {
+        let tool = if matches!(case, "burst" | "foreign-ioctl") {
             "bin/burst"
         } else {
             "bin/cargo"
+        };
+        let argument = if case == "foreign-ioctl" {
+            "--foreign-ioctl"
+        } else {
+            "--version"
         };
         let fixture = Fixture::new(&format!(
             r#"
@@ -865,7 +938,7 @@ def impl(ctx):
     ctx.file('home/.keep', '', executable=False)
     marker=ctx.path(Label('//:marker')).dirname
     cargo=marker.get_child('{tool}')
-    ctx.execute([generator, cargo, '--version', {next}], environment={{
+    ctx.execute([generator, cargo, '{argument}', {next}], environment={{
         'CARGO_HOME':str(ctx.path('cargo-home')),
         'HOME':str(ctx.path('home')),
         'LC_ALL':'C',
@@ -874,7 +947,7 @@ ext=module_extension(implementation=impl)
 "#,
             launcher.display()
         ));
-        if case == "burst" {
+        if tool == "bin/burst" {
             fs::create_dir(fixture.workspace.path().join("bin")).unwrap();
             fs::copy(&launcher, fixture.workspace.path().join(tool)).unwrap();
         } else {
@@ -924,8 +997,9 @@ ext=module_extension(implementation=impl)
                 }
             }
             ("unselected", Err(PhysicalRootError::Io(error))) => assert_eq!(error.to_string(), "selected descendant lacks a certified executable"),
+            ("foreign-ioctl", Err(PhysicalRootError::Io(error))) => assert_eq!(error.to_string(), "repository helper stage 21 errno 1"),
             (_, Err(error)) => panic!("selected Cargo descendant: {error:?}"),
-            _ => panic!("selected runner accepted an unselected executable from the tool tree"),
+            _ => panic!("selected runner accepted {case}"),
         }
         });
     }

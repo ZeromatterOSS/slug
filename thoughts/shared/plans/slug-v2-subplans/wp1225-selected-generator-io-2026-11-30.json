@@ -1,0 +1,90 @@
+{
+  "base": "5074e709d81c9c521242c1f707fdfa6afa143313",
+  "prior": "wp1225-selected-pipe-drain-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 selected process ABI.",
+  "proof": "Both open ABIs use the stopped path. Trusted read-only null stdin and FIONBIO only for owned read pipes preserve descriptor roles. Bounded getrandom and kernel-placed remap succeed. Remap of a tracked droppable writer and FIONBIO on stdin refuse.",
+  "abi": [
+    "https://raw.githubusercontent.com/torvalds/linux/v7.2/include/uapi/linux/random.h",
+    "https://raw.githubusercontent.com/torvalds/linux/v7.2/mm/mremap.c"
+  ],
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 27,
+    "installed_build_seconds": 8,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 93,
+      "elapsed_ms": 5782,
+      "executable_sha256": "1786b39eb62d260bcfef470adc3fee6a559c98422c7faaf9205a6f997605a9fa"
+    },
+    "trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 42,
+      "guards_shared_path_through_kernel_open": 24,
+      "proves_stopped_robust_futex_targets": 116,
+      "refuses_shared_kernel_writer_ranges": 36,
+      "stops_fork_clone_and_vfork_before_create": 116
+    },
+    "installed_ms": {
+      "archive": 1023,
+      "cargo": 2777,
+      "descendant": 3687,
+      "dynamic": 1623,
+      "execute": 1461,
+      "runtime": 454,
+      "rust": 999,
+      "scratch": 83
+    }
+  },
+  "pinned_generator_query": {
+    "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656",
+    "host": "Exit 1 at the expected digest mismatch after both real version children.",
+    "installed": "Refused at child SYS_readlink. Host rustc traces show jemalloc probes /etc/malloc.conf, then uses madvise and starts a thread with clone3.",
+    "fixture_source": "verified/self/ws/app/slug_core_v2/src/runtime/guest_namespace/execute_probe.rs"
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "source": "5074e709d81c9c521242c1f707fdfa6afa143313",
+    "image_sha256": "706de429368563999257f79aab6d43529b9700da1d9ecf190550e6170e18bc3f",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7557,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "aa9fa644326273cf90b45adf39cecad9f31eb9ddf92dfed5cc6502996adbf1fd",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path lacks get_child"
+  },
+  "open": "Certified Rustc startup, locked query and generate, and publication. General stays Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-generator-io.GnjsBr",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "accepted/self/source-agreement.sha256": [
+      971,
+      "3968083b85927ed0a4347b1f18142aa29453f4f95c9438ac5d7511891965053e"
+    ],
+    "accepted/core.stdout": [
+      11836,
+      "664d333c38181e306121d2e414ee0bebdd4c88305ca8b1b47ec4232ee3b91589"
+    ],
+    "host-query.stderr": [
+      199,
+      "4ac77ebf4d59cc753caae6c6296ac53fd48d2d2d7109659472adde14045307a2"
+    ],
+    "host-rustc-link.stdout": [
+      527,
+      "e86870ea3c6ee61eb8337982b2ba3a4031bd596081107c256be9d76f67a1ccf4"
+    ],
+    "verified/diagnostic/native/generator-native.stdout": [
+      951,
+      "b32227d22606e2f0f668283f6a5ff002400f0e503a6feee4040232f7e53a4dcb"
+    ]
+  }
+}

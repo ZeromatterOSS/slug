@@ -163,6 +163,18 @@ impl ExclusiveEntry<'_> {
         if notify::intercepts(self.call) && self.group.listener.is_some() {
             return Err(invalid());
         }
+        if self.call.number == libc::SYS_mremap as u32 {
+            let [address, old_size, new_size, flags, _, _] = self.call.args;
+            if address == 0 || flags != libc::MREMAP_MAYMOVE as u64 {
+                return Err(invalid());
+            }
+            let old = WriteRange::pages(address, old_size)?;
+            WriteRange::pages(0, new_size)?;
+            // The kernel chooses the destination. Moving a droppable mapping
+            // would put its asynchronous writer outside the tracked range.
+            let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
+            self.check_range(old, &indirect)?;
+        }
         let effect = Effect::admit(self.call)?;
         self.group.start_step(
             self.task,
@@ -196,13 +208,18 @@ impl ExclusiveEntry<'_> {
         mut self,
         resolve: impl FnOnce(OpenCall, &CStr, &TraceProc, libc::pid_t) -> io::Result<OpenResult<T>>,
     ) -> io::Result<Option<i32>> {
-        let [dirfd, _, flags, mode, _, _] = self.call.args;
-        if self.group.listener.is_none() || self.call.number != libc::SYS_openat as u32 {
+        if self.group.listener.is_none() {
             return Err(invalid());
         }
+        let [a, b, c, d, ..] = self.call.args;
+        let (dirfd, path_arg, flags, mode) = match libc::c_long::from(self.call.number) {
+            libc::SYS_open => (libc::AT_FDCWD as i64 as u64, 0, b, c),
+            libc::SYS_openat => (a, 1, c, d),
+            _ => return Err(invalid()),
+        };
         let flags = u32::try_from(flags).map_err(|_| invalid())?;
         let mut bytes = [0u8; OPEN_PATH_BYTES];
-        let path = self.read_c_string(1, &mut bytes)?;
+        let path = self.read_c_string(path_arg, &mut bytes)?;
         let id = self.begin_broker()?;
         let result = resolve(
             OpenCall { dirfd, flags, mode },
@@ -225,7 +242,10 @@ impl ExclusiveEntry<'_> {
         mut self,
         effect: impl FnOnce() -> io::Result<Result<(), Errno>>,
     ) -> io::Result<()> {
-        if self.call.number == libc::SYS_openat as u32 {
+        if matches!(
+            libc::c_long::from(self.call.number),
+            libc::SYS_open | libc::SYS_openat
+        ) {
             return Err(invalid());
         }
         let id = self.begin_broker()?;

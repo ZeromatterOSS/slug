@@ -108,6 +108,7 @@ query plus locked generate remain open.
 [selected-label-cargo]: wp1225-selected-label-cargo-2026-11-30.json
 [selected-descendant]: wp1225-selected-descendant-2026-11-30.json
 [selected-pipe-drain]: wp1225-selected-pipe-drain-2026-11-30.json
+[selected-generator-io]: wp1225-selected-generator-io-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -399,9 +400,15 @@ its versions. [Cargo descendant receipt][selected-descendant].
 
 The runner tracks actual CLOEXEC pipe ends, child stdio duplication and wait
 status. Owned pipe waits overlap only across isolated address spaces. The
-installed check captures pinned Cargo and drains 256 KiB per stream. The
-generator also needs legacy open, null stdin and FIONBIO.
+installed check captures pinned Cargo and drains 256 KiB per stream.
 [Pipe drain receipt][selected-pipe-drain].
+
+Both open ABIs resolve the stopped pathname. Null stdin borrows only the
+launcher's read-only device. FIONBIO changes owned read pipes. Bounded
+getrandom and kernel-placed remapping cover the generator's allocator calls.
+Tracked writer pages refuse remapping. The installed generator reaches child
+readlink. Host rustc probes `/etc/malloc.conf` and starts a thread.
+[Generator I/O receipt][selected-generator-io].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

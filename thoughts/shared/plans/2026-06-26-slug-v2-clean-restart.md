@@ -47,13 +47,12 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner captures two pinned Cargo versions through owned
-child pipes and drains both streams under backpressure.
-The self-query still stops at crate-universe's scratch path `get_child`.
-Cargo runtime closure, descendant mediation, publication, broader Rust coverage,
-Stage 10 and whole-goal memory fit remain open. Finish correctness before
-resuming broader performance work.
-[Pipe drain receipt](./slug-v2-subplans/wp1225-selected-pipe-drain-2026-11-30.json).
+The installed O3 runner covers the selected pipe and allocator operations.
+The pinned generator query reaches a child `readlink` refusal. The production
+self-query stops at crate-universe's scratch path `get_child`. Locked generation,
+publication, broader Rust coverage, Stage 10 and whole-goal memory fit remain
+open. Finish correctness before resuming broader performance work.
+[Generator I/O receipt](./slug-v2-subplans/wp1225-selected-generator-io-2026-11-30.json).
 
 ### Bootstrap command queue
 

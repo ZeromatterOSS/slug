@@ -81,13 +81,15 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     {
         return Err(PhysicalRootError::Reservation);
     }
-    // Process-owned proc observations and catalogue paths cannot share the
-    // same namespace. A declared descendant would also create /proc.
-    if !matches!(
-        view.facts().lookup("/proc", GuestNamespaceOperation::Stat),
-        Err(slug_loading_v2::GuestLookupError::Unowned)
-    ) {
-        return Err(PhysicalRootError::Mode);
+    // Process-owned proc entries and null stdin cannot collide with catalogue
+    // paths. A declared proc descendant would also create /proc.
+    for path in ["/proc", "/dev/null"] {
+        if !matches!(
+            view.facts().lookup(path, GuestNamespaceOperation::Stat),
+            Err(slug_loading_v2::GuestLookupError::Unowned)
+        ) {
+            return Err(PhysicalRootError::Mode);
+        }
     }
     let namespace =
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
