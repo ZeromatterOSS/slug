@@ -40,7 +40,7 @@ and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed path and Host cells. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
-Loading [proved terminal paths and reads][root-cohorts]. [Refills][readback-refill] saved 205 ms.
+[Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
 [Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].

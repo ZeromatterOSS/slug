@@ -601,6 +601,11 @@ impl RepositoryRuleInvocationState {
         }
         let exists = self.prepared_host_paths.get(&normalized).copied()
             .ok_or_else(|| RepositoryRuleInvocationError::HostPathNeed(normalized.clone()))?;
+        #[cfg(test)]
+        if let Some(replay) = &self.workspace {
+            replay.lock().expect("workspace replay poisoned")
+                .consumed_inputs.host_paths.insert(normalized.clone(), exists);
+        }
         Ok(RepositoryStarlarkPath::Host { path: normalized, exists })
     }
     fn push_effect(&self, path: CompactString, content: Arc<[u8]>, executable: bool) -> Result<(), GeneratedRepositoryFileEffectPlanError> { self.effects.borrow_mut().as_mut().expect("repository context has not completed").push(path.clone(), content, executable)?; record_generated_path(&mut self.generated_present.lock().expect("generated path state mutex poisoned").present, &path); Ok(()) }
@@ -1280,19 +1285,25 @@ fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
         for candidate in which_candidates(this.snapshot.get("PATH").map(AsRef::as_ref), program)
             .map_err(|error| state.fail(error))?
         {
-            match state.prepared_which.get(&candidate) {
-                None => return Err(state.fail(RepositoryRuleInvocationError::WhichNeed(candidate))),
-                Some(RepositoryWhichCandidate::Miss) => {}
-                Some(RepositoryWhichCandidate::Executable) => {
-                    let path = HostRepositoryLabelPathValue::new(
-                        candidate,
-                        PathObservationNamespace::Host,
-                    )
-                    .map_err(|_| state.fail(RepositoryRuleInvocationError::WhichLimit))?;
-                    return Ok(eval
-                        .heap()
-                        .alloc_simple(RepositoryStarlarkPath::Which(path)));
-                }
+            let Some(observed) = state.prepared_which.get(&candidate).copied() else {
+                return Err(state.fail(RepositoryRuleInvocationError::WhichNeed(candidate)));
+            };
+            #[cfg(test)]
+            if let Some(replay) = &state.workspace {
+                replay
+                    .lock()
+                    .expect("workspace replay poisoned")
+                    .consumed_inputs
+                    .which_candidates
+                    .insert(candidate.clone(), observed);
+            }
+            if observed == RepositoryWhichCandidate::Executable {
+                let path =
+                    HostRepositoryLabelPathValue::new(candidate, PathObservationNamespace::Host)
+                        .map_err(|_| state.fail(RepositoryRuleInvocationError::WhichLimit))?;
+                return Ok(eval
+                    .heap()
+                    .alloc_simple(RepositoryStarlarkPath::Which(path)));
             }
         }
         Ok(Value::new_none())

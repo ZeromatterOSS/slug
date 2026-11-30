@@ -925,8 +925,9 @@ async fn general_host_paths_observe_and_render_the_lexically_normalized_path() {
     let source = r#"
 def implementation(ctx):
     include = ctx.path("/usr/lib/gcc/version/../../../include/./c++")
-    if str(include) != "/usr/include/c++" or not include.exists:
+    if str(include) != "/usr/include/c++":
         fail("expected a normalized host path")
+    return ctx.repo_metadata(reproducible = include.exists)
 "#;
     let expected = NormalizedAbsolutePath::new("/usr/include/c++").unwrap();
     assert!(matches!(
@@ -934,26 +935,132 @@ def implementation(ctx):
         Err(RepositoryRuleInvocationError::HostPathNeed(path)) if path == expected
     ));
     let (_module, implementation) = implementation(source);
-    let prepared = SmallMap::from_iter([(expected, true)]);
-    let replayed = invoke_repository_rule_with_host_paths(
-        implementation,
-        &invocation_manifest(),
-        &SmallMap::new(),
-        &SmallMap::new(),
-        &SmallMap::new(),
-        &prepared,
-        workspace_input(&epoch, &demand).unwrap(),
-        RepositoryPlatform::new("linux", "x86_64"),
-        RepositoryEnvironmentSnapshot::empty(),
-        None,
+    let unused = NormalizedAbsolutePath::new("/usr/include/other").unwrap();
+    let run = |exists, other| {
+        let invocation = invoke_repository_rule_with_host_paths(
+            implementation,
+            &invocation_manifest(),
+            &SmallMap::new(),
+            &SmallMap::new(),
+            &SmallMap::new(),
+            &SmallMap::from_iter([(expected.clone(), exists), (unused.clone(), other)]),
+            workspace_input(&epoch, &demand).unwrap(),
+            RepositoryPlatform::new("linux", "x86_64"),
+            RepositoryEnvironmentSnapshot::empty(),
+            None,
+        )
+        .result
+        .unwrap();
+        assert_eq!(invocation.metadata.reproducible(), exists);
+        invocation
+    };
+    let present = run(true, true);
+    assert_eq!(
+        present.consumed_inputs.host_paths,
+        SmallMap::from_iter([(expected.clone(), true)])
     );
-    assert!(replayed.result.is_ok());
+    assert_eq!(run(true, false).consumed_inputs, present.consumed_inputs);
+    let absent = run(false, false);
+    assert_eq!(
+        absent.consumed_inputs.host_paths,
+        SmallMap::from_iter([(expected, false)])
+    );
+    assert_eq!(absent.workspace_realization, present.workspace_realization);
 
     let write = "def implementation(ctx):\n    ctx.file('/usr/lib/../include/file', 'data')\n";
     assert!(matches!(
         attempt(write, &epoch, &demand).result,
         Err(RepositoryRuleInvocationError::WorkspaceUnsupported)
     ));
+}
+
+#[tokio::test]
+async fn general_which_records_the_ordered_candidates_through_the_first_match() {
+    use RepositoryWhichCandidate::Executable;
+    use RepositoryWhichCandidate::Miss;
+    let (epoch, demand) = binding(7).await;
+    let (_module, implementation) =
+        implementation("def implementation(ctx):\n    ctx.which('tool')\n");
+    let manifest = invocation_manifest();
+    let snapshot = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
+        RepositoryEnvironmentEntry::new("PATH", "/first:/second:/third"),
+    ]))
+    .unwrap();
+    let path = |value| NormalizedAbsolutePath::new(value).unwrap();
+    let first = path("/first/tool");
+    let second = path("/second/tool");
+    let third = path("/third/tool");
+    let run = |prepared: &PreparedRepositoryWhichCandidates| {
+        invoke_repository_rule_with_host_paths(
+            implementation,
+            &manifest,
+            &SmallMap::new(),
+            &SmallMap::new(),
+            prepared,
+            &SmallMap::new(),
+            workspace_input(&epoch, &demand).unwrap(),
+            RepositoryPlatform::new("linux", "x86_64"),
+            snapshot.clone(),
+            None,
+        )
+        .result
+    };
+    let prefix = SmallMap::from_iter([(first.clone(), Miss), (second.clone(), Executable)]);
+    let mut prepared = SmallMap::from_iter([
+        (third.clone(), Miss),
+        (second.clone(), Executable),
+        (first.clone(), Miss),
+    ]);
+    let baseline = run(&prepared).unwrap();
+    assert!(
+        baseline
+            .consumed_inputs
+            .which_candidates
+            .eq_ordered(&prefix)
+    );
+    assert_eq!(
+        baseline.dynamic_environment(),
+        &[CompactString::new("PATH")]
+    );
+    prepared.insert(third.clone(), Executable);
+    assert_eq!(
+        run(&prepared).unwrap().consumed_inputs,
+        baseline.consumed_inputs
+    );
+
+    prepared.insert(first.clone(), Executable);
+    let earlier = run(&prepared).unwrap();
+    assert_eq!(
+        earlier.consumed_inputs.which_candidates,
+        SmallMap::from_iter([(first.clone(), Executable)])
+    );
+    assert_eq!(
+        earlier.workspace_realization,
+        baseline.workspace_realization
+    );
+    for (_, value) in prepared.iter_mut() {
+        *value = Miss;
+    }
+    let exhausted = run(&prepared).unwrap();
+    assert!(
+        exhausted
+            .consumed_inputs
+            .which_candidates
+            .eq_ordered(&SmallMap::from_iter([
+                (first.clone(), Miss),
+                (second.clone(), Miss),
+                (third, Miss),
+            ]))
+    );
+    assert_eq!(
+        exhausted.workspace_realization,
+        baseline.workspace_realization
+    );
+    prepared.insert(second, Executable);
+    prepared.shift_remove(&first);
+    assert!(
+        matches!(run(&prepared), Err(RepositoryRuleInvocationError::WhichNeed(needed)) if needed == first)
+    );
 }
 
 #[tokio::test]

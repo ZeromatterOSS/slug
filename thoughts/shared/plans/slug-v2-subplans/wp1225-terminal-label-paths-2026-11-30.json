@@ -18,7 +18,7 @@
   "external_reads": {
     "baseline": "3e7ec7d6b41e1c8b93e6fc4dd2fbf556f5049c5c",
     "discriminator": "After an accepted File, a successful original reads external Label and Host bytes. Same-length changes to consumed rows change their exact records with equal paths and workspace realization. Unused rows leave the record equal. Each missing row requests its exact typed input.",
-    "scope": "This test injects prepared byte rows into the evaluator. Rooted byte acquisition uses the existing observation path. Host existence, which candidate selection and apparent mapping still need their own coverage.",
+    "scope": "This test injects prepared byte rows into the evaluator. Rooted byte acquisition uses the existing observation path.",
     "loading_harness_sha256": "f5845e42a486b9927a225c2225b0a20238442414fade45f13d43f04792efe394",
     "loading_compile_seconds": 32.18,
     "loading_exact_passed": 48,
@@ -26,6 +26,22 @@
     "direct_dependent": "slug_core_v2 O3 release library build passed",
     "direct_dependent_seconds": 5.82,
     "independent_review": "Accepted exact bytes, lookup order, and invocation-only scope."
+  },
+  "host_lookups": {
+    "baseline": "4fdf43dfd125cf7ad453f0c9f6756fddc474d558",
+    "discriminator": "Changing the used Host existence bit changes Starlark metadata and the exact normalized input row while workspace realization stays equal. A which search visits misses through the first executable in PATH order despite reverse preparation order. A later unused hit leaves the witness equal. An earlier hit shortens it, an exhausted search records every miss, and an absent earlier row requests it even with a prepared later hit.",
+    "scope": "The which record stores first visits to distinct candidates. Invocation-level preparation fixtures use typed rows. The live observations, apparent mapping and cross-command validation remain separate.",
+    "loading_harness_sha256": "c379662cbce217ebaa7caee0f657055b750df7910b2e834539e5b85b3409d58c",
+    "loading_compile_seconds": 15.34,
+    "loading_exact_passed": 49,
+    "loading_test_seconds": 0.09,
+    "direct_dependent": "slug_core_v2 O3 release library build passed",
+    "direct_dependent_seconds": 8.36,
+    "independent_review": "Verified unchanged lookup and refusal, prepared row limits and per-invocation capture. Corrected the existence and ordering discriminators against direct results."
+  },
+  "performance_scope": {
+    "gate": "wp1225-retained-gate-after-upload-body-sha-2026-11-30.json",
+    "finding": "The current contract keeps a stable display path and requires fresh backing and observation instance. The recurring roots took at most 0.91 s in the earlier census. Subtracting that whole interval from the current first Build deficit still leaves at least about 1.18 s in the model. Attribute the remaining time outside this cohort before committing to a new physical reuse design."
   },
   "decision": "Production General remains Disabled. Keep new reservation and Execute semantics. Retained root eligibility still requires complete consumed inputs, lease-independent rule identity and Core validation under current scope."
 }

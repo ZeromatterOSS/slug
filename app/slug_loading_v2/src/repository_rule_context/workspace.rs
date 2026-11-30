@@ -77,6 +77,9 @@ pub(super) struct ConsumedInputs {
     pub(super) label_paths: PreparedRepositoryLabelPaths,
     pub(super) label_reads: PreparedRepositoryLabelSources,
     pub(super) host_reads: SmallMap<NormalizedAbsolutePath, Arc<[u8]>>,
+    pub(super) host_paths: PreparedRepositoryHostPaths,
+    #[allocative(skip)]
+    pub(super) which_candidates: PreparedRepositoryWhichCandidates,
 }
 
 #[derive(Debug, Allocative)]
