@@ -12,8 +12,8 @@ use std::time::Duration;
 use sha2::Digest;
 use sha2::Sha256;
 
-use super::super::super::selected_runtime_volume::MissingOpen;
 use super::super::super::selected_runtime_volume::OpenChannel;
+use super::super::super::selected_runtime_volume::OpenError;
 use super::super::super::selected_runtime_volume::OpenResult;
 use super::*;
 use crate::runtime::repository_process_wire as wire;
@@ -197,9 +197,9 @@ fn run(fixture: Fixture, probe: &Probe<'_>) {
                     } else {
                         match path {
                             path if path == OPEN => OpenResult::File(File::open("/tmp/certified")?),
-                            path if path == MISSING => OpenResult::Missing(MissingOpen::Entry),
+                            path if path == MISSING => OpenResult::Error(OpenError::NoEntry),
                             path if path == NOT_DIRECTORY => {
-                                OpenResult::Missing(MissingOpen::Directory)
+                                OpenResult::Error(OpenError::NotDirectory)
                             }
                             path if path == DENIED => {
                                 return Err(io::ErrorKind::PermissionDenied.into());

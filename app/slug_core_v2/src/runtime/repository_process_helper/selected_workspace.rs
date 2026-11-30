@@ -23,13 +23,18 @@ const LEAF_IO: RootIoLimits = RootIoLimits {
     max_link_bytes: 0,
 };
 
+pub(super) struct Attachment {
+    pub(super) scratch: RootIdentity,
+    pub(super) executable: Option<(u64, u64)>,
+}
+
 pub(super) fn attach(
     plan: &RunPlan,
     runtime: &File,
     incoming: Vec<File>,
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
-) -> Result<Option<(u64, u64)>> {
+) -> Result<Attachment> {
     let [original, token, owner]: [File; 3] = incoming.try_into().map_err(|_| invalid(STAGE))?;
     let _io = resources
         .reserve(IO_SCRATCH, wire::MAX_SELECTED_OVERLAYS + 5, 0)
@@ -136,7 +141,10 @@ pub(super) fn attach(
         }
     }
     scope.check().map_err(|_| invalid(STAGE))?;
-    Ok(executable)
+    Ok(Attachment {
+        scratch: attached,
+        executable,
+    })
 }
 
 /// The caller has closed setup FDs and selected the assembled root as cwd.

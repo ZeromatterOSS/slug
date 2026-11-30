@@ -148,6 +148,7 @@ impl ProcessLaunch for SourceBootstrap {
     fn finish_reaped(
         mut self,
         capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
     ) -> Result<SourceRootBuilder, PhysicalRootError> {
         capture.binding().verify_initialize(
             self.root_identity()
@@ -352,6 +353,7 @@ impl ProcessLaunch for SourceFinalize {
     fn finish_reaped(
         mut self,
         capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
     ) -> Result<FinalizedSource, PhysicalRootError> {
         capture.binding().verify_finalize_attempt(
             self.builder.identity,

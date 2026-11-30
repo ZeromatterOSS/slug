@@ -47,13 +47,13 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner executed a sealed generator, brokered a certified read
-and captured both streams and a normal nonzero exit after reap. The self-query
-still stops at crate-universe's scratch path `get_child`. Runtime closure,
-scratch mutation and capture, descendant mediation, broader Rust coverage,
+The installed O3 runner captured both streams, a normal nonzero exit and the
+scratch tree after the child created and overwrote files. The self-query still
+stops at crate-universe's scratch path `get_child`. Runtime closure, directory
+mutation, descendant mediation, broader Rust coverage,
 Slug closure, Stage 10 and whole-goal memory fit remain open. Finish
 correctness before resuming broader performance work.
-[Selected execute receipt](./slug-v2-subplans/wp1225-selected-execute-2026-11-30.json).
+[Scratch capture receipt](./slug-v2-subplans/wp1225-selected-scratch-capture-2026-11-30.json).
 
 ### Bootstrap command queue
 

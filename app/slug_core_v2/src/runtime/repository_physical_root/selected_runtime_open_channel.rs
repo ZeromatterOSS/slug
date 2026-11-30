@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::task::Poll;
 use std::time::Instant;
 
-use super::MissingOpen;
+use super::OpenError;
 use super::OpenResult;
 use crate::runtime::repository_process_wire as wire;
 
@@ -65,9 +65,9 @@ impl<S: AsFd> OpenChannel<S> {
         }
         let result = match (reply.words[1], rights.len()) {
             (0, 1) => OpenResult::File(rights.pop().unwrap()),
-            (error, 0) if error == libc::ENOENT as u64 => OpenResult::Missing(MissingOpen::Entry),
+            (error, 0) if error == libc::ENOENT as u64 => OpenResult::Error(OpenError::NoEntry),
             (error, 0) if error == libc::ENOTDIR as u64 => {
-                OpenResult::Missing(MissingOpen::Directory)
+                OpenResult::Error(OpenError::NotDirectory)
             }
             _ => return Err(invalid()),
         };
@@ -119,7 +119,7 @@ impl<S: AsFd> OpenChannel<S> {
         self.check_deadline()?;
         match resolved {
             OpenResult::File(file) => wire::send(self.as_fd(), &reply, &[file.as_fd()])?,
-            OpenResult::Missing(reason) => {
+            OpenResult::Error(reason) => {
                 reply.words[1] = reason.errno() as u64;
                 wire::send(self.as_fd(), &reply, &[])?;
             }
@@ -220,7 +220,7 @@ mod tests {
             broker
                 .try_serve::<File>(|received| {
                     assert_eq!(received.to_bytes_with_nul(), path);
-                    Ok(OpenResult::Missing(MissingOpen::Entry))
+                    Ok(OpenResult::Error(OpenError::NoEntry))
                 })
                 .unwrap()
                 .is_ready()

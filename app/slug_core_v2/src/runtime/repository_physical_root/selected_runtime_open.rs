@@ -18,20 +18,24 @@ pub(in crate::runtime) use channel::OpenChannel;
 
 pub(in crate::runtime) enum OpenResult<T> {
     File(T),
-    Missing(MissingOpen),
+    Error(OpenError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::runtime) enum MissingOpen {
-    Entry,
-    Directory,
+pub(in crate::runtime) enum OpenError {
+    NoEntry,
+    NotDirectory,
+    Exists,
+    IsDirectory,
 }
 
-impl MissingOpen {
+impl OpenError {
     pub(in crate::runtime) fn errno(self) -> i32 {
         match self {
-            Self::Entry => libc::ENOENT,
-            Self::Directory => libc::ENOTDIR,
+            Self::NoEntry => libc::ENOENT,
+            Self::NotDirectory => libc::ENOTDIR,
+            Self::Exists => libc::EEXIST,
+            Self::IsDirectory => libc::EISDIR,
         }
     }
 }
@@ -107,8 +111,8 @@ pub(super) fn open_runtime_read<'a>(
         Ok(node) => node,
         Err(error) => {
             let expected = match error {
-                GuestLookupError::Missing => MissingOpen::Entry,
-                GuestLookupError::NotDirectory => MissingOpen::Directory,
+                GuestLookupError::Missing => OpenError::NoEntry,
+                GuestLookupError::NotDirectory => OpenError::NotDirectory,
                 _ => return Err(PhysicalRootError::Mode),
             };
             // Retain an observed absent errno only if the sealed kernel
@@ -116,7 +120,7 @@ pub(super) fn open_runtime_read<'a>(
             match actual(OFlag::O_PATH, ResolveFlag::empty()) {
                 Err(error) if error.raw_os_error() == Some(expected.errno()) => {
                     check(scope, active)?;
-                    return Ok(OpenResult::Missing(expected));
+                    return Ok(OpenResult::Error(expected));
                 }
                 _ => return Err(PhysicalRootError::Snapshot),
             }

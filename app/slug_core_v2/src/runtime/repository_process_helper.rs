@@ -17,6 +17,8 @@ use crate::runtime::repository_process_wire as wire;
 
 #[path = "repository_process_helper/selected_execute.rs"]
 mod selected_execute;
+#[path = "repository_process_helper/selected_scratch.rs"]
+mod selected_scratch;
 #[path = "repository_process_helper/selected_workspace.rs"]
 mod selected_workspace;
 #[path = "repository_process_helper/setup.rs"]
@@ -283,10 +285,12 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     if plan.mode == RunMode::FinalizeSelectedRuntime {
         setup::seal_runtime(plan)?;
     }
-    let mut executable = None;
+    let mut selected = None;
     let successor = if plan.mode.selected_workspace() {
         let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
-        executable = selected_workspace::attach(plan, root, incoming, &resources, &scope)?;
+        selected = Some(selected_workspace::attach(
+            plan, root, incoming, &resources, &scope,
+        )?);
         clone_attached_tree(
             root,
             Path::new(wire::SELECTED_RUNTIME_ROOT),
@@ -356,7 +360,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         selected_workspace::switch_root(a)?;
     }
     setup::retire_privileges()?;
-    setup::limits(plan.timeout_millis)?;
+    setup::limits(plan.timeout_millis, plan.mode)?;
     if !plan.selected_interpreters.is_empty() || proc.is_some() {
         let [broker]: [File; 1] = receive(plan, Kind::SelectedBroker, 1, deadline)?
             .try_into()
@@ -367,9 +371,13 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         .map_err(|error| failure(19, error))?;
         selected_workspace::check_interpreters(plan, &mut broker)?;
         if let Some(proc) = proc {
-            let executable =
-                selected_workspace::open_executable(plan, executable.ok_or_else(|| invalid(20))?)?;
-            let status = selected_execute::run(plan, executable, proc, broker, deadline)?;
+            let selected = selected.ok_or_else(|| invalid(20))?;
+            let executable = selected_workspace::open_executable(
+                plan,
+                selected.executable.ok_or_else(|| invalid(20))?,
+            )?;
+            let scratch = selected_scratch::Access::pin(selected.scratch)?;
+            let status = selected_execute::run(plan, executable, proc, broker, scratch, deadline)?;
             send(plan, Kind::Done, [status as u64, 1, 0, 0, 0, 0, 0, 0], &[])?;
             return Ok(());
         }

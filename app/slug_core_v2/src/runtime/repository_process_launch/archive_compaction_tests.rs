@@ -211,8 +211,12 @@ impl ProcessLaunch for CheckedFinalize {
         }
         Ok(())
     }
-    fn finish_reaped(self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
-        self.inner.finish_reaped(capture)
+    fn finish_reaped(
+        self,
+        capture: ReapedCapture,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
+        self.inner.finish_reaped(capture, active)
     }
 }
 

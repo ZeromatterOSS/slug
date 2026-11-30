@@ -14,6 +14,7 @@ const PROBE: &str = r#"
 .text
 .global _start
 _start:
+    mov %rsp, %r14
     mov $3, %edi
 check_fds:
     mov $72, %eax
@@ -30,6 +31,8 @@ check_fds:
     je denied
     cmpb $97, (%rax)
     je reexec
+    cmpb $111, (%rax)
+    je overlay
     mov $257, %eax
     mov $-100, %edi
     mov 16(%rsp), %rsi
@@ -52,6 +55,54 @@ check_fds:
     mov $1, %eax
     mov $2, %edi
     syscall
+    mov $257, %eax
+    mov $-100, %edi
+    mov 32(%r14), %rsi
+    mov $577, %edx
+    mov $384, %r10d
+    syscall
+    test %eax, %eax
+    js failed
+    mov %eax, %r15d
+    mov %r15d, %edi
+    mov %rsp, %rsi
+    mov $9, %edx
+    mov $1, %eax
+    syscall
+    cmp $9, %eax
+    jne failed
+    mov $91, %eax
+    mov %r15d, %edi
+    mov $416, %esi
+    syscall
+    test %eax, %eax
+    jne failed
+    mov $3, %eax
+    mov %r15d, %edi
+    syscall
+    mov $257, %eax
+    mov $-100, %edi
+    mov 32(%r14), %rsi
+    mov $193, %edx
+    mov $384, %r10d
+    syscall
+    cmp $-17, %eax
+    jne failed
+    mov $257, %eax
+    mov $-100, %edi
+    mov 40(%r14), %rsi
+    mov $524481, %edx
+    mov $384, %r10d
+    syscall
+    test %eax, %eax
+    js failed
+    mov %eax, %edi
+    mov %rsp, %rsi
+    mov $9, %edx
+    mov $1, %eax
+    syscall
+    cmp $9, %eax
+    jne failed
     mov $37, %edi
     jmp finish
 denied:
@@ -65,6 +116,13 @@ reexec:
     mov 8(%rsp), %rdi
     lea 8(%rsp), %rsi
     xor %edx, %edx
+    syscall
+    jmp failed
+overlay:
+    mov $257, %eax
+    mov $-100, %edi
+    mov 8(%rsp), %rsi
+    mov $513, %edx
     syscall
 failed:
     mov $99, %edi
@@ -114,7 +172,8 @@ fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_o
 def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
-    ctx.execute([tool,'{}','{kind}', '/__slug_module/forbidden'])
+    ctx.file('result','overwritten-prior-bytes')
+    ctx.execute([tool,'{}','{kind}', 'result', '/__slug_module/fresh'])
 ext=module_extension(implementation=impl)
 "#,
             elf.display(),
@@ -161,12 +220,29 @@ ext=module_extension(implementation=impl)
                 .await
         });
         match (kind, result) {
-            ("good", Ok(workspace)) => assert_eq!(
-                workspace.output_for_test(),
-                (37, contents.as_slice(), contents.as_slice())
-            ),
+            ("good", Ok(workspace)) => {
+                assert_eq!(
+                    workspace.output_for_test(),
+                    (37, contents.as_slice(), contents.as_slice())
+                );
+                assert_eq!(
+                    workspace.scratch_file_for_test("result"),
+                    Some((0o640, contents.as_slice()))
+                );
+                assert_eq!(
+                    workspace.scratch_file_for_test("fresh"),
+                    Some((0o600, contents.as_slice()))
+                );
+                assert_eq!(
+                    workspace.scratch_file_for_test("bin/generator"),
+                    Some((0o755, fs::read(&elf).unwrap().as_slice())),
+                );
+            }
             ("deny" | "again", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
+            }
+            ("overlay", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(error.to_string(), "repository helper stage 21 errno 18")
             }
             ("unowned", Err(PhysicalRootError::Io(error))) => assert_eq!(
                 error.to_string(),
@@ -189,5 +265,6 @@ ext=module_extension(implementation=impl)
     run(&asset, "good");
     run(&asset, "deny");
     run(&asset, "again");
+    run(&asset, "overlay");
     run(&unowned, "unowned");
 }

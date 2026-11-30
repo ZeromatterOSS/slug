@@ -15,6 +15,7 @@ pub(super) const PLAN_FD: i32 = 4;
 pub(super) const RESERVED_PREFIX: &str = "/__slug_repositories__";
 pub(super) use slug_bzlmod_v2::SELECTED_SCRATCH_GUEST_ROOT as SELECTED_SCRATCH_ROOT;
 pub(super) const SELECTED_SCRATCH_QUOTA: (u64, u64) = (128 * 1024 * 1024, 4096);
+pub(super) const SELECTED_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const SELECTED_RUNTIME_ROOT: &str = "/__slug_runtime";
 pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 65_536);
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;

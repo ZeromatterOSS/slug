@@ -664,7 +664,7 @@ fn capture_at_with_sources<'prior>(
     Ok(capture)
 }
 
-fn grow<T>(
+pub(super) fn grow<T>(
     credit: &mut resources::ResourceCredit,
     values: &mut Vec<T>,
     limit: usize,

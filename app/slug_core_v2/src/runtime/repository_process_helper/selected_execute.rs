@@ -75,6 +75,7 @@ pub(super) fn run(
     executable: File,
     proc: TraceProc,
     mut broker: OpenChannel,
+    scratch: selected_scratch::Access,
     deadline: Instant,
 ) -> Result<i32> {
     let at = |error| failure(STAGE, error);
@@ -99,6 +100,7 @@ pub(super) fn run(
         ForkedTrace::Child => {
             drop(local);
             drop(broker);
+            drop(scratch);
             child(executable, remote, &handoff, &argv, &env);
         }
         ForkedTrace::Parent(group) => group,
@@ -114,7 +116,7 @@ pub(super) fn run(
     group
         .bind_open_listener(listener(local, &handoff, deadline).map_err(at)?)
         .map_err(at)?;
-    supervise(group, executable_fd, &mut broker).map_err(at)
+    supervise(group, executable_fd, &mut broker, &scratch).map_err(at)
 }
 
 fn denied() -> io::Error {
@@ -125,10 +127,12 @@ fn supervise(
     mut group: TraceGroup,
     executable_fd: u64,
     broker: &mut OpenChannel,
+    scratch: &selected_scratch::Access,
 ) -> io::Result<i32> {
     let mut exec_entry = false;
     let mut running = false;
     let mut terminal = None;
+    let mut writable = [false; FD_LIMIT as usize];
     loop {
         match group.poll()? {
             Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
@@ -159,7 +163,7 @@ fn supervise(
                     entry.allow()?;
                     exec_entry = true;
                 } else {
-                    admit(entry, broker)?;
+                    admit(entry, broker, scratch, &mut writable)?;
                 }
             }
             Poll::Ready(TraceEvent::Exec(task)) if exec_entry && !running => {
@@ -177,20 +181,47 @@ fn supervise(
     }
 }
 
-fn admit(mut entry: trace::ExclusiveEntry<'_>, broker: &mut OpenChannel) -> io::Result<()> {
+fn admit(
+    mut entry: trace::ExclusiveEntry<'_>,
+    broker: &mut OpenChannel,
+    scratch: &selected_scratch::Access,
+    writable: &mut [bool; FD_LIMIT as usize],
+) -> io::Result<()> {
     let call = entry.call();
     let [arg0, _, arg2, arg3, arg4, _] = call.args;
     match i64::from(call.number) {
-        libc::SYS_openat => return entry.broker_read_open(|path| broker.request(path)),
-        // Bootstrap transferred only stdio and the exec descriptor. The latter
-        // is CLOEXEC. The broker introduces only immutable regular files.
-        libc::SYS_write | libc::SYS_writev if matches!(arg0, 1 | 2) => {}
+        libc::SYS_openat => {
+            let mut can_write = false;
+            let fd = entry.broker_open(|request, path| {
+                if let Some((result, is_writable)) = scratch.open(request, path)? {
+                    can_write = is_writable;
+                    return Ok(result);
+                }
+                if !request.read_only_absolute(path) {
+                    return Err(denied());
+                }
+                broker.request(path)
+            })?;
+            if let Some(fd) = fd {
+                *writable.get_mut(fd as usize).ok_or_else(denied)? = can_write;
+            }
+            return Ok(());
+        }
+        libc::SYS_write | libc::SYS_writev
+            if matches!(arg0, 1 | 2) || writable.get(arg0 as usize) == Some(&true) => {}
+        libc::SYS_pwrite64 | libc::SYS_ftruncate if writable.get(arg0 as usize) == Some(&true) => {}
+        libc::SYS_fchmod
+            if writable.get(arg0 as usize) == Some(&true) && call.args[1] & !0o777 == 0 => {}
+        libc::SYS_close if arg0 < FD_LIMIT => {
+            // Clear conservatively at entry. Another descriptor cannot be
+            // used before the kernel has finished this close.
+            writable[arg0 as usize] = false;
+        }
         libc::SYS_read
         | libc::SYS_readv
         | libc::SYS_pread64
         | libc::SYS_fstat
         | libc::SYS_lseek
-        | libc::SYS_close
             if arg0 < FD_LIMIT => {}
         libc::SYS_newfstatat if arg0 < FD_LIMIT && arg3 == libc::AT_EMPTY_PATH as u64 => {
             if !entry.read_c_string(1, &mut [0])?.is_empty() {

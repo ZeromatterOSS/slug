@@ -99,6 +99,7 @@ query plus locked generate remain open.
 [parked-robust]: wp1225-selected-parked-robust-2026-11-30.json
 [broker-open]: wp1225-selected-interpreters-2026-11-30.json
 [selected-execute]: wp1225-selected-execute-2026-11-30.json
+[scratch-capture]: wp1225-selected-scratch-capture-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -336,10 +337,18 @@ private sequenced channel also passed separate native seccomp delivery checks.
 
 The installed selected runner projects the observed scratch call. PID 1 enters
 the guest cwd and verifies the sealed generator overlay's identity, then permits
-one descriptor-bound exec. Its finite syscall policy brokers immutable reads
-and confines writes to the output streams. Normal nonzero status and both
-streams are retained after namespace reap. Unowned reads, mkdir and a second
-exec refuse and reap the attempt. [Selected execute receipt][selected-execute].
+one descriptor-bound exec. Its finite syscall policy brokers immutable reads.
+Normal nonzero status and both streams are retained after namespace reap.
+Unowned reads, mkdir and a second exec refuse and reap the attempt.
+[Selected execute receipt][selected-execute].
+
+PID 1 brokers regular-file opens beneath pinned scratch and cwd directories.
+The injected file alone grants write authority. Mount crossings refuse sealed
+overlay writes. The owner captures all scratch names, modes and regular bytes
+after reap and rechecks metadata. Streaming comparison with certified content
+and mode lets the capture retain the shared sealed bytes. The installed
+fixture covers overwrite, creation, mode change and exact EEXIST.
+[Scratch capture receipt][scratch-capture].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

@@ -129,7 +129,7 @@ impl OpenListener {
                 }
                 Ok(i64::from(result))
             }
-            OpenResult::Missing(missing) => {
+            OpenResult::Error(missing) => {
                 let response = libc::seccomp_notif_resp {
                     id: request.id,
                     val: 0,

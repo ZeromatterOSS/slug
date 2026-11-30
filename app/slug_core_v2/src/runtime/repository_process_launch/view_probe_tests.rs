@@ -270,7 +270,11 @@ impl ProcessLaunch for Probe {
         }
         Ok(())
     }
-    fn finish_reaped(mut self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        mut self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         capture
             .binding()
             .verify(self.executor(), self.builder().identity)?;

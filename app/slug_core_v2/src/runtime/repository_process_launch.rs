@@ -129,10 +129,14 @@ impl ProcessLaunch for SelectedExecuteLaunch {
     ) -> Result<(), PhysicalRootError> {
         self.views.stage(slot, attached, token, words)
     }
-    fn finish_reaped(mut self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        mut self,
+        capture: ReapedCapture,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         let restored = self.views.complete(&capture)?;
         let scope = self.root.scope().clone();
-        let command = self.root.finish_reaped(capture)?;
+        let command = self.root.finish_reaped(capture, active)?;
         command.restore_process_views(restored, &scope, &|| true)
     }
 }
@@ -381,7 +385,11 @@ impl ProcessLaunch for ExecuteLaunch {
             }
         }
     }
-    fn finish_reaped(self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         match self {
             Self::First(q) => {
                 capture
@@ -583,7 +591,11 @@ impl ProcessLaunch for BootstrapLaunch {
         self.successor = Some(successor);
         Ok(())
     }
-    fn finish_reaped(mut self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        mut self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         capture.binding().verify_initialize(
             self.root_identity()
                 .ok_or(PhysicalRootError::RootIdentity)?,
@@ -799,7 +811,11 @@ impl ProcessLaunch for FinalizeLaunch {
         );
         Ok(())
     }
-    fn finish_reaped(mut self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        mut self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         capture.binding().verify_finalize_attempt(
             self.admission.builder().identity,
             self.mode(),

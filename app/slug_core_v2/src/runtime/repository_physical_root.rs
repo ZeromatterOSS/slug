@@ -44,9 +44,9 @@ mod mount_lease;
 
 use mount_lease::readonly_quota::FrozenArchiveQuota;
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
-pub(super) use mount_lease::selected_runtime_volume::MissingOpen;
-#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) use mount_lease::selected_runtime_volume::OpenChannel;
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) use mount_lease::selected_runtime_volume::OpenError;
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) use mount_lease::selected_runtime_volume::OpenResult;
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]

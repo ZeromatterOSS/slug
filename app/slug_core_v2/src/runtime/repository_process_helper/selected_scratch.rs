@@ -1,0 +1,152 @@
+//! Descriptor-relative regular-file access for the selected writable mount.
+use std::os::unix::fs::MetadataExt;
+
+use nix::errno::Errno;
+use nix::fcntl::OFlag;
+use nix::fcntl::OpenHow;
+use nix::fcntl::ResolveFlag;
+use nix::fcntl::openat2;
+use nix::sys::stat::Mode;
+
+use super::super::selected_runtime_volume::OpenError;
+use super::super::selected_runtime_volume::OpenResult;
+use super::trace::OpenCall;
+use super::*;
+use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
+
+const STAGE: u64 = 22;
+const MOUNT_FLAGS: u64 = (libc::ST_NOEXEC | libc::ST_NOSUID | libc::ST_NODEV) as u64;
+
+pub(super) struct Access {
+    root: File,
+    cwd: File,
+    device: u64,
+}
+
+fn denied() -> io::Error {
+    io::Error::from_raw_os_error(libc::EPERM)
+}
+
+impl Access {
+    pub(super) fn pin(expected: RootIdentity) -> Result<Self> {
+        // Trusted setup attached this exact mount. open_executable has
+        // already entered the sealed plan's scratch-relative cwd.
+        let root = File::open(wire::SELECTED_SCRATCH_ROOT).map_err(|err| failure(STAGE, err))?;
+        let (actual, flags) =
+            backing_identity_and_flags_for_quota(&root, wire::SELECTED_SCRATCH_QUOTA)
+                .map_err(|_| invalid(STAGE))?;
+        if !same_backing(expected, actual)
+            || flags & (MOUNT_FLAGS | libc::ST_RDONLY as u64) != MOUNT_FLAGS
+        {
+            return Err(invalid(STAGE));
+        }
+        let cwd = File::open(".").map_err(|err| failure(STAGE, err))?;
+        let info = cwd.metadata().map_err(|err| failure(STAGE, err))?;
+        if !info.is_dir() || info.dev() != actual.device {
+            return Err(invalid(STAGE));
+        }
+        Ok(Self {
+            root,
+            cwd,
+            device: actual.device,
+        })
+    }
+
+    pub(super) fn open(
+        &self,
+        call: OpenCall,
+        path: &CStr,
+    ) -> io::Result<Option<(OpenResult<File>, bool)>> {
+        let spelling = path.to_bytes_with_nul();
+        let (anchor, relative) = if spelling.starts_with(b"/") {
+            let Some(suffix) = spelling
+                .strip_prefix(wire::SELECTED_SCRATCH_ROOT.as_bytes())
+                .and_then(|suffix| suffix.strip_prefix(b"/"))
+            else {
+                return Ok(None);
+            };
+            (
+                &self.root,
+                CStr::from_bytes_with_nul(suffix).map_err(|_| denied())?,
+            )
+        } else {
+            if call.dirfd != (libc::AT_FDCWD as u32) as u64
+                && call.dirfd != libc::AT_FDCWD as i64 as u64
+            {
+                return Err(denied());
+            }
+            (&self.cwd, path)
+        };
+        if relative.to_str().is_err()
+            || relative.to_bytes().split(|c| *c == b'/').any(|component| {
+                component.is_empty()
+                    || component == b"."
+                    || component == b".."
+                    || component.len() > 255
+            })
+        {
+            return Err(denied());
+        }
+        let flags = call.flags;
+        let access = flags & libc::O_ACCMODE as u32;
+        let writable = access != libc::O_RDONLY as u32;
+        let create = flags & libc::O_CREAT as u32 != 0;
+        let allowed = (libc::O_ACCMODE
+            | libc::O_CREAT
+            | libc::O_TRUNC
+            | libc::O_EXCL
+            | libc::O_APPEND
+            | libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | libc::O_NONBLOCK) as u32
+            | KERNEL_O_LARGEFILE;
+        if access > libc::O_RDWR as u32
+            || flags & !allowed != 0
+            || (!create && flags & libc::O_EXCL as u32 != 0)
+            || (!writable && flags & (libc::O_TRUNC | libc::O_APPEND) as u32 != 0)
+            || (create && call.mode & !0o777 != 0)
+        {
+            return Err(denied());
+        }
+        let mode = if create { call.mode as libc::mode_t } else { 0 };
+        let opened = openat2(
+            anchor,
+            relative,
+            OpenHow::new()
+                .flags(OFlag::from_bits_retain(flags as i32) | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
+                .mode(Mode::from_bits_retain(mode))
+                .resolve(
+                    ResolveFlag::RESOLVE_BENEATH
+                        | ResolveFlag::RESOLVE_NO_XDEV
+                        | ResolveFlag::RESOLVE_NO_SYMLINKS,
+                ),
+        );
+        let file = match opened {
+            Ok(fd) => File::from(fd),
+            Err(err) => {
+                let error = match err {
+                    Errno::ENOENT => OpenError::NoEntry,
+                    Errno::ENOTDIR => OpenError::NotDirectory,
+                    Errno::EISDIR => OpenError::IsDirectory,
+                    Errno::EEXIST => OpenError::Exists,
+                    _ => return Err(err.into()),
+                };
+                return Ok(Some((OpenResult::Error(error), false)));
+            }
+        };
+        let metadata = file.metadata()?;
+        if metadata.dev() != self.device || metadata.nlink() != 1 || !metadata.is_file() {
+            return Err(denied());
+        }
+        if flags & libc::O_NONBLOCK as u32 == 0 {
+            let fd = file.as_raw_fd();
+            let status = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if status < 0
+                || unsafe { libc::fcntl(fd, libc::F_SETFL, status & !libc::O_NONBLOCK) } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Some((OpenResult::File(file), writable)))
+    }
+}

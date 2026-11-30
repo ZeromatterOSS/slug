@@ -20,6 +20,10 @@ use crate::runtime::repository_process_wire::SELECTED_SCRATCH_QUOTA;
 use crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT;
 use crate::runtime::repository_root_io::WriteMode;
 
+#[path = "selected_scratch_capture.rs"]
+mod capture;
+pub(super) use capture::ScratchTree;
+
 /// Owns the writable tree and the detached token for its next confined
 /// attachment. The selected invocation remains distinct from repository specs.
 #[allow(dead_code)] // The certified process profile will consume the mount token.
@@ -251,7 +255,11 @@ impl ProcessLaunch for Bootstrap {
         Ok(())
     }
 
-    fn finish_reaped(self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+    fn finish_reaped(
+        self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError> {
         let (root, mount) = self.candidate.ok_or(PhysicalRootError::RootIdentity)?;
         capture
             .binding()

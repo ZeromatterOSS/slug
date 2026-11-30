@@ -768,7 +768,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     // setup namespace is reaped. The ordinary root FD pins sealed backing.
     let fd = paired.mount_for_test();
     assert_eq!(read(fd, loader_through_alias.to_str().unwrap()), positive);
-    use crate::runtime::repository_physical_root::MissingOpen;
+    use crate::runtime::repository_physical_root::OpenError;
     use crate::runtime::repository_physical_root::OpenResult;
     for path in [&loader, &Path::new("/").join(&loader_through_alias)] {
         let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
@@ -782,13 +782,13 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
         assert_eq!(bytes, positive);
     }
     for (path, expected) in [
-        (&absent, MissingOpen::Entry),
-        (&loader.join("child"), MissingOpen::Directory),
+        (&absent, OpenError::NoEntry),
+        (&loader.join("child"), OpenError::NotDirectory),
     ] {
         let spelling = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         assert!(matches!(
             paired.open_runtime_read(&spelling, &|| true),
-            Ok(OpenResult::Missing(actual)) if actual == expected
+            Ok(OpenResult::Error(actual)) if actual == expected
         ));
     }
     for path in [

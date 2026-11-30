@@ -61,8 +61,8 @@ impl SelectedBroker {
             }
             match owner.selected_read(path, &|| !stop.load(Ordering::Acquire)) {
                 Ok(OpenResult::File(file)) => Ok(OpenResult::File(file)),
-                Ok(OpenResult::Missing(reason)) if expected.is_none() => {
-                    Ok(OpenResult::Missing(reason))
+                Ok(OpenResult::Error(reason)) if expected.is_none() => {
+                    Ok(OpenResult::Error(reason))
                 }
                 Err(PhysicalRootError::Io(error)) => Err(error),
                 _ if expected.is_some() => {

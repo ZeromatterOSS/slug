@@ -130,7 +130,11 @@ pub(super) trait ProcessLaunch: Send + 'static {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError>;
-    fn finish_reaped(self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError>;
+    fn finish_reaped(
+        self,
+        capture: ReapedCapture,
+        _active: &dyn Fn() -> bool,
+    ) -> Result<Self::Output, PhysicalRootError>;
 }
 
 const THREAD_STACK: usize = 256 * 1024;
@@ -956,7 +960,7 @@ fn drive<L: ProcessLaunch>(
                     None
                 }
             });
-            let finished = owner.finish_reaped(capture);
+            let finished = owner.finish_reaped(capture, &|| !stop.load(Ordering::Acquire));
             #[cfg(all(test, feature = "native-probe-observer"))]
             if finished.is_ok()
                 && let Some(span) = post_reap_span

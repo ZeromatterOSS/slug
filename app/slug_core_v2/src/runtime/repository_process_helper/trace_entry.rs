@@ -10,6 +10,19 @@ use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 
 const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
 
+#[derive(Clone, Copy)]
+pub(in super::super) struct OpenCall {
+    pub(in super::super) dirfd: u64,
+    pub(in super::super) flags: u32,
+    pub(in super::super) mode: u64,
+}
+impl OpenCall {
+    pub(in super::super) fn read_only_absolute(self, path: &CStr) -> bool {
+        let allowed = KERNEL_O_LARGEFILE | libc::O_CLOEXEC as u32;
+        self.flags & !allowed == 0 && path.to_bytes().starts_with(b"/")
+    }
+}
+
 impl TraceGroup {
     /// Acquires the sole syscall decision while all other tasks are stopped or
     /// in an admitted read-only kernel wait. Payload policy must separately
@@ -111,23 +124,30 @@ impl ExclusiveEntry<'_> {
     /// notification with a descriptor or an attested absence. The kernel
     /// never runs the tracee's original pathname lookup.
     pub(in super::super) fn broker_read_open<T: AsFd>(
-        mut self,
+        self,
         resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
     ) -> io::Result<()> {
-        let [_, _, flags, _, _, _] = self.call.args;
-        let allowed = u64::from(KERNEL_O_LARGEFILE | libc::O_CLOEXEC as u32);
-        if self.group.open_listener.is_none()
-            || self.call.number != libc::SYS_openat as u32
-            || flags & !allowed != 0
-        {
+        self.broker_open(|call, path| {
+            if !call.read_only_absolute(path) {
+                return Err(invalid());
+            }
+            resolve(path)
+        })
+        .map(|_| ())
+    }
+
+    pub(in super::super) fn broker_open<T: AsFd>(
+        mut self,
+        resolve: impl FnOnce(OpenCall, &CStr) -> io::Result<OpenResult<T>>,
+    ) -> io::Result<Option<i32>> {
+        let [dirfd, _, flags, mode, _, _] = self.call.args;
+        if self.group.open_listener.is_none() || self.call.number != libc::SYS_openat as u32 {
             return Err(invalid());
         }
+        let flags = u32::try_from(flags).map_err(|_| invalid())?;
         let mut bytes = [0u8; OPEN_PATH_BYTES];
         let path = self.read_c_string(1, &mut bytes)?;
-        if !path.to_bytes().starts_with(b"/") {
-            return Err(invalid());
-        }
-        let result = resolve(path)?;
+        let result = resolve(OpenCall { dirfd, flags, mode }, path)?;
         let step = |effect| Step::Syscall {
             number: self.call.number,
             effect,
@@ -142,7 +162,7 @@ impl ExclusiveEntry<'_> {
                 self.group,
                 self.task.tid,
                 self.call,
-                flags & libc::O_CLOEXEC as u64 != 0,
+                flags & libc::O_CLOEXEC as u32 != 0,
                 result,
             )?;
         self.group.set_state(
@@ -150,7 +170,7 @@ impl ExclusiveEntry<'_> {
             TaskState::Running(step(Effect::OpenReply(returned))),
         );
         self.decided = true;
-        Ok(())
+        Ok(i32::try_from(returned).ok().filter(|fd| *fd >= 0))
     }
 
     /// Private, untimed FUTEX_WAIT reads a word and produces no user-memory,

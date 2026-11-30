@@ -17,6 +17,7 @@ use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
 use super::launch::attest_successor;
+use super::selected_scratch_volume::ScratchTree;
 use super::selected_scratch_volume::SelectedScratchVolume;
 use super::*;
 use crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease;
@@ -26,9 +27,9 @@ use crate::runtime::repository_process_wire::SELECTED_RUNTIME_ROOT;
 
 #[path = "selected_runtime_open.rs"]
 mod read_open;
-pub(in crate::runtime) use read_open::MissingOpen;
 pub(in crate::runtime) use read_open::OPEN_PATH_BYTES;
 pub(in crate::runtime) use read_open::OpenChannel;
+pub(in crate::runtime) use read_open::OpenError;
 pub(in crate::runtime) use read_open::OpenResult;
 pub(in crate::runtime) use read_open::SealedRead;
 
@@ -52,6 +53,7 @@ struct Volume {
     credit: resources::ResourceCredit,
     retirement: RepositoryWorkspaceRetirementGuard,
     capture: Option<ReapedCapture>,
+    post_scratch: Option<ScratchTree>,
 }
 
 pub(in crate::runtime::repository_physical_root) async fn install(
@@ -174,6 +176,10 @@ impl SelectedWorkspace {
             .as_ref()
             .expect("reaped selected execution");
         (capture.return_code(), capture.stdout(), capture.stderr())
+    }
+
+    pub(in crate::runtime) fn scratch_file_for_test(&self, path: &str) -> Option<(u32, &[u8])> {
+        self.volume.post_scratch.as_ref()?.file_for_test(path)
     }
 }
 
@@ -468,7 +474,11 @@ impl ProcessLaunch for Setup {
         Ok(())
     }
 
-    fn finish_reaped(self, capture: ReapedCapture) -> Result<Volume, PhysicalRootError> {
+    fn finish_reaped(
+        self,
+        capture: ReapedCapture,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Volume, PhysicalRootError> {
         let root_identity = self
             .root_identity()
             .ok_or(PhysicalRootError::RootIdentity)?;
@@ -492,12 +502,27 @@ impl ProcessLaunch for Setup {
         {
             return Err(PhysicalRootError::Snapshot);
         }
+        let post_scratch = if self.mode.has_payload() {
+            Some(
+                self.scratch
+                    .as_ref()
+                    .ok_or(PhysicalRootError::Mode)?
+                    .capture(
+                        &self.overlays,
+                        add(capture.stdout().len(), capture.stderr().len())?,
+                        active,
+                    )?,
+            )
+        } else {
+            None
+        };
         Ok(Volume {
             root: self.candidate.ok_or(PhysicalRootError::RootIdentity)?,
             scratch: self.scratch,
             credit: self.credit,
             retirement: self.guard,
             capture: self.mode.has_payload().then_some(capture),
+            post_scratch,
         })
     }
 }
