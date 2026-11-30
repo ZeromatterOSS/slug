@@ -27,8 +27,9 @@ const BROKERED: [libc::c_long; 12] = [
     libc::SYS_renameat2,
 ];
 
-pub(in super::super) fn intercepts(number: u32) -> bool {
-    BROKERED.contains(&libc::c_long::from(number))
+pub(in super::super) fn intercepts(call: SyscallEntry) -> bool {
+    let number = libc::c_long::from(call.number);
+    BROKERED.contains(&number) || (number == libc::SYS_newfstatat && call.args[3] as u32 == 0)
 }
 
 impl AsFd for SyscallListener {
@@ -46,16 +47,27 @@ impl SyscallListener {
         const JGE: u16 = 0x35;
         const RET: u16 = 0x06;
         let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-        let mut filter = [ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW); 6 + 2 * BROKERED.len() + 1];
-        filter[..6].copy_from_slice(&[
+        const HEADER: usize = 11;
+        let mut filter = [ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW); HEADER + 2 * BROKERED.len() + 1];
+        filter[..HEADER].copy_from_slice(&[
             ins(LD_WORD, 0, 0, 4),
             ins(JEQ, 1, 0, AUDIT_ARCH_X86_64),
             ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
             ins(LD_WORD, 0, 0, 0),
             ins(JGE, 0, 1, X32_SYSCALL_BIT),
             ins(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+            // newfstatat's fourth arg is an int. Descriptor-only calls
+            // bypass the listener and still require ptrace admission.
+            ins(JEQ, 0, 4, libc::SYS_newfstatat as u32),
+            ins(LD_WORD, 0, 0, 16 + 3 * 8),
+            ins(JEQ, 0, 1, 0),
+            ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
+            ins(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
         ]);
-        for (number, pair) in BROKERED.into_iter().zip(filter[6..].chunks_exact_mut(2)) {
+        for (number, pair) in BROKERED
+            .into_iter()
+            .zip(filter[HEADER..].chunks_exact_mut(2))
+        {
             pair[0] = ins(JEQ, 0, 1, number as u32);
             pair[1] = ins(RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF);
         }
@@ -130,17 +142,16 @@ impl SyscallListener {
             return Err(invalid());
         }
         group.check_active()?;
-        if unsafe {
-            libc::ioctl(
-                self.0.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_ID_VALID,
-                &request.id,
-            )
-        } != 0
+        self.check_id(request.id)?;
+        Ok(request.id)
+    }
+
+    pub(super) fn check_id(&self, id: u64) -> io::Result<()> {
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &id) } != 0
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(request.id)
+        Ok(())
     }
 
     pub(super) fn reply_open<T: AsFd>(

@@ -213,7 +213,8 @@ fn admit(
         libc::SYS_access | libc::SYS_faccessat | libc::SYS_faccessat2 => {
             return access(entry, broker, scratch);
         }
-        _ if trace::requires_broker(call.number) => {
+        libc::SYS_newfstatat if arg3 == 0 => return stat(entry, broker, scratch),
+        _ if trace::requires_broker(call) => {
             return selected_scratch::mutation::admit(entry, scratch);
         }
         libc::SYS_write | libc::SYS_writev
@@ -286,13 +287,9 @@ fn access(
     let mut bytes = [0; OPEN_PATH_BYTES];
     let path = entry.read_c_string(path_arg, &mut bytes)?;
     entry.broker_status(|| {
-        let resolved = match scratch.metadata(dirfd, path)? {
-            Some(witness) => witness,
-            None => broker.request_metadata(path)?,
-        };
         // PID 1 and the tracee have the same real/effective IDs and retired
         // capabilities. Access tests the selected file description directly.
-        let file = match resolved {
+        let file = match metadata(dirfd, path, broker, scratch)? {
             OpenResult::File(file) => file,
             OpenResult::Error(error) => return Ok(Err(Errno::from_raw(error.errno()))),
         };
@@ -314,4 +311,46 @@ fn access(
             _ => Err(error),
         }
     })
+}
+
+fn stat(
+    mut entry: trace::ExclusiveEntry<'_>,
+    broker: &mut OpenChannel,
+    scratch: &selected_scratch::Access<'_>,
+) -> io::Result<()> {
+    let dirfd = entry.call().args[0];
+    let mut bytes = [0; OPEN_PATH_BYTES];
+    let path = entry.read_c_string(1, &mut bytes)?;
+    entry.broker_stat(|| {
+        let file = match metadata(dirfd, path, broker, scratch)? {
+            OpenResult::File(file) => file,
+            OpenResult::Error(error) => return Ok(Err(Errno::from_raw(error.errno()))),
+        };
+        // fstat and newfstatat use the same x86_64 kernel ABI. Raw byte
+        // storage preserves initialized padding in the kernel's reply.
+        let mut output = [0; size_of::<libc::stat>()];
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_fstat,
+                file.as_raw_fd() as libc::c_long,
+                output.as_mut_ptr(),
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Ok(output))
+    })
+}
+
+fn metadata(
+    dirfd: u64,
+    path: &CStr,
+    broker: &mut OpenChannel,
+    scratch: &selected_scratch::Access<'_>,
+) -> io::Result<OpenResult<File>> {
+    match scratch.metadata(dirfd, path)? {
+        Some(result) => Ok(result),
+        None => broker.request_metadata(path),
+    }
 }

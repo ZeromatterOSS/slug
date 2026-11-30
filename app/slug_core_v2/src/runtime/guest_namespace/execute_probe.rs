@@ -224,21 +224,53 @@ overlay_dir: .asciz "bin"
 
 #[test]
 #[ignore = "requires installed native helper, real GNU loader assets and host gcc"]
-fn installed_selected_dynamic_startup_requires_the_certified_preload_absence() {
+fn installed_selected_dynamic_startup_certifies_pathname_metadata() {
     let input = tempfile::tempdir().unwrap();
     let source = input.path().join("probe.c");
     let elf = input.path().join("dynamic");
     fs::write(
         &source,
         r#"
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
-int main(void) {
+static const struct stat readonly;
+int main(int argc, char **argv) {
+    struct stat named, descriptor;
     if (access("/etc/ld.so.cache", R_OK) || access("/lib64", X_OK)) return 38;
     if (access("/etc/ld.so.preload", R_OK) != -1 || errno != ENOENT) return 39;
     if (faccessat(AT_FDCWD, ".", R_OK | X_OK, AT_EACCESS)) return 40;
+    int cache = open("/etc/ld.so.cache", O_RDONLY | O_CLOEXEC);
+    if (cache < 0 || syscall(SYS_newfstatat, cache, "", &descriptor, AT_EMPTY_PATH)) return 41;
+    if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &named, 0) ||
+        !S_ISREG(named.st_mode) || named.st_size <= 0 ||
+        named.st_ino != descriptor.st_ino || named.st_dev != descriptor.st_dev ||
+        named.st_size != descriptor.st_size || close(cache)) return 42;
+    if (syscall(SYS_newfstatat, AT_FDCWD, "/lib64/../lib64/", &named, 0) ||
+        !S_ISDIR(named.st_mode)) return 43;
+    if (syscall(SYS_newfstatat, AT_FDCWD, ".", &named, 0) || !S_ISDIR(named.st_mode)) return 44;
+    memset(&named, 0xa5, sizeof named);
+    if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.preload", &named, 0) != -1 ||
+        errno != ENOENT || (unsigned char) *(char *)&named != 0xa5) return 45;
+    if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache/child", &named, 0) != -1 ||
+        errno != ENOTDIR) return 46;
+    if (syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &readonly, 0) != -1 ||
+        errno != EFAULT) return 47;
+    if (argc != 2) return 48;
+    if (argv[1][0] == 'u') {
+        syscall(SYS_newfstatat, AT_FDCWD, "/etc/slug-unowned-stat", &named, 0);
+        return 49;
+    }
+    if (argv[1][0] == 'w') {
+        syscall(SYS_set_tid_address, &named);
+        syscall(SYS_newfstatat, AT_FDCWD, "/etc/ld.so.cache", &named, 0);
+        return 50;
+    }
     puts("GNU dynamic output");
     return 37;
 }
@@ -264,32 +296,41 @@ int main(void) {
         fs::symlink_metadata(preload).unwrap_err().raw_os_error(),
         Some(libc::ENOENT)
     );
-    for missing in [true, false] {
+    for (missing, case) in [
+        (true, "good"),
+        (false, "good"),
+        (true, "unowned"),
+        (true, "writer"),
+    ] {
         let fixture = Fixture::new(&format!(
             r#"
 def impl(ctx):
     tool=ctx.path('bin/generator')
     ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
-    ctx.execute([tool])
+    ctx.execute([tool, '{case}'])
 ext=module_extension(implementation=impl)
 "#,
             elf.display()
         ));
         let absence = if missing { &[preload][..] } else { &[] };
         let policy = host_leaf_policy(&fixture, &[&loader, &libc, cache], &[&alias], absence);
-        run_selected(&fixture, &policy, |result| match (missing, result) {
-            (true, Ok(workspace)) => assert_eq!(
+        run_selected(&fixture, &policy, |result| match (missing, case, result) {
+            (true, "good", Ok(workspace)) => assert_eq!(
                 workspace.output_for_test(),
                 (37, b"GNU dynamic output\n".as_slice(), b"".as_slice())
             ),
-            (false, Err(PhysicalRootError::Io(error))) => {
+            (false, _, Err(PhysicalRootError::Io(error)))
+            | (true, "unowned", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(
                     error.to_string(),
                     "selected runtime path lacks certified metadata"
                 )
             }
-            (_, Err(error)) => panic!("selected dynamic startup: {error:?}"),
-            _ => panic!("selected dynamic startup accepted an unowned preload spelling"),
+            (true, "writer", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
+            }
+            (_, _, Err(error)) => panic!("selected dynamic startup {case}: {error:?}"),
+            _ => panic!("unexpected successful selected dynamic startup {case}"),
         });
     }
 }

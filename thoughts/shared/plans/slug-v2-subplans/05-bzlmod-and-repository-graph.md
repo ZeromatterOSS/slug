@@ -102,6 +102,7 @@ query plus locked generate remain open.
 [scratch-capture]: wp1225-selected-scratch-capture-2026-11-30.json
 [scratch-namespace]: wp1225-scratch-namespace-2026-11-30.json
 [selected-dynamic]: wp1225-selected-dynamic-2026-11-30.json
+[selected-path-stat]: wp1225-selected-path-stat-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -362,9 +363,11 @@ directories, renamed bytes and absence of deleted names.
 
 The installed runner starts a GNU-loaded program. PID 1 checks access on a
 certified descriptor or returns the certified absence errno. An undeclared
-`/etc/ld.so.preload` refuses startup. Pinned Cargo also reaches origin-relative
-library searches and proc lookups that still need mediation.
-[GNU startup receipt][selected-dynamic].
+`/etc/ld.so.preload` refuses startup. Pathname `newfstatat` with flags zero uses
+the same certificate and copies one native stat through a live, correlated
+notification. A writer conflict or short copy invalidates the run. Pinned Cargo
+uses this stat shape and also needs a process-owned `/proc/self/exe` result.
+[GNU startup][selected-dynamic] and [pathname metadata][selected-path-stat].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

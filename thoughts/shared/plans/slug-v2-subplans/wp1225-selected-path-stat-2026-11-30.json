@@ -1,0 +1,86 @@
+{
+  "base": "fefe7ad32a235ee2ea7ce581051741756d9f3dbe",
+  "prior": "wp1225-selected-dynamic-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 pathname newfstatat with zero flags.",
+  "owner": "The selected broker resolves the copied path to a certified descriptor or absence. PID 1 obtains native stat bytes on that descriptor and copies one fixed result under a live notification and writer-range guard. Failed short copies invalidate the run. The trace checks the actual syscall exit.",
+  "proof": "Installed GNU startup checks regular and directory metadata, alias parent traversal, descriptor equality, signed ENOENT, ENOTDIR and read-only buffer EFAULT. Unowned pathname and registered writer overlap both refuse. All cases restore resource credit.",
+  "abi": [
+    "https://github.com/torvalds/linux/blob/v7.2/fs/stat.c",
+    "https://github.com/torvalds/linux/blob/v7.2/mm/process_vm_access.c"
+  ],
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 22,
+    "cached_image_requalification_seconds": 0,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 92,
+      "elapsed_ms": 5516,
+      "executable_sha256": "565f05aa6cdf9beb8d92ebb9d5e53debf6865d6311c5271311e1bf1880026bc8"
+    },
+    "native_trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 41,
+      "guards_shared_path_through_kernel_open": 25,
+      "proves_stopped_robust_futex_targets": 117,
+      "refuses_shared_kernel_writer_ranges": 37,
+      "stops_fork_clone_and_vfork_before_create": 117
+    },
+    "protected_control_ms": {
+      "runtime": 450,
+      "execute": 1420,
+      "scratch": 93,
+      "archive": 1024,
+      "dynamic": 730
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "143cfc04ad5e17da6764d456da47774e7db414adcb92642e01b761a9000d4dab",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7652,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "5356698c55f42e81253917fb3b5f44d9ebf2ead24b8f65f90cba03a18771928b",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path lacks get_child"
+  },
+  "open": "Pinned host Cargo's flags-zero library stats include three ENOENT and a directory hit. Its /proc/self/exe lookup precedes them. Cargo runtime closure, descendants, publication and locked generate remain open. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-path-stat.cpzogj/native/dynamic-native.stdout",
+      244,
+      "1eba8717431d24113eee02c890870737823b573c138704c816a53de187288e4c"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-stat.cpzogj/core.stdout",
+      11678,
+      "ed45a4bf66d1080eec31706dc17c964de7d9b8c2438fa75e6c9eec91d5fd40d5"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-stat.cpzogj/cargo-lookups.stdout",
+      890,
+      "afaba868eb58e00db6de5b009cb6ddf9e5eefb57230d78e4531eeddbb55ee127"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-stat.cpzogj/self/source-agreement.sha256",
+      542,
+      "322065a916e87c7d009aa06081a3cf115fab4ecac9fcd17380534e02b29ed41d"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-stat.cpzogj/self/cquery.stderr",
+      810,
+      "5356698c55f42e81253917fb3b5f44d9ebf2ead24b8f65f90cba03a18771928b"
+    ]
+  ]
+}

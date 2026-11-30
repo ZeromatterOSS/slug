@@ -90,13 +90,7 @@ impl ExclusiveEntry<'_> {
             let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
             let text = read_c_string(self.task.tid, address as usize, output)?;
             let range = WriteRange::new(address, text.to_bytes_with_nul().len() as u64)?;
-            if self
-                .group
-                .overlaps_direct_write(self.task.address_space, range)
-                || indirect.overlaps(range)
-            {
-                return Err(robust::unproved_writer());
-            }
+            self.check_range(range, &indirect)?;
             Ok(text)
         });
         if result.is_err() {
@@ -106,7 +100,7 @@ impl ExclusiveEntry<'_> {
     }
 
     pub(in super::super) fn allow(mut self) -> io::Result<()> {
-        if notify::intercepts(self.call.number) && self.group.listener.is_some() {
+        if notify::intercepts(self.call) && self.group.listener.is_some() {
             return Err(invalid());
         }
         let effect = Effect::admit(self.call)?;
@@ -171,6 +165,73 @@ impl ExclusiveEntry<'_> {
         }
         let id = self.begin_broker()?;
         let result = effect()?;
+        self.send_status(id, result)
+    }
+
+    /// Write a fixed native ABI result to the notifying task after the lookup
+    /// and the kernel both confirm its authority. The trace slot stays held.
+    pub(in super::super) fn broker_stat(
+        mut self,
+        effect: impl FnOnce() -> io::Result<Result<[u8; size_of::<libc::stat>()], Errno>>,
+    ) -> io::Result<()> {
+        if self.call.number != libc::SYS_newfstatat as u32 {
+            return Err(invalid());
+        }
+        let address = self.call.args[2];
+        let id = self.begin_broker()?;
+        let result = match effect()? {
+            Ok(bytes) => self.write_output(id, address, &bytes)?,
+            Err(errno) => Err(errno),
+        };
+        self.send_status(id, result)
+    }
+
+    fn check_range(&self, range: WriteRange, indirect: &robust::RobustWrites) -> io::Result<()> {
+        if self
+            .group
+            .overlaps_direct_write(self.task.address_space, range)
+            || indirect.overlaps(range)
+        {
+            return Err(robust::unproved_writer());
+        }
+        Ok(())
+    }
+
+    fn write_output(&self, id: u64, address: u64, bytes: &[u8]) -> io::Result<Result<(), Errno>> {
+        self.group.check_active()?;
+        let range = WriteRange::new(address, bytes.len() as u64)?;
+        let indirect = robust::quiescent_writers(self.group, self.task, self.call)?;
+        self.check_range(range, &indirect)?;
+        self.group
+            .listener
+            .as_ref()
+            .expect("bound listener")
+            .check_id(id)?;
+        let local = libc::iovec {
+            iov_base: bytes.as_ptr().cast_mut().cast(),
+            iov_len: bytes.len(),
+        };
+        let remote = libc::iovec {
+            iov_base: address as usize as *mut libc::c_void,
+            iov_len: bytes.len(),
+        };
+        // No running user task can remap the buffer. Unlike PTRACE_POKEDATA,
+        // process_vm_writev also requires the destination to be writable.
+        let count = unsafe { libc::process_vm_writev(self.task.tid, &local, 1, &remote, 1, 0) };
+        match count {
+            n if n == bytes.len() as isize => Ok(Ok(())),
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::EFAULT) {
+                    return Ok(Err(Errno::EFAULT));
+                }
+                Err(error)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn send_status(&mut self, id: u64, result: Result<(), Errno>) -> io::Result<()> {
         self.group.check_active()?;
         let returned = self
             .group
@@ -183,7 +244,7 @@ impl ExclusiveEntry<'_> {
     }
 
     fn begin_broker(&mut self) -> io::Result<u64> {
-        if !notify::intercepts(self.call.number) || self.group.listener.is_none() {
+        if !notify::intercepts(self.call) || self.group.listener.is_none() {
             return Err(invalid());
         }
         let step = Step::Syscall {
