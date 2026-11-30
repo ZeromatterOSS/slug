@@ -144,9 +144,9 @@ final review precedes activation.
 Six-archive and General glob gates passed. Activation, Rust REAPI and Slug
 closure [remain open][readiness]. Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
-[Retained Build][prequeue-current] keeps both primed daemons with empty CAS/AC.
-Wall 2.16×–2.25× vs 1.25×, RSS 0.62×–0.65×. [Query startup][startup-query]
-medians in ms (first/repeat) are Bazel 784/18, Slug 32/1.8 and Zabel 22/22.
+[Retained Build][prequeue-current] uses primed daemons and empty CAS/AC.
+Wall 2.05×–2.15× vs 1.25×, RSS 0.59×–0.86×. SHA-256 leads pre-queue CPU.
+[Query medians][startup-query] (first/repeat ms) are Bazel 784/18, Slug 32/1.8 and Zabel 22/22.
 
 ## Evidence and history
 
@@ -199,7 +199,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[prequeue-current]: wp1225-retained-input-closure-2026-11-29.json
+[prequeue-current]: wp1225-retained-cpu-samples-2026-11-29.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json

@@ -1,0 +1,151 @@
+{
+  "source": "6c915b2e026c0763d28d9e40035b5dfac99d483f",
+  "installed_source": "55ce0f754bbc5f97e572b50f2c3f2451d698a309",
+  "prior": "wp1225-retained-input-closure-2026-11-29.json",
+  "profile": "Stock installed Slug at O3. Bazel 9.2 preinstalled. Fresh NativeLink 1.7.1 CAS and Action Cache per Build after exact CrateInfo on each retained daemon.",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "binaries": {
+    "slug": "5fcecd0f2234300258ced6b5d46737dc6f1e1df2574b139e6de13122cfc8166a",
+    "bazel": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "nativelink": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2"
+  },
+  "validation": "All six lanes matched the earlier exact CrateInfo, per-tool action and worker output digests, ordered actions, complete input file sets and published executable. Slug retained the bundled helper, six sealed XZ images and the packed Source.",
+  "stock_columns": [
+    "lane",
+    "wall_ns",
+    "first_queue_ns",
+    "accounted_rss_kib",
+    "verified_rss_kib"
+  ],
+  "stock_abba": [
+    [
+      "0-bazel",
+      3157201464,
+      1871332700,
+      1103212,
+      1103212
+    ],
+    [
+      "1-slug",
+      6780411219,
+      4789511631,
+      653128,
+      653128
+    ],
+    [
+      "2-slug",
+      6793515600,
+      4789892563,
+      654752,
+      654752
+    ],
+    [
+      "3-bazel",
+      3314572719,
+      2028063423,
+      760480,
+      760480
+    ]
+  ],
+  "paired_columns": [
+    "Slug / Bazel wall",
+    "Slug accounted / Bazel verified RSS",
+    "Slug first queue excess ns"
+  ],
+  "pairs": [
+    [
+      2.1476016960949944,
+      0.5920240171426707,
+      2918178931
+    ],
+    [
+      2.0495901511099115,
+      0.8609720176730487,
+      2761829140
+    ]
+  ],
+  "sampling": "Fedora perf 7.3.6 sampled cpu-clock:u at 499 Hz on the authenticated live Slug daemon and new descendants. Monotonic CLI windows align to the verified worker queue. Use direct sampled IPs for leaf attribution. The O3 image produced sparse DWARF call chains. The sampling lanes serve attribution and the separate stock lanes supply the wall gate.",
+  "sampling_columns": [
+    "lane",
+    "wall_ns",
+    "first_queue_ns",
+    "pre_queue_samples",
+    "resolved_pre_queue",
+    "sha256_pre_queue",
+    "sha256_pre_queue_after_3s",
+    "post_queue_samples",
+    "sha256_post_queue"
+  ],
+  "sampled": [
+    [
+      "0-slug",
+      7122381045,
+      5121735479,
+      1437,
+      1427,
+      541,
+      403,
+      420,
+      354
+    ],
+    [
+      "1-slug",
+      7168299504,
+      5166531104,
+      1413,
+      1403,
+      513,
+      382,
+      425,
+      348
+    ]
+  ],
+  "harness": "The first ABBA attempt exhausted workspace disk in the fourth lane. The rerun retires each authenticated daemon and worker, then discards its generated NativeLink and Bazel repository caches after verification. Each timed lane starts in a fresh output base.",
+  "findings": [
+    "The 1.25\u00d7 wall gate still fails in both stock pairs. First queue is 2.76\u20132.92 s later for Slug. Both RSS pairs pass.",
+    "SHA-256 takes 36\u201338 percent of the sampled pre-queue user CPU and 82\u201384 percent after the queue. About three quarters of pre-queue SHA samples occur after the three-second mark.",
+    "The sampled leaf measures CPU concentration. The owner and overlap with transport await need phase-specific attribution. Split rooted acquisition, upload verification and mandatory CAS readback before choosing a digest optimization."
+  ],
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/run/media/system/Colossus/dev/.bp.ArWRs9/summary.json",
+      7939,
+      "caf374ce84d7e89296ffb0e834f22893c74e3c2fc4f62acd17d3a43376f81ff2"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/sampled/summary.json",
+      4221,
+      "51946f573a09cad1171532bd4dcf76a7be72d459c914a6ff1fc3d021437ec740"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/0-slug-profile.json",
+      4118,
+      "4c4aab063915390379cdebc2ec5f6e8bf343d1b658bfa6b1001596f04910f499"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/1-slug-profile.json",
+      4244,
+      "d4d6e0a316cfcce86c05f18ca93f9a0ff6e27eb32fa10e81ca2b99d7f05b7e14"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/retained.py",
+      16183,
+      "48349eb4c73af21e53ba090221cb13ae9b6e6c8b2f519ff459284cd76c646799"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/sampler.py",
+      2041,
+      "8afb175b09aa88ba7886eaad6aaf56bb90c38c8152c0c823c9f59e085c4523db"
+    ],
+    [
+      "/var/tmp/slug-wp425-retained-sampling.kOURbR/fold-profile.py",
+      4984,
+      "682bc14d8c0a75580049e23be60ce5a45e0c18ec4ee45fc81d3179e6f088af41"
+    ]
+  ]
+}
