@@ -45,6 +45,7 @@ pub(super) enum RunMode {
     InitializeSelectedScratch = 7,
     InitializeSelectedRuntime = 8,
     FinalizeSelectedRuntime = 9,
+    AttachSelectedWorkspace = 10,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -76,9 +77,9 @@ impl RunMode {
     pub fn selected_root(self) -> Option<&'static str> {
         match self {
             Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
-            Self::InitializeSelectedRuntime | Self::FinalizeSelectedRuntime => {
-                Some(SELECTED_RUNTIME_ROOT)
-            }
+            Self::InitializeSelectedRuntime
+            | Self::FinalizeSelectedRuntime
+            | Self::AttachSelectedWorkspace => Some(SELECTED_RUNTIME_ROOT),
             _ => None,
         }
     }
@@ -96,6 +97,7 @@ impl TryFrom<u8> for RunMode {
             7 => Ok(Self::InitializeSelectedScratch),
             8 => Ok(Self::InitializeSelectedRuntime),
             9 => Ok(Self::FinalizeSelectedRuntime),
+            10 => Ok(Self::AttachSelectedWorkspace),
             _ => Err(invalid()),
         }
     }
@@ -103,6 +105,7 @@ impl TryFrom<u8> for RunMode {
 pub(super) const MAX_MIRRORS: usize = 128;
 pub(super) const MAX_MIRROR_TEXT: usize = 64 * 1024;
 pub(super) const MAX_VIEWS: usize = 128;
+pub(super) const MAX_SELECTED_OVERLAYS: usize = 3;
 // Includes the scaffold root. Conservative component accounting permits no
 // setup allocation to exceed the existing512-inode private scaffold mount.
 const MAX_SCAFFOLD_COMPONENTS: usize = 511;
@@ -130,6 +133,7 @@ pub(super) struct RunPlan {
     pub env: Vec<CString>,
     pub mirrors: Vec<MirrorEntry>,
     pub views: Vec<ViewEntry>,
+    pub selected_overlays: Vec<CString>,
     pub nonce: [u8; 16],
     pub index: u64,
     pub timeout_millis: u64,
@@ -188,6 +192,28 @@ impl RunPlan {
             || self.views.len() > MAX_VIEWS
             || (!self.mode.has_payload() && !self.views.is_empty())
         {
+            return Err(invalid());
+        }
+        if self.mode == RunMode::AttachSelectedWorkspace {
+            if self.selected_overlays.is_empty()
+                || self.selected_overlays.len() > MAX_SELECTED_OVERLAYS
+            {
+                return Err(invalid());
+            }
+            let scratch = SELECTED_SCRATCH_ROOT.as_bytes();
+            for (index, overlay) in self.selected_overlays.iter().enumerate() {
+                let path = overlay.as_bytes();
+                if !absolute(path)
+                    || path == scratch
+                    || !beneath(path, scratch)
+                    || self.selected_overlays[..index].iter().any(|prior| {
+                        beneath(path, prior.as_bytes()) || beneath(prior.as_bytes(), path)
+                    })
+                {
+                    return Err(invalid());
+                }
+            }
+        } else if !self.selected_overlays.is_empty() {
             return Err(invalid());
         }
         for (i, row) in self.views.iter().enumerate() {
@@ -332,6 +358,15 @@ impl RunPlan {
                 bytes.extend_from_slice(&number.to_le_bytes());
             }
         }
+        if self.mode == RunMode::AttachSelectedWorkspace {
+            if bytes.len() > MAX_PLAN - 4 {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&(self.selected_overlays.len() as u32).to_le_bytes());
+            for path in &self.selected_overlays {
+                item(&mut bytes, path.as_bytes())?;
+            }
+        }
         Ok(bytes)
     }
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
@@ -355,9 +390,9 @@ impl RunPlan {
                 let n = self.number()?;
                 CString::new(self.take(n)?).map_err(|_| invalid())
             }
-            fn array(&mut self) -> io::Result<Vec<CString>> {
+            fn array(&mut self, max_items: usize) -> io::Result<Vec<CString>> {
                 let n = self.number()?;
-                if n > MAX_ITEMS || n > self.0.len() / 4 {
+                if n > max_items || n > self.0.len() / 4 {
                     return Err(invalid());
                 }
                 let mut items = Vec::new();
@@ -379,8 +414,8 @@ impl RunPlan {
         let display = c.string()?;
         let workspace = c.string()?;
         let cwd = c.string()?;
-        let argv = c.array()?;
-        let env = c.array()?;
+        let argv = c.array(MAX_ITEMS)?;
+        let env = c.array(MAX_ITEMS)?;
         let count = c.number()?;
         if count > MAX_MIRRORS || count > c.0.len() / 32 {
             return Err(invalid());
@@ -426,6 +461,11 @@ impl RunPlan {
                 mount: u64::from_le_bytes(c.take(8)?.try_into().unwrap()),
             });
         }
+        let selected_overlays = if mode == RunMode::AttachSelectedWorkspace {
+            c.array(MAX_SELECTED_OVERLAYS)?
+        } else {
+            Vec::new()
+        };
         let plan = Self {
             mode,
             nonce,
@@ -438,6 +478,7 @@ impl RunPlan {
             env,
             mirrors,
             views,
+            selected_overlays,
         };
         if !c.0.is_empty() {
             return Err(invalid());
@@ -500,6 +541,7 @@ pub(super) enum Kind {
     HelloAck = 10,
     ViewIncoming = 11,
     ViewSuccessor = 12,
+    SelectedScratchIncoming = 13,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -517,6 +559,7 @@ impl TryFrom<u8> for Kind {
             10 => Ok(Self::HelloAck),
             11 => Ok(Self::ViewIncoming),
             12 => Ok(Self::ViewSuccessor),
+            13 => Ok(Self::SelectedScratchIncoming),
             _ => Err(invalid()),
         }
     }

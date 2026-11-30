@@ -544,8 +544,12 @@ fn exact_host_runtime_loader_assets_and_missing_preload_are_certified() {
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[test]
 #[ignore = "actual native runtime volume; finite supervisor, SLUG_V2_BIN and real loader paths required"]
-fn sealed_selected_runtime_volume_preserves_loader_and_refuses_writes() {
+fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
+    use std::ffi::CString;
     use std::io::Read;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::FromRawFd;
 
     use crate::runtime::dice::source_service::SourceServiceLimits;
     use crate::runtime::dice::source_service::SourceServiceScope;
@@ -590,14 +594,17 @@ fn sealed_selected_runtime_volume_preserves_loader_and_refuses_writes() {
         &|| true,
     )
     .unwrap();
-    let scratch = f
-        .runtime
-        .runtime
-        .block_on(command.initialize_selected_scratch(
-            view.facts().profile().tool_sources().prefix().dupe(),
-            &|| true,
-        ))
-        .unwrap();
+    let unmounted = resources.snapshot();
+    let initialize = || {
+        f.runtime
+            .runtime
+            .block_on(command.initialize_selected_scratch(
+                view.facts().profile().tool_sources().prefix().dupe(),
+                &|| true,
+            ))
+            .unwrap()
+    };
+    let scratch = initialize();
     let before = resources.snapshot();
     let foreign_scope = SourceServiceScope::new_command(
         scope.workspace().clone(),
@@ -626,12 +633,11 @@ fn sealed_selected_runtime_volume_preserves_loader_and_refuses_writes() {
     ));
     drop(foreign);
     let written_before = scope.snapshot().written_bytes;
-    let install = || {
-        f.runtime
-            .runtime
-            .block_on(command.install_selected_runtime(&scratch, view.dupe(), &|| true))
-    };
-    let mounted = install().unwrap();
+    let mounted = f
+        .runtime
+        .runtime
+        .block_on(command.install_selected_runtime(&scratch, view.dupe(), &|| true))
+        .unwrap();
     assert_eq!(
         resources.snapshot().backing_bytes - before.backing_bytes,
         2 << 30
@@ -697,10 +703,100 @@ fn sealed_selected_runtime_volume_preserves_loader_and_refuses_writes() {
         scope.snapshot().written_bytes - written_before,
         (positive.len() + wire(1).len()) as u64
     );
-    drop(mounted);
+    // The same command and observed prefix can have a second live scratch
+    // volume. Its different owning namespace must still refuse pairing.
+    let substitute = initialize();
+    assert!(matches!(
+        f.runtime
+            .runtime
+            .block_on(command.attach_selected_workspace(substitute, mounted, &|| true,)),
+        Err(PhysicalRootError::Reservation),
+    ));
+    assert_eq!(resources.snapshot().backing_bytes, before.backing_bytes);
+    let mounted = f
+        .runtime
+        .runtime
+        .block_on(command.install_selected_runtime(&scratch, view.dupe(), &|| true))
+        .unwrap();
+    let paired = f
+        .runtime
+        .runtime
+        .block_on(command.attach_selected_workspace(scratch, mounted, &|| true))
+        .unwrap();
+    assert_eq!(
+        resources.snapshot().backing_bytes - unmounted.backing_bytes,
+        (2 << 30) + (128 << 20)
+    );
+    let open = |root: &File, path: &str, mode| -> std::io::Result<File> {
+        let path = CString::new(path).unwrap();
+        let fd = unsafe { libc::openat(root.as_raw_fd(), path.as_ptr(), mode | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    };
+    let read = |root, path| {
+        let mut body = Vec::new();
+        open(root, path, libc::O_RDONLY)
+            .unwrap()
+            .read_to_end(&mut body)
+            .unwrap();
+        body
+    };
+    let loader_through_alias = alias
+        .strip_prefix("/")
+        .unwrap()
+        .join(loader.file_name().unwrap());
+    let generator = "__slug_module/bin/generator";
+    // Only the detached recursive token carries the child mounts after the
+    // setup namespace is reaped. The ordinary root FD pins sealed backing.
+    let fd = paired.mount_for_test();
+    assert_eq!(read(fd, loader_through_alias.to_str().unwrap()), positive);
+    assert_eq!(read(fd, generator), wire(1));
+    assert_eq!(
+        open(fd, generator, libc::O_WRONLY)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EROFS)
+    );
+    let mut file = open(
+        fd,
+        "__slug_module/config.json",
+        libc::O_WRONLY | libc::O_TRUNC,
+    )
+    .unwrap();
+    file.write_all(b"writable").unwrap();
+    drop(file);
+    assert_eq!(read(fd, "__slug_module/config.json"), b"writable");
+    assert_eq!(
+        read(paired.scratch_for_test().root_for_test(), "config.json"),
+        b"writable"
+    );
+    drop(paired);
+    let released = resources.snapshot();
+    assert_eq!(
+        (
+            released.retained_bytes,
+            released.native_fds,
+            released.backing_bytes
+        ),
+        (
+            unmounted.retained_bytes,
+            unmounted.native_fds,
+            unmounted.backing_bytes
+        )
+    );
+
+    let scratch = initialize();
+    let before = resources.snapshot();
     let staged = view.sources().test_image_path(0).join("leaf");
     fs::write(staged, vec![0; positive.len()]).unwrap();
-    assert!(install().is_err());
+    assert!(
+        f.runtime
+            .runtime
+            .block_on(command.install_selected_runtime(&scratch, view.dupe(), &|| true))
+            .is_err()
+    );
     let after = resources.snapshot();
     assert_eq!(
         (after.retained_bytes, after.native_fds, after.backing_bytes),

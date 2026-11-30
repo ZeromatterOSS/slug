@@ -204,6 +204,18 @@ impl ReapedBinding {
         }
         Ok(())
     }
+    pub(in crate::runtime::repository_physical_root) fn verify_selected_attachment(
+        &self,
+        root: RootIdentity,
+    ) -> Result<(), PhysicalRootError> {
+        if self.mode != RunMode::AttachSelectedWorkspace
+            || self.request.is_some()
+            || self.root != root
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(())
+    }
     pub(in crate::runtime::repository_physical_root) fn verify_finalize_attempt(
         &self,
         root: RootIdentity,

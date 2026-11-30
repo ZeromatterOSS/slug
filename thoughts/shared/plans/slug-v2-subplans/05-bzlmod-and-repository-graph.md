@@ -75,9 +75,15 @@ New preparation rechecks absence. Retained views use their captured outcome.
 The [runtime volume][runtime-volume] joins the exact scratch invocation's
 user namespace and streams certified readonly files, including the generator,
 into a separate tmpfs. A no-payload helper remounts the superblock readonly,
-attests both old and new descriptors, and reaps before export. Scratch stays
-writable. Remaining gates include confined attachment, the generator overlay,
-access mediation, and query plus locked generate.
+attests both old and new descriptors, and reaps before export. A second
+setup-only helper mounts writable scratch beneath the sealed runtime, overlays
+the certified executables at their original paths and pivots off the scaffold.
+The recursive lease retains both backings after reap. Native O3 checks cover
+the real loader alias, writable scratch, generator EROFS and refusal of another
+scratch namespace. [Paired workspace][selected-workspace].
+
+Complete runtime closure, access mediation, execution and output capture, and
+query plus locked generate remain open.
 
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
@@ -85,6 +91,7 @@ access mediation, and query plus locked generate.
 [runtime-alias]: wp1225-runtime-alias-2026-11-30.json
 [runtime-assets]: wp1225-runtime-startup-assets-2026-11-30.json
 [runtime-volume]: wp1225-selected-runtime-volume-2026-11-30.json
+[selected-workspace]: wp1225-selected-workspace-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

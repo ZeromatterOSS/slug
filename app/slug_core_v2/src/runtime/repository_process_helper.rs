@@ -15,6 +15,8 @@ use wire::RunPlan;
 use super::*;
 use crate::runtime::repository_process_wire as wire;
 
+#[path = "repository_process_helper/selected_workspace.rs"]
+mod selected_workspace;
 #[path = "repository_process_helper/setup.rs"]
 mod setup;
 #[path = "repository_process_helper/supervisor.rs"]
@@ -263,9 +265,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     };
     let root_quota = match plan.mode {
         RunMode::InitializeSelectedScratch => wire::SELECTED_SCRATCH_QUOTA,
-        RunMode::InitializeSelectedRuntime | RunMode::FinalizeSelectedRuntime => {
-            wire::SELECTED_RUNTIME_QUOTA
-        }
+        RunMode::InitializeSelectedRuntime
+        | RunMode::FinalizeSelectedRuntime
+        | RunMode::AttachSelectedWorkspace => wire::SELECTED_RUNTIME_QUOTA,
         RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
             quota(RepositoryWorkspaceMode::Archive)
         }
@@ -276,7 +278,19 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     if plan.mode == RunMode::FinalizeSelectedRuntime {
         setup::seal_runtime(plan)?;
     }
-    let successor = if plan.mode.is_finalize() {
+    let successor = if plan.mode == RunMode::AttachSelectedWorkspace {
+        let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
+        selected_workspace::attach(plan, root, incoming, &resources, &scope)?;
+        clone_attached_tree(
+            root,
+            Path::new(wire::SELECTED_RUNTIME_ROOT),
+            &resources,
+            &scope,
+            &|| true,
+            true,
+        )
+        .map_err(|e| native(7, e))?
+    } else if plan.mode.is_finalize() {
         readonly::clone_readonly_from_attached_root(
             root,
             Path::new(plan.display.to_str().map_err(|_| invalid(7))?),
@@ -323,6 +337,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         unsafe { libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) } as i32,
     )?;
     setup::single_thread()?;
+    if plan.mode == RunMode::AttachSelectedWorkspace {
+        selected_workspace::switch_root(a)?;
+    }
     setup::retire_privileges()?;
     setup::limits(plan.timeout_millis)?;
     if !plan.mode.has_payload() {

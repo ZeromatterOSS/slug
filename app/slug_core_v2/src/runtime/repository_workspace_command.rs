@@ -409,7 +409,8 @@ impl RepositoryWorkspaceCommand {
         &self,
         prefix: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
         active: &(dyn Fn() -> bool + Sync),
-    ) -> Result<super::mount_lease::selected_scratch_volume::SelectedScratchVolume, PhysicalRootError> {
+    ) -> Result<super::mount_lease::selected_scratch_volume::SelectedScratchVolume, PhysicalRootError>
+    {
         super::mount_lease::selected_scratch_volume::initialize(
             prefix,
             &self.scope,
@@ -428,7 +429,8 @@ impl RepositoryWorkspaceCommand {
         scratch: &super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
         view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
         active: &(dyn Fn() -> bool + Sync),
-    ) -> Result<super::mount_lease::selected_runtime_volume::SelectedRuntimeVolume, PhysicalRootError> {
+    ) -> Result<super::mount_lease::selected_runtime_volume::SelectedRuntimeVolume, PhysicalRootError>
+    {
         super::mount_lease::selected_runtime_volume::install(
             scratch,
             view,
@@ -440,6 +442,27 @@ impl RepositoryWorkspaceCommand {
         )
         .await
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)] // Stage 5: inactive until execution and capture qualify.
+    pub(in crate::runtime) async fn attach_selected_workspace(
+        &self,
+        scratch: super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
+        runtime: super::mount_lease::selected_runtime_volume::SelectedRuntimeVolume,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<super::mount_lease::selected_runtime_volume::SelectedWorkspace, PhysicalRootError>
+    {
+        super::mount_lease::selected_runtime_volume::attach(
+            scratch,
+            runtime,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await
+    }
+
     /// Pure complete-frontier preadmission. Future snapshots remain actual
     /// per-operation work; this validates every currently knowable replay fact.
     pub(in crate::runtime) fn validate_frontier_request(

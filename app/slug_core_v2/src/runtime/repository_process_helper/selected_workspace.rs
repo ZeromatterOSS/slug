@@ -1,0 +1,139 @@
+//! Trusted assembly of the sealed image, writable scratch and certified leaves.
+use std::os::unix::fs::MetadataExt;
+
+use super::*;
+
+const STAGE: u64 = 17;
+// Linux uapi linux/mount.h, MOVE_MOUNT_T_EMPTY_PATH.
+const MOVE_TO_EMPTY: u32 = 0x40;
+const LEAF_IO: RootIoLimits = RootIoLimits {
+    max_path_bytes: 4096,
+    max_name_bytes: 255,
+    max_depth: 2048,
+    max_entries: wire::MAX_SELECTED_OVERLAYS,
+    max_directory_name_bytes: 0,
+    max_file_bytes: 1024 * 1024 * 1024,
+    max_link_bytes: 0,
+};
+
+pub(super) fn attach(
+    plan: &RunPlan,
+    runtime: &File,
+    incoming: Vec<File>,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+) -> Result<()> {
+    let [original, token, owner]: [File; 3] = incoming.try_into().map_err(|_| invalid(STAGE))?;
+    let _io = resources
+        .reserve(IO_SCRATCH, wire::MAX_SELECTED_OVERLAYS + 5, 0)
+        .map_err(|_| invalid(STAGE))?;
+    let at = |error| failure(STAGE, error);
+    let check_readonly = |file: &File| readonly::check_readonly(file).map_err(|e| native(STAGE, e));
+    check_readonly(runtime)?;
+    let root = RootIo::new(runtime, LEAF_IO).map_err(at)?;
+    // Resolve sealed sources before the writable mount hides their directory.
+    let mut leaves = Vec::new();
+    leaves
+        .try_reserve_exact(plan.selected_overlays.len())
+        .map_err(|_| invalid(STAGE))?;
+    for path in &plan.selected_overlays {
+        let path = Path::new(std::ffi::OsStr::from_bytes(&path.as_bytes()[1..]));
+        let source = root.open_read_regular(path).map_err(at)?;
+        check_readonly(&source)?;
+        let metadata = source.metadata().map_err(at)?;
+        if metadata.mode() & 0o111 == 0 {
+            return Err(invalid(STAGE));
+        }
+        let path = path
+            .strip_prefix(&wire::SELECTED_SCRATCH_ROOT[1..])
+            .map_err(|_| invalid(STAGE))?;
+        let token = detach_tree(&source, false).map_err(at)?;
+        leaves.push((path, metadata, token));
+    }
+
+    let display = format!(
+        "{}{}",
+        wire::SELECTED_RUNTIME_ROOT,
+        wire::SELECTED_SCRATCH_ROOT
+    );
+    let scratch = attach_in_owning_namespace(
+        token,
+        &owner,
+        Path::new(&display),
+        resources,
+        scope,
+        &|| true,
+    )
+    .map_err(|e| native(STAGE, e))?;
+    let (attached, flags) =
+        backing_identity_and_flags_for_quota(&scratch.file, wire::SELECTED_SCRATCH_QUOTA)
+            .map_err(|_| invalid(STAGE))?;
+    let required = (libc::ST_NOSUID | libc::ST_NODEV | libc::ST_NOEXEC) as u64;
+    if !same_backing(identity(&original).map_err(|e| native(STAGE, e))?, attached)
+        || flags & (required | libc::ST_RDONLY as u64) != required
+    {
+        return Err(invalid(STAGE));
+    }
+    let root = RootIo::new(&scratch.file, LEAF_IO).map_err(at)?;
+    for (path, sealed, token) in leaves {
+        scope.check().map_err(|_| invalid(STAGE))?;
+        let target = root.open_read_regular(path).map_err(at)?;
+        let metadata = target.metadata().map_err(at)?;
+        if metadata.mode() != sealed.mode() || metadata.len() != sealed.len() {
+            return Err(invalid(STAGE));
+        }
+        if unsafe {
+            libc::syscall(
+                libc::SYS_move_mount,
+                token.as_raw_fd(),
+                c"".as_ptr(),
+                target.as_raw_fd(),
+                c"".as_ptr(),
+                MOVE_FROM_EMPTY | MOVE_TO_EMPTY,
+            )
+        } != 0
+        {
+            return Err(at(io::Error::last_os_error()));
+        }
+        drop(target);
+
+        // RootIo deliberately refuses mount crossings. Open the single leaf
+        // from its checked scratch parent to attest the crossing we just made.
+        let parent = root
+            .open_directory(path.parent().ok_or_else(|| invalid(STAGE))?)
+            .map_err(at)?;
+        let name = path.file_name().ok_or_else(|| invalid(STAGE))?;
+        let name = CString::new(name.as_bytes()).map_err(|_| invalid(STAGE))?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        checked(STAGE, fd)?;
+        let leaf = unsafe { File::from_raw_fd(fd) };
+        let actual = leaf.metadata().map_err(at)?;
+        if (actual.dev(), actual.ino()) != (sealed.dev(), sealed.ino()) {
+            return Err(invalid(STAGE));
+        }
+        check_readonly(&leaf)?;
+    }
+    scope.check().map_err(|_| invalid(STAGE))?;
+    Ok(())
+}
+
+/// The caller has closed setup FDs and selected the assembled root as cwd.
+/// Stacking at "." lets the helper retire the scaffold without a directory
+/// inside the sealed runtime, using only its existing mount capability.
+pub(super) fn switch_root(expected: RootIdentity) -> Result<()> {
+    const STAGE: u64 = 18;
+    checked(STAGE, unsafe {
+        libc::syscall(libc::SYS_pivot_root, c".".as_ptr(), c".".as_ptr()) as i32
+    })?;
+    checked(STAGE, unsafe {
+        libc::umount2(c".".as_ptr(), libc::MNT_DETACH)
+    })?;
+    checked(STAGE, unsafe { libc::chdir(c"/".as_ptr()) })?;
+    path_identity(Path::new("/"), expected).map_err(|error| native(STAGE, error))
+}

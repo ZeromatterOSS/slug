@@ -31,6 +31,7 @@ fn plan() -> RunPlan {
             inode: 1,
             mount: 72,
         }],
+        selected_overlays: Vec::new(),
         nonce: [27; 16],
         index: 45,
         timeout_millis: 27000,
@@ -157,6 +158,7 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
     for mode in [
         RunMode::InitializeSelectedRuntime,
         RunMode::FinalizeSelectedRuntime,
+        RunMode::AttachSelectedWorkspace,
     ] {
         let mut p = plan();
         p.mode = mode;
@@ -166,7 +168,22 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
         p.argv.clear();
         p.env.clear();
         p.views.clear();
-        assert_eq!(RunPlan::decode(&p.encode().unwrap()).unwrap().mode, mode);
+        if mode == RunMode::AttachSelectedWorkspace {
+            assert!(p.encode().is_err());
+            let leaf = CString::new(format!("{SELECTED_SCRATCH_ROOT}/bin/generator")).unwrap();
+            p.selected_overlays.push(leaf.clone());
+            p.selected_overlays.push(leaf);
+            assert!(p.encode().is_err());
+            p.selected_overlays[1] =
+                CString::new(format!("{SELECTED_SCRATCH_ROOT}/bin/generator/nested")).unwrap();
+            assert!(p.encode().is_err());
+            p.selected_overlays[1] = CString::new("/etc/shadow").unwrap();
+            assert!(p.encode().is_err());
+            p.selected_overlays.pop();
+        }
+        let decoded = RunPlan::decode(&p.encode().unwrap()).unwrap();
+        assert_eq!(decoded.mode, mode);
+        assert_eq!(decoded.selected_overlays, p.selected_overlays);
 
         p.argv.push(CString::new("/bin/sh").unwrap());
         assert!(p.encode().is_err());

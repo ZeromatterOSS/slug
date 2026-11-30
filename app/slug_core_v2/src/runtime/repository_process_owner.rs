@@ -77,6 +77,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
     fn views(&self) -> &[wire::ViewEntry] {
         &[]
     }
+    fn selected_overlays(&self) -> &[CString] {
+        &[]
+    }
     fn transfer_view(
         &mut self,
         _slot: usize,
@@ -365,6 +368,7 @@ fn plan<L: ProcessLaunch>(
         env,
         mirrors,
         views,
+        selected_overlays: launch.selected_overlays().to_vec(),
         nonce,
         index: launch.request().map_or(0, |r| r.index() as u64),
         timeout_millis,

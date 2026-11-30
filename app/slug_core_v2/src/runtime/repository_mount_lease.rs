@@ -21,6 +21,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceState;
 
 use super::*;
+use crate::runtime::repository_process_wire as wire;
 #[path = "repository_process_view_batch.rs"]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) mod batch;
@@ -213,6 +214,17 @@ pub(super) fn clone_from_attached_root(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<AttachedMountClone, MountLeaseError> {
+    clone_attached_tree(root, display, resources, scope, active, false)
+}
+
+fn clone_attached_tree(
+    root: &File,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    recursive: bool,
+) -> Result<AttachedMountClone, MountLeaseError> {
     check(scope, active)?;
     if display.as_os_str().len() > 4096 {
         return Err(MountLeaseError::AttachedRoot);
@@ -223,18 +235,7 @@ pub(super) fn clone_from_attached_root(
     path_identity(display, attached)?;
     let owner = current_owner(resources)?;
     let namespace = namespace_identity(&owner)?;
-    let descriptor = unsafe {
-        libc::syscall(
-            libc::SYS_open_tree,
-            root.as_raw_fd(),
-            c"".as_ptr(),
-            CLONE | libc::O_CLOEXEC as u32 | libc::AT_EMPTY_PATH as u32,
-        )
-    };
-    if descriptor < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let token = unsafe { File::from_raw_fd(descriptor as i32) };
+    let token = detach_tree(root, recursive)?;
     let detached = identity(&token)?;
     if !same_backing(attached, detached) || attached.mount == detached.mount {
         return Err(MountLeaseError::AttachedRoot);
@@ -251,6 +252,20 @@ pub(super) fn clone_from_attached_root(
         backing: None,
         credit,
     })
+}
+
+fn detach_tree(root: &File, recursive: bool) -> io::Result<File> {
+    let mut flags =
+        CLONE | libc::O_CLOEXEC as u32 | (libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW) as u32;
+    if recursive {
+        flags |= libc::AT_RECURSIVE as u32;
+    }
+    let descriptor =
+        unsafe { libc::syscall(libc::SYS_open_tree, root.as_raw_fd(), c"".as_ptr(), flags) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor as i32) })
 }
 
 /// Consumes the one incoming token. Its detached creation is a trusted setup
@@ -801,20 +816,30 @@ fn send_incoming(
     nonce: &[u8; 16],
     index: usize,
 ) -> Result<(), MountLeaseError> {
+    send_mount_attachment(
+        socket,
+        [root, token, owner],
+        wire::Kind::Incoming,
+        nonce,
+        index,
+    )
+}
+
+fn send_mount_attachment(
+    socket: BorrowedFd<'_>,
+    roots: [&File; 3],
+    kind: wire::Kind,
+    nonce: &[u8; 16],
+    index: usize,
+) -> Result<(), MountLeaseError> {
     use std::os::fd::AsFd;
 
-    use crate::runtime::repository_process_wire::Frame;
-    use crate::runtime::repository_process_wire::Kind;
-    let frame = Frame::new(
-        Kind::Incoming,
+    let frame = wire::Frame::new(
+        kind,
         *nonce,
         u64::try_from(index).map_err(|_| MountLeaseError::Request)?,
     );
-    crate::runtime::repository_process_wire::send(
-        socket,
-        &frame,
-        &[root.as_fd(), token.as_fd(), owner.as_fd()],
-    )?;
+    wire::send(socket, &frame, &roots.map(AsFd::as_fd))?;
     Ok(())
 }
 

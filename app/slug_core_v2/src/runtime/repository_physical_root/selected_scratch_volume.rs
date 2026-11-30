@@ -76,6 +76,21 @@ impl SelectedScratchVolume {
         Ok(&self.mount.owner)
     }
 
+    pub(super) fn transfer_to_workspace(
+        &self,
+        socket: BorrowedFd<'_>,
+        nonce: &[u8; 16],
+    ) -> Result<(), PhysicalRootError> {
+        send_mount_attachment(
+            socket,
+            [&self.root, &self.mount.token, &self.mount.owner],
+            wire::Kind::SelectedScratchIncoming,
+            nonce,
+            0,
+        )
+        .map_err(PhysicalRootError::mount)
+    }
+
     fn seed(
         &self,
         resources: &Arc<RepositoryRootResources>,

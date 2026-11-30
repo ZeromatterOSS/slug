@@ -1,8 +1,12 @@
-//! Inactive command-owned installation of certified runtime bytes.
+//! Inactive command-owned installation and assembly of a certified runtime.
+use std::ffi::CString;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
+use slug_bzlmod_v2::SelectedToolRole;
+use slug_loading_v2::GuestNamespaceBinding;
+use slug_loading_v2::GuestNamespaceNodeKind;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
@@ -21,9 +25,9 @@ use crate::runtime::repository_process_wire::SELECTED_RUNTIME_ROOT;
 /// in the separately owned scratch volume.
 #[allow(dead_code)]
 pub(in crate::runtime) struct SelectedRuntimeVolume {
-    _facts: ObservedGuestNamespaceFacts,
-    _scope: Arc<SourceServiceScope>,
-    _volume: Volume,
+    facts: ObservedGuestNamespaceFacts,
+    scope: Arc<SourceServiceScope>,
+    volume: Volume,
 }
 
 struct Root {
@@ -33,6 +37,7 @@ struct Root {
 
 struct Volume {
     root: Root,
+    scratch: Option<SelectedScratchVolume>,
     credit: resources::ResourceCredit,
     retirement: RepositoryWorkspaceRetirementGuard,
 }
@@ -80,6 +85,9 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         prior: None,
         initial_namespace: Some(namespace),
         candidate: None,
+        scratch: None,
+        overlays: Vec::new(),
+        _overlays_credit: None,
         display: display.clone(),
         scope: scope.clone(),
         resources: resources.clone(),
@@ -97,6 +105,9 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         prior: Some(volume.root),
         initial_namespace: None,
         candidate: None,
+        scratch: None,
+        overlays: Vec::new(),
+        _overlays_credit: None,
         display,
         scope: scope.clone(),
         resources: resources.clone(),
@@ -106,22 +117,119 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     };
     let volume = process_owner::run(setup, launcher.platform()?, active).await?;
     Ok(SelectedRuntimeVolume {
-        _volume: volume,
-        _facts: view.facts().clone(),
-        _scope: scope.clone(),
+        volume,
+        facts: view.facts().clone(),
+        scope: scope.clone(),
     })
 }
 
 impl SelectedRuntimeVolume {
     #[cfg(test)]
     pub(in crate::runtime) fn root_for_test(&self) -> &File {
-        &self._volume.root.file
+        &self.volume.root.file
     }
 
     #[cfg(test)]
     pub(in crate::runtime) fn mount_for_test(&self) -> &File {
-        &self._volume.root.mount.token
+        &self.volume.root.mount.token
     }
+}
+
+/// The same linear mount owner retains both backings through the paired lease.
+#[allow(dead_code)] // Kept private until execution and output capture qualify.
+pub(in crate::runtime) struct SelectedWorkspace {
+    volume: Volume,
+    _facts: ObservedGuestNamespaceFacts,
+    _scope: Arc<SourceServiceScope>,
+}
+
+#[cfg(test)]
+impl SelectedWorkspace {
+    pub(in crate::runtime) fn mount_for_test(&self) -> &File {
+        &self.volume.root.mount.token
+    }
+
+    pub(in crate::runtime) fn scratch_for_test(&self) -> &SelectedScratchVolume {
+        self.volume.scratch.as_ref().expect("paired scratch owner")
+    }
+}
+
+pub(in crate::runtime::repository_physical_root) async fn attach(
+    scratch: SelectedScratchVolume,
+    runtime: SelectedRuntimeVolume,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<SelectedWorkspace, PhysicalRootError> {
+    check(scope, active)?;
+    check_bank(scope, resources)?;
+    if !Arc::ptr_eq(scope, &runtime.scope) || runtime.volume.scratch.is_some() {
+        return Err(PhysicalRootError::Reservation);
+    }
+    let tools = runtime.facts.profile().tool_sources();
+    let owner = scratch.runtime_namespace(tools.prefix(), scope)?;
+    if namespace_identity(owner).map_err(PhysicalRootError::mount)?
+        != runtime.volume.root.mount.namespace
+    {
+        return Err(PhysicalRootError::Reservation);
+    }
+    if !tools.sources().any(|source| {
+        source.operand().role == SelectedToolRole::Generator && source.scratch_result().is_some()
+    }) {
+        return Err(PhysicalRootError::Mode);
+    }
+    let overlay_paths = runtime.facts.nodes().iter().filter(|node| {
+        node.read_only() && matches!(node.binding(), GuestNamespaceBinding::ScratchEntry { .. })
+    });
+    let mut count = 0;
+    let mut bytes = 0;
+    for node in overlay_paths.clone() {
+        if !matches!(node.kind(), GuestNamespaceNodeKind::RegularFile(_))
+            || node.mode() & 0o111 == 0
+        {
+            return Err(PhysicalRootError::Snapshot);
+        }
+        count += 1;
+        if count > wire::MAX_SELECTED_OVERLAYS {
+            return Err(PhysicalRootError::Snapshot);
+        }
+        bytes = add(
+            bytes,
+            node.path().len() + 1 + std::mem::size_of::<CString>(),
+        )?;
+    }
+    let overlays_credit = resources.reserve(bytes, 0, 0)?;
+    let mut overlays = Vec::new();
+    overlays
+        .try_reserve_exact(count)
+        .map_err(|_| PhysicalRootError::Resource)?;
+    for node in overlay_paths {
+        overlays.push(CString::new(node.path()).map_err(|_| PhysicalRootError::Snapshot)?);
+    }
+    let setup = Setup {
+        mode: RunMode::AttachSelectedWorkspace,
+        prior: Some(runtime.volume.root),
+        initial_namespace: None,
+        candidate: None,
+        scratch: Some(scratch),
+        overlays,
+        _overlays_credit: Some(overlays_credit),
+        display: NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT)
+            .expect("fixed selected runtime root"),
+        scope: scope.clone(),
+        resources: resources.clone(),
+        retirement,
+        guard: runtime.volume.retirement,
+        credit: runtime.volume.credit,
+    };
+    let volume = process_owner::run(setup, launcher.platform()?, active).await?;
+    Ok(SelectedWorkspace {
+        volume,
+        _facts: runtime.facts,
+        _scope: runtime.scope,
+    })
 }
 
 struct Setup {
@@ -129,6 +237,9 @@ struct Setup {
     prior: Option<Root>,
     initial_namespace: Option<PinnedNamespace>,
     candidate: Option<Root>,
+    scratch: Option<SelectedScratchVolume>,
+    overlays: Vec<CString>,
+    _overlays_credit: Option<resources::ResourceCredit>,
     display: NormalizedAbsolutePath,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
@@ -184,6 +295,10 @@ impl ProcessLaunch for Setup {
         Some(self.retirement.clone())
     }
 
+    fn selected_overlays(&self) -> &[CString] {
+        &self.overlays
+    }
+
     fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {
         Ok(self
             .prior
@@ -206,7 +321,11 @@ impl ProcessLaunch for Setup {
             nonce,
             0,
         )
-        .map_err(PhysicalRootError::mount)
+        .map_err(PhysicalRootError::mount)?;
+        if let Some(scratch) = &self.scratch {
+            scratch.transfer_to_workspace(socket, nonce)?;
+        }
+        Ok(())
     }
 
     fn verify_successor(
@@ -260,6 +379,10 @@ impl ProcessLaunch for Setup {
             capture
                 .binding()
                 .verify_initialize(root_identity, self.mode)?;
+        } else if self.mode == RunMode::AttachSelectedWorkspace {
+            capture
+                .binding()
+                .verify_selected_attachment(root_identity)?;
         } else {
             capture
                 .binding()
@@ -273,6 +396,7 @@ impl ProcessLaunch for Setup {
         }
         Ok(Volume {
             root: self.candidate.ok_or(PhysicalRootError::RootIdentity)?,
+            scratch: self.scratch,
             credit: self.credit,
             retirement: self.guard,
         })
