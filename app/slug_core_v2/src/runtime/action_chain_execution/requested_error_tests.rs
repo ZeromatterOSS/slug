@@ -101,8 +101,15 @@ fn error_repair_error(analysis_error: bool, publish: bool) {
     )
     .unwrap();
     let mut first_error = None;
-    for (iteration, definitions) in [&broken, &good, &broken].into_iter().enumerate() {
-        fs::write(workspace.root.path().join("defs.bzl"), definitions).unwrap();
+    let mut previous = None;
+    let revisions = [&broken, &good, &broken];
+    let retained_conflict = (!analysis_error).then_some(&broken);
+    for (iteration, definitions) in revisions.into_iter().chain(retained_conflict).enumerate() {
+        let unchanged = previous == Some(definitions);
+        if !unchanged {
+            fs::write(workspace.root.path().join("defs.bzl"), definitions).unwrap();
+        }
+        previous = Some(definitions);
         let accepted = execute(&workspace, &targets, &transport, publish)
             .unwrap_or_else(|error| panic!("requested build iteration {iteration}: {error}"));
         let baseline_accepted = baseline
@@ -219,10 +226,6 @@ fn error_repair_error(analysis_error: bool, publish: bool) {
             );
         }
         if !analysis_error && iteration > 0 {
-            assert!(
-                !stderr.contains("DEBUG:"),
-                "warm diagnostics replayed: {stderr}"
-            );
             let expected = if iteration == 1 {
                 "repaired\n".to_owned()
             } else {
@@ -231,7 +234,13 @@ fn error_repair_error(analysis_error: bool, publish: bool) {
                     first_error.as_ref().unwrap()
                 )
             };
-            assert_eq!(stderr, expected);
+            if unchanged {
+                assert_eq!(stderr, expected, "unchanged command replayed diagnostics");
+            } else {
+                // Definition edits may reevaluate loading. The ordinary route
+                // comparison above checks the full diagnostic stream on edits.
+                assert!(stderr.ends_with(&expected), "{stderr}");
+            }
         }
         let completed = usize::from(iteration > 0);
         assert_eq!(transport.starts.load(Ordering::SeqCst), completed);

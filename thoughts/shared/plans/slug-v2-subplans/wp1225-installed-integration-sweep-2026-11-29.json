@@ -457,5 +457,17 @@
         "5777e9e46bf0154e730755f1f901157e11cf56fd13827a8cc0d3adeb0b2563a6"
       ]
     ]
+  },
+  "requested_conflict_fixture_recovery": {
+    "cause": "The test applied the retained-output expectation to a definition edit.",
+    "correction": "Compare the full event stream with ordinary Build on edits. Repeat the final conflict without a file write and require no duplicate DEBUG output or action work.",
+    "passed": 4,
+    "estimated_remaining_core_failures_after_focused_replays": 56,
+    "candidate_sha256": "8fd0e837767d078bff0bf641d618dc608ca5edd2c3d556ea4e18a8ef903a3d61",
+    "raw": [
+      "/tmp/slug-wp425-build-event-tests.F6Lybi/build-event-tests.json",
+      718,
+      "3c0b8c4347109e4b12b5c0e35a4fdd834e183dd5ccf4a2a7f9ce2764f87c0af0"
+    ]
   }
 }
