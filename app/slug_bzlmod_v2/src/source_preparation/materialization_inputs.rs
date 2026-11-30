@@ -73,24 +73,56 @@ impl RepositoryMaterializationResultEpoch {
         updater: &mut DiceTransactionUpdater,
         staged: &mut SmallSet<CanonicalRepoName>,
     ) -> anyhow::Result<()> {
+        self.stage_active_slots(updater, staged, None)?;
+        updater.changed_to([(
+            RepositoryMaterializationResultInputModeKey(self.workspace.dupe()),
+            true,
+        )])?;
+        Ok(())
+    }
+
+    /// Stage changes from a confirmed scoped publication by the same command.
+    /// Keep every claimed slot in `staged` so full recovery can revoke it.
+    #[doc(hidden)]
+    pub fn inject_active_input_delta(
+        &self,
+        updater: &mut DiceTransactionUpdater,
+        staged: &mut SmallSet<CanonicalRepoName>,
+        committed: &Self,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            committed.workspace == self.workspace,
+            "foreign materialization baseline"
+        );
+        if Arc::ptr_eq(&committed.entries, &self.entries) {
+            return Ok(());
+        }
+        self.stage_active_slots(updater, staged, Some(committed))
+    }
+
+    fn stage_active_slots(
+        &self,
+        updater: &mut DiceTransactionUpdater,
+        staged: &mut SmallSet<CanonicalRepoName>,
+        committed: Option<&Self>,
+    ) -> anyhow::Result<()> {
         staged.extend(self.active_repositories().cloned());
         let values = staged
             .iter()
-            .map(|repository| {
+            .filter_map(|repository| {
+                let desired = self.entries.get(repository);
+                if committed.is_some_and(|epoch| epoch.entries.get(repository) == desired) {
+                    return None;
+                }
                 let key =
                     RepositoryMaterializationResultInputKey(RepositoryMaterializationRequestId {
                         workspace: self.workspace.dupe(),
                         canonical_repo: repository.clone(),
                     });
-                let value = self.entries.get(repository).cloned();
-                (key, value)
+                Some((key, desired.cloned()))
             })
             .collect::<Vec<_>>();
         updater.changed_to(values)?;
-        updater.changed_to([(
-            RepositoryMaterializationResultInputModeKey(self.workspace.dupe()),
-            true,
-        )])?;
         Ok(())
     }
 }

@@ -7095,6 +7095,10 @@ impl WorkspaceRuntime {
                     .command()
                     .path_input_ledger
                     .confirm_attempt(&guard.command().path_observations);
+                guard
+                    .command()
+                    .materialization_input_ledger
+                    .confirm_attempt(&guard.command().repository_results);
                 finish_probe_phase!(attempt_phase);
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
@@ -7330,6 +7334,10 @@ impl WorkspaceRuntime {
                 }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
                     guard.command().path_input_ledger.forget_attempt();
+                    guard
+                        .command()
+                        .materialization_input_ledger
+                        .forget_attempt();
                     if let Some(epoch) = epoch {
                         guard
                             .command
@@ -8478,6 +8486,7 @@ impl NativeDemandCommand<'_> {
             self.workspace_status.as_ref(),
             self.repository_results.clone(),
             &self.materialization_input_ledger,
+            materialization_inputs::MaterializationInputUpdate::Attempt,
             &self.repository_environment_frontier,
             &self.prior.repository_environment_frontier,
         )
@@ -8906,6 +8915,7 @@ impl NativeDemandCommand<'_> {
                         None,
                         prior.repository_results,
                         &self.materialization_input_ledger,
+                        materialization_inputs::MaterializationInputUpdate::Full,
                         &prior.repository_environment_frontier,
                         &self.repository_environment_frontier,
                     )
@@ -9795,6 +9805,7 @@ fn prepare_selected_native_demand_snapshot(
         None,
         snapshot.repository_results.clone(),
         &command.materialization_input_ledger,
+        materialization_inputs::MaterializationInputUpdate::Full,
         &snapshot.repository_environment_frontier,
         &command.prior.repository_environment_frontier,
     )
@@ -9955,6 +9966,7 @@ fn inject_native_demand_snapshot(
     workspace_status: Option<&Arc<super::workspace_status_inputs::WorkspaceStatusCapture>>,
     repository_results: RepositoryMaterializationResultEpoch,
     materialization_input_ledger: &materialization_inputs::NativeMaterializationInputLedger,
+    materialization_update: materialization_inputs::MaterializationInputUpdate,
     repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     replaced_repository_environment_frontier: &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
 ) -> anyhow::Result<()> {
@@ -10036,7 +10048,12 @@ fn inject_native_demand_snapshot(
         )])
         .context("injecting runtime source declaration input")?;
     materialization_input_ledger
-        .inject(updater, &workspace, &repository_results)
+        .inject(
+            updater,
+            &workspace,
+            &repository_results,
+            materialization_update,
+        )
         .context("injecting active repository materialization results")?;
     updater
         .changed_to(vec![(

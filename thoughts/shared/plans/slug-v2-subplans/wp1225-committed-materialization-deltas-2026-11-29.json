@@ -1,0 +1,173 @@
+{
+  "source": "98dfae821840e63b33a7e242a8edd00131e531e1",
+  "change": "Stage added, replaced and removed repository materialization slots against the last committed attempt. Shared epochs bypass the slot walk and structural equality skips equal rows across different epochs.",
+  "recovery": "Retain all staged slots. Initial publication, revision retry, acceptance and restoration stage the complete workset. The aggregate workset and the other native inputs still publish through the original updater.",
+  "prior": [
+    "wp1225-materialization-row-sharing-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-committed-path-input-deltas-2026-11-28.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "Pass both round orders explicitly and verify actual variant sequences.",
+  "images": {
+    "baseline": "33416c85067b50599404ee2b3fbd46d58b9a7df07b3436081f967ad0b7be14cb",
+    "candidate": "0dd8dbd1b0c08cb5afe6ef144000eb7bd5bef8749bf3a96e47e52559a1e272cb"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6594935168,
+        4681249233,
+        654288
+      ],
+      [
+        "candidate",
+        6633072559,
+        4721041071,
+        655036
+      ],
+      [
+        "candidate",
+        6601879395,
+        4685949072,
+        656232
+      ],
+      [
+        "baseline",
+        6625607289,
+        4719709755,
+        652524
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6705827977,
+        4770703168,
+        652848
+      ],
+      [
+        "baseline",
+        6505930125,
+        4580585874,
+        650632
+      ],
+      [
+        "baseline",
+        6635191198,
+        4703061670,
+        654268
+      ],
+      [
+        "candidate",
+        6468963729,
+        4525631357,
+        652552
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      -38137391,
+      -39791838,
+      1.001143
+    ],
+    [
+      23727894,
+      33760683,
+      1.005683
+    ],
+    [
+      -199897852,
+      -190117294,
+      1.003406
+    ],
+    [
+      166227469,
+      177430313,
+      0.997377
+    ]
+  ],
+  "median_wall_savings_ns": -7204748,
+  "decision": "Retain the slot delta for the eliminated staging work. Paired Build wall changes range from 200 ms slower to 166 ms faster, with a 7 ms median slowdown. Peak RSS changes range from 0.3% lower to 0.6% higher.",
+  "validation": "Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "o3_focused_tests": {
+    "slug_bzlmod_v2": 16,
+    "slug_core_v2": 20
+  },
+  "historical_control": "Both full publication and delta publication reproduced a missing raw slot on its first read from a held older revision after a newer revocation. The focused delta test covers a prior result already observed by that revision. The late first-read case remains open.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.md.LrgHuB/summary.json",
+      7693,
+      "82a4c2256dce5ebcb06c7a0ff6023b14bdef424bf8a52a426978bef11a087158"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.me.YneI2u/summary.json",
+      7690,
+      "3969e8759d847f65049be4dc1c0512ff6ea2b18855b62794cc215f6e72ebbcce"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/slug_bzlmod_v2-preflight.tail",
+      57,
+      "6cdcdeb5b225066219e52ee7724ac246296e53935d42ceb4a772fb8122d77ffc"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/slug_bzlmod_v2-tests.tail",
+      2266,
+      "9f30d09641453cb7b635e84ab3449edab5afe82d5a1e178e43770c5c9168e80b"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/slug_core_v2-preflight.tail",
+      57,
+      "f6d957b5b7b8677b3cca737493844fc447422a6a68cd76bc6b4190450bc81368"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/slug_core_v2-tests.tail",
+      2406,
+      "720c57285c865397fd04e9ca70bde36160797dca200e361a3da3215c6add7112"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/materialization-delta.patch",
+      12835,
+      "4c7e75d89f25ce13c01e986553aba717315589f0f7208b3e8445de0f919b1f8e"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ],
+    [
+      "/var/tmp/slug-wp425-materialization-delta.zFeRBk/history-control.tail",
+      387,
+      "158c00b736d4688fc6af48c5e915f148243abb4a179406fb84b420c0df9fe56f"
+    ]
+  ]
+}

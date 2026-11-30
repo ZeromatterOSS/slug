@@ -329,6 +329,86 @@ async fn scoped_absence_and_conflict_shadow_the_legacy_result_and_keep_old_revis
 }
 
 #[tokio::test]
+async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
+    use super::materialization_inputs::RepositoryMaterializationResultInputKey;
+
+    let (tx, _) = fixture().await;
+    let removed = request("a+");
+    let unchanged = request("b+");
+    let added = request("c+");
+    let discarded = request("d+");
+    let replaced = request("e+");
+    let initial = epoch([
+        local(removed.clone()),
+        local(unchanged.clone()),
+        local(replaced.clone()),
+    ]);
+    let desired = epoch([
+        local(unchanged.clone()),
+        local(added.clone()),
+        RepositoryMaterializationEpochEntry {
+            request: replaced.clone(),
+            result: RepositoryMaterializationResult::SpecError("changed result".into()),
+        },
+    ]);
+    let mut staged = SmallSet::new();
+    let mut historical = publish_with_mode(tx, initial.clone(), Some(&mut staged)).await;
+    let original = query(&mut historical, &removed).await;
+    assert!(matches!(
+        &original,
+        SourcePreparationOutcome::Complete(result) if result.is_ok()
+    ));
+
+    let mut abandoned = historical.clone().into_updater();
+    epoch([local(discarded.clone())])
+        .inject_active_input_delta(&mut abandoned, &mut staged, &initial)
+        .unwrap();
+    drop(abandoned);
+    assert!(staged.contains(&discarded.id.canonical_repo));
+
+    let mut update = historical.clone().into_updater();
+    desired
+        .inject_active_input_delta(&mut update, &mut staged, &initial)
+        .unwrap();
+    // The structurally equal B was built in a different epoch. Registering
+    // its slot succeeds only if the delta skipped it.
+    let key = RepositoryMaterializationResultInputKey(unchanged.id.clone());
+    update
+        .changed_to([(key, Some(Arc::new(local(unchanged.clone()))))])
+        .unwrap();
+    let mut current = update.commit().await;
+    assert!(matches!(
+        query(&mut current, &added).await,
+        SourcePreparationOutcome::Complete(result) if result.is_ok()
+    ));
+    assert!(matches!(
+        query(&mut current, &replaced).await,
+        SourcePreparationOutcome::Complete(result) if result.is_err()
+    ));
+    need(&query(&mut current, &removed).await, &removed);
+    need(&query(&mut current, &discarded).await, &discarded);
+    assert!(RepositoryMaterializationResultKey::equality(
+        &original,
+        &query(&mut historical, &removed).await,
+    ));
+
+    let mut restore = current.into_updater();
+    initial
+        .inject_active_inputs(&mut restore, &mut staged)
+        .unwrap();
+    let mut restored = restore.commit().await;
+    assert!(matches!(
+        query(&mut restored, &removed).await,
+        SourcePreparationOutcome::Complete(result) if result.is_ok()
+    ));
+    assert!(matches!(
+        query(&mut restored, &replaced).await,
+        SourcePreparationOutcome::Complete(result) if result.is_ok()
+    ));
+    need(&query(&mut restored, &added).await, &added);
+}
+
+#[tokio::test]
 async fn selected_immutable_result_fields_and_error_changes_invalidate() {
     let (tx, counter) = fixture().await;
     let mut a = (*request("archive+")).clone();
