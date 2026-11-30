@@ -674,171 +674,195 @@ ext=module_extension(implementation=impl)
             .unwrap();
         let view = |scope: &Arc<SourceServiceScope>| {
             if kind == "good" {
-                prepare_first_from_query(&fixture, &request, scope)
+                let active = prepare_first_from_query(&fixture, &request, scope);
+                (active.view().dupe(), Some(active))
             } else {
-                prepare(&fixture, &policy, guest(11))
+                (prepare(&fixture, &policy, guest(11)), None)
             }
         };
-        run_selected_command(&fixture, view, |command, result| match (kind, result) {
-            ("good", Ok(workspace)) => {
-                assert_eq!(
-                    process_output(workspace.result()),
-                    (37, contents.as_slice(), contents.as_slice())
-                );
-                let result = workspace.result();
-                assert_eq!(
-                    result.prefix(),
-                    workspace.facts().profile().tool_sources().prefix().prefix()
-                );
-                let entry = |name| {
-                    result
-                        .entry(name)
-                        .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
-                };
-                assert_eq!(entry("result"), Some((0o640, Some(contents.as_slice()))));
-                assert_eq!(
-                    entry("output/final"),
-                    Some((0o600, Some(contents.as_slice())))
-                );
-                assert_eq!(
-                    entry("bin/generator"),
-                    Some((0o755, Some(fs::read(&elf).unwrap().as_slice()))),
-                );
-                assert!(
-                    result
-                        .entry("bin/generator")
-                        .unwrap()
-                        .blob()
-                        .unwrap()
-                        .download()
-                        .is_some()
-                );
-                assert_eq!(entry("empty"), Some((0o700, None)));
-                for removed in ["fresh", "discard", "transient"] {
-                    assert_eq!(entry(removed), None);
-                }
-                let replay = command
-                    .authorize_selected_process_replay(
-                        &workspace,
-                        None,
-                        &fixture.runtime.scratch_resources,
-                        &|| true,
-                    )
-                    .unwrap();
-                let tools = SelectedExtensionToolSourceRequestsKey::new(
-                    fixture.key.after_process().unwrap(),
-                    selected_tool_source::tests::key(&fixture).policy(),
-                );
-                let next_key =
-                    SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(tools));
-                let prepare = || {
-                    fixture.runtime.prepare_selected_guest_namespace_replay(
-                        next_key.clone(),
-                        request.clone(),
-                        &replay,
-                    )
-                };
-                assert!(
-                    fixture
-                        .runtime
-                        .prepare_selected_guest_namespace_view(
-                            next_key.clone(),
-                            Some(policy.dupe()),
-                            Some(guest(11)),
-                        )
-                        .is_err()
-                );
-                let next_view = prepare().unwrap_or_else(|failure| {
-                    if let NativeDemandSessionError::Computation(error) = &failure {
-                        match error.downcast_ref::<slug_loading_v2::RuntimeSourcesError>() {
-                            Some(slug_loading_v2::RuntimeSourcesError::Tool(
-                                slug_loading_v2::SelectedToolSourcesError::Prefix(prefix),
-                            )) => panic!("next scratch preparation: {prefix:?}"),
-                            Some(slug_loading_v2::RuntimeSourcesError::Tool(tool)) => {
-                                panic!("next tool preparation: {tool:?}")
-                            }
-                            Some(slug_loading_v2::RuntimeSourcesError::Prefix(prefix)) => {
-                                panic!("next runtime scratch preparation: {prefix:?}")
-                            }
-                            Some(typed) => panic!("next runtime preparation: {typed:?}"),
-                            None => {}
-                        }
+        run_selected_command(&fixture, view, |command, result, active| {
+            match (kind, result) {
+                ("good", Ok(workspace)) => {
+                    assert_eq!(
+                        process_output(workspace.result()),
+                        (37, contents.as_slice(), contents.as_slice())
+                    );
+                    let result = workspace.result();
+                    assert_eq!(
+                        result.prefix(),
+                        workspace.facts().profile().tool_sources().prefix().prefix()
+                    );
+                    let entry = |name| {
+                        result
+                            .entry(name)
+                            .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
+                    };
+                    assert_eq!(entry("result"), Some((0o640, Some(contents.as_slice()))));
+                    assert_eq!(
+                        entry("output/final"),
+                        Some((0o600, Some(contents.as_slice())))
+                    );
+                    assert_eq!(
+                        entry("bin/generator"),
+                        Some((0o755, Some(fs::read(&elf).unwrap().as_slice()))),
+                    );
+                    assert!(
+                        result
+                            .entry("bin/generator")
+                            .unwrap()
+                            .blob()
+                            .unwrap()
+                            .download()
+                            .is_some()
+                    );
+                    assert_eq!(entry("empty"), Some((0o700, None)));
+                    for removed in ["fresh", "discard", "transient"] {
+                        assert_eq!(entry(removed), None);
                     }
-                    panic!("next namespace preparation: {failure:?}")
-                });
-                let next = next_view.facts().profile().tool_sources().prefix();
-                assert_eq!(next.prefix().predecessor(), Some(result));
-                assert!(matches!(
-                    fixture
-                        .runtime
-                        .runtime
-                        .block_on(command.initialize_selected_scratch(next.dupe(), &|| true)),
-                    Err(PhysicalRootError::Reservation)
-                ));
-                let second =
-                    execute_selected_view(&fixture.runtime, command, next_view, Some(&replay))
-                        .unwrap();
-                assert_selected_process_input_revoked(&fixture);
-                let output = second.result();
-                assert_eq!(
-                    process_output(output),
-                    (23, b"replacement".as_slice(), b"".as_slice())
-                );
-                let entry = |name| {
-                    output
-                        .entry(name)
-                        .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
-                };
-                assert_eq!(
-                    entry("result"),
-                    Some((0o755, Some(b"replacement".as_slice())))
-                );
-                assert_eq!(
-                    entry("output/final"),
-                    Some((0o600, Some(contents.as_slice())))
-                );
-                assert_eq!(entry("empty"), Some((0o700, None)));
-                assert_eq!(entry("discard"), None);
-                let completed = command
-                    .authorize_selected_process_replay(
-                        &second,
-                        Some(&replay),
-                        &fixture.runtime.scratch_resources,
-                        &|| true,
-                    )
-                    .unwrap();
-                assert_eq!(completed.records().unwrap().completed(), 2);
-                assert!(
-                    command
+                    let replay = command
                         .authorize_selected_process_replay(
-                            &second,
+                            &workspace,
                             None,
                             &fixture.runtime.scratch_resources,
                             &|| true,
                         )
-                        .is_err()
-                );
-                fixture.restored();
-                verify_selected_publication(&fixture, &request, &replay, &completed);
-                fixture.replace(&source.replace("replacement", "changed-next-bytes"));
-                assert!(prepare().is_err());
-                fixture.replace(&source);
-                completed.command_scope().cancel();
-                assert!(completed.records().is_err());
+                        .unwrap();
+                    let first_tools = workspace.facts().profile().tool_sources();
+                    let first_proof = first_tools
+                        .sources()
+                        .next()
+                        .unwrap()
+                        .scratch_result()
+                        .unwrap();
+                    let first_cell = slug_bzlmod_v2::SelectedScratchElfMetadataEpochKey::new(
+                        first_proof.request(),
+                    );
+                    let tool_policy = selected_tool_source::tests::key(&fixture).policy();
+                    let elf = tool_policy.elf_policy();
+                    let mut limits = *elf.limits();
+                    limits.max_program_headers -= 1;
+                    let next_policy = SelectedToolSourcesPolicy::new(
+                        tool_policy.operands(),
+                        ElfMetadataPolicy::new(elf.profile(), limits).unwrap(),
+                    )
+                    .unwrap();
+                    let tools = SelectedExtensionToolSourceRequestsKey::new(
+                        fixture.key.after_process().unwrap(),
+                        next_policy,
+                    );
+                    let next_key =
+                        SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(tools));
+                    let prepare = || {
+                        fixture.runtime.prepare_selected_guest_namespace_replay(
+                            next_key.clone(),
+                            request.clone(),
+                            &replay,
+                        )
+                    };
+                    assert!(matches!(
+                        fixture.runtime.begin_native_demand_command(),
+                        Err(NativeDemandSessionError::Busy),
+                    ));
+                    let active = active
+                        .unwrap()
+                        .prepare_next(next_key.clone(), &replay)
+                        .unwrap();
+                    fixture.runtime.runtime.block_on(async {
+                        let mut tx = fixture.runtime.dice.updater().commit().await;
+                        assert!(matches!(
+                            tx.compute(&first_cell).await.unwrap(),
+                            slug_bzlmod_v2::SelectedScratchElfMetadataEpoch::Unauthorized,
+                        ));
+                    });
+                    let next_view = active.view().dupe();
+                    let next = next_view.facts().profile().tool_sources().prefix();
+                    assert_eq!(next.prefix().predecessor(), Some(result));
+                    assert!(matches!(
+                        fixture
+                            .runtime
+                            .runtime
+                            .block_on(command.initialize_selected_scratch(next.dupe(), &|| true)),
+                        Err(PhysicalRootError::Reservation)
+                    ));
+                    let second =
+                        execute_selected_view(&fixture.runtime, command, next_view, Some(&replay))
+                            .unwrap();
+                    active.discard().unwrap();
+                    assert_selected_process_input_revoked(&fixture);
+                    let output = second.result();
+                    assert_eq!(
+                        process_output(output),
+                        (23, b"replacement".as_slice(), b"".as_slice())
+                    );
+                    let entry = |name| {
+                        output
+                            .entry(name)
+                            .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
+                    };
+                    assert_eq!(
+                        entry("result"),
+                        Some((0o755, Some(b"replacement".as_slice())))
+                    );
+                    assert_eq!(
+                        entry("output/final"),
+                        Some((0o600, Some(contents.as_slice())))
+                    );
+                    assert_eq!(entry("empty"), Some((0o700, None)));
+                    assert_eq!(entry("discard"), None);
+                    let completed = command
+                        .authorize_selected_process_replay(
+                            &second,
+                            Some(&replay),
+                            &fixture.runtime.scratch_resources,
+                            &|| true,
+                        )
+                        .unwrap();
+                    assert_eq!(completed.records().unwrap().completed(), 2);
+                    assert!(
+                        command
+                            .authorize_selected_process_replay(
+                                &second,
+                                None,
+                                &fixture.runtime.scratch_resources,
+                                &|| true,
+                            )
+                            .is_err()
+                    );
+                    fixture.restored();
+                    verify_selected_publication(&fixture, &request, &replay, &completed);
+                    fixture.replace(&source.replace("replacement", "changed-next-bytes"));
+                    assert!(prepare().is_err());
+                    fixture.replace(&source);
+                    completed.command_scope().cancel();
+                    assert!(completed.records().is_err());
+                    assert!(
+                        fixture
+                            .runtime
+                            .prepare_selected_guest_namespace_view(
+                                next_key,
+                                Some(policy.dupe()),
+                                Some(guest(11)),
+                            )
+                            .is_err()
+                    );
+                }
+                ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
+                    assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
+                }
+                ("overlay", Err(PhysicalRootError::Io(error))) => {
+                    assert_eq!(error.to_string(), "repository helper stage 21 errno 18")
+                }
+                ("unowned", Err(PhysicalRootError::Io(error))) => assert_eq!(
+                    error.to_string(),
+                    "selected runtime path lacks a certified read"
+                ),
+                (_, Err(error)) => panic!("selected execute {kind}: {error:?}"),
+                _ => panic!("unexpected successful selected execute {kind}"),
             }
-            ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
-                assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
-            }
-            ("overlay", Err(PhysicalRootError::Io(error))) => {
-                assert_eq!(error.to_string(), "repository helper stage 21 errno 18")
-            }
-            ("unowned", Err(PhysicalRootError::Io(error))) => assert_eq!(
-                error.to_string(),
-                "selected runtime path lacks a certified read"
-            ),
-            (_, Err(error)) => panic!("selected execute {kind}: {error:?}"),
-            _ => panic!("unexpected successful selected execute {kind}"),
         });
+        if kind != "good" {
+            fixture.restored();
+        }
     };
     run(&asset, "good");
     run(&asset, "deny");
@@ -1410,11 +1434,11 @@ fn proof_query(fixture: &Fixture) -> RootQueryCommandObservationKey {
     .unwrap()
 }
 
-fn prepare_first_from_query(
-    fixture: &Fixture,
+fn prepare_first_from_query<'a>(
+    fixture: &'a Fixture,
     request: &NativeDemandRequestInputBundle,
     scope: &Arc<SourceServiceScope>,
-) -> PreparedGuestNamespaceViewLease {
+) -> super::super::ActiveSelectedExtension<'a> {
     let runtime = &fixture.runtime;
     let discover = || {
         let checkpoint = runtime
@@ -1446,14 +1470,15 @@ fn prepare_first_from_query(
     fs::write(&marker, "marker").unwrap();
     let restored = discover();
     assert_eq!(restored.observed.prefix(), observed.observed.prefix());
-    let view = runtime
-        .prepare_selected_extension_first(
+    let active = runtime
+        .prepare_selected_extension_first_active(
             request.clone(),
             proof_query(fixture),
             key(fixture),
             scope,
         )
         .expect("fresh post-restoration checkpoint");
+    let view = active.view();
     assert_eq!(
         view.facts().profile().tool_sources().prefix(),
         &restored.observed,
@@ -1489,7 +1514,7 @@ fn prepare_first_from_query(
             Err(PhysicalRootError::Reservation)
         ));
     });
-    view
+    active
 }
 
 /// Drive the normal query, certificate and materializer with the just-reaped
@@ -1638,18 +1663,26 @@ fn run_selected_view(
         >,
     ),
 ) {
-    run_selected_command(fixture, |_| view, |_, result| verify(result))
+    run_selected_command(
+        fixture,
+        |_| (view, ()),
+        |_, result, ()| {
+            fixture.restored();
+            verify(result);
+        },
+    )
 }
 
-fn run_selected_command(
+fn run_selected_command<State>(
     fixture: &Fixture,
-    prepare: impl FnOnce(&Arc<SourceServiceScope>) -> PreparedGuestNamespaceViewLease,
+    prepare: impl FnOnce(&Arc<SourceServiceScope>) -> (PreparedGuestNamespaceViewLease, State),
     verify: impl FnOnce(
         &RepositoryWorkspaceCommand,
         Result<
             crate::runtime::repository_physical_root::SelectedProcessObservation,
             PhysicalRootError,
         >,
+        State,
     ),
 ) {
     let workspace = fixture.key.workspace().clone();
@@ -1678,7 +1711,7 @@ fn run_selected_command(
         &|| true,
     )
     .unwrap();
-    let view = prepare(&scope);
+    let (view, state) = prepare(&scope);
     let base = resources.snapshot();
     let result = execute_selected_view(&fixture.runtime, &command, view, None);
     let released = resources.snapshot();
@@ -1690,8 +1723,7 @@ fn run_selected_command(
         ),
         (base.retained_bytes, base.native_fds, base.backing_bytes),
     );
-    fixture.restored();
-    verify(&command, result);
+    verify(&command, result, state);
 }
 
 pub(in crate::runtime::dice) fn execute_selected_view(

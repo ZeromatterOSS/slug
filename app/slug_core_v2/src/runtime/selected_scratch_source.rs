@@ -19,10 +19,11 @@ use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_loading_v2::SelectedScratchPreparationDeadline;
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorReservation;
-use tempfile::TempDir;
 
 use super::*;
 use crate::runtime::input_image;
+use crate::runtime::input_image::CaptureStageDirectory;
+use crate::runtime::input_image::CaptureStageParent;
 use crate::runtime::input_image::LogicalByteReservation;
 use crate::runtime::input_image::ScopedImageSource;
 
@@ -61,7 +62,7 @@ struct StageOwner {
     // Factory-minted pins preserve real Label roots across command discard.
     sources: Vec<ScopedImageSource>,
     root: File,
-    stage: Option<TempDir>,
+    stage: Option<CaptureStageDirectory>,
     logical: Option<LogicalByteReservation>,
 }
 impl Drop for StageOwner {
@@ -130,7 +131,10 @@ pub(super) struct PreparedStage {
     attempted: bool,
 }
 impl PreparedStage {
-    pub(super) fn new(runtime: &WorkspaceRuntime) -> Result<Self, NativeDemandSessionError> {
+    pub(super) fn new(
+        runtime: &WorkspaceRuntime,
+        parent: Option<&CaptureStageParent>,
+    ) -> Result<Self, NativeDemandSessionError> {
         #[cfg(target_os = "linux")]
         {
             let reservation = runtime
@@ -138,10 +142,8 @@ impl PreparedStage {
                 .descriptor_budget()
                 .try_reserve(4352)
                 .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?;
-            let stage = tempfile::Builder::new()
-                .prefix("slug-selected-prefix-")
-                .tempdir()
-                .map_err(io_failure)?;
+            let stage =
+                CaptureStageDirectory::new("slug-selected-prefix-", parent).map_err(io_failure)?;
             let normalized = NormalizedAbsolutePath::new(stage.path().to_owned())
                 .map_err(|_| failure(ScratchSourceFailure::Unauthorized))?;
             let root = input_image::open_image_anchor(&normalized)
@@ -163,7 +165,7 @@ impl PreparedStage {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = runtime;
+            let _ = (runtime, parent);
             Err(failure(ScratchSourceFailure::UnsupportedPlatform))
         }
     }
@@ -304,7 +306,7 @@ impl WorkspaceRuntime {
             .and_then(|n| n.checked_add(6))
             .ok_or_else(|| failure(ScratchSourceFailure::InvalidPrefix))?;
         // This must precede command preflight/normal Label ancestor facts.
-        let mut stage = PreparedStage::new(self)?;
+        let mut stage = PreparedStage::new(self, None)?;
         #[cfg(test)]
         if let Some(hook) = hook {
             hook(StagePhase::Prepared(

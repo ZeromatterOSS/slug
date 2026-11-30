@@ -11,6 +11,7 @@ use selected_tool_source::tests::write_fixture_module;
 use slug_bzlmod_v2::SelectedScratchPayloadBudget;
 use slug_bzlmod_v2::SelectedScratchPolicy;
 use slug_bzlmod_v2::SelectedScratchResources;
+use tempfile::TempDir;
 
 use super::*;
 use crate::runtime::ProcessHostOwner;
@@ -604,7 +605,7 @@ fn native_scratch_mid_copy_cancel_error_cleanup_and_restoration() {
         .scratch_resources
         .descriptor_budget()
         .used_bytes();
-    let owned = PreparedStage::new(&fixture.runtime).unwrap();
+    let owned = PreparedStage::new(&fixture.runtime, None).unwrap();
     let copy_active = Cell::new(true);
     let chunks = Cell::new(0);
     let error = write_prefix(
@@ -738,7 +739,7 @@ fn native_scratch_whole_frontier_current_batch_refuses_before_source_open() {
     let runtime = &fixture.runtime;
     // Empty credited stage precedes all ordinary ancestor observations, including
     // this test's independently driven real checkpoint attempt.
-    let stage = PreparedStage::new(runtime).unwrap();
+    let stage = PreparedStage::new(runtime, None).unwrap();
     let mut guard = NativeDemandAbortGuard::new(
         runtime
             .begin_native_demand_command()
@@ -1027,8 +1028,8 @@ fn borrowed_scratch_copy_and_promotion_refusals_retain_owner_credit_and_deny_ret
     let runtime = &fixture.runtime;
     let budget = runtime.scratch_resources.descriptor_budget();
     // Every empty output directory precedes real ordinary ancestor observations.
-    let mut copy_stage = PreparedStage::new(runtime).unwrap();
-    let mut promotion_stage = PreparedStage::new(runtime).unwrap();
+    let mut copy_stage = PreparedStage::new(runtime, None).unwrap();
+    let mut promotion_stage = PreparedStage::new(runtime, None).unwrap();
     let copy_path = copy_stage
         .owner
         .as_ref()
@@ -1220,7 +1221,7 @@ fn borrowed_scratch_copy_and_promotion_refusals_retain_owner_credit_and_deny_ret
 
     // A new cell and fresh normal transaction repair the refusals; the old
     // attempted cells were never reused or granted a read capability.
-    let mut fresh = PreparedStage::new(runtime).unwrap();
+    let mut fresh = PreparedStage::new(runtime, None).unwrap();
     let mut guard = NativeDemandAbortGuard::new(
         runtime
             .begin_native_demand_command()

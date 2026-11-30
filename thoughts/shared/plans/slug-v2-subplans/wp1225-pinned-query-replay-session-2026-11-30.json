@@ -1,0 +1,72 @@
+{
+  "base": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "prior": "wp1225-pinned-query-original-clock-2026-11-30.json",
+  "class": "Slug-native checkpoint handoff. Bazel 9.2 report_progress ABI.",
+  "change": "Keep the drained command and provisional roots across replay. Revoke prior raw tool proofs, stage under one leased parent and merge issued Label path observations once.",
+  "query": {
+    "source": "Unmodified Slug checkout, pinned rules_rust 0.73.0",
+    "exit": 0,
+    "work_ms": 23157,
+    "ready_ms": 18637,
+    "descriptor_peak": 59550944,
+    "clock_work_ms": 27000,
+    "clock_cleanup_ms": 3000,
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
+  },
+  "replay": {
+    "result": "Genuine replay cleared freshness on the same command. Generate input namespace refused.",
+    "elapsed_ms": 23530,
+    "synthetic": "Installed replay verifies predecessor, output bytes, tool proof revocation and terminal publication."
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 O3",
+    "core": {
+      "passed": 106,
+      "executable_sha256": "3a6373ccd0538b792e682b805bc841829e0effc94ca64b94541e8cd391cbb86b"
+    },
+    "loading": {
+      "passed": 66,
+      "executable_sha256": "ed4829dd240c96152947b52399958b56e3194051203ccf22a8e14d89158f41b1"
+    },
+    "installed_image_sha256": "499350288b35a42722657b7fb03bd904f677e197b6243ddfd5b1a1d22369d054",
+    "installed_ms": {
+      "runtime": 451,
+      "execute": 1672,
+      "dynamic": 2694,
+      "rust": 2262,
+      "cargo": 2571,
+      "descendant": 3544,
+      "scratch": 92,
+      "archive": 1023,
+      "generator": 8961
+    }
+  },
+  "open": "Genuine Generate namespace, execution, publication and production self-query remain open. General remains Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-query-replay-session.aSeDug",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "first-final.json": [483, "124a23359ba218ccbae36bdec065c03b626d21b8a2f089ec2a95633bcfdc58af"],
+    "first-final.stdout": [494, "85dd3f4c5b3fcdbfd0a74cf974d01d64e1126c0bb9e58f7c7c9227872f75d975"],
+    "first-final.stderr": [0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    "replay-stale.json": [485, "b458acb362a606c208401ca9605602467a2feb3ae06f65c4dd40079fa63eae66"],
+    "replay-stale.stdout": [664, "05c6b751b62cb37e9a3d37bfb0fb2d7a7589691a5081101767069bb6446a9892"],
+    "replay-stale.stderr": [1780, "af9322d2f890b4722977faa7f5d874073419c3128bbbde31c67aaa672ddf7104"],
+    "replay-stable-isolated.json": [485, "464fd5a2c33ebecc48c55427fe6a5e5974c66a0c2b707c26e2a3b4df9074b75b"],
+    "replay-stable-isolated.stdout": [664, "a453dcba3f5dac44f761a3445d8e26ddcf46a9cb9284fa26d6771ec03245b917"],
+    "replay-stable-isolated.stderr": [378, "86b3f618d43622b862e886c66a48b454e98efb10db6e820c87590942086ed16a"],
+    "query-and-generate-probe.rs": [11048, "8eac43878242ef35e6d6a007ddf029dc0f72e7611234511305213f128cc81c3d"],
+    "runtime-native.json": [389, "8c691c7149ad52da75334cce377c6675e1c27d3e711113e85f396cd6cd228e2b"],
+    "execute-native.json": [426, "927de8bb7bbb0256b945ae6f4e1db9c1cd3ea9f24a0b0f9c2800b2fdc02328f1"],
+    "dynamic-native.json": [402, "bc50e6966c6707cb9dcbf3bd15a8d7401797015063171c1f84769a9293b65b82"],
+    "rust-native.json": [398, "2fb3e175c3e072e7059b9c6686bad90e3c321dfcf8843fa94b05f99210f015b5"],
+    "cargo-native.json": [403, "9875d7e7e21bc22221dee0830d32925886292c63d9473f44650e858ecf658e68"],
+    "descendant-native.json": [393, "85031e5cae32170ada832e2fa7ca8873c0d44530e468215dd19682f642f22661"],
+    "scratch-native.json": [398, "2fe5f8668315a930b59017e60c5465c6be2677038b76c5917598fbc1335acaee"],
+    "archive-native.json": [419, "d550b9dac1a4bb02f27511630e6d7aa7cad48d1c581766d0734d817bd4edf9d9"],
+    "generator-native.json": [407, "3f44116fdb7b75b057e0b49418160b459f6e9fb8170499e529ebc5e3ae17a857"]
+  }
+}

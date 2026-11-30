@@ -50,12 +50,13 @@ checks passed. Retained Build wall time remains above the activation gate.
 The installed O3 runner passes locked `cargo-bazel query` and `generate`.
 The generation replay matches the 679 expected host files byte for byte.
 The pinned extension's locked Query exits zero on the original command clock,
-including owner discovery and native preparation. Its result is replayable.
+including owner discovery and native preparation. Replay retains the original
+repository session and reaches Generate namespace preparation.
 The production self-query stops at crate-universe's scratch path `get_child`.
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
-and [Query execution](./slug-v2-subplans/wp1225-pinned-query-original-clock-2026-11-30.json).
+and [Query and replay](./slug-v2-subplans/wp1225-pinned-query-replay-session-2026-11-30.json).
 
 ### Bootstrap command queue
 

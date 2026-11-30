@@ -3,11 +3,13 @@
 use std::fmt;
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use dupe::Dupe;
+use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorBudgetError;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -31,6 +33,7 @@ pub(super) use capture::capture_input_image;
 pub(super) use capture::capture_prepared_input_image;
 pub(super) use capture::capture_prepared_input_image_retaining;
 pub(super) use capture::prepare_input_image_stage;
+pub(super) use capture::prepare_input_image_stage_in;
 pub(super) use capture::verify_frontier;
 pub(super) use file_capture::CapturedInputLeafLease;
 pub(super) use file_capture::capture_prepared_input_file;
@@ -68,6 +71,54 @@ impl From<io::Error> for InputImageCaptureError {
 impl From<ImageDescriptorBudgetError> for InputImageCaptureError {
     fn from(value: ImageDescriptorBudgetError) -> Self {
         Self::DescriptorBudget(value)
+    }
+}
+
+/// One private parent created before the command observes source ancestors.
+/// Subsequent checkpoints can replace staging children without changing those
+/// ancestor observations. Each child pins the parent across lease promotion.
+#[derive(Clone, Dupe)]
+pub(super) struct CaptureStageParent(BudgetedImageBlock<TempDir>);
+
+impl CaptureStageParent {
+    #[cfg(target_os = "linux")]
+    pub(super) fn new(resources: &WorkspaceImageResources) -> Result<Self, InputImageCaptureError> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let credit = resources.descriptor_budget().try_reserve(4096 + 256)?;
+        let parent = tempfile::Builder::new()
+            .prefix("slug-source-stages-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        Ok(Self(credit.freeze(parent)?))
+    }
+}
+
+pub(super) struct CaptureStageDirectory {
+    directory: TempDir,
+    _parent: Option<CaptureStageParent>,
+}
+
+impl CaptureStageDirectory {
+    pub(super) fn new(prefix: &str, parent: Option<&CaptureStageParent>) -> io::Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(prefix);
+        let directory = match parent {
+            Some(parent) => builder.tempdir_in(parent.0.get().path()),
+            None => builder.tempdir(),
+        }?;
+        Ok(Self {
+            directory,
+            _parent: parent.map(Dupe::dupe),
+        })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    pub(super) fn close(self) -> io::Result<()> {
+        self.directory.close()
     }
 }
 

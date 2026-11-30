@@ -56,6 +56,11 @@ impl SelectedExtensionReplay {
         self.result().prefix().process_index() + 1
     }
 
+    #[doc(hidden)]
+    pub fn was_prepared_with(&self, facts: &ObservedGuestNamespaceFacts) -> bool {
+        self.0.get().facts.same_instance(facts)
+    }
+
     pub fn result(&self) -> &SelectedScratchProcessResult {
         &self.0.get().result
     }

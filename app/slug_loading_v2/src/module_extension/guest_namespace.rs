@@ -211,6 +211,10 @@ impl Eq for FactsInner {}
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct ObservedGuestNamespaceFacts(BudgetedImageBlock<FactsInner>);
 impl ObservedGuestNamespaceFacts {
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.get(), other.0.get())
+    }
+
     pub fn profile(&self) -> &ObservedRuntimeSourceProfile {
         &self.0.get().profile
     }

@@ -1673,7 +1673,7 @@ fn guest_view_genuine_current_label_tree_runtime_overlap_refuses_composition() {
     let (f, _download, _host, p, k, _) = composite_fixture();
     // Precreate storage before normal Label ancestor facts, just like the
     // production driver. No capture or completed profile is injected here.
-    let storage = runtime_sources::prepare::Storage::new(&f.runtime, &p).unwrap();
+    let storage = runtime_sources::prepare::Storage::new(&f.runtime, &p, None).unwrap();
     let (mut guard, initial, _) = runtime_sources::tests::current_plan(&f, &p, k.profile_key());
     let original_root = initial
         .tool_requests()

@@ -13,6 +13,7 @@ impl Storage {
     pub(in crate::runtime::dice) fn new(
         runtime: &WorkspaceRuntime,
         policy: &RuntimeSourceDeclarationPolicy,
+        parent: Option<&input_image::CaptureStageParent>,
     ) -> Result<Self, NativeDemandSessionError> {
         // Both fixed slot arrays and the final owner are admitted BEFORE any
         // stage allocation. Their ownership moves into the final retained block.
@@ -32,7 +33,7 @@ impl Storage {
                 continue;
             }
             *slot = Some(
-                input_image::prepare_input_image_stage(&runtime.image_resources)
+                input_image::prepare_input_image_stage_in(&runtime.image_resources, parent)
                     .map_err(NativeDemandSessionError::InputImage)?,
             );
         }

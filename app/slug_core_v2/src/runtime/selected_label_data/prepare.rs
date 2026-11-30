@@ -56,6 +56,7 @@ impl Storage {
     pub(in crate::runtime::dice) fn new(
         runtime: &WorkspaceRuntime,
         max: u8,
+        parent: Option<&input_image::CaptureStageParent>,
     ) -> Result<Self, NativeDemandSessionError> {
         if max == 0 || max > 64 {
             return Err(refusal("invalid data Label storage bound"));
@@ -68,7 +69,7 @@ impl Storage {
         let mut stages = std::array::from_fn(|_| None);
         for stage in &mut stages[..usize::from(max)] {
             *stage = Some(
-                input_image::prepare_input_image_stage(&runtime.image_resources)
+                input_image::prepare_input_image_stage_in(&runtime.image_resources, parent)
                     .map_err(NativeDemandSessionError::InputImage)?,
             );
         }

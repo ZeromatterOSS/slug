@@ -34,6 +34,7 @@ impl Stages {
         scratch_policy: slug_bzlmod_v2::SelectedScratchPolicy,
         runtime_policy: Option<&slug_bzlmod_v2::RuntimeSourceDeclarationPolicy>,
         guest_policy: Option<slug_bzlmod_v2::GuestNamespacePolicy>,
+        parent: Option<&input_image::CaptureStageParent>,
     ) -> Result<Self, NativeDemandSessionError> {
         let mut attempts = scratch_policy
             .limits()
@@ -89,20 +90,22 @@ impl Stages {
             )
             .map_err(image_failure)?;
         let data_storage = data_max
-            .map(|max| selected_label_data::prepare::Storage::new(runtime, max))
+            .map(|max| selected_label_data::prepare::Storage::new(runtime, max, parent))
             .transpose()?;
         // All output directories precede the normal Label ancestor observations.
-        let scratch = Some(selected_scratch_source::PreparedStage::new(runtime)?);
+        let scratch = Some(selected_scratch_source::PreparedStage::new(
+            runtime, parent,
+        )?);
         let mut image_stages: [Option<input_image::PreparedInputImageStage>; 3] =
             std::array::from_fn(|_| None);
         for stage in &mut image_stages {
             *stage = Some(
-                input_image::prepare_input_image_stage(&runtime.image_resources)
+                input_image::prepare_input_image_stage_in(&runtime.image_resources, parent)
                     .map_err(NativeDemandSessionError::InputImage)?,
             );
         }
         let runtime_storage = runtime_policy
-            .map(|p| runtime_sources::prepare::Storage::new(runtime, p))
+            .map(|p| runtime_sources::prepare::Storage::new(runtime, p, parent))
             .transpose()?;
         let namespace_capture = if guest_policy.is_some() {
             Some(guest_namespace::ViewCapture::new(

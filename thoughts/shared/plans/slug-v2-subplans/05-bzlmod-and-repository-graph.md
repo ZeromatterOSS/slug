@@ -496,6 +496,12 @@ authority and post-capture freshness check still runs. The genuine Query
 exits zero on its original clock and yields an authorized replay record.
 [Original clock receipt](wp1225-pinned-query-original-clock-2026-11-30.json).
 
+The next private process retains the repository session and original clock.
+It revokes the prior tool proofs, shares a private staging parent and merges
+issued Label observations once. Speculative `report_progress` returns None.
+The pinned replay reaches Generate namespace preparation, which still refuses.
+[Replay receipt](wp1225-pinned-query-replay-session-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their

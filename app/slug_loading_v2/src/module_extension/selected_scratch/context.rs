@@ -535,6 +535,19 @@ fn label_path_methods(builder: &mut MethodsBuilder) {
 
 #[starlark_module]
 fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
+    fn report_progress<'v>(
+        this: Value<'v>,
+        #[starlark(default = "")] status: &str,
+    ) -> anyhow::Result<Value<'v>> {
+        let this = CheckpointContext::from_value(this)
+            .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
+        // Progress is transient UI state. Speculative evaluation and replay
+        // have no live progress sink and may repeat the same call.
+        let _ = status;
+        this.recorder.with_builder(|_| Ok(()))?;
+        Ok(Value::new_none())
+    }
+
     fn file<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] path: Value<'v>,

@@ -19,6 +19,7 @@ use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
+use crate::runtime::input_image;
 
 #[path = "guest_namespace/attempt.rs"]
 pub(super) mod attempt;
@@ -118,33 +119,166 @@ pub(super) struct FirstSelectedPreparation {
         selected_tool_source::PreparationMode,
         selected_tool_source::prepare::setup::Stages,
     )>,
+    stage_parent: input_image::CaptureStageParent,
     deadline: Instant,
 }
 
 impl FirstSelectedPreparation {
-    pub(super) fn finish(
+    pub(super) fn finish<'a>(
         &mut self,
-        runtime: &WorkspaceRuntime,
-        guard: NativeDemandAbortGuard<'_>,
+        runtime: &'a WorkspaceRuntime,
+        mut guard: NativeDemandAbortGuard<'a>,
         observed: &slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
-    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
-        let (tools, mode, stages) = self.work.take().expect("one first-process preparation");
-        match runtime.run_selected_sources(
+    ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
+        let (tools, mode, mut stages) = self.work.take().expect("one first-process preparation");
+        let view = prepare_in_command(
+            runtime,
+            &mut guard,
             tools,
             mode,
-            stages,
-            guard,
-            None,
+            &mut stages,
             Some(observed),
             self.deadline,
-            #[cfg(test)]
-            None,
-        )? {
-            selected_tool_source::PreparedLease::Namespace(view) => Ok(view),
-            _ => unreachable!("namespace preparation mode"),
-        }
+        )?;
+        Ok(ActiveSelectedExtension {
+            guard,
+            view,
+            stage_parent: self.stage_parent.dupe(),
+        })
     }
 }
+
+/// A drained, unpublished repository command. Its original materializations
+/// and their spellings stay current while the confined process runs.
+pub(super) struct ActiveSelectedExtension<'a> {
+    // Failure or drop restores DICE and retires the session before releasing the view.
+    guard: NativeDemandAbortGuard<'a>,
+    view: PreparedGuestNamespaceViewLease,
+    stage_parent: input_image::CaptureStageParent,
+}
+impl<'a> ActiveSelectedExtension<'a> {
+    pub(super) fn view(&self) -> &PreparedGuestNamespaceViewLease {
+        &self.view
+    }
+
+    pub(super) fn discard(mut self) -> Result<(), NativeDemandSessionError> {
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        let deadline = command
+            .command_scope
+            .as_ref()
+            .expect("selected command scope")
+            .work_deadline();
+        selected_tool_source::prepare::finalize(runtime, &mut self.guard, Ok(()), deadline)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn prepare_next(
+        mut self,
+        key: SelectedGuestNamespaceFactsKey,
+        replay: &crate::runtime::repository_physical_root::SelectedProcessReplay,
+    ) -> Result<Self, NativeDemandSessionError> {
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        let scope = replay.command_scope();
+        let records = replay
+            .records()
+            .map_err(|_| failure("inactive selected process replay"))?;
+        let requested_tools = key.profile_key().tool_sources_key();
+        let checkpoint = requested_tools.checkpoint();
+        if !command
+            .command_scope
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, scope))
+            || !records.was_prepared_with(self.view.facts())
+            || checkpoint.process_index() != records.completed()
+            || checkpoint.workspace() != scope.workspace()
+            || checkpoint.owner() != records.result().prefix().owner()
+            || checkpoint.policy() != records.result().prefix().policy()
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        let request = &command.inputs.request;
+        let policy = *checkpoint.policy();
+        let (tools, mode) = runtime.selected_guest_namespace_mode(
+            key,
+            request.runtime_sources.as_ref().map(Dupe::dupe),
+            request.guest_namespace,
+        )?;
+        // The authorized replay owns the earlier facts and captured result.
+        // Its source staging files can retire before admitting the next view.
+        drop(self.view);
+        let mut stages = selected_tool_source::prepare::setup::Stages::new(
+            runtime,
+            policy,
+            request.runtime_sources.as_ref(),
+            request.guest_namespace,
+            Some(&self.stage_parent),
+        )?;
+        stages.bind_namespace_scope(scope);
+        // The next boundary can select a different argv layout. Revoke the
+        // previous selector's raw proof cells before installing that plan.
+        let command = self.guard.command.as_mut().unwrap();
+        if let Some(previous) = &command.scratch_metadata {
+            runtime.runtime.block_on(async {
+                let data = runtime
+                    .user_computation_data(None)
+                    .map_err(|error| NativeDemandSessionError::Injection(error.into()))?;
+                let mut updater = runtime.dice.updater_with_data(data);
+                previous.inject(&mut updater, true)?;
+                drop(runtime.request_revision.commit(updater).await);
+                Ok::<_, NativeDemandSessionError>(())
+            })?;
+            runtime.wait_source_idle()?;
+            command.scratch_metadata = None;
+        }
+        command.selected_extension_process = Some(
+            slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
+        );
+        let view = prepare_in_command(
+            runtime,
+            &mut self.guard,
+            tools,
+            mode,
+            &mut stages,
+            None,
+            scope.work_deadline(),
+        )?;
+        Ok(Self {
+            guard: self.guard,
+            view,
+            stage_parent: self.stage_parent,
+        })
+    }
+}
+
+fn prepare_in_command(
+    runtime: &WorkspaceRuntime,
+    guard: &mut NativeDemandAbortGuard<'_>,
+    tools: slug_loading_v2::SelectedExtensionToolSourcesKey,
+    mode: selected_tool_source::PreparationMode,
+    stages: &mut selected_tool_source::prepare::setup::Stages,
+    expected: Option<&slug_loading_v2::ObservedSelectedExtensionScratchPrefix>,
+    deadline: Instant,
+) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+    let result = runtime.prepare_selected_sources_in_command(
+        tools,
+        mode,
+        stages,
+        guard,
+        None,
+        expected,
+        deadline,
+        #[cfg(test)]
+        None,
+    );
+    match result {
+        Ok(selected_tool_source::PreparedLease::Namespace(view)) => Ok(view),
+        Ok(_) => unreachable!("namespace preparation mode"),
+        Err(error) => selected_tool_source::prepare::finalize(runtime, guard, Err(error), deadline),
+    }
+}
+
 #[cfg(test)]
 impl PreparedGuestNamespaceViewLease {
     pub(in crate::runtime::dice) fn stream_regular_for_test(
@@ -346,13 +480,13 @@ impl WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn prepare_selected_extension_first<R: NativeCommandRoot>(
-        &self,
+    pub(super) fn prepare_selected_extension_first_active<'a, R: NativeCommandRoot>(
+        &'a self,
         request: NativeDemandRequestInputBundle,
         root: R,
         key: SelectedGuestNamespaceFactsKey,
         scope: &Arc<source_service::SourceServiceScope>,
-    ) -> Result<PreparedGuestNamespaceViewLease, NativeDemandSessionError> {
+    ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
         self.validate_selected_command_scope(scope)?;
         let (tools, mode) = self.selected_guest_namespace_mode(
             key,
@@ -363,17 +497,21 @@ impl WorkspaceRuntime {
         if checkpoint.process_index() != 0 {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
+        let stage_parent = input_image::CaptureStageParent::new(&self.image_resources)
+            .map_err(NativeDemandSessionError::InputImage)?;
         let mut stages = selected_tool_source::prepare::setup::Stages::new(
             self,
             *checkpoint.policy(),
             request.runtime_sources.as_ref(),
             request.guest_namespace,
+            Some(&stage_parent),
         )?;
         stages.bind_namespace_scope(scope);
         let input =
             slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint.clone()));
         let mut preparation = FirstSelectedPreparation {
             work: Some((tools, mode, stages)),
+            stage_parent,
             deadline: scope.work_deadline(),
         };
         match self.drive_command_attempts(

@@ -9,8 +9,9 @@ use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::ObservedInputImage;
 use slug_workspace_v2::PathObservationResult;
-use tempfile::TempDir;
 
+use super::CaptureStageDirectory;
+use super::CaptureStageParent;
 use super::InputImageCaptureError;
 use super::LogicalByteReservation;
 use super::ScopedImageSource;
@@ -37,7 +38,7 @@ impl AuthorizedObservedInputImage {
 pub(super) struct CapturedImageOwner {
     certificate: ObservedInputImage,
     root: File,
-    stage: Option<TempDir>,
+    stage: Option<CaptureStageDirectory>,
     logical: Option<LogicalByteReservation>,
 }
 
@@ -50,7 +51,7 @@ pub(in crate::runtime) struct PreparedInputImageStage {
     pub(super) reservation: Option<ImageDescriptorReservation>,
 }
 pub(super) enum PreparedStageState {
-    Ready(TempDir),
+    Ready(CaptureStageDirectory),
     PartialDirectory(CapturedImageOwner),
     PartialLeaf(super::file_capture::LeafOwner),
     // Only reached when ownership has transferred into a verified normal lease.
@@ -58,7 +59,7 @@ pub(super) enum PreparedStageState {
     Consumed,
 }
 impl PreparedInputImageStage {
-    pub(super) fn into_parts(self) -> (ImageDescriptorReservation, TempDir) {
+    pub(super) fn into_parts(self) -> (ImageDescriptorReservation, CaptureStageDirectory) {
         match self.state {
             PreparedStageState::Ready(stage) => (self.reservation.expect("ready credit"), stage),
             _ => unreachable!("legacy capture accepts only a fresh private stage"),
@@ -85,14 +86,19 @@ impl PreparedInputImageStage {
 pub(in crate::runtime) fn prepare_input_image_stage(
     resources: &WorkspaceImageResources,
 ) -> Result<PreparedInputImageStage, InputImageCaptureError> {
+    prepare_input_image_stage_in(resources, None)
+}
+
+pub(in crate::runtime) fn prepare_input_image_stage_in(
+    resources: &WorkspaceImageResources,
+    parent: Option<&CaptureStageParent>,
+) -> Result<PreparedInputImageStage, InputImageCaptureError> {
     #[cfg(target_os = "linux")]
     {
         let reservation = resources
             .descriptor_budget()
             .try_reserve(4096 + 256 + std::mem::size_of::<PreparedInputImageStage>())?;
-        let stage = tempfile::Builder::new()
-            .prefix("slug-input-image-")
-            .tempdir()?;
+        let stage = CaptureStageDirectory::new("slug-input-image-", parent)?;
         Ok(PreparedInputImageStage {
             state: PreparedStageState::Ready(stage),
             reservation: Some(reservation),
@@ -100,7 +106,7 @@ pub(in crate::runtime) fn prepare_input_image_stage(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = resources;
+        let _ = (resources, parent);
         Err(InputImageCaptureError::UnsupportedPlatform)
     }
 }
@@ -328,9 +334,7 @@ fn capture_with_stage(
     {
         let stage = match stage {
             Some(stage) => stage,
-            None => tempfile::Builder::new()
-                .prefix("slug-input-image-")
-                .tempdir()?,
+            None => CaptureStageDirectory::new("slug-input-image-", None)?,
         };
         let root = super::linux::open_anchor(stage.path())?;
         let owner = CapturedImageOwner {

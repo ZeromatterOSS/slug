@@ -1356,9 +1356,9 @@ enum CommandAttemptResult<T> {
     Terminal(T, NativeDemandPreparedAcceptance, usize),
 }
 
-enum NativeCommandOutcome<T> {
+enum NativeCommandOutcome<'a, T> {
     Complete(DrivenCommand<T>),
-    Prepared(guest_namespace::PreparedGuestNamespaceViewLease),
+    Prepared(guest_namespace::ActiveSelectedExtension<'a>),
 }
 
 type SyntheticCommandResult = DrivenCommand<Result<SyntheticCommandValue, SyntheticCommandError>>;
@@ -7084,8 +7084,8 @@ impl WorkspaceRuntime {
         }
     }
 
-    fn drive_command_attempts<R>(
-        &self,
+    fn drive_command_attempts<'a, R>(
+        &'a self,
         request: NativeDemandRequestInputBundle,
         root: R,
         selected_process: Option<(
@@ -7094,7 +7094,7 @@ impl WorkspaceRuntime {
         )>,
         mut first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
-    ) -> Result<NativeCommandOutcome<R::Terminal>, NativeDemandSessionError>
+    ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError>
     where
         R: NativeCommandRoot,
     {

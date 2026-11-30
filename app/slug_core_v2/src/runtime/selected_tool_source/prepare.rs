@@ -92,6 +92,7 @@ impl WorkspaceRuntime {
             *key.checkpoint().policy(),
             runtime_policy,
             guest_policy,
+            None,
         )?;
         if let Some(scope) = scope {
             stages.bind_namespace_scope(scope);
@@ -121,363 +122,22 @@ impl WorkspaceRuntime {
         mode: PreparationMode,
         mut stages: setup::Stages,
         mut guard: NativeDemandAbortGuard<'_>,
-        mut owner: Option<&mut super::super::source_preparation::OwnerAuthorization<'_>>,
+        owner: Option<&mut super::super::source_preparation::OwnerAuthorization<'_>>,
         expected: Option<&slug_loading_v2::ObservedSelectedExtensionScratchPrefix>,
         deadline: Instant,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
-        let result = (|| {
-            for _ in 0..stages.attempts {
-                selected_scratch_source::active(guard.command(), deadline)?;
-                if let Some(owner) = owner.as_deref_mut() {
-                    guard.begin_attempt()?;
-                    let fresh = self.runtime.block_on(async {
-                        tokio::time::timeout_at(
-                            tokio::time::Instant::from_std(deadline),
-                            super::super::source_preparation::attempt::owner(
-                                self, &mut guard, &owner.key, deadline,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| refusal("source owner preparation cancelled"))?
-                    });
-                    self.wait_source_idle()?;
-                    match fresh? {
-                        attempt::Attempt::Need(need) => {
-                            #[cfg(test)]
-                            if let Some(hook) = hook {
-                                hook(ToolPhase::ProgressFrom(ProgressOrigin::OwnerRefresh))?;
-                                hook(ToolPhase::BeforeProgress(&need))?;
-                            }
-                            progress_baseline(&mut guard, &need, deadline)?;
-                            continue;
-                        }
-                        attempt::Attempt::Complete(fresh, selected) => {
-                            if fresh.owner() != owner.observed.owner()
-                                || fresh.requested() != owner.observed.requested()
-                            {
-                                return Err(refusal("selected source ownership changed"));
-                            }
-                            let (_, _, terminal) = selected.sidecars.into_parts();
-                            terminal
-                                .reset_to_idle()
-                                .map_err(NativeDemandSessionError::Effect)?;
-                            #[cfg(test)]
-                            if let Some(hook) = hook {
-                                hook(ToolPhase::OwnerRefreshed(&owner.observed, &fresh))?;
-                            }
-                            owner.observed = fresh;
-                        }
-                    }
-                }
-                guard.begin_attempt()?;
-                let mut runtime_plan = None;
-                let mut data_plan = None;
-                let plan_attempt = self.runtime.block_on(async {
-                    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
-                        match &mode {
-                            PreparationMode::Tools => {
-                                attempt::plan(self, &mut guard, &key, deadline, owner.as_deref())
-                                    .await
-                            }
-                            PreparationMode::Runtime { key, .. }
-                            | PreparationMode::Namespace {
-                                runtime_key: key, ..
-                            } => {
-                                match runtime_sources::attempt::plan(
-                                    self,
-                                    &mut guard,
-                                    key,
-                                    deadline,
-                                    owner.as_deref(),
-                                )
-                                .await?
-                                {
-                                    attempt::Attempt::Need(need) => {
-                                        Ok(attempt::Attempt::Need(need))
-                                    }
-                                    attempt::Attempt::Complete(plan, selected) => {
-                                        let tools = plan.tool_requests().dupe();
-                                        runtime_plan = Some(plan);
-                                        Ok(attempt::Attempt::Complete(tools, selected))
-                                    }
-                                }
-                            }
-                        }
-                    })
-                    .await
-                    .map_err(|_| refusal("tool preparation cancelled"))?
-                });
-                self.wait_source_idle()?;
-                let (plan, mut plan_demands) = match plan_attempt? {
-                    attempt::Attempt::Need(need) => {
-                        #[cfg(test)]
-                        if let Some(hook) = hook {
-                            hook(ToolPhase::ProgressFrom(ProgressOrigin::Plan))?;
-                            hook(ToolPhase::BeforeProgress(&need))?;
-                        }
-                        progress_baseline(&mut guard, &need, deadline)?;
-                        continue;
-                    }
-                    attempt::Attempt::Complete(plan, selected) => {
-                        if expected.is_some_and(|expected| plan.prefix() != expected) {
-                            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
-                        }
-                        validate_plan(
-                            guard.command(),
-                            &key,
-                            &plan,
-                            selected.sidecars().demands(),
-                            deadline,
-                        )?;
-                        if let (
-                            PreparationMode::Runtime { key, .. }
-                            | PreparationMode::Namespace {
-                                runtime_key: key, ..
-                            },
-                            Some(runtime_plan),
-                        ) = (&mode, &runtime_plan)
-                        {
-                            runtime_sources::validate_plan(
-                                guard.command(),
-                                key,
-                                runtime_plan,
-                                selected.sidecars().demands(),
-                                deadline,
-                            )?;
-                        }
-                        let (_, demands, terminal) = selected.sidecars.into_parts();
-                        terminal
-                            .reset_to_idle()
-                            .map_err(NativeDemandSessionError::Effect)?;
-                        (plan, demands)
-                    }
-                };
-                let state = ScratchMetadataState::for_plan(
-                    &plan,
-                    &self.scratch_resources,
-                    guard.command().scratch_metadata.as_ref(),
-                )?;
-                guard
-                    .command
-                    .as_mut()
-                    .expect("live tool command")
-                    .scratch_metadata = Some(state);
-                if stages.data_storage.is_some() {
-                    let runtime_key = match &mode {
-                        PreparationMode::Namespace { runtime_key, .. } => runtime_key,
-                        _ => unreachable!(),
-                    };
-                    guard.begin_attempt()?;
-                    let next = self.runtime.block_on(async {
-                        tokio::time::timeout_at(
-                            tokio::time::Instant::from_std(deadline),
-                            selected_label_data::plan(
-                                self,
-                                &mut guard,
-                                runtime_key,
-                                deadline,
-                                owner.as_deref(),
-                            ),
-                        )
-                        .await
-                        .map_err(|_| refusal("data preparation cancelled"))?
-                    });
-                    self.wait_source_idle()?;
-                    match next? {
-                        attempt::Attempt::Need(need) => {
-                            #[cfg(test)]
-                            if let Some(hook) = hook {
-                                hook(ToolPhase::ProgressFrom(ProgressOrigin::DataPlan))?;
-                                hook(ToolPhase::BeforeProgress(&need))?;
-                            }
-                            progress_baseline(&mut guard, &need, deadline)?;
-                            continue;
-                        }
-                        attempt::Attempt::Complete(data, selected) => {
-                            if data.runtime_requests() != runtime_plan.as_ref().unwrap() {
-                                return Err(refusal("data runtime plan changed"));
-                            }
-                            selected_label_data::validate_requests(
-                                guard.command(),
-                                runtime_key,
-                                &data,
-                                selected.sidecars().demands(),
-                                deadline,
-                            )?;
-                            let (_, demands, terminal) = selected.sidecars.into_parts();
-                            terminal
-                                .reset_to_idle()
-                                .map_err(NativeDemandSessionError::Effect)?;
-                            plan_demands = demands;
-                            data_plan = Some(data);
-                        }
-                    }
-                }
-                let data_catalog = if let Some(data) = &data_plan {
-                    let runtime_key = match &mode {
-                        PreparationMode::Namespace { runtime_key, .. } => runtime_key,
-                        _ => unreachable!(),
-                    };
-                    Some(selected_label_data::catalogue::Catalogue::new(
-                        self,
-                        runtime_key,
-                        data,
-                        &plan_demands,
-                        deadline,
-                    )?)
-                } else {
-                    None
-                };
-                let mut catalog = declarations::Catalog::new(self, &plan, deadline)?;
-                let runtime_catalog = if let (
-                    PreparationMode::Runtime { key, .. }
-                    | PreparationMode::Namespace {
-                        runtime_key: key, ..
-                    },
-                    Some(plan),
-                ) = (&mode, &runtime_plan)
-                {
-                    Some(runtime_sources::catalogue::Catalogue::new(
-                        self,
-                        key,
-                        plan,
-                        &plan_demands,
-                        deadline,
-                    )?)
-                } else {
-                    None
-                };
-                let mut runtime_profile = None;
-                let mut namespace_facts = None;
-                guard.begin_attempt()?;
-                let outcome = self.runtime.block_on(async {
-                    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
-                        match &mode {
-                            PreparationMode::Tools => {
-                                attempt::sources(
-                                    self,
-                                    &mut guard,
-                                    &key,
-                                    &plan,
-                                    &mut catalog,
-                                    deadline,
-                                    owner.as_deref(),
-                                )
-                                .await
-                            }
-                            PreparationMode::Namespace { key, .. } => {
-                                match guest_namespace::attempt::sources(
-                                    self,
-                                    &mut guard,
-                                    key,
-                                    runtime_plan.as_ref().expect("normal runtime plan"),
-                                    &mut catalog,
-                                    deadline,
-                                    owner.as_deref(),
-                                )
-                                .await?
-                                {
-                                    attempt::Attempt::Need(need) => {
-                                        Ok(attempt::Attempt::Need(need))
-                                    }
-                                    attempt::Attempt::Complete(facts, selected) => {
-                                        let tools = facts.profile().tool_sources().dupe();
-                                        runtime_profile = Some(facts.profile().dupe());
-                                        namespace_facts = Some(facts);
-                                        Ok(attempt::Attempt::Complete(tools, selected))
-                                    }
-                                }
-                            }
-                            PreparationMode::Runtime { key, .. } => {
-                                match runtime_sources::attempt::sources(
-                                    self,
-                                    &mut guard,
-                                    key,
-                                    runtime_plan.as_ref().expect("normal runtime plan"),
-                                    &mut catalog,
-                                    deadline,
-                                    owner.as_deref(),
-                                )
-                                .await?
-                                {
-                                    attempt::Attempt::Need(need) => {
-                                        Ok(attempt::Attempt::Need(need))
-                                    }
-                                    attempt::Attempt::Complete(profile, selected) => {
-                                        let tools = profile.tool_sources().dupe();
-                                        runtime_profile = Some(profile);
-                                        Ok(attempt::Attempt::Complete(tools, selected))
-                                    }
-                                }
-                            }
-                        }
-                    })
-                    .await
-                    .map_err(|_| refusal("tool preparation cancelled"))?
-                });
-                self.wait_source_idle()?;
-                validate_plan(guard.command(), &key, &plan, &plan_demands, deadline)?;
-                match outcome? {
-                    attempt::Attempt::Need(need) => {
-                        #[cfg(test)]
-                        if let Some(hook) = hook {
-                            hook(ToolPhase::ProgressFrom(ProgressOrigin::Sources))?;
-                            hook(ToolPhase::BeforeProgress(&need))?;
-                        }
-                        if let PreparationMode::Runtime { key, .. }
-                        | PreparationMode::Namespace {
-                            runtime_key: key, ..
-                        } = &mode
-                        {
-                            runtime_sources::prepare::progress_sources_with_data(
-                                &mut guard,
-                                &need,
-                                key,
-                                runtime_plan.as_ref().expect("normal runtime plan"),
-                                &plan_demands,
-                                &catalog,
-                                runtime_catalog.as_ref().expect("runtime catalogue"),
-                                data_catalog.as_ref(),
-                                deadline,
-                            )?;
-                        } else {
-                            progress_sources(
-                                &mut guard,
-                                &need,
-                                &key,
-                                &plan,
-                                &plan_demands,
-                                &catalog,
-                                deadline,
-                            )?;
-                        }
-                    }
-                    attempt::Attempt::Complete(certificate, selected) => {
-                        return capture::Completion {
-                            mode: &mode,
-                            key: &key,
-                            plan: &plan,
-                            runtime_plan: runtime_plan.as_ref(),
-                            runtime_profile,
-                            namespace_facts,
-                            data_plan: data_plan.as_ref(),
-                            catalog: &catalog,
-                            runtime_catalog: runtime_catalog.as_ref(),
-                            data_catalog: data_catalog.as_ref(),
-                            certificate,
-                            selected,
-                            owner: owner.as_deref(),
-                            deadline,
-                            #[cfg(test)]
-                            hook,
-                        }
-                        .complete(self, guard.command(), &mut stages);
-                    }
-                }
-            }
-            Err(refusal("tool preparation made no progress"))
-        })();
+        let result = self.prepare_selected_sources_in_command(
+            key,
+            mode,
+            &mut stages,
+            &mut guard,
+            owner,
+            expected,
+            deadline,
+            #[cfg(test)]
+            hook,
+        );
         let restored = finalize_with_hook(
             self,
             &mut guard,
@@ -492,6 +152,362 @@ impl WorkspaceRuntime {
         // leases. Release only after discard/restoration and its DICE drain.
         drop(stages);
         restored
+    }
+
+    pub(in crate::runtime::dice) fn prepare_selected_sources_in_command(
+        &self,
+        key: SelectedExtensionToolSourcesKey,
+        mode: PreparationMode,
+        stages: &mut setup::Stages,
+        guard: &mut NativeDemandAbortGuard<'_>,
+        mut owner: Option<&mut super::super::source_preparation::OwnerAuthorization<'_>>,
+        expected: Option<&slug_loading_v2::ObservedSelectedExtensionScratchPrefix>,
+        deadline: Instant,
+        #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
+    ) -> Result<PreparedLease, NativeDemandSessionError> {
+        for _ in 0..stages.attempts {
+            selected_scratch_source::active(guard.command(), deadline)?;
+            if let Some(owner) = owner.as_deref_mut() {
+                guard.begin_attempt()?;
+                let fresh = self.runtime.block_on(async {
+                    tokio::time::timeout_at(
+                        tokio::time::Instant::from_std(deadline),
+                        super::super::source_preparation::attempt::owner(
+                            self, guard, &owner.key, deadline,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| refusal("source owner preparation cancelled"))?
+                });
+                self.wait_source_idle()?;
+                match fresh? {
+                    attempt::Attempt::Need(need) => {
+                        #[cfg(test)]
+                        if let Some(hook) = hook {
+                            hook(ToolPhase::ProgressFrom(ProgressOrigin::OwnerRefresh))?;
+                            hook(ToolPhase::BeforeProgress(&need))?;
+                        }
+                        progress_baseline(guard, &need, deadline)?;
+                        continue;
+                    }
+                    attempt::Attempt::Complete(fresh, selected) => {
+                        if fresh.owner() != owner.observed.owner()
+                            || fresh.requested() != owner.observed.requested()
+                        {
+                            return Err(refusal("selected source ownership changed"));
+                        }
+                        let (_, _, terminal) = selected.sidecars.into_parts();
+                        terminal
+                            .reset_to_idle()
+                            .map_err(NativeDemandSessionError::Effect)?;
+                        #[cfg(test)]
+                        if let Some(hook) = hook {
+                            hook(ToolPhase::OwnerRefreshed(&owner.observed, &fresh))?;
+                        }
+                        owner.observed = fresh;
+                    }
+                }
+            }
+            guard.begin_attempt()?;
+            let mut runtime_plan = None;
+            let mut data_plan = None;
+            let plan_attempt = self.runtime.block_on(async {
+                tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+                    match &mode {
+                        PreparationMode::Tools => {
+                            attempt::plan(self, guard, &key, deadline, owner.as_deref()).await
+                        }
+                        PreparationMode::Runtime { key, .. }
+                        | PreparationMode::Namespace {
+                            runtime_key: key, ..
+                        } => {
+                            match runtime_sources::attempt::plan(
+                                self,
+                                guard,
+                                key,
+                                deadline,
+                                owner.as_deref(),
+                            )
+                            .await?
+                            {
+                                attempt::Attempt::Need(need) => Ok(attempt::Attempt::Need(need)),
+                                attempt::Attempt::Complete(plan, selected) => {
+                                    let tools = plan.tool_requests().dupe();
+                                    runtime_plan = Some(plan);
+                                    Ok(attempt::Attempt::Complete(tools, selected))
+                                }
+                            }
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| refusal("tool preparation cancelled"))?
+            });
+            self.wait_source_idle()?;
+            let (plan, mut plan_demands) = match plan_attempt? {
+                attempt::Attempt::Need(need) => {
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook(ToolPhase::ProgressFrom(ProgressOrigin::Plan))?;
+                        hook(ToolPhase::BeforeProgress(&need))?;
+                    }
+                    progress_baseline(guard, &need, deadline)?;
+                    continue;
+                }
+                attempt::Attempt::Complete(plan, selected) => {
+                    if expected.is_some_and(|expected| plan.prefix() != expected) {
+                        return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                    }
+                    validate_plan(
+                        guard.command(),
+                        &key,
+                        &plan,
+                        selected.sidecars().demands(),
+                        deadline,
+                    )?;
+                    if let (
+                        PreparationMode::Runtime { key, .. }
+                        | PreparationMode::Namespace {
+                            runtime_key: key, ..
+                        },
+                        Some(runtime_plan),
+                    ) = (&mode, &runtime_plan)
+                    {
+                        runtime_sources::validate_plan(
+                            guard.command(),
+                            key,
+                            runtime_plan,
+                            selected.sidecars().demands(),
+                            deadline,
+                        )?;
+                    }
+                    let (_, demands, terminal) = selected.sidecars.into_parts();
+                    terminal
+                        .reset_to_idle()
+                        .map_err(NativeDemandSessionError::Effect)?;
+                    (plan, demands)
+                }
+            };
+            let state = ScratchMetadataState::for_plan(
+                &plan,
+                &self.scratch_resources,
+                guard.command().scratch_metadata.as_ref(),
+            )?;
+            guard
+                .command
+                .as_mut()
+                .expect("live tool command")
+                .scratch_metadata = Some(state);
+            if stages.data_storage.is_some() {
+                let runtime_key = match &mode {
+                    PreparationMode::Namespace { runtime_key, .. } => runtime_key,
+                    _ => unreachable!(),
+                };
+                guard.begin_attempt()?;
+                let next = self.runtime.block_on(async {
+                    tokio::time::timeout_at(
+                        tokio::time::Instant::from_std(deadline),
+                        selected_label_data::plan(
+                            self,
+                            guard,
+                            runtime_key,
+                            deadline,
+                            owner.as_deref(),
+                        ),
+                    )
+                    .await
+                    .map_err(|_| refusal("data preparation cancelled"))?
+                });
+                self.wait_source_idle()?;
+                match next? {
+                    attempt::Attempt::Need(need) => {
+                        #[cfg(test)]
+                        if let Some(hook) = hook {
+                            hook(ToolPhase::ProgressFrom(ProgressOrigin::DataPlan))?;
+                            hook(ToolPhase::BeforeProgress(&need))?;
+                        }
+                        progress_baseline(guard, &need, deadline)?;
+                        continue;
+                    }
+                    attempt::Attempt::Complete(data, selected) => {
+                        if data.runtime_requests() != runtime_plan.as_ref().unwrap() {
+                            return Err(refusal("data runtime plan changed"));
+                        }
+                        selected_label_data::validate_requests(
+                            guard.command(),
+                            runtime_key,
+                            &data,
+                            selected.sidecars().demands(),
+                            deadline,
+                        )?;
+                        let (_, demands, terminal) = selected.sidecars.into_parts();
+                        terminal
+                            .reset_to_idle()
+                            .map_err(NativeDemandSessionError::Effect)?;
+                        plan_demands = demands;
+                        data_plan = Some(data);
+                    }
+                }
+            }
+            let data_catalog = if let Some(data) = &data_plan {
+                let runtime_key = match &mode {
+                    PreparationMode::Namespace { runtime_key, .. } => runtime_key,
+                    _ => unreachable!(),
+                };
+                Some(selected_label_data::catalogue::Catalogue::new(
+                    self,
+                    runtime_key,
+                    data,
+                    &plan_demands,
+                    deadline,
+                )?)
+            } else {
+                None
+            };
+            let mut catalog = declarations::Catalog::new(self, &plan, deadline)?;
+            let runtime_catalog = if let (
+                PreparationMode::Runtime { key, .. }
+                | PreparationMode::Namespace {
+                    runtime_key: key, ..
+                },
+                Some(plan),
+            ) = (&mode, &runtime_plan)
+            {
+                Some(runtime_sources::catalogue::Catalogue::new(
+                    self,
+                    key,
+                    plan,
+                    &plan_demands,
+                    deadline,
+                )?)
+            } else {
+                None
+            };
+            let mut runtime_profile = None;
+            let mut namespace_facts = None;
+            guard.begin_attempt()?;
+            let outcome = self.runtime.block_on(async {
+                tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+                    match &mode {
+                        PreparationMode::Tools => {
+                            attempt::sources(
+                                self,
+                                guard,
+                                &key,
+                                &plan,
+                                &mut catalog,
+                                deadline,
+                                owner.as_deref(),
+                            )
+                            .await
+                        }
+                        PreparationMode::Namespace { key, .. } => {
+                            match guest_namespace::attempt::sources(
+                                self,
+                                guard,
+                                key,
+                                runtime_plan.as_ref().expect("normal runtime plan"),
+                                &mut catalog,
+                                deadline,
+                                owner.as_deref(),
+                            )
+                            .await?
+                            {
+                                attempt::Attempt::Need(need) => Ok(attempt::Attempt::Need(need)),
+                                attempt::Attempt::Complete(facts, selected) => {
+                                    let tools = facts.profile().tool_sources().dupe();
+                                    runtime_profile = Some(facts.profile().dupe());
+                                    namespace_facts = Some(facts);
+                                    Ok(attempt::Attempt::Complete(tools, selected))
+                                }
+                            }
+                        }
+                        PreparationMode::Runtime { key, .. } => {
+                            match runtime_sources::attempt::sources(
+                                self,
+                                guard,
+                                key,
+                                runtime_plan.as_ref().expect("normal runtime plan"),
+                                &mut catalog,
+                                deadline,
+                                owner.as_deref(),
+                            )
+                            .await?
+                            {
+                                attempt::Attempt::Need(need) => Ok(attempt::Attempt::Need(need)),
+                                attempt::Attempt::Complete(profile, selected) => {
+                                    let tools = profile.tool_sources().dupe();
+                                    runtime_profile = Some(profile);
+                                    Ok(attempt::Attempt::Complete(tools, selected))
+                                }
+                            }
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| refusal("tool preparation cancelled"))?
+            });
+            self.wait_source_idle()?;
+            validate_plan(guard.command(), &key, &plan, &plan_demands, deadline)?;
+            match outcome? {
+                attempt::Attempt::Need(need) => {
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook(ToolPhase::ProgressFrom(ProgressOrigin::Sources))?;
+                        hook(ToolPhase::BeforeProgress(&need))?;
+                    }
+                    if let PreparationMode::Runtime { key, .. }
+                    | PreparationMode::Namespace {
+                        runtime_key: key, ..
+                    } = &mode
+                    {
+                        runtime_sources::prepare::progress_sources_with_data(
+                            guard,
+                            &need,
+                            key,
+                            runtime_plan.as_ref().expect("normal runtime plan"),
+                            &plan_demands,
+                            &catalog,
+                            runtime_catalog.as_ref().expect("runtime catalogue"),
+                            data_catalog.as_ref(),
+                            deadline,
+                        )?;
+                    } else {
+                        progress_sources(
+                            guard,
+                            &need,
+                            &key,
+                            &plan,
+                            &plan_demands,
+                            &catalog,
+                            deadline,
+                        )?;
+                    }
+                }
+                attempt::Attempt::Complete(certificate, selected) => {
+                    return capture::Completion {
+                        mode: &mode,
+                        key: &key,
+                        plan: &plan,
+                        runtime_plan: runtime_plan.as_ref(),
+                        runtime_profile,
+                        namespace_facts,
+                        data_plan: data_plan.as_ref(),
+                        catalog: &catalog,
+                        runtime_catalog: runtime_catalog.as_ref(),
+                        data_catalog: data_catalog.as_ref(),
+                        certificate,
+                        selected,
+                        owner: owner.as_deref(),
+                        deadline,
+                        #[cfg(test)]
+                        hook,
+                    }
+                    .complete(self, guard.command(), stages);
+                }
+            }
+        }
+        Err(refusal("tool preparation made no progress"))
     }
 }
 

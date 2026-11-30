@@ -121,9 +121,10 @@ fn actual_slug_crates_executes_locked_query() {
             genuine_root::inputs_tool_policy().unwrap(),
         ),
     ));
-    let view = runtime
-        .prepare_selected_extension_first(request, query, key, &scope)
+    let active = runtime
+        .prepare_selected_extension_first_active(request, query, key, &scope)
         .expect("prepare the unchanged pinned extension's first process");
+    let view = active.view().dupe();
     let facts = view.facts();
     let observed = facts.profile().tool_sources().prefix();
     let prefix = observed.prefix();
@@ -165,11 +166,10 @@ fn actual_slug_crates_executes_locked_query() {
         arguments.len()
     );
     scope.check().unwrap();
-    let preflight = runtime.begin_native_demand_command().unwrap();
-    assert!(preflight.path_observations().observations().is_empty());
-    NativeDemandAbortGuard::new(preflight.into_command())
-        .discard()
-        .unwrap();
+    assert!(matches!(
+        runtime.begin_native_demand_command(),
+        Err(NativeDemandSessionError::Busy)
+    ));
     println!("PINNED_QUERY preparation=label-data-ready");
     println!(
         "PINNED_QUERY descriptor_peak={}",
@@ -209,4 +209,10 @@ fn actual_slug_crates_executes_locked_query() {
         started.elapsed().as_millis(),
         prepared_at.as_millis(),
     );
+    active.discard().unwrap();
+    let preflight = runtime.begin_native_demand_command().unwrap();
+    assert!(preflight.path_observations().observations().is_empty());
+    NativeDemandAbortGuard::new(preflight.into_command())
+        .discard()
+        .unwrap();
 }

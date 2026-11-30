@@ -170,6 +170,7 @@ impl WorkspaceRuntime {
             request.scratch_policy,
             Some(runtime_policy),
             Some(guest),
+            None,
         )?;
         let mut guard = NativeDemandAbortGuard::new(
             self.begin_native_demand_command_with_inputs(inputs.clone())?

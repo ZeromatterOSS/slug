@@ -882,7 +882,7 @@ fn native_tools_mixed_need_invalid_second_refuses_before_proof_and_source_io() {
     let fixture = Fixture::new(&scratch_program(9));
     let key = key(&fixture);
     let deadline = Instant::now() + Duration::from_secs(10);
-    let _stage = selected_scratch_source::PreparedStage::new(&fixture.runtime).unwrap();
+    let _stage = selected_scratch_source::PreparedStage::new(&fixture.runtime, None).unwrap();
     let (mut guard, plan, reachable) = current_plan(&fixture, &key, deadline);
     let resources = &fixture.runtime.scratch_resources;
     let state = ScratchMetadataState::new(&plan, resources).unwrap();
@@ -935,7 +935,7 @@ fn native_tools_mixed_need_invalid_second_refuses_before_proof_and_source_io() {
     assert_eq!(fixture.runtime.image_resources.logical_bytes_used(), 0);
     // Recompute the genuine plan after rename/restore, preserving every ancestor
     // fact. Actual successful progress demonstrates the read counter is live.
-    let _next_stage = selected_scratch_source::PreparedStage::new(&fixture.runtime).unwrap();
+    let _next_stage = selected_scratch_source::PreparedStage::new(&fixture.runtime, None).unwrap();
     let (mut guard, plan, reachable) = current_plan(&fixture, &key, deadline);
     let state = ScratchMetadataState::new(&plan, resources).unwrap();
     let request = plan.requests().next().unwrap().scratch_request().unwrap();

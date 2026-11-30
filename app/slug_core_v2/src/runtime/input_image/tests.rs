@@ -683,8 +683,15 @@ async fn retaining_capture_pre_copy_and_promotion_refusals_keep_stage_and_credit
         drop(first);
         assert_eq!(resources.logical_bytes_used(), 0);
         let baseline = budget.used_bytes();
-        let mut stage = prepare_input_image_stage(&resources).unwrap();
+        let parent = CaptureStageParent::new(&resources).unwrap();
+        let mut stage = prepare_input_image_stage_in(&resources, Some(&parent)).unwrap();
         let path = stage.test_path().to_owned();
+        let sibling = prepare_input_image_stage_in(&resources, Some(&parent)).unwrap();
+        let parent_path = path.parent().unwrap();
+        assert_eq!(sibling.test_path().parent(), Some(parent_path));
+        drop(parent);
+        drop(sibling);
+        assert!(path.exists());
         let ready_charge = budget.used_bytes();
         let denied_calls = Cell::new(0);
         let foreign = WorkspaceImageResources::new(ImageDescriptorBudget::new(1024 * 1024), 1024);
@@ -759,7 +766,7 @@ async fn retaining_capture_pre_copy_and_promotion_refusals_keep_stage_and_credit
         assert_eq!(retry_calls.get(), 0);
         assert_eq!(budget.used_bytes(), held_charge);
         drop(stage);
-        assert!(!path.exists());
+        assert!(!parent_path.exists());
         assert_eq!(resources.logical_bytes_used(), 0);
         // The consumed certificate has released its descriptors as well.
         assert!(budget.used_bytes() <= baseline);

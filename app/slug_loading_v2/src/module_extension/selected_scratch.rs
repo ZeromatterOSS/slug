@@ -627,11 +627,9 @@ async fn evaluate(
             )
             .map_err(|_| SelectedScratchPrefixError::operational())?;
         let mut labels = Vec::new();
-        if !completing {
-            labels
-                .try_reserve_exact(recorded.labels.get().len())
-                .map_err(|_| SelectedScratchPrefixError::operational())?;
-        }
+        labels
+            .try_reserve_exact(recorded.labels.get().len())
+            .map_err(|_| SelectedScratchPrefixError::operational())?;
         for issued in recorded.labels.get().iter() {
             let selection = match crate::dependency_cycle::compute_selected_label_source(
                 ctx,
@@ -648,17 +646,21 @@ async fn evaluate(
             {
                 return Err(SelectedScratchPrefixError::operational());
             }
-            observations =
-                merge_checkpoint_frontier(&mut credit, &observations, selection.observations())?;
-            if !completing {
-                labels.push(SelectedScratchLabelSource {
-                    event: issued.event.dupe(),
-                    selection,
-                    process_input: issued.process_input,
-                });
-            }
+            labels.push(SelectedScratchLabelSource {
+                event: issued.event.dupe(),
+                selection,
+                process_input: issued.process_input,
+            });
+        }
+        if !labels.is_empty() {
+            observations = merge_checkpoint_frontiers(
+                &mut credit,
+                std::iter::once(&observations)
+                    .chain(labels.iter().map(|label| label.selection().observations())),
+            )?;
         }
         if completing {
+            drop(labels);
             if !active() {
                 return Err(SelectedScratchPrefixError::operational());
             }
@@ -718,10 +720,18 @@ pub(super) fn merge_checkpoint_frontier(
     observations: &PathObservationEpoch,
     incoming: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, SelectedScratchPrefixError> {
-    let rows = observations
-        .observations()
-        .len()
-        .checked_add(incoming.observations().len())
+    merge_checkpoint_frontiers(credit, [observations, incoming].into_iter())
+}
+
+fn merge_checkpoint_frontiers<'a>(
+    credit: &mut ImageDescriptorReservation,
+    frontiers: impl Iterator<Item = &'a PathObservationEpoch> + Clone,
+) -> Result<PathObservationEpoch, SelectedScratchPrefixError> {
+    let rows = frontiers
+        .clone()
+        .try_fold(0usize, |count, frontier| {
+            count.checked_add(frontier.observations().len())
+        })
         .ok_or_else(SelectedScratchPrefixError::operational)?;
     let bytes = rows
         .checked_mul(
@@ -735,6 +745,11 @@ pub(super) fn merge_checkpoint_frontier(
     credit
         .try_grow(bytes)
         .map_err(|_| SelectedScratchPrefixError::operational())?;
-    union_pure_observations(observations, incoming)
-        .map_err(|_| SelectedScratchPrefixError::operational())
+    PathObservationEpoch::from_shared(frontiers.flat_map(|frontier| {
+        frontier
+            .observations()
+            .iter()
+            .map(|(demand, result)| (demand.dupe(), result.dupe()))
+    }))
+    .map_err(|_| SelectedScratchPrefixError::operational())
 }

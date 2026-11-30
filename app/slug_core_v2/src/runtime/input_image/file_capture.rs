@@ -6,14 +6,13 @@ use dupe::Dupe;
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::InputImageEntryKind;
 use slug_workspace_v2::ObservedInputImage;
-use tempfile::TempDir;
 
 use super::*;
 
 pub(super) struct LeafOwner {
     certificate: ObservedInputImage,
     root: File,
-    stage: Option<TempDir>,
+    stage: Option<CaptureStageDirectory>,
     logical: Option<LogicalByteReservation>,
 }
 impl LeafOwner {
