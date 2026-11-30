@@ -1,0 +1,157 @@
+{
+  "source": "27b86a3ba7ae42feb7be9419f79235b9334419eb",
+  "compatibility": "Exact existing selected BCR and generated TAR acceptance, byte accounting and session checks.",
+  "change": "Each extractor uses one admitted 64 KiB payload buffer for regular and discarded entries and terminal padding. Selected BCR also uses it for bounded global PAX data. Header buffers and the 64 KiB plus two TAR blocks parser reservation keep their existing sizes.",
+  "prior": [
+    "wp1225-source-population-placement-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-frozen-batches-2026-11-29.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "images": {
+    "baseline": "a7fb9a95e65f621d8cedfa607b698584655fd9e470e818f9f4184ad14af3b4a3",
+    "candidate": "396796a352bcb2e592b8b39555fb8bb12486009cd0372a018b1e58d0cfbc539c"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6872954374,
+        4956649643,
+        650564
+      ],
+      [
+        "candidate",
+        6620360785,
+        4703368611,
+        658352
+      ],
+      [
+        "candidate",
+        6623024535,
+        4713888503,
+        651808
+      ],
+      [
+        "baseline",
+        6626040828,
+        4708092200,
+        646360
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6666004099,
+        4749186626,
+        655720
+      ],
+      [
+        "baseline",
+        6768043081,
+        4847181651,
+        652088
+      ],
+      [
+        "baseline",
+        6762890270,
+        4830917835,
+        646864
+      ],
+      [
+        "candidate",
+        6672474155,
+        4751237463,
+        651504
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      252593589,
+      253281032,
+      1.011971
+    ],
+    [
+      3016293,
+      -5796303,
+      1.008429
+    ],
+    [
+      102038982,
+      97995025,
+      1.00557
+    ],
+    [
+      90416115,
+      79680372,
+      1.007173
+    ]
+  ],
+  "median_wall_savings_ns": 96227548,
+  "codegen": "The baseline O3 image clears 64 KiB inside both BCR copy_exact instantiations and has two 64 KiB clears per generated parser instantiation. The candidate omits the BCR copy-loop clears and has one 64 KiB clear in each generated parser.",
+  "validation": "44 exact O3 Core archive tests passed. All eight retained lanes match the pinned CrateInfo, six sealed XZ backings, four ordered worker outputs, 32 required closures and the published probe. Peak RSS changes remain visible in the paired rows.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.ts.KS1foc/summary.json",
+      7693,
+      "48d19b79de60547475529d2db09d4abd78da9c906551d2b488cce1c617023d12"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.tu.fd9Vq0/summary.json",
+      7691,
+      "ff536c38fd7226a5b9eb958c4037a8c504f77fb2f89ed416b8baf30fec4e3aba"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/tar-scratch.patch",
+      9765,
+      "b54c26627a773594708767f1db7e16f8341fb3d3fb08746a44ab0582d1eaa225"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/scratch-elf.json",
+      1762,
+      "e8f49e194867ee796c2fa8f149d01b880e6662ffca256cade67e5914fefbf46b"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/core-preflight.tail",
+      57,
+      "f17da1d9f4865f8b07c463158154dfa417a1ce0e1c245bcad7c7134467c832f5"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/core-tests.tail",
+      5837,
+      "cff6c377f1d6b084a8f52fdd44537b90793bced789fad9993d253eb4ddb80fe6"
+    ],
+    [
+      "/var/tmp/slug-wp425-tar-scratch.ECFSbf/retained.py",
+      12106,
+      "30a6837b776b1605ba5643f6e61be9679e5a997a4a8cf4f3d8b15e6d5eabfa42"
+    ]
+  ]
+}

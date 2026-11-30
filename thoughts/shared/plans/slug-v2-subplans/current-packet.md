@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Core sweep][installed-sweep] passed 1,220 ordinary cases across two launches.
-[Packed decode][source-archive-phases] takes 61–62 ms.
+[TAR scratch][source-archive-phases] reuses 64 KiB.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
 CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
@@ -225,7 +225,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
 [source-create]: wp1225-source-fused-parent-create-2026-11-29.json
 [source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
-[source-archive-phases]: wp1225-source-population-placement-2026-11-29.json
+[source-archive-phases]: wp1225-tar-scratch-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
 [action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json

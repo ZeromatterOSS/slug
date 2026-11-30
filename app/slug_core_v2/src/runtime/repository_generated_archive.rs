@@ -55,6 +55,7 @@ pub(super) use destination::RootedArchiveWrites;
 use destination::RootedDestination;
 
 const BLOCK: usize = 512;
+const PAYLOAD_BUFFER_BYTES: usize = 64 * 1024;
 pub(in crate::runtime) const CALL_DECODED_LIMIT: u64 = 512 * 1024 * 1024;
 pub(in crate::runtime) const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024;
@@ -351,8 +352,9 @@ fn extract_tar(
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<(), ArchiveMaterializationError> {
     let _decoder_buffer_credit =
-        source_service::buffer(scope, 64 * 1024 + 1024).map_err(materialization)?;
+        source_service::buffer(scope, PAYLOAD_BUFFER_BYTES + 2 * BLOCK).map_err(materialization)?;
     let mut tar = BoundedTarReader::new(decoder, active, aggregate_decoded, limits, scope);
+    let mut payload_buffer = [0u8; PAYLOAD_BUFFER_BYTES];
     let mut physical_headers = 0usize;
     let mut pending_longname: Option<String> = None;
     let mut prefix_found = strip_prefix.is_empty();
@@ -367,7 +369,7 @@ fn extract_tar(
             if pending_longname.is_some() {
                 return Err(materialization("generated tar has an orphan GNU long name"));
             }
-            tar.finish_zero_padding()?;
+            tar.finish_zero_padding(&mut payload_buffer)?;
             break;
         }
         physical_headers = physical_headers
@@ -472,7 +474,7 @@ fn extract_tar(
                 EntryKind::Regular => {
                     root.admit_file_size(size)?;
                     let mut output = root.open_regular(path)?;
-                    tar.copy_exact(size, &mut output, path)?;
+                    tar.copy_exact(size, &mut output, path, &mut payload_buffer)?;
                     output.flush().map_err(|error| {
                         materialization(format!("flushing generated file {path}: {error}"))
                     })?;
@@ -482,7 +484,12 @@ fn extract_tar(
                 }
             }
         } else if kind == EntryKind::Regular {
-            tar.copy_exact(size, &mut std::io::sink(), "discarded prefix entry")?;
+            tar.copy_exact(
+                size,
+                &mut std::io::sink(),
+                "discarded prefix entry",
+                &mut payload_buffer,
+            )?;
         }
         tar.padding(size)?;
     }
@@ -646,7 +653,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         operation: &str,
     ) -> Result<(), ArchiveMaterializationError> {
         while !bytes.is_empty() {
-            let allowed = self.allowed(bytes.len().min(64 * 1024))?;
+            let allowed = self.allowed(bytes.len().min(PAYLOAD_BUFFER_BYTES))?;
             if allowed == 0 {
                 return Err(self.limit_error());
             }
@@ -674,8 +681,8 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         mut remaining: u64,
         output: &mut impl Write,
         subject: &str,
+        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
     ) -> Result<(), ArchiveMaterializationError> {
-        let mut buffer = [0u8; 64 * 1024];
         while remaining != 0 {
             let length = buffer.len().min(remaining as usize);
             self.read_exact(&mut buffer[..length], "reading generated tar payload")?;
@@ -720,8 +727,10 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         Ok(())
     }
 
-    fn finish_zero_padding(&mut self) -> Result<(), ArchiveMaterializationError> {
-        let mut buffer = [0u8; 64 * 1024];
+    fn finish_zero_padding(
+        &mut self,
+        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
+    ) -> Result<(), ArchiveMaterializationError> {
         loop {
             let allowed = self.allowed(buffer.len())?;
             if allowed == 0 {

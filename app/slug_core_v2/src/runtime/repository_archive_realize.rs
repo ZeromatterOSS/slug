@@ -30,8 +30,9 @@ mod destination;
 use destination::Destination;
 
 const BLOCK: usize = 512;
+const PAYLOAD_BUFFER_BYTES: usize = 64 * 1024;
 pub(super) const DECOMPRESSED_LIMIT: u64 = 256 * 1024 * 1024;
-pub(super) const PARSER_BUFFER_BYTES: usize = 64 * 1024 + 1024;
+pub(super) const PARSER_BUFFER_BYTES: usize = PAYLOAD_BUFFER_BYTES + 2 * BLOCK;
 const PAYLOAD_LIMIT: u64 = 256 * 1024 * 1024;
 const ENTRY_LIMIT: u64 = 64 * 1024 * 1024;
 const HEADER_LIMIT: usize = 8192;
@@ -40,6 +41,7 @@ const PATH_LIMIT: usize = 256;
 const COMPONENT_LIMIT: usize = 32;
 const MODULE_LIMIT: u64 = 1024 * 1024;
 const PAX_PAYLOAD_LIMIT: u64 = 64 * 1024;
+const _: () = assert!(PAX_PAYLOAD_LIMIT <= PAYLOAD_BUFFER_BYTES as u64);
 
 pub(super) fn realize_selected_bcr(
     plan: &SelectedBcrArchive,
@@ -230,6 +232,7 @@ fn extract_bcr_stream(
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<(), ArchiveMaterializationError> {
     let mut tar = BoundedTarReader::new(decoder, active, scope);
+    let mut payload_buffer = [0u8; PAYLOAD_BUFFER_BYTES];
     let mut namespace = BTreeMap::<CompactString, EntryKind>::new();
     let mut symlinks = Vec::new();
     let mut pending_longname: Option<CompactString> = None;
@@ -248,7 +251,7 @@ fn extract_bcr_stream(
             if pending_longname.is_some() {
                 return Err(materialization("selected BCR has an orphan GNU long name"));
             }
-            tar.finish_zero_padding()?;
+            tar.finish_zero_padding(&mut payload_buffer)?;
             break;
         }
         headers = headers
@@ -279,9 +282,9 @@ fn extract_bcr_stream(
                 ));
             }
             payload = checked_payload(payload, size)?;
-            let mut bytes = vec![0; size as usize];
-            tar.read_exact(&mut bytes, "reading global PAX metadata")?;
-            validate_global_pax_comment(&bytes)?;
+            let bytes = &mut payload_buffer[..size as usize];
+            tar.read_exact(bytes, "reading global PAX metadata")?;
+            validate_global_pax_comment(bytes)?;
             tar.padding(size)?;
             continue;
         }
@@ -375,7 +378,12 @@ fn extract_bcr_stream(
                     return Err(materialization("selected BCR entry exceeds size limit"));
                 }
                 payload = checked_payload(payload, size)?;
-                tar.copy_exact(size, &mut std::io::sink(), "discarded prefix entry")?;
+                tar.copy_exact(
+                    size,
+                    &mut std::io::sink(),
+                    "discarded prefix entry",
+                    &mut payload_buffer,
+                )?;
             }
             tar.padding(size)?;
             continue;
@@ -395,7 +403,7 @@ fn extract_bcr_stream(
                 }
                 payload = checked_payload(payload, size)?;
                 let mut output = root.create_regular(path)?;
-                tar.copy_exact(size, &mut output, path)?;
+                tar.copy_exact(size, &mut output, path, &mut payload_buffer)?;
                 output.flush().map_err(|error| {
                     materialization(format!("flushing selected BCR file {path}: {error}"))
                 })?;
@@ -991,7 +999,10 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
                     "selected BCR tar exceeds decompressed limit",
                 ));
             }
-            let allowed = bytes.len().min(remaining as usize).min(64 * 1024);
+            let allowed = bytes
+                .len()
+                .min(remaining as usize)
+                .min(PAYLOAD_BUFFER_BYTES);
             let read = source_service::read_counted(
                 &mut self.reader,
                 &mut bytes[..allowed],
@@ -1016,8 +1027,8 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         mut remaining: u64,
         output: &mut impl Write,
         path: &str,
+        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
     ) -> Result<(), ArchiveMaterializationError> {
-        let mut buffer = [0u8; 64 * 1024];
         while remaining != 0 {
             let length = buffer.len().min(remaining as usize);
             self.read_exact(&mut buffer[..length], "reading tar file payload")?;
@@ -1036,8 +1047,10 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         self.read_exact(&mut bytes[..padding as usize], "reading tar entry padding")
     }
 
-    fn finish_zero_padding(&mut self) -> Result<(), ArchiveMaterializationError> {
-        let mut buffer = [0u8; 64 * 1024];
+    fn finish_zero_padding(
+        &mut self,
+        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
+    ) -> Result<(), ArchiveMaterializationError> {
         loop {
             if !(self.active)() {
                 return Err(materialization("repository session is no longer active"));

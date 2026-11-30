@@ -975,7 +975,7 @@ fn selected_bcr_enforces_physical_decompressed_entry_and_payload_limits() {
     };
     assert!(
         reader
-            .finish_zero_padding()
+            .finish_zero_padding(&mut [0; PAYLOAD_BUFFER_BYTES])
             .unwrap_err()
             .message
             .contains("decompressed limit")
