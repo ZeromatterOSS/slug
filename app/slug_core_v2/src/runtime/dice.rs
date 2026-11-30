@@ -11089,12 +11089,12 @@ mod tests {
         .unwrap();
         fs::write(
             workspace.path().join("defs.bzl"),
-            "def _impl(ctx): return [DefaultInfo()]\nprobe_rule = rule(implementation = _impl, attrs = {\"dep\": attr.label()})\n",
+            "def _impl(ctx): return [DefaultInfo()]\nprobe_rule = rule(implementation = _impl, attrs = {\"dep\": attr.label()})\ndef _fail(ctx): fail(\"RETAINED_ANALYSIS_FAILURE\")\nbroken_rule = rule(implementation = _fail)\n",
         )
         .unwrap();
         fs::write(
             workspace.path().join("BUILD.bazel"),
-            "load(\":defs.bzl\", \"probe_rule\")\nfilegroup(name = \"native\")\nalias(name = \"broken\", actual = \":native\")\nprobe_rule(name = \"probe\", dep = \":broken\")\n",
+            "load(\":defs.bzl\", \"broken_rule\", \"probe_rule\")\nbroken_rule(name = \"bad\")\nalias(name = \"broken\", actual = \":bad\")\nprobe_rule(name = \"probe\", dep = \":broken\")\n",
         )
         .unwrap();
         let runtime = test_runtime(workspace.path()).unwrap();
@@ -11111,15 +11111,9 @@ mod tests {
         };
 
         let failed = build(&runtime).unwrap();
-        assert!(
-            failed
-                .terminal_for_test()
-                .as_ref()
-                .as_ref()
-                .unwrap_err()
-                .to_string()
-                .contains("not a Starlark rule")
-        );
+        let error = failed.terminal_for_test().as_ref().as_ref().unwrap_err();
+        assert!(error.is_analysis_error());
+        assert!(error.to_string().contains("RETAINED_ANALYSIS_FAILURE"));
 
         fs::write(
             workspace.path().join("BUILD.bazel"),
@@ -11244,7 +11238,12 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                                 .names()
                                 .map(|name| name.to_string())
                                 .collect::<Vec<_>>(),
-                            analysis.declared_outputs().to_vec(),
+                            analysis
+                                .actions()
+                                .iter()
+                                .flat_map(|action| action.outputs())
+                                .map(|output| output.root_relative_path().to_owned())
+                                .collect::<Vec<_>>(),
                         )
                     })
                     .collect::<Vec<_>>()

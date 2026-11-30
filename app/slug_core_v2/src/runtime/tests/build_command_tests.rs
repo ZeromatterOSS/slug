@@ -644,7 +644,10 @@ async fn build_action_closure_traverses_alias_and_generated_nodes_but_excludes_n
     );
     let producer = evaluation.analyses().last().unwrap();
     assert_eq!(producer.actions().len(), 1);
-    assert_eq!(producer.actions()[0].outputs()[0].path(), "producer.out");
+    assert_eq!(
+        producer.actions()[0].outputs()[0].root_relative_path(),
+        "producer.out"
+    );
 }
 
 #[tokio::test]
@@ -717,7 +720,7 @@ async fn build_action_closure_is_roots_first_breadth_first_and_deduplicates_diam
         evaluation
             .analyses()
             .filter_map(|analysis| analysis.actions().first())
-            .map(|action| action.outputs()[0].path())
+            .map(|action| action.outputs()[0].root_relative_path())
             .collect::<Vec<_>>(),
         [
             "top/top.txt",

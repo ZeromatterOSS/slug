@@ -457,7 +457,7 @@
   "subsequent_fixture_replays": {
     "placement": "Both configured fixture constructors create a shared fixture parent independent of the Cargo target directory. Five of seven originally failing cases pass.",
     "source_preparation": "Five of eight originally failing cases pass with the shared builtin fixture changes.",
-    "remaining_original_core_failures": 46,
+    "remaining_original_core_failures": 42,
     "raw": [
       [
         "/tmp/slug-wp425-configured-fixture-placement.2S6MtM/cases.json",
@@ -468,7 +468,13 @@
         "/tmp/slug-wp425-virtual-build-triage.3zV9rK/source-preparation.json",
         1039,
         "a2b0628562419bdd6060f3818558d2c9445f33b679a6f57174cbe607b8cbe4ea"
+      ],
+      [
+        "/tmp/slug-wp425-build-assertions.WycqnJ/cases.json",
+        664,
+        "b8d46c892913999ded12f25d46f9fe66c0e6490907e0a4df68d377d37064c165"
       ]
-    ]
+    ],
+    "build_assertions": "Four more recover with root-relative action outputs and a real Starlark analysis failure. A retained configuration control also passes."
   }
 }
