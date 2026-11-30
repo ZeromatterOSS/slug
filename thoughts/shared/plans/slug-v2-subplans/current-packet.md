@@ -15,7 +15,7 @@ earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
 [Bundled helper][confined-helper] saves 33 ms across 57 launches.
 [Installed sweep][installed-sweep] ended at 1,119/1,220 Core and 67/68 CLI.
-Source-view fixtures recover 43 cases. Triage Build tests.
+Recovered 43 source views and the byte certificate test.
 [Packed decode][source-archive-phases] takes 61–62 ms.
 
 [CrateInfo][rust-oracle] and actions match four [installed cases][stage8].

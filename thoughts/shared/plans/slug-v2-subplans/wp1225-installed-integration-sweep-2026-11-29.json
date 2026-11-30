@@ -427,5 +427,35 @@
         "5988f7b144b561f1796ec03cf8047150c8a0b70b0cc9f8747e74cdd3b9824181"
       ]
     ]
+  },
+  "source_byte_certificate_fixture_recovery": {
+    "baseline": {
+      "artifact_sha256": "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733",
+      "cases": {
+        "source_bytes_certificate_survives_authoritative_metadata_failure": "failed"
+      }
+    },
+    "candidate": {
+      "artifact_sha256": "e1ed545a6041135e73cbc4121a2183d5236ddab852a0cb35ad3fdaa3dd213728",
+      "cases": {
+        "legacy_source_alias_retains_actual_content_and_zero_actions": "ok",
+        "source_bytes_certificate_survives_authoritative_metadata_failure": "ok",
+        "source_failure_before_first_observation_does_not_require_certificate": "ok"
+      }
+    },
+    "cause": "The virtual epoch test supplied legacy shards after the real workspace had selected per-demand path inputs.",
+    "correction": "Use the ordinary path-input publisher for the virtual epoch. Preserve the exact byte owner and authoritative metadata-failure assertions.",
+    "raw": [
+      [
+        "/tmp/slug-wp425-source-certificate.yZKE0n/baseline.stdout",
+        1601,
+        "f28b72279522d68edcda2d9b97244c0836797e123d7e161efa73acd6aef657f1"
+      ],
+      [
+        "/tmp/slug-wp425-source-certificate.yZKE0n/candidate.stdout",
+        1144,
+        "5777e9e46bf0154e730755f1f901157e11cf56fd13827a8cc0d3adeb0b2563a6"
+      ]
+    ]
   }
 }

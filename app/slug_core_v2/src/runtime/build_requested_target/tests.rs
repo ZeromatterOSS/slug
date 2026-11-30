@@ -107,10 +107,12 @@ fn source_bytes_certificate_survives_authoritative_metadata_failure() {
     let terminal = workspace.runtime.runtime.block_on(async {
         let data = workspace.runtime.user_computation_data(None).unwrap();
         let mut updater = workspace.runtime.dice.updater_with_data(data);
-        updater.changed_to(path_observation_shards(&epoch)).unwrap();
-        updater
-            .changed_to(vec![(PathObservationEpochKey, epoch)])
-            .unwrap();
+        slug_workspace_v2::inject_path_observation_inputs(
+            &mut updater,
+            &epoch,
+            prior.observations().keys().map(Dupe::dupe),
+        )
+        .unwrap();
         let mut transaction = updater.commit().await;
         workspace
             .runtime
