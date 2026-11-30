@@ -481,9 +481,14 @@ and Cargo config while retaining the lexical host-tools marker.
 Combined source observation preflights one partition and retains its
 descriptor credit through the final comparison or merge. The genuine Query
 prepares the GNU runtime and reaches confinement within the existing bank.
-An explicit scratch `HOME` moves the version probe past `getuid`. A version
-child's `statx` still refuses.
+An explicit scratch `HOME` moves the version probe past `getuid`.
 [Runtime receipt](wp1225-pinned-query-runtime-2026-11-30.json).
+
+Pathname metadata calls with a null pathname return `EFAULT` through the
+existing matched notification. Named paths still require authorization.
+The original pinned Query exits zero with separate owner discovery. The
+run including discovery reaches the 27-second work deadline.
+[Null metadata receipt](wp1225-pinned-query-null-stat-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

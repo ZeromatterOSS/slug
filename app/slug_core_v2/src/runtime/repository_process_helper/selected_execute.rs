@@ -545,6 +545,11 @@ fn stat(
     } else {
         (call.args[0], 1)
     };
+    // These are the pathname forms. A null pathname fails before lookup,
+    // including the statx availability probe used by Rust's standard library.
+    if call.args[path_arg] == 0 {
+        return entry.broker_status(|| Ok(Err(Errno::EFAULT)));
+    }
     let mut bytes = [0; OPEN_PATH_BYTES];
     let path = entry.read_c_string(path_arg, &mut bytes)?;
     entry.broker_stat(|output| {

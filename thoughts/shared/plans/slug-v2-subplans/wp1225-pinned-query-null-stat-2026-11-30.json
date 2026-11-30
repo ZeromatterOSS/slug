@@ -1,0 +1,70 @@
+{
+  "base": "43ed7b7271bc1020a20dbaeb85bc5d0874c71ec5",
+  "prior": "wp1225-pinned-query-runtime-2026-11-30.json",
+  "change": "Null pathname stat, newfstatat and statx return native EFAULT through the matched scalar notification. Named unowned statx with a null output remains refused.",
+  "cause": "Pinned Rust 1.91.0-nightly 02c7b1a7a std sys/fs/unix.rs try_statx probes with both pointers null. Installed diagnostic isolates the pathname read. Host x86-64 raw syscalls confirm all three EFAULT outcomes.",
+  "genuine_query": {
+    "same_clock": {
+      "result": "WorkDeadline",
+      "elapsed_ms": 27047
+    },
+    "separate_owner": {
+      "source": "43ed7b7271bc1020a20dbaeb85bc5d0874c71ec5",
+      "exit": 0,
+      "elapsed_ms": 26997,
+      "rustc_opt_level": "3",
+      "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+      "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656",
+      "stdout_sha256": "4205d849b11a934b37f22eab454f334b0b5de54efbddb76be00faeec1d8107b5",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "phase_ms": {
+        "owner": 28,
+        "prepare": 22408,
+        "execute": 4549
+      }
+    }
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 O3",
+    "core": {
+      "passed": 106,
+      "executable_sha256": "d2b9df9f8fff09b66ba8d3fa5cab8b418e8794a2770e075afd70f34365d531ed"
+    },
+    "installed_image_sha256": "47692a7f3314767d89f0ed2ebbdf6f8cb32cfa096fdc5dd2b3944ae95d1eda71",
+    "installed_ms": {
+      "archive": 1028,
+      "cargo": 2831,
+      "descendant": 3743,
+      "dynamic": 2787,
+      "execute": 1725,
+      "generator": 9804,
+      "runtime": 460,
+      "rust": 2324,
+      "scratch": 96
+    }
+  },
+  "open": "Complete the genuine first process on its original clock. Genuine generation, publication and production self-query remain open. General remains Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-null-stat.A5POoq",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "classify.stderr": [
+      416,
+      "e28c4f7d16f2fd3c4abd2cf174e9ea7baf9d43452c5b1c571402907536b42cfa"
+    ],
+    "null-path.stderr": [
+      369,
+      "c629a491e3e033427f42e0d05e22dbb6a7b5a5f0239ba312cfe570c0c180434b"
+    ],
+    "separated-owner.stdout": [
+      520,
+      "4205d849b11a934b37f22eab454f334b0b5de54efbddb76be00faeec1d8107b5"
+    ],
+    "core.json": [
+      476,
+      "4e252f9718a2772c0c8c926fd4705b0a5868c5c5e070a330e6cc3e99572896a5"
+    ]
+  }
+}

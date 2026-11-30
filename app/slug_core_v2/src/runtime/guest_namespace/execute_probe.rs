@@ -302,6 +302,10 @@ int main(int argc, char **argv) {
         named.st_size != descriptor.st_size) return 74;
     struct statx pathx, fdx;
     const unsigned mask = STATX_BASIC_STATS | STATX_BTIME;
+    if (syscall(SYS_statx, 0, NULL, 0, mask, NULL) != -1 || errno != EFAULT ||
+        syscall(SYS_stat, NULL, &named) != -1 || errno != EFAULT ||
+        syscall(SYS_newfstatat, AT_FDCWD, NULL, &named, 0) != -1 ||
+        errno != EFAULT) return 76;
     if (statx(AT_FDCWD, "/etc/ld.so.cache", 0, mask, &pathx) ||
         statx(cache, "", AT_EMPTY_PATH, mask, &fdx) ||
         pathx.stx_ino != fdx.stx_ino || pathx.stx_size != fdx.stx_size ||
@@ -321,6 +325,10 @@ int main(int argc, char **argv) {
     if (argv[1][0] == 'u') {
         syscall(SYS_newfstatat, AT_FDCWD, "/etc/slug-unowned-stat", &named, 0);
         return 49;
+    }
+    if (argv[1][0] == 'x') {
+        syscall(SYS_statx, AT_FDCWD, "/etc/slug-unowned-stat", 0, mask, NULL);
+        return 77;
     }
     if (argv[1][0] == 'w') {
         syscall(SYS_set_tid_address, &named);
@@ -409,6 +417,7 @@ int main(int argc, char **argv) {
         (true, "good"),
         (false, "good"),
         (true, "unowned"),
+        (true, "x-unowned"),
         (true, "writer"),
         (true, "proc"),
         (true, "follow"),
@@ -441,7 +450,7 @@ ext=module_extension(implementation=impl)
                 (37, b"GNU dynamic output\n".as_slice(), b"".as_slice())
             ),
             (false, _, Err(PhysicalRootError::Io(error)))
-            | (true, "unowned", Err(PhysicalRootError::Io(error))) => {
+            | (true, "unowned" | "x-unowned", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(
                     error.to_string(),
                     "selected runtime path lacks certified metadata"
