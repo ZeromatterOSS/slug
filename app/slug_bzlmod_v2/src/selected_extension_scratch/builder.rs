@@ -159,31 +159,6 @@ impl SelectedScratchPrefixBuilder {
         self.descriptor_bytes = descriptor;
         Ok(())
     }
-    fn check_relative(&self, relative: &str) -> Result<(), SelectedScratchError> {
-        if !relative.is_empty()
-            && (relative.contains(['\\', '\0'])
-                || relative.starts_with('/')
-                || relative
-                    .split('/')
-                    .any(|p| p.is_empty() || p == "." || p == "..")
-                || relative.split('/').next().is_some_and(|p| p.ends_with(':')))
-        {
-            return Err(SelectedScratchError::InvalidPath);
-        }
-        let depth = if relative.is_empty() {
-            0
-        } else {
-            relative.bytes().filter(|b| *b == b'/').count() + 1
-        };
-        if depth > self.limits().max_depth {
-            return Err(SelectedScratchError::LimitExceeded(
-                SelectedScratchLimit::Depth,
-            ));
-        }
-        self.check_spelling(
-            SELECTED_SCRATCH_GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len(),
-        )
-    }
     fn check_spelling(&self, length: usize) -> Result<(), SelectedScratchError> {
         if length > self.limits().max_path_bytes {
             return Err(SelectedScratchError::LimitExceeded(
@@ -205,7 +180,7 @@ impl SelectedScratchPrefixBuilder {
         Ok(SelectedScratchText(reservation.freeze(owned)?))
     }
     fn make_path(&self, relative: &str) -> Result<SelectedScratchPath, SelectedScratchError> {
-        self.check_relative(relative)?;
+        check_relative(self.limits(), relative)?;
         let length =
             SELECTED_SCRATCH_GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len();
         let reservation = self
@@ -235,7 +210,7 @@ impl SelectedScratchPrefixBuilder {
     pub fn path(&mut self, literal: &str) -> Result<SelectedScratchPath, SelectedScratchError> {
         let result = (|| {
             let relative = if literal == "." { "" } else { literal };
-            self.check_relative(relative)?;
+            check_relative(self.limits(), relative)?;
             let result_length = SELECTED_SCRATCH_GUEST_ROOT.len()
                 + usize::from(!relative.is_empty())
                 + relative.len();
@@ -280,7 +255,7 @@ impl SelectedScratchPrefixBuilder {
             if literal.is_empty() {
                 return Err(SelectedScratchError::InvalidPath);
             }
-            self.check_relative(literal)?;
+            check_relative(self.limits(), literal)?;
             let depth = |s: &str| {
                 if s.is_empty() {
                     0
@@ -438,19 +413,7 @@ impl SelectedScratchPrefixBuilder {
     ) -> Result<(), SelectedScratchError> {
         let result = (|| {
             self.admit_write(path, bytes.len(), path.guest_spelling().len())?;
-            let descriptor = self.resources().descriptor_budget().try_reserve(0)?;
-            let payload = self.resources().payload_budget().reserve(bytes.len())?;
-            let mut owned = Vec::new();
-            owned
-                .try_reserve_exact(bytes.len())
-                .map_err(|_| SelectedScratchError::Allocation)?;
-            owned.extend_from_slice(bytes);
-            let blob = SelectedScratchBlob(descriptor.freeze(BlobInner {
-                storage: BlobStorage::Owned {
-                    bytes: owned,
-                    payload,
-                },
-            })?);
+            let blob = SelectedScratchBlob::copy(bytes, self.resources())?;
             self.install(path, &blob, executable)?;
             self.operations.push(SelectedScratchOperation::File {
                 path: path.dupe(),
@@ -527,7 +490,8 @@ impl SelectedScratchPrefixBuilder {
         if call.cwd.ends_with('/') {
             return Err(SelectedScratchError::InvalidArgument);
         }
-        self.check_relative(
+        check_relative(
+            self.limits(),
             call.cwd
                 .strip_prefix(SELECTED_SCRATCH_GUEST_ROOT)
                 .unwrap()

@@ -49,10 +49,13 @@ checks passed. Retained Build wall time remains above the activation gate.
 
 The installed O3 runner passes locked `cargo-bazel query` and `generate`.
 The generation replay matches the 679 expected host files byte for byte.
+Core can transfer the reaped capture to a charged immutable result.
 The production self-query stops at crate-universe's scratch path `get_child`.
-Publication, broader Rust coverage, Stage 10 and whole-goal memory fit remain
-open. Finish correctness before resuming broader performance work.
-[Locked generation receipt](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json).
+Sequential Loading replay, publication, broader Rust coverage, Stage 10 and
+whole-goal memory fit remain open. Finish correctness before broader performance
+work.
+[Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
+and [capture transfer](./slug-v2-subplans/wp1225-selected-process-result-2026-11-30.json).
 
 ### Bootstrap command queue
 

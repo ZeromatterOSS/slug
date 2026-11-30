@@ -465,14 +465,16 @@ impl RepositoryWorkspaceCommand {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // No selected result publication until post-run capture is admitted.
+    #[allow(dead_code)] // Stage 5: sequential Loading injection is inactive.
     pub(in crate::runtime) async fn execute_selected_workspace(
         &self,
         scratch: super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
         runtime: super::mount_lease::selected_runtime_volume::SelectedRuntimeVolume,
         active: &(dyn Fn() -> bool + Sync),
-    ) -> Result<super::mount_lease::selected_runtime_volume::SelectedWorkspace, PhysicalRootError>
-    {
+    ) -> Result<
+        super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
+        PhysicalRootError,
+    > {
         super::mount_lease::selected_runtime_volume::attach(
             crate::runtime::repository_process_wire::RunMode::ExecuteSelectedWorkspace,
             scratch,
@@ -483,7 +485,8 @@ impl RepositoryWorkspaceCommand {
             self.launcher(),
             active,
         )
-        .await
+        .await?
+        .into_process_observation(&self.scope, active)
     }
 
     /// Pure complete-frontier preadmission. Future snapshots remain actual

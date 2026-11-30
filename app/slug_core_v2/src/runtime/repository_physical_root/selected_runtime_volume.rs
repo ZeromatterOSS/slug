@@ -4,8 +4,10 @@ use std::ffi::CString;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 
+use dupe::Dupe;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::SelectedScratchProcessCall;
+use slug_bzlmod_v2::SelectedScratchProcessResult;
 use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
@@ -176,6 +178,77 @@ pub(in crate::runtime) struct SelectedWorkspace {
     _scope: Arc<SourceServiceScope>,
 }
 
+/// The command's native evidence travels with the retained result. Only the
+/// reaped selected workspace can create this observation.
+#[allow(dead_code)] // Sequential Loading injection is inactive.
+pub(in crate::runtime) struct SelectedProcessObservation {
+    facts: ObservedGuestNamespaceFacts,
+    scope: Arc<SourceServiceScope>,
+    result: SelectedScratchProcessResult,
+}
+
+#[allow(dead_code)]
+impl SelectedProcessObservation {
+    pub(in crate::runtime) fn facts(&self) -> &ObservedGuestNamespaceFacts {
+        &self.facts
+    }
+
+    pub(in crate::runtime) fn result(&self) -> &SelectedScratchProcessResult {
+        &self.result
+    }
+
+    pub(in crate::runtime) fn check_scope(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        require_selected_scope(&self.scope, scope, active)
+    }
+}
+
+fn require_selected_scope(
+    owner: &Arc<SourceServiceScope>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(), PhysicalRootError> {
+    crate::runtime::repository_io::source_service::check_identity(Some(owner), Some(scope))?;
+    check(scope, active)
+}
+
+impl SelectedWorkspace {
+    pub(in crate::runtime::repository_physical_root) fn into_process_observation(
+        mut self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<SelectedProcessObservation, PhysicalRootError> {
+        require_selected_scope(&self._scope, scope, active)?;
+        let capture = self
+            .volume
+            .capture
+            .as_ref()
+            .ok_or(PhysicalRootError::Mode)?;
+        let tree = self
+            .volume
+            .post_scratch
+            .take()
+            .ok_or(PhysicalRootError::Snapshot)?;
+        let prefix = self
+            ._facts
+            .profile()
+            .tool_sources()
+            .prefix()
+            .prefix()
+            .dupe();
+        let result = tree.into_result(prefix, capture)?;
+        check(scope, active)?;
+        Ok(SelectedProcessObservation {
+            facts: self._facts,
+            scope: self._scope,
+            result,
+        })
+    }
+}
+
 #[cfg(test)]
 impl SelectedWorkspace {
     pub(in crate::runtime) fn mount_for_test(&self) -> &File {
@@ -184,22 +257,6 @@ impl SelectedWorkspace {
 
     pub(in crate::runtime) fn scratch_for_test(&self) -> &SelectedScratchVolume {
         self.volume.scratch.as_ref().expect("paired scratch owner")
-    }
-
-    pub(in crate::runtime) fn output_for_test(&self) -> (i32, &[u8], &[u8]) {
-        let capture = self
-            .volume
-            .capture
-            .as_ref()
-            .expect("reaped selected execution");
-        (capture.return_code(), capture.stdout(), capture.stderr())
-    }
-
-    pub(in crate::runtime) fn scratch_entry_for_test(
-        &self,
-        path: &str,
-    ) -> Option<(u32, Option<&[u8]>)> {
-        self.volume.post_scratch.as_ref()?.entry_for_test(path)
     }
 }
 

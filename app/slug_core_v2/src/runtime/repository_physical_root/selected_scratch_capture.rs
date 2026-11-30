@@ -1,8 +1,13 @@
 //! Complete selected scratch bytes from the owned mount after actual reap.
 use compact_str::CompactString;
 use slug_bzlmod_v2::SelectedScratchBlob;
+use slug_bzlmod_v2::SelectedScratchCapturedBytes;
+use slug_bzlmod_v2::SelectedScratchCapturedEntry;
+use slug_bzlmod_v2::SelectedScratchPrefix;
+use slug_bzlmod_v2::SelectedScratchProcessResult;
 
 use super::*;
+use crate::runtime::repository_physical_root::process_owner::ReapedCapture;
 use crate::runtime::repository_process_wire::MAX_SELECTED_OVERLAYS;
 use crate::runtime::repository_root_io::RootedFrame;
 
@@ -39,6 +44,37 @@ struct Overlay<'a> {
 }
 
 impl ScratchTree {
+    pub(in super::super) fn into_result(
+        self,
+        prefix: SelectedScratchPrefix,
+        capture: &ReapedCapture,
+    ) -> Result<SelectedScratchProcessResult, PhysicalRootError> {
+        let Self { entries, _credit } = self;
+        SelectedScratchProcessResult::capture(
+            prefix,
+            capture.return_code(),
+            capture.stdout(),
+            capture.stderr(),
+            entries
+                .into_iter()
+                .map(|entry| SelectedScratchCapturedEntry {
+                    path: entry.path,
+                    mode: entry.frame.mode & 0o7777,
+                    bytes: entry.bytes.map(|bytes| match bytes {
+                        Contents::Owned(bytes) => SelectedScratchCapturedBytes::Owned(bytes),
+                        Contents::Sealed(blob) => SelectedScratchCapturedBytes::Sealed(blob),
+                    }),
+                }),
+        )
+        .map_err(|error| {
+            if error.is_transient() {
+                PhysicalRootError::Resource
+            } else {
+                PhysicalRootError::Snapshot
+            }
+        })
+    }
+
     fn lookup(&self, path: &str) -> Option<&Entry> {
         let index = self
             .entries

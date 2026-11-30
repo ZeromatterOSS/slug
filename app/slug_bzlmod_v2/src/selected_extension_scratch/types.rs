@@ -87,6 +87,40 @@ impl Default for SelectedScratchPolicy {
 }
 pub const SELECTED_SCRATCH_GUEST_ROOT: &str = "/__slug_module";
 
+pub(super) fn check_relative(
+    limits: &SelectedScratchLimits,
+    relative: &str,
+) -> Result<(), SelectedScratchError> {
+    if !relative.is_empty()
+        && (relative.contains(['\\', '\0'])
+            || relative
+                .split('/')
+                .any(|p| p.is_empty() || p == "." || p == "..")
+            || relative.split('/').next().is_some_and(|p| p.ends_with(':')))
+    {
+        return Err(SelectedScratchError::InvalidPath);
+    }
+    let depth = if relative.is_empty() {
+        0
+    } else {
+        relative.bytes().filter(|b| *b == b'/').count() + 1
+    };
+    if depth > limits.max_depth {
+        return Err(SelectedScratchError::LimitExceeded(
+            SelectedScratchLimit::Depth,
+        ));
+    }
+    let overhead = SELECTED_SCRATCH_GUEST_ROOT.len() + usize::from(!relative.is_empty());
+    if relative.len() > limits.max_path_bytes.saturating_sub(overhead)
+        || overhead > limits.max_path_bytes
+    {
+        return Err(SelectedScratchError::LimitExceeded(
+            SelectedScratchLimit::PathBytes,
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub enum SelectedScratchLimit {
     Operations,
@@ -94,6 +128,7 @@ pub enum SelectedScratchLimit {
     Depth,
     PathBytes,
     FileBytes,
+    OutputBytes,
     DescriptorBytes,
     OccurrenceBytes,
     ArgvEntries,
@@ -231,6 +266,39 @@ impl Eq for BlobInner {}
 #[derive(Clone, Eq, PartialEq, Allocative, Dupe)]
 pub struct SelectedScratchBlob(pub(super) BudgetedImageBlock<BlobInner>);
 impl SelectedScratchBlob {
+    pub(super) fn copy(
+        bytes: &[u8],
+        resources: &SelectedScratchResources,
+    ) -> Result<Self, SelectedScratchError> {
+        let descriptor = resources.descriptor_budget().try_reserve(0)?;
+        let payload = resources.payload_budget().reserve(bytes.len())?;
+        let mut owned = Vec::new();
+        owned
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| SelectedScratchError::Allocation)?;
+        if owned.capacity() > bytes.len() {
+            return Err(SelectedScratchError::Allocation);
+        }
+        owned.extend_from_slice(bytes);
+        Ok(Self(descriptor.freeze(BlobInner {
+            storage: BlobStorage::Owned {
+                bytes: owned,
+                payload,
+            },
+        })?))
+    }
+
+    pub(super) fn retain(
+        bytes: Vec<u8>,
+        resources: &SelectedScratchResources,
+    ) -> Result<Self, SelectedScratchError> {
+        let descriptor = resources.descriptor_budget().try_reserve(0)?;
+        let payload = resources.payload_budget().reserve(bytes.capacity())?;
+        Ok(Self(descriptor.freeze(BlobInner {
+            storage: BlobStorage::Owned { bytes, payload },
+        })?))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         self.0.get().bytes()
     }
@@ -436,6 +504,10 @@ pub(super) struct PrefixInner {
 #[derive(Clone, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub struct SelectedScratchPrefix(pub(super) BudgetedImageBlock<PrefixInner>);
 impl SelectedScratchPrefix {
+    pub(super) fn resources(&self) -> &SelectedScratchResources {
+        &self.0.get().origin.get().resources
+    }
+
     pub fn workspace(&self) -> &ImageChargedPath {
         &self.0.get().origin.get().workspace
     }
@@ -461,6 +533,6 @@ impl SelectedScratchPrefix {
         self.0.get().descriptor_bytes
     }
     pub fn same_resources(&self, r: &SelectedScratchResources) -> bool {
-        self.0.get().origin.get().resources.same_instance(r)
+        self.resources().same_instance(r)
     }
 }

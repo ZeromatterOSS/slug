@@ -6,18 +6,18 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result
 
-[Layout and timing][compact-layout] receipts cover [source frames][compact-frames],
-[BCR paths][bcr-paths], [SHA][sealed-sha], [File order][ordered-files],
-[archive SHA][archive-handoff], [CrateInfo][earned-digests] and [reuse][native-recurrence].
-[TAR][archive-placement], [packed copies][packed-read], [restore][source-restore],
-[startup][bootstrap-launch] and [helper bundle][confined-helper] measured.
-[O3 Core][installed-sweep] and [source scratch][source-archive-phases] receipts.
+[Layout][compact-layout] covers [frames][compact-frames], [BCR][bcr-paths],
+[SHA][sealed-sha], [File order][ordered-files], [archives][archive-handoff],
+[CrateInfo][earned-digests] and [reuse][native-recurrence]. [TAR][archive-placement],
+[packed copy][packed-read], [restore][source-restore], [startup][bootstrap-launch]
+and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
+[source scratch][source-archive-phases] receipts.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Paired workspace][runtime-volume] and [locked generation][selected-trace] passed.
-Publication and self-query remain open.
+[Locked generation][selected-trace] and [capture transfer][capture-result] passed.
+Sequential replay, publication and self-query remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -178,7 +178,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [selected-trace]: wp1225-selected-generator-stat-2026-11-30.json
-[runtime-volume]: wp1225-selected-workspace-2026-11-30.json
+[capture-result]: wp1225-selected-process-result-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

@@ -736,3 +736,133 @@ async fn historical_prefix_payload_retains_credit_until_engine_last_drop() {
     assert_eq!(r.payload_budget().used_bytes(), 0);
     assert_eq!(r.descriptor_budget().used_bytes(), 0);
 }
+
+fn captured_entry(
+    path: &str,
+    mode: u32,
+    bytes: Option<SelectedScratchCapturedBytes>,
+) -> SelectedScratchCapturedEntry {
+    SelectedScratchCapturedEntry {
+        path: path.into(),
+        mode,
+        bytes,
+    }
+}
+
+#[test]
+fn process_capture_keeps_exact_result_and_releases_credits_after_last_owner() {
+    let resources = resources(128);
+    let prefix = finish(builder(&resources, SelectedScratchPolicy::plain())).unwrap();
+    let descriptor_before = resources.descriptor_budget().used_bytes();
+    let mut body = Vec::with_capacity(16);
+    body.extend_from_slice(b"new");
+    let owned_capacity = body.capacity();
+    let body_ptr = body.as_ptr();
+    let rows = [
+        captured_entry("", 0o755, None),
+        captured_entry("dir", 0o700, None),
+        captured_entry(
+            "dir/result",
+            0o640,
+            Some(SelectedScratchCapturedBytes::Owned(body)),
+        ),
+    ];
+    let capture = SelectedScratchProcessResult::capture(
+        prefix.dupe(),
+        37,
+        b"\xff",
+        b"\0err",
+        rows.into_iter(),
+    )
+    .unwrap();
+    assert_eq!(capture.prefix(), &prefix);
+    assert_eq!(capture.return_code(), 37);
+    assert_eq!(capture.stdout(), b"\xff");
+    assert_eq!(capture.stderr(), b"\0err");
+    assert_eq!(capture.occurrence_bytes(), prefix.occurrence_bytes() + 8);
+    assert_eq!(capture.descriptor_bytes(), prefix.descriptor_bytes() + 13);
+    assert!(capture.entry("removed").is_none());
+    assert_eq!(capture.entry("dir").unwrap().mode(), 0o700);
+    assert!(capture.entry("dir").unwrap().blob().is_none());
+    let file = capture.entry("dir/result").unwrap();
+    assert_eq!(file.mode(), 0o640);
+    assert_eq!(file.blob().unwrap().bytes(), b"new");
+    assert_eq!(file.blob().unwrap().bytes().as_ptr(), body_ptr);
+    let shared = capture.dupe();
+    let descriptor_charged = resources.descriptor_budget().used_bytes();
+    assert!(descriptor_charged > descriptor_before);
+    assert_eq!(resources.payload_budget().used_bytes(), owned_capacity + 5);
+    drop(capture);
+    assert_eq!(
+        resources.descriptor_budget().used_bytes(),
+        descriptor_charged
+    );
+    assert_eq!(resources.payload_budget().used_bytes(), owned_capacity + 5);
+    drop(shared);
+    assert_eq!(
+        resources.descriptor_budget().used_bytes(),
+        descriptor_before
+    );
+    assert_eq!(resources.payload_budget().used_bytes(), 0);
+}
+
+#[test]
+fn process_capture_rejects_incomplete_trees_and_failed_admission_refunds() {
+    let other = resources(128);
+    let resources = resources(128);
+    let prefix = finish(builder(
+        &resources,
+        SelectedScratchPolicy::new(SelectedScratchLimits {
+            max_occurrence_bytes: 5,
+            ..SelectedScratchLimits::default()
+        })
+        .unwrap(),
+    ))
+    .unwrap();
+    let descriptor_before = resources.descriptor_budget().used_bytes();
+    let root = || captured_entry("", 0o755, None);
+    let file = |path, bytes: &[u8]| {
+        captured_entry(
+            path,
+            0o600,
+            Some(SelectedScratchCapturedBytes::Owned(bytes.to_vec())),
+        )
+    };
+    let publish = |rows: [SelectedScratchCapturedEntry; 3]| {
+        SelectedScratchProcessResult::capture(prefix.dupe(), 0, b"", b"x", rows.into_iter())
+    };
+    assert_eq!(
+        publish([root(), file("a", b"x"), file("a/child", b"y")]),
+        Err(SelectedScratchError::WrongKind)
+    );
+    assert_eq!(
+        publish([root(), file("a", b"x"), file("a", b"y")]),
+        Err(SelectedScratchError::InvalidPath)
+    );
+    assert_eq!(
+        publish([root(), file("a", b"x"), file("b", b"1234")]),
+        Err(SelectedScratchError::LimitExceeded(
+            SelectedScratchLimit::OccurrenceBytes
+        ))
+    );
+    let alien = SelectedScratchBlob::copy(b"x", &other).unwrap();
+    assert_eq!(
+        publish([
+            root(),
+            file("a", b"x"),
+            captured_entry(
+                "b",
+                0o600,
+                Some(SelectedScratchCapturedBytes::Sealed(alien))
+            ),
+        ]),
+        Err(SelectedScratchError::ForeignResources)
+    );
+    assert_eq!(
+        resources.descriptor_budget().used_bytes(),
+        descriptor_before
+    );
+    assert_eq!(resources.payload_budget().used_bytes(), 0);
+    let result = publish([root(), file("a", b"x"), file("b", b"123")]).unwrap();
+    assert_eq!(result.occurrence_bytes(), 5);
+}

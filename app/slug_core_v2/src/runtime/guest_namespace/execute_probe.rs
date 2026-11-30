@@ -407,7 +407,7 @@ ext=module_extension(implementation=impl)
         let policy = host_leaf_policy(&fixture, &[&loader, &libc, cache], &[&alias], absence);
         run_selected(&fixture, &policy, |result| match (missing, case, result) {
             (true, "good", Ok(workspace)) => assert_eq!(
-                workspace.output_for_test(),
+                process_output(workspace.result()),
                 (37, b"GNU dynamic output\n".as_slice(), b"".as_slice())
             ),
             (false, _, Err(PhysicalRootError::Io(error)))
@@ -527,7 +527,7 @@ ext=module_extension(implementation=impl)
         );
         run_selected(&fixture, &policy, |result| match (case, result) {
             ("good", Ok(workspace)) => assert_eq!(
-                workspace.output_for_test(),
+                process_output(workspace.result()),
                 (37, expected.as_slice(), b"".as_slice())
             ),
             (
@@ -598,27 +598,40 @@ ext=module_extension(implementation=impl)
         run_selected(&fixture, &policy, |result| match (kind, result) {
             ("good", Ok(workspace)) => {
                 assert_eq!(
-                    workspace.output_for_test(),
+                    process_output(workspace.result()),
                     (37, contents.as_slice(), contents.as_slice())
                 );
+                let result = workspace.result();
                 assert_eq!(
-                    workspace.scratch_entry_for_test("result"),
-                    Some((0o640, Some(contents.as_slice())))
+                    result.prefix(),
+                    workspace.facts().profile().tool_sources().prefix().prefix()
                 );
+                let entry = |name| {
+                    result
+                        .entry(name)
+                        .map(|entry| (entry.mode(), entry.blob().map(|blob| blob.bytes())))
+                };
+                assert_eq!(entry("result"), Some((0o640, Some(contents.as_slice()))));
                 assert_eq!(
-                    workspace.scratch_entry_for_test("output/final"),
+                    entry("output/final"),
                     Some((0o600, Some(contents.as_slice())))
                 );
                 assert_eq!(
-                    workspace.scratch_entry_for_test("bin/generator"),
+                    entry("bin/generator"),
                     Some((0o755, Some(fs::read(&elf).unwrap().as_slice()))),
                 );
-                assert_eq!(
-                    workspace.scratch_entry_for_test("empty"),
-                    Some((0o700, None))
+                assert!(
+                    result
+                        .entry("bin/generator")
+                        .unwrap()
+                        .blob()
+                        .unwrap()
+                        .download()
+                        .is_some()
                 );
+                assert_eq!(entry("empty"), Some((0o700, None)));
                 for removed in ["fresh", "discard", "transient"] {
-                    assert_eq!(workspace.scratch_entry_for_test(removed), None);
+                    assert_eq!(entry(removed), None);
                 }
             }
             ("deny" | "again" | "move" | "target", Err(PhysicalRootError::Io(error))) => {
@@ -731,7 +744,7 @@ ext=module_extension(implementation=impl)
         run_selected(&fixture, &policy, |result| {
             match (certify_tree && certify_root, result) {
                 (true, Ok(workspace)) => assert_eq!(
-                    workspace.output_for_test(),
+                    process_output(workspace.result()),
                     (
                         0,
                         b"cargo 1.91.0-nightly (24bb93c38 2025-09-10)\n".as_slice(),
@@ -1066,13 +1079,13 @@ ext=module_extension(implementation=impl)
             .unwrap();
         run_selected_view(&fixture, view, |result| {
             match (case, result) {
-            ("cargo", Ok(workspace)) => assert_eq!(workspace.output_for_test(), (
+            ("cargo", Ok(workspace)) => assert_eq!(process_output(workspace.result()), (
                 37,
                 b"cargo 1.91.0-nightly (24bb93c38 2025-09-10)\ncargo 1.91.0-nightly (24bb93c38 2025-09-10)\n".as_slice(),
                 b"".as_slice(),
             )),
             ("burst", Ok(workspace)) => {
-                let (status, stdout, stderr) = workspace.output_for_test();
+                let (status, stdout, stderr) = process_output(workspace.result());
                 assert_eq!(status, 37);
                 for stream in [stdout, stderr] {
                     assert_eq!(stream.len(), 2 * 131072);
@@ -1187,18 +1200,25 @@ ext=module_extension(implementation=impl)
     run_selected_view(&fixture, view, |result| {
         let workspace =
             result.unwrap_or_else(|error| panic!("selected generator query: {error:?}"));
-        let (status, stdout, stderr) = workspace.output_for_test();
+        let (status, stdout, stderr) = process_output(workspace.result());
         assert_eq!(status, 0, "{}", String::from_utf8_lossy(stderr));
         assert!(stdout.is_empty());
         assert!(stderr.is_empty());
     });
 }
 
+fn process_output(result: &slug_bzlmod_v2::SelectedScratchProcessResult) -> (i32, &[u8], &[u8]) {
+    (result.return_code(), result.stdout(), result.stderr())
+}
+
 fn run_selected(
     fixture: &Fixture,
     policy: &RuntimeSourceDeclarationPolicy,
     verify: impl FnOnce(
-        Result<crate::runtime::repository_physical_root::SelectedWorkspace, PhysicalRootError>,
+        Result<
+            crate::runtime::repository_physical_root::SelectedProcessObservation,
+            PhysicalRootError,
+        >,
     ),
 ) {
     let view = prepare(fixture, policy, guest(11));
@@ -1209,7 +1229,10 @@ fn run_selected_view(
     fixture: &Fixture,
     view: PreparedGuestNamespaceViewLease,
     verify: impl FnOnce(
-        Result<crate::runtime::repository_physical_root::SelectedWorkspace, PhysicalRootError>,
+        Result<
+            crate::runtime::repository_physical_root::SelectedProcessObservation,
+            PhysicalRootError,
+        >,
     ),
 ) {
     let workspace = fixture.key.workspace().clone();
@@ -1250,7 +1273,6 @@ fn run_selected_view(
             .execute_selected_workspace(scratch, runtime, &|| true)
             .await
     });
-    verify(result);
     let released = resources.snapshot();
     assert_eq!(
         (
@@ -1261,4 +1283,5 @@ fn run_selected_view(
         (base.retained_bytes, base.native_fds, base.backing_bytes),
     );
     fixture.restored();
+    verify(result);
 }

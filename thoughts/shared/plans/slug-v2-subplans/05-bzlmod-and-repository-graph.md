@@ -442,6 +442,12 @@ bytes match every expected host file. Publication still needs the sequential
 module-extension consumers.
 [Locked generation receipt][selected-generator-stat].
 
+The reaped workspace transfers the exact code, streams and sorted full tree to
+a charged immutable result bound to the command and its observed namespace.
+The result holds actual modes and shared sealed bodies after both native mounts
+retire. Loading replay and publication remain inactive.
+[Capture transfer receipt](wp1225-selected-process-result-2026-11-30.json).
+
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their
