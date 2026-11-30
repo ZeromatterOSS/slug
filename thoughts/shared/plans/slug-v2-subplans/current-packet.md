@@ -12,13 +12,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [Archive SHA][archive-handoff] saves 291 ms on repeat. [CrateInfo][earned-digests]
 earns zero. [Native recurrence][native-recurrence] matched 273 slots.
 [TAR][archive-placement] <0.62 ms. [Packed copies][packed-read] 2.1 ms.
-[Source restore][source-restore] 107 MiB. [Spawn to Hello][bootstrap-launch] 138 ms.
-[Helper bundle][confined-helper] saves 33 ms in 57 launches.
+[Restore][source-restore] 107 MiB. [Hello][bootstrap-launch] 138 ms.
+[Helper bundle][confined-helper] saves 33 ms over 57 launches.
 [O3 Core sweep][installed-sweep] covered 1,222 ordinary cases.
 [Source scratch][source-archive-phases] queues 8–228 ms earlier.
 
-[CrateInfo][rust-oracle] and actions match four [installed cases][stage8].
-CLI lifecycle `21f271d4b`. Preserve Source rechecks, Loading order and rooted checks.
+[CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
+CLI `21f271d4b`. Keep Source rechecks, Loading order and rooted checks.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -148,7 +148,7 @@ Wall 1.91×–2.03× vs 1.25×, RSS 0.83×–0.86×. First queue is 2.46–2.76 
 
 ## Evidence and history
 
-Earlier receipts at `7f99dd867`, lines 9–76. [Archive writer][archive-writes],
+Receipts at `7f99dd867`. [Archive writer][archive-writes],
 [attribution][attribution], [Glob][glob], [Links][links], [Source quotas][source-quota],
 [Loading][loading], [Process views][process-views], [Admission][admission]
 and [BuildInfo][buildinfo].
@@ -175,6 +175,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
+[macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
