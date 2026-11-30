@@ -1,0 +1,337 @@
+{
+  "source": "739084162538af9a53ba81e35f383f7e01b7d79d",
+  "scope": "Two protected installed O3 Slug Builds after exact CrateInfo on separate retained daemons. Fresh pinned NativeLink 1.7.1 stores and the same Host volume as the last stock pairs. The phase probe stops recording new spans at first Execute.",
+  "prior": [
+    "wp1225-frozen-batches-2026-11-29.json",
+    "wp1225-current-o3-prequeue-2026-11-29.json",
+    "wp1225-first-execute-preparation-2026-11-28.json",
+    "wp1225-after-ack-source-upload-phases-2026-11-29.json"
+  ],
+  "profile_binary_sha256": "ab5171c3a8a76686e5e53a1f1681c6c345036afdbee6aada61dbcb9ac9943769",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "checks": "Both lanes agree with pinned CrateInfo, four ordered worker outputs and the published probe. Eight exact required input closures, six sealed XZ inventories and the full decoded packed Source checks match the earlier witnesses.",
+  "interval_columns": [
+    "server_receipt_to_upload_ns",
+    "upload_ns",
+    "required_readback_ns",
+    "readback_to_first_queue_ns"
+  ],
+  "disjoint_intervals": [
+    [
+      3360397226,
+      1094443941,
+      311694139,
+      7983012
+    ],
+    [
+      3357335643,
+      1022817232,
+      313257815,
+      7336130
+    ]
+  ],
+  "phase_columns": [
+    "calls",
+    "inclusive_wall_ns"
+  ],
+  "phases": {
+    "AttemptInjectionRevision": [
+      [
+        619,
+        110424619
+      ],
+      [
+        619,
+        111754197
+      ]
+    ],
+    "RootCompute": [
+      [
+        619,
+        1067187387
+      ],
+      [
+        619,
+        1061687123
+      ]
+    ],
+    "NativeProgress": [
+      [
+        618,
+        2055822090
+      ],
+      [
+        618,
+        2049034974
+      ]
+    ],
+    "IdleDrain": [
+      [
+        618,
+        29096530
+      ],
+      [
+        618,
+        28117218
+      ]
+    ],
+    "NativeWorkspaces": [
+      [
+        156,
+        1359992826
+      ],
+      [
+        156,
+        1354614988
+      ]
+    ],
+    "WorkspaceSnapshot": [
+      [
+        4,
+        480510051
+      ],
+      [
+        4,
+        481993665
+      ]
+    ],
+    "SourcePopulate": [
+      [
+        4,
+        300360993
+      ],
+      [
+        4,
+        301785738
+      ]
+    ],
+    "SourceManifestWritable": [
+      [
+        4,
+        102020201
+      ],
+      [
+        4,
+        101820972
+      ]
+    ],
+    "SourceManifestFrozen": [
+      [
+        4,
+        101003608
+      ],
+      [
+        4,
+        100321555
+      ]
+    ],
+    "SourceFinalize": [
+      [
+        4,
+        113923401
+      ],
+      [
+        4,
+        111781571
+      ]
+    ],
+    "WorkspaceArchive": [
+      [
+        7,
+        376422302
+      ],
+      [
+        7,
+        371370180
+      ]
+    ],
+    "ArchiveExtract": [
+      [
+        7,
+        140718579
+      ],
+      [
+        7,
+        139062182
+      ]
+    ],
+    "ArchiveSnapshot": [
+      [
+        7,
+        132880596
+      ],
+      [
+        7,
+        133939641
+      ]
+    ],
+    "WorkspaceExecute": [
+      [
+        25,
+        233168822
+      ],
+      [
+        25,
+        234070826
+      ]
+    ],
+    "NativeRepositories": [
+      [
+        56,
+        309192306
+      ],
+      [
+        56,
+        308331788
+      ]
+    ],
+    "NativePaths": [
+      [
+        406,
+        386636958
+      ],
+      [
+        406,
+        386088198
+      ]
+    ],
+    "GraphPathLstat": [
+      [
+        257,
+        333983423
+      ],
+      [
+        257,
+        336025882
+      ]
+    ],
+    "NativePathDigest": [
+      [
+        72,
+        348026084
+      ],
+      [
+        72,
+        347283761
+      ]
+    ],
+    "RootedReader": [
+      [
+        58,
+        1069532769
+      ],
+      [
+        58,
+        1000427793
+      ]
+    ],
+    "RequiredReadback": [
+      [
+        1,
+        311690989
+      ],
+      [
+        1,
+        313255025
+      ]
+    ]
+  },
+  "nesting": "RootCompute and NativeProgress are disjoint. NativeWorkspaces, NativeRepositories and NativePaths are children of NativeProgress. WorkspaceSnapshot and WorkspaceArchive are children of NativeWorkspaces. SourcePopulate, both manifests and SourceFinalize are nested under WorkspaceSnapshot. ArchiveExtract and ArchiveSnapshot are within WorkspaceArchive. GraphPathLstat is within RootCompute.",
+  "cache": {
+    "nativelink_sha256": "8e55c324b45920a0732c08527b4ca9e31ddcf34969d990e75ea4dcaac1a443a2",
+    "transport": "h2c default instance",
+    "response_bytes": 62,
+    "digest_functions": [
+      1,
+      9
+    ],
+    "max_batch_total_size_bytes": [
+      65536
+    ],
+    "supported_bytestream_compressors": [],
+    "supported_batch_update_compressors": []
+  },
+  "source_review": [
+    "Bazel 9.2 GrpcCacheClient and ByteStreamUploader select a zstd resource when enabled. RemoteOptions defaults cache compression to false.",
+    "Zabel 0795445f3ab60f4e49070bdd0b94425c5610f73a has verified compressed Read and Write support in src/remote/bytestream_client.zig."
+  ],
+  "small_source_uploads": "Replay the earlier 59 first-action reader digests in exact closure order. Use the existing 256-byte envelope allowance and the advertised 64 KiB cap. Nonreader and oversized entries end each group. Both earlier lanes have 18 singletons, one pair and one triple. Combining eligible consecutive entries removes at most three requests in this workload.",
+  "decision": "Prioritize native workspace preparation before the first upload. Four Source snapshots and seven Archive operations total 853\u2013857 ms within NativeWorkspaces. Keep both manifests, the original clock and complete rooted verification. The pinned backend leaves the compressed path unavailable for this comparison.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.rp.0eUxGv/0-slug/preupload.json",
+      5201,
+      "07a3c0df2804e67f1d001946ea02a57477f4a0232a981edb7c7cef41b0fd4072"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/0-slug/replay-sha.json",
+      775,
+      "741942c6c082095c0f8725f1d7c18a36375c85276d36fa974d477d63cb22cacd"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/0-slug/packed-seals.json",
+      284,
+      "082638705e54613c8cd59358a9848504cdf3534f27c7af7f29d3c8f424d266b7"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/1-slug/preupload.json",
+      5202,
+      "c4d03d4787f708a96947ec33259b831de5a5cf6f57f206a4fff3cf1069d44f15"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/1-slug/replay-sha.json",
+      775,
+      "476599ee04c9eaaf9fa8816d860f90e6e3f4c6b0cd6da0f01abd7bdef1c51ec4"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/1-slug/packed-seals.json",
+      284,
+      "3c4b4cc1bdc45bbe2f543bea0524ef6a834cb593be72dd0886f15e3b672a214c"
+    ],
+    [
+      "/var/tmp/.rp.0eUxGv/summary.json",
+      5981,
+      "9fd9c5f7c91551d5444d311dc8a239b1757628f0fb33d25ec69eb8d6dbe99440"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/verified-closures.json",
+      1785,
+      "f620d2763ecc73324c7bcd5214b6bfb5db1c3a6669e74f123b4c0e5784449548"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/caps-summary.json",
+      334,
+      "78d90d0c639868442fcf089ae5eedcac78848907fd042d4b30569c206186c4c4"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/cache-capabilities.py",
+      3150,
+      "c6e4e6cd33363f50c5b9a66caf0bd5f7ac20979ae554e78540e6888431c9eaed"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/caps-response.bin",
+      62,
+      "104d98b76ab4fec74c2f7d080c5a93e420c8e9b7cae061cf73d2087c59de2d1b"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/small-upload-groups.json",
+      4441,
+      "43b8c23e01df50483ae630630d160ac5c317629aa30c9f5e3a22201613aa942d"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/probe.rs",
+      3836,
+      "7371b0799160f2444ed3c84f125a761398ad406ee4e5c5aa247c40889228b594"
+    ],
+    [
+      "/var/tmp/slug-wp425-current-phases.NsaoSK/probe-retained.py",
+      13423,
+      "9b511d167977bed66ad1f165b2271c3e5efdf65a25cbe06a2eb9d08c2ca7a91d"
+    ]
+  ]
+}

@@ -38,8 +38,8 @@ Charge launcher FDs until drop. Attest directory, mount and namespace at admissi
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Scoped Workspace][scoped-workspace] and [materialization][scoped-materialization]
 narrow invalidation. [Path deltas][path-deltas] keep recovery and cut mean Build
-from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Native progress][first-execute]
-took 3.36 s. [Digest window][source-digest-window] saved 276 ms.
+from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
+uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Path retries][native-retry-cohorts] spent 688 ms in graph. Batching and Lstat
 trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
@@ -238,7 +238,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [capture-refund]: wp1225-sealed-capture-backing-refund-2026-11-29.json
 [sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
-[first-execute]: wp1225-first-execute-preparation-2026-11-28.json
+[first-execute]: wp1225-current-phases-2026-11-29.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
