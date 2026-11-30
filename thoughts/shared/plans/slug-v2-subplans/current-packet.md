@@ -47,7 +47,7 @@ pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-grap
 [Frames][sha-worker] cut copies. Worker saved 316–355 ms. [Handoff][sha-handoff], [SHA][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
-[Staging][action-staging] measured 1.26 s of CAS readback between actions.
+[Hot readback][action-staging] still takes 1.21–1.23 s.
 [Prompt ACKs][ack-connector] saved 0.85–1.44 s on [CAS stalls][cas-ack].
 [Early pre-upload][preupload-native], [ready width][native-frontier-width],
 [first reads][first-read-cost] and [eager seals][seal-digest-trial].
@@ -226,7 +226,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
 [source-archive-phases]: wp1225-rooted-name-reuse-2026-11-29.json
 [native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
-[action-staging]: wp1225-action-stage-queue-partition-2026-11-29.json
+[action-staging]: wp1225-cache-hot-build-phases-2026-11-29.json
 [cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
 [ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
 [native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json

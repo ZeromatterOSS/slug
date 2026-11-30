@@ -65,6 +65,7 @@
     "scope": "One Bazel lane retained a daemon and local output base after Build but used a different empty NativeLink endpoint with --nouse_action_cache. Repeat reported zero packages loaded and zero targets configured. The second store remained empty. The original harness expected four new worker results, so this lane is outside the matched same-cache comparison.",
     "bazel_source": "9.2.0 src/main/java/com/google/devtools/build/lib/runtime/BlazeWorkspace.java drops the persistent action cache reference when useActionCache is false."
   },
+  "phase_profile": "wp1225-cache-hot-build-phases-2026-11-29.json",
   "decision": "Profile the cache-hot Slug Build from command entry through native preparation, cache lookup, verified output readback and publication. Repeated execution is unnecessary in the measured case. Keep the existing rooted checks and do not use the same-cache run as evidence for the empty-cache retained gate.",
   "raw_columns": [
     "path",
