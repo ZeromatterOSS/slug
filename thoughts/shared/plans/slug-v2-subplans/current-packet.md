@@ -37,8 +37,8 @@ capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71)
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
-[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed path and Host cells. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
-takes ~3.46 s before upload. [Digest window][source-digest-window] saved 276 ms.
+[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed cells. [Preparation][first-execute]
+takes ~3.46 s before upload. Its resolver trial missed the timing gate. [Digest window][source-digest-window] saved 276 ms.
 [Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
 [Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive

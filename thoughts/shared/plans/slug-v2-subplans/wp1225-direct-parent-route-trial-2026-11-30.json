@@ -1,0 +1,142 @@
+{
+  "source": "53655609187f94472ed051d40343627c9402061b",
+  "prior": [
+    "wp1225-prequeue-refresh-2026-11-30.json",
+    "wp1225-anchored-lstat-suffixes-2026-11-29.json",
+    "wp1225-registration-row-reuse-trial-2026-11-29.json",
+    "wp1225-compact-registration-rows-trial-2026-11-29.json"
+  ],
+  "continuation_review": "The earlier suffix census bounds the immediate directory continuations at 68 ms of inclusive graph time. A separate optional native Lstat can poison the sticky scope on capacity refusal and evict Archive replay. A rooted continuation needs prepaid or optional non-evicting credit inside its existing authorized owner.",
+  "trial": "Both resolver adapters reuse the joined child when the parent route is a singleton equal to its real path. Redirected routes retain their projection list. Ordinary ordered admission, observation authority and guarded checkpoints are shared with the original resolver.",
+  "scope": "Pinned nightly-2025-09-14 locked offline release O3. Stock, trial, trial, stock with exact CrateInfo on each retained daemon and separate fresh NativeLink 1.7.1 CAS and AC stores for Build.",
+  "threshold": "First queue at least 50 ms earlier in each pair, improved mean combined CrateInfo and Build, and peak RSS within 2 percent in each pair.",
+  "verification": "All 46 selected path resolution tests pass, including the guarded direct child and larger projected route. Independent review accepted equivalent route admission, scope, operation order and guard checks. All four protected lanes match immutable archive and packed Source backings, four worker outputs, the runnable probe and all 16 required closures.",
+  "images_sha256": [
+    "a780ca37daaec9cdab553ac2f4188294e8cb250743e14d153c2bc028dc9a3903",
+    "3973109684d1fdbb0fc082d752241209c4926ed6793ea231fa5315d812d3631a",
+    "d69adb12d4a567e4545e04f8b11d7dd0df6e57247f03c44a9329cf690aa2ab39"
+  ],
+  "images_order": [
+    "stock comparison",
+    "trial",
+    "rebuilt stock"
+  ],
+  "test_sha256": "b6e35c394ce3b2af907696fa530ca35144e81a766bc59b7a67a8ece4067e08c6",
+  "seconds": [
+    11.8,
+    0.02,
+    17.93,
+    17.7
+  ],
+  "seconds_order": [
+    "test compile",
+    "test runtime",
+    "qualification build",
+    "stock rebuild"
+  ],
+  "lane_columns": [
+    "case",
+    "prime_ns",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_peak_rss_kib"
+  ],
+  "lanes": [
+    [
+      "baseline",
+      10936051319,
+      6405422909,
+      4711533366,
+      656596
+    ],
+    [
+      "candidate",
+      10865001992,
+      6272833524,
+      4567949533,
+      657396
+    ],
+    [
+      "candidate",
+      10960794247,
+      6198523231,
+      4501477245,
+      656184
+    ],
+    [
+      "baseline",
+      10912585068,
+      6246414609,
+      4515266175,
+      657192
+    ]
+  ],
+  "pair_columns": [
+    "first_queue_saved_ns",
+    "wall_saved_ns",
+    "combined_saved_ns",
+    "peak_rss_ratio"
+  ],
+  "pairs": [
+    [
+      143583833,
+      132589385,
+      203638712,
+      1.0012184052293953
+    ],
+    [
+      13788930,
+      47891378,
+      -317801,
+      0.998466201657963
+    ]
+  ],
+  "decision": "Retire the candidate. The second pair saved 14 ms to first queue against the 50 ms gate. Restored production source, CLI and qualification image. Stock program headers and executable instructions matched the control. The sections that differed were the build ID and symbol and string tables. Continue measuring the path observation ownership and fresh digest work.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.rg.4QAwdp/summary.json",
+      2391,
+      "6ae3a16d6b31b7101952f947a5c5cde728a34f427799a81b0ed12bc10463d17a"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/contract.txt",
+      256,
+      "e910f8d0f32d379ebd31bf8c5a445995df7ce4a97b18edef93fec7598934f0e8"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/candidate.patch",
+      7658,
+      "fd6162b3d8f1fc98ca48a625e39434a8518ed5a34c06a57543d073c4f03e5c2d"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/tests.tail",
+      5062,
+      "16438798edec7157e553d863af1bbda648071664ad4464abfa6a43a18e57db48"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/build-profile.json",
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/comparison.tail",
+      776,
+      "311bd8d92c3a791a3049deddfc7188262bde7ee02b2e2ceec81c18a439bcad97"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/verified-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/slug-wp425-project-parent.lVGhiV/restored-build.tail",
+      16384,
+      "d9241c744173805ebcaa86cf162065438422e587e76e4fc6180b3242f3990763"
+    ]
+  ]
+}
