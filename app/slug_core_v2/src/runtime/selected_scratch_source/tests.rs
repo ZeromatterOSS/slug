@@ -221,6 +221,171 @@ fn native_scratch_real_program_overwrite_modes_a_b_a_and_last_drop() {
     fixture.restored();
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+#[ignore = "actual compiled CLI scratch-volume setup; finite native supervisor and SLUG_V2_BIN required"]
+fn selected_scratch_volume_seeds_after_reap_and_enforces_kernel_quotas() {
+    use std::os::fd::AsRawFd;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceServiceScope;
+    use crate::runtime::repository_physical_root::PhysicalRootError;
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+    use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+    use crate::runtime::repository_root_io::RootIo;
+    use crate::runtime::repository_root_io::RootIoLimits;
+    use crate::runtime::repository_root_io::WriteMode;
+
+    let source = program("after-reap");
+    let fixture = Fixture::new(&source);
+    let artifact = fixture.workspace.path().join("artifact.bin");
+    let artifact_bytes = b"verified download";
+    fs::write(&artifact, artifact_bytes).unwrap();
+    let checksum = hex::encode(sha2::Sha256::digest(artifact_bytes));
+    let source = source.replace(
+        "    ctx.execute",
+        &format!(
+            "    ctx.download(url='file://{}', output=ctx.path('out/generator'), sha256='{checksum}', executable=True)\n    ctx.execute",
+            artifact.display()
+        ),
+    );
+    fixture.replace(&source);
+    let prefix = fixture
+        .runtime
+        .stage_selected_scratch_source(fixture.key.clone())
+        .unwrap();
+    let workspace = fixture.key.workspace().clone();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(128 << 20, 256, 512 << 20).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let scope = SourceServiceScope::new_command(
+        workspace.clone(),
+        deadline,
+        deadline + Duration::from_secs(3),
+        SourceServiceLimits::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        workspace,
+        1,
+        slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let init = || {
+        fixture
+            .runtime
+            .runtime
+            .block_on(command.initialize_selected_scratch(prefix.observed().dupe(), &|| true))
+    };
+    let original_usage = resources.snapshot();
+    let first = init().unwrap();
+    let second = init().unwrap();
+    assert!(matches!(init(), Err(PhysicalRootError::Resource)));
+    assert_eq!(resources.snapshot().backing_bytes, 2 * (128 << 20));
+    let limits = RootIoLimits {
+        max_path_bytes: 4096,
+        max_name_bytes: 255,
+        max_depth: 32,
+        max_entries: 4096,
+        max_directory_name_bytes: 1 << 20,
+        max_file_bytes: 32 << 20,
+        max_link_bytes: 0,
+    };
+    let first_io = RootIo::new(first.root_for_test(), limits).unwrap();
+    let mut config = first_io
+        .open_read_regular(Path::new("out/config.json"))
+        .unwrap();
+    let mut bytes = Vec::new();
+    config.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"after-reap");
+    assert_eq!(
+        config.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    drop(config);
+    let mut generator = first_io
+        .open_read_regular(Path::new("out/generator"))
+        .unwrap();
+    bytes.clear();
+    generator.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, artifact_bytes);
+    assert_eq!(
+        generator.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    drop(generator);
+
+    // The payload and inode limits are imposed by tmpfs on the received root,
+    // independently of the semantic limits used while replaying the prefix.
+    let alloc = |file: &File, len| {
+        let rc = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, len) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    for n in 0..4 {
+        let file = first_io
+            .open_write_regular(Path::new(&format!("bytes-{n}")), WriteMode::CreateNew)
+            .unwrap();
+        // The two small seeded files already occupy one page each.
+        alloc(&file, (32 << 20) - if n == 3 { 8192 } else { 0 }).unwrap();
+    }
+    let extra = first_io
+        .open_write_regular(Path::new("extra-byte"), WriteMode::CreateNew)
+        .unwrap();
+    assert_eq!(
+        alloc(&extra, 1).unwrap_err().raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    drop(extra);
+    let second_io = RootIo::new(second.root_for_test(), limits).unwrap();
+    // tmpfs can also charge directory entries against its inode budget.
+    let first_refusal = (0..4096)
+        .find(|n| {
+            let name = format!("inode-{n:04}");
+            match second_io.open_write_regular(Path::new(&name), WriteMode::CreateNew) {
+                Ok(_) => false,
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+                    true
+                }
+            }
+        })
+        .expect("kernel must stop accepting entries within the inode quota");
+    assert!(first_refusal > 0);
+    assert!(second.free_inode_units_for_test() <= 1);
+    second_io.unlink(Path::new("inode-0000")).unwrap();
+    let refused_name = format!("inode-{first_refusal:04}");
+    drop(
+        second_io
+            .open_write_regular(Path::new(&refused_name), WriteMode::CreateNew)
+            .unwrap(),
+    );
+    assert_eq!(
+        second_io
+            .open_write_regular(Path::new("inode-0000"), WriteMode::CreateNew)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    drop(first);
+    let replacement = init().unwrap();
+    drop((second, replacement));
+    let after = resources.snapshot();
+    assert_eq!(after.backing_bytes, original_usage.backing_bytes);
+    assert_eq!(after.native_fds, original_usage.native_fds);
+    assert_eq!(after.retained_bytes, original_usage.retained_bytes);
+}
+
 fn label_program() -> &'static str {
     r#"
 def impl(ctx):

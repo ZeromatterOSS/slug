@@ -54,6 +54,7 @@ impl HostMirror {
         resources: &Arc<RepositoryRootResources>,
         stop: &AtomicBool,
         scope: &SourceServiceScope,
+        mode: wire::RunMode,
     ) -> Result<(Self, Vec<wire::MirrorEntry>), PhysicalRootError> {
         let raw = unsafe {
             libc::open(
@@ -117,6 +118,8 @@ impl HostMirror {
                 &wire::RESERVED_PREFIX.as_bytes()[1..],
             ]
             .contains(&name)
+                || mode == wire::RunMode::InitializeSelectedScratch
+                    && name == &wire::SELECTED_SCRATCH_ROOT.as_bytes()[1..]
             {
                 continue;
             }

@@ -188,6 +188,18 @@ pub(super) fn received_successor(
     resources: &Arc<RepositoryRootResources>,
     backing: Arc<RepositoryRootBacking>,
 ) -> Result<AttachedMountClone, PhysicalRootError> {
+    let mut lease = attest_successor(root, token, owner, words, resources)?;
+    lease.backing = Some(backing);
+    Ok(lease)
+}
+
+pub(super) fn attest_successor(
+    root: &File,
+    token: File,
+    owner: File,
+    words: [u64; 8],
+    resources: &Arc<RepositoryRootResources>,
+) -> Result<AttachedMountClone, PhysicalRootError> {
     let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)?;
     let attached = identity(root).map_err(PhysicalRootError::mount)?;
     let detached = identity(&token).map_err(PhysicalRootError::mount)?;
@@ -215,7 +227,7 @@ pub(super) fn received_successor(
         detached,
         namespace,
         resources: resources.clone(),
-        backing: Some(backing),
+        backing: None,
         credit,
     })
 }
@@ -572,9 +584,10 @@ impl ProcessLaunch for BootstrapLaunch {
         Ok(())
     }
     fn finish_reaped(mut self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
-        capture.binding().verify_bootstrap(
+        capture.binding().verify_initialize(
             self.root_identity()
                 .ok_or(PhysicalRootError::RootIdentity)?,
+            self.mode(),
         )?;
         if capture.return_code() != 0
             || !capture.stdout().is_empty()

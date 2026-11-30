@@ -52,7 +52,7 @@ impl SelectedScratchPolicy {
         if limits.max_operations == 0
             || limits.max_entries == 0
             || limits.max_depth == 0
-            || limits.max_path_bytes < GUEST_ROOT.len()
+            || limits.max_path_bytes < SELECTED_SCRATCH_GUEST_ROOT.len()
             || limits.max_operations > ceiling.max_operations
             || limits.max_entries > ceiling.max_entries
             || limits.max_depth > ceiling.max_depth
@@ -77,7 +77,7 @@ impl SelectedScratchPolicy {
         &self.0
     }
     pub fn guest_root(&self) -> &'static str {
-        GUEST_ROOT
+        SELECTED_SCRATCH_GUEST_ROOT
     }
 }
 impl Default for SelectedScratchPolicy {
@@ -85,7 +85,7 @@ impl Default for SelectedScratchPolicy {
         Self::plain()
     }
 }
-pub(super) const GUEST_ROOT: &str = "/__slug_module";
+pub const SELECTED_SCRATCH_GUEST_ROOT: &str = "/__slug_module";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Allocative, Dupe)]
 pub enum SelectedScratchLimit {

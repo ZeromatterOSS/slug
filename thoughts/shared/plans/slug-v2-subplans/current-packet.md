@@ -16,7 +16,8 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
-Crate-universe still blocks self-query. Finish correctness before profiling.
+[Scratch setup][scratch-volume] passed. Confined execute/capture and the
+crate-universe self-query remain open. Finish correctness before profiling.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Check current FD,
@@ -40,7 +41,7 @@ reuse committed cells. [Preparation][first-execute] and [digest window][source-d
 [Grouped digests][native-retry-cohorts], [terminal inputs][root-cohorts] and [refills][readback-refill].
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[Paired CAS worker][sha-worker] joins before refund. [Handoff][sha-handoff], [SHA][sha-backends].
+[CAS worker][sha-worker], [handoff][sha-handoff], [SHA][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
 [Frozen file overlap][native-placement] regressed at O3.
@@ -51,8 +52,7 @@ retirement and both manifests.
 [sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
 [Fresh Sources][retained-overlap], [retry outcomes][configured-outcomes] and
 [inventory edges][configured-edges] led to the [283 ms gain][package-projection].
-[Execute][execute-phases] spends 146–147 ms of child CPU before Done.
-[256 KiB][bytestream-width] and [reader frames][reader-jobs] missed timing.
+[Execute phases][execute-phases], [upload width][bytestream-width], [reader frames][reader-jobs].
 [Archive comparisons][archive-body-comparisons], [origins][archive-emission],
 [writer proof][archive-writer-proof] and [native binding][native-binding].
 [Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
@@ -140,8 +140,8 @@ correctness][installed-sweep] reviewed. Broader Rust and Slug closure [open][rea
 Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] uses empty CAS/AC after both primes.
-Wall 1.91×–2.03× vs 1.25×, RSS 0.83×–0.86×. First queue is 2.46–2.76 s later.
-[Query medians][startup-query] (first/repeat ms) are Bazel 785/20, Slug 32/1.8 and Zabel 24/23.
+[Wall and first queue][prequeue-current] remain slower.
+[Query medians][startup-query] separate cold and retained daemons.
 
 ## Evidence and history
 
@@ -177,6 +177,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [root-mapping]: wp1225-root-load-correctness-2026-11-30.json
 [selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
+[scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md

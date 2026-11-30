@@ -176,8 +176,8 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     setup::host_view(plan)?;
     setup::mountpoint(plan)?;
     send(plan, Kind::Ready, [0; 8], &[])?;
-    let (initial, attached) = if plan.mode == RunMode::InitializeArchive {
-        (Some(setup::initialize_archive(plan)?), None)
+    let (initial, attached) = if plan.mode.is_initialize() {
+        (Some(setup::initialize_root(plan)?), None)
     } else {
         let mut files = receive(plan, Kind::Incoming, 3, deadline)?;
         let owner = files.pop().ok_or_else(|| invalid(4))?;
@@ -261,15 +261,14 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     } else {
         None
     };
-    let mode = if matches!(
-        plan.mode,
-        RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive
-    ) {
-        RepositoryWorkspaceMode::Archive
-    } else {
-        RepositoryWorkspaceMode::Process
+    let root_quota = match plan.mode {
+        RunMode::InitializeSelectedScratch => wire::SELECTED_SCRATCH_QUOTA,
+        RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
+            quota(RepositoryWorkspaceMode::Archive)
+        }
+        _ => quota(RepositoryWorkspaceMode::Process),
     };
-    backing_identity_for_quota(root, compact_quota.unwrap_or_else(|| quota(mode)))
+    backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
         .map_err(|_| invalid(6))?;
     let successor = if plan.mode.is_finalize() {
         readonly::clone_readonly_from_attached_root(

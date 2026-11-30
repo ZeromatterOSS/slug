@@ -42,10 +42,13 @@ is inferred.
 
 ## Selected extension scratch/process decision
 
-The [production cquery](wp1225-root-load-correctness-2026-11-30.json) stops at
-the first crate-universe scratch path operation. The command-owned runner
-reserves roots against a repository `RepoSpec`. An extension needs a scratch
-root authenticated by its selected invocation before it emits any specs.
+The [production cquery][scratch-volume] stops at the first crate-universe
+scratch path operation. The inactive scratch initializer owns the selected
+invocation prefix and the command's Source scope without a repository spec.
+The setup helper transfers its attached root and detached clone, then exits
+before rooted File and Download replay. The setup-only tmpfs is noexec and
+enforces 128 MiB and 4096 inode units. The workspace bank allows two live
+volumes and holds backing and FD credit through release.
 
 [Pinned extension downloads](wp1225-selected-download-distdir-2026-11-30.json)
 use the command's ordered distdirs before transport. The authentic Linux root
@@ -58,6 +61,7 @@ scratch reference. Core uses the command Source scope for acquisition. Its
 16 MiB temporary bank fits the pinned 19,234,336-byte generator.
 
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
+[scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -148,11 +152,10 @@ Two native prerequisites remain before this profile can execute:
    CARGO_HOME paths need certificates or explicit refusal. Any CARGO_BAZEL_DEBUG
    presence enables clocked logging (authenticated cli.rs68/87/97); initial
    finite profile refuses it rather than caching nondeterministic logs.
-2. Quota-backed scratch lease with mount/root-directory capability retained
-   before execution through child join → complete capture → release. Writable
-   aggregate128MiB/volume and at most2 active volumes/workspace are distinct
-   service resource limits. Ordinary tempfile, post-exit checks, per-file
-   RLIMIT_FSIZE or child tmpfs lost at exit cannot establish these guarantees.
+2. Consume the initialized scratch lease in confined execution and retain
+   its mount/root-directory capability through child join, complete capture
+   and release. The setup proof covers allocation, seeding and quotas. Payload
+   attachment, writable output capture and cleanup still need proof.
 
 These prerequisites have separate native ownership from semantic certificates;
 no executable profile/root branch/bootstrap success is accepted by the design.

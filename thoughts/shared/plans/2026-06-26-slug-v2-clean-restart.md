@@ -47,9 +47,11 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-Production activation, broader Rust compiler and toolchain coverage, complete
-Slug closure, Stage 10 and whole-goal memory fit remain open. Finish correctness
-gates before resuming broader performance work.
+The [selected scratch volume](./slug-v2-subplans/wp1225-selected-scratch-volume-2026-11-30.json)
+passed protected setup. The production self-query still stops at crate-universe
+scratch. Confined execution/capture, broader Rust coverage, Slug closure,
+Stage 10 and whole-goal memory fit remain open. Finish correctness before
+resuming broader performance work.
 
 ### Bootstrap command queue
 

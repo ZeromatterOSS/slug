@@ -149,9 +149,10 @@ impl ProcessLaunch for SourceBootstrap {
         mut self,
         capture: ReapedCapture,
     ) -> Result<SourceRootBuilder, PhysicalRootError> {
-        capture.binding().verify_bootstrap(
+        capture.binding().verify_initialize(
             self.root_identity()
                 .ok_or(PhysicalRootError::RootIdentity)?,
+            self.mode(),
         )?;
         if capture.return_code() != 0
             || !capture.stdout().is_empty()

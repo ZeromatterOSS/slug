@@ -183,11 +183,13 @@ impl ReapedBinding {
         }
         Ok(())
     }
-    pub(in crate::runtime::repository_physical_root) fn verify_bootstrap(
+    pub(in crate::runtime::repository_physical_root) fn verify_initialize(
         &self,
         root: RootIdentity,
+        mode: RunMode,
     ) -> Result<(), PhysicalRootError> {
-        if self.mode != RunMode::InitializeArchive || self.request.is_some() || self.root != root {
+        if !mode.is_initialize() || self.mode != mode || self.request.is_some() || self.root != root
+        {
             return Err(PhysicalRootError::Reservation);
         }
         Ok(())

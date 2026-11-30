@@ -53,8 +53,8 @@ For correction rereviews, inspect the correction and affected evidence only.
 When delegating, pass the packet path, baseline, validation summary, and
 specific question with `fork_turns="none"` unless conversation is essential.
 Never run concurrent Cargo commands sharing a target directory.
-Serialize native freshness tests whose fixtures share observed ancestor paths;
-separate fixture leaf directories do not isolate ancestor metadata changes.
+Give concurrent native freshness tests and CLI replays separate `TMPDIR`
+parents. Serialize runs that still mutate a shared observed ancestor.
 
 ## Packet
 

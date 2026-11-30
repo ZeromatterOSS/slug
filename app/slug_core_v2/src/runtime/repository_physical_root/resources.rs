@@ -53,6 +53,7 @@ struct Usage {
     peak_fds: usize,
     backing: u64,
     peak_backing: u64,
+    selected_scratch: usize,
 }
 
 #[derive(Debug)]
@@ -174,6 +175,25 @@ impl RepositoryRootResources {
         fds: usize,
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
+        self.reserve_slots(bytes, fds, backing, false)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn reserve_selected_scratch(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
+        let quota = crate::runtime::repository_process_wire::SELECTED_SCRATCH_QUOTA;
+        self.reserve_slots(bytes, 1, quota.0, true)
+    }
+
+    fn reserve_slots(
+        self: &Arc<Self>,
+        bytes: usize,
+        fds: usize,
+        backing: u64,
+        selected_scratch: bool,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
         let bytes = self.bytes.try_reserve(bytes).map_err(|_error| {
             #[cfg(all(test, feature = "native-probe-observer"))]
             if _error == slug_workspace_v2::ImageDescriptorBudgetError::ResourceLimit {
@@ -189,6 +209,9 @@ impl RepositoryRootResources {
         })?;
         {
             let mut usage = self.usage.lock().map_err(|_| PhysicalRootError::Resource)?;
+            if selected_scratch && usage.selected_scratch >= 2 {
+                return Err(PhysicalRootError::Resource);
+            }
             let next_fds = usage
                 .fds
                 .checked_add(fds)
@@ -212,6 +235,7 @@ impl RepositoryRootResources {
             usage.backing = next_backing;
             usage.peak_fds = usage.peak_fds.max(next_fds);
             usage.peak_backing = usage.peak_backing.max(next_backing);
+            usage.selected_scratch += usize::from(selected_scratch);
         }
         Ok(ResourceCredit {
             bytes,
@@ -219,6 +243,7 @@ impl RepositoryRootResources {
                 resources: self.clone(),
                 fds,
                 backing,
+                selected_scratch,
             },
         })
     }
@@ -229,6 +254,7 @@ struct SlotCredit {
     resources: Arc<RepositoryRootResources>,
     fds: usize,
     backing: u64,
+    selected_scratch: bool,
 }
 impl Drop for SlotCredit {
     fn drop(&mut self) {
@@ -239,6 +265,7 @@ impl Drop for SlotCredit {
             .unwrap_or_else(|poison| poison.into_inner());
         usage.fds -= self.fds;
         usage.backing -= self.backing;
+        usage.selected_scratch -= usize::from(self.selected_scratch);
     }
 }
 

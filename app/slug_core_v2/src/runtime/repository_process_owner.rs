@@ -613,7 +613,8 @@ fn drive<L: ProcessLaunch>(
     let owner = driver.launch.as_ref().unwrap();
     let captures = capture::Captures::new(owner.resources())?;
     driver.captures = Some(captures);
-    let (mirror, rows) = spawn::HostMirror::collect(owner.resources(), &stop, owner.scope())?;
+    let (mirror, rows) =
+        spawn::HostMirror::collect(owner.resources(), &stop, owner.scope(), owner.mode())?;
     driver.mirror = Some(mirror);
     driver.plan = Some(plan(owner, rows, attempt_nonce)?);
     if stop.load(Ordering::Acquire) {
@@ -710,7 +711,7 @@ fn drive<L: ProcessLaunch>(
                     Kind::Ready
                         if phase == Phase::Ready && rights.is_empty() && zero(&frame.words) =>
                     {
-                        if owner.mode() != RunMode::InitializeArchive {
+                        if !owner.mode().is_initialize() {
                             life.sent_authority()?;
                             owner.transfer(child.control.as_fd(), &frame.nonce)?;
                         }

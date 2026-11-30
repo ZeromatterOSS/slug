@@ -1,0 +1,248 @@
+//! Command-owned selected-extension scratch. The setup helper runs without a
+//! payload and the empty root is admitted only after its full reap.
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::PermissionsExt;
+
+use slug_bzlmod_v2::RepositoryWorkspaceRequest;
+use slug_bzlmod_v2::SelectedScratchEntry;
+use slug_bzlmod_v2::SelectedScratchOperation;
+use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
+use slug_workspace_v2::NormalizedAbsolutePath;
+
+use super::super::process_owner::ProcessLaunch;
+use super::super::process_owner::ReapedCapture;
+use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
+use super::launch::attest_successor;
+use super::*;
+use crate::runtime::dice::source_service::SourceCounter;
+use crate::runtime::repository_process_wire::RunMode;
+use crate::runtime::repository_process_wire::SELECTED_SCRATCH_QUOTA;
+use crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT;
+use crate::runtime::repository_root_io::WriteMode;
+
+/// Owns the writable tree and the detached token for its next confined
+/// attachment. The selected invocation remains distinct from repository specs.
+#[allow(dead_code)] // The certified process profile will consume the mount token.
+pub(in crate::runtime) struct SelectedScratchVolume {
+    root: File,
+    mount: AttachedMountClone,
+    prefix: ObservedSelectedExtensionScratchPrefix,
+    scope: Arc<SourceServiceScope>,
+    _credit: resources::ResourceCredit,
+    _retirement: RepositoryWorkspaceRetirementGuard,
+}
+
+pub(in crate::runtime::repository_physical_root) async fn initialize(
+    prefix: ObservedSelectedExtensionScratchPrefix,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<SelectedScratchVolume, PhysicalRootError> {
+    check(scope, active)?;
+    check_bank(scope, resources)?;
+    if prefix.prefix().workspace().normalized_ref() != scope.workspace() {
+        return Err(PhysicalRootError::Reservation);
+    }
+    let credit = resources.reserve_selected_scratch(add(
+        std::mem::size_of::<Bootstrap>(),
+        SELECTED_SCRATCH_ROOT.len(),
+    )?)?;
+    let bootstrap = Bootstrap {
+        candidate: None,
+        prefix,
+        display: NormalizedAbsolutePath::new(SELECTED_SCRATCH_ROOT)
+            .expect("fixed selected scratch root"),
+        resources: resources.clone(),
+        scope: scope.clone(),
+        retirement,
+        credit,
+    };
+    let root = process_owner::run(bootstrap, launcher.platform()?, active).await?;
+    root.seed(resources, active)?;
+    Ok(root)
+}
+
+impl SelectedScratchVolume {
+    fn seed(
+        &self,
+        resources: &Arc<RepositoryRootResources>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        check(&self.scope, active)?;
+        let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
+        let prefix = self.prefix.prefix();
+        let limits = prefix.policy().limits();
+        let rooted = RootIo::new(
+            &self.root,
+            RootIoLimits {
+                max_path_bytes: limits
+                    .max_path_bytes
+                    .saturating_sub(SELECTED_SCRATCH_ROOT.len() + 1),
+                max_name_bytes: 255,
+                max_depth: limits.max_depth,
+                max_entries: limits.max_entries,
+                max_directory_name_bytes: limits.max_descriptor_bytes,
+                max_file_bytes: limits.max_file_bytes as u64,
+                max_link_bytes: 0,
+            },
+        )?;
+        for operation in prefix.operations() {
+            check(&self.scope, active)?;
+            let (path, bytes, executable) = match operation {
+                SelectedScratchOperation::File {
+                    path,
+                    blob,
+                    executable,
+                } => (path, blob.bytes(), *executable),
+                SelectedScratchOperation::Download { path, blob } => {
+                    let request = blob
+                        .download()
+                        .ok_or(PhysicalRootError::Reservation)?
+                        .request();
+                    (path, blob.bytes(), request.executable())
+                }
+                _ => continue,
+            };
+            let relative = Path::new(path.relative());
+            let parent = relative.parent().ok_or(PhysicalRootError::Reservation)?;
+            rooted.ensure_directory(parent, 0o755)?;
+            self.scope
+                .charge(SourceCounter::WrittenBytes, bytes.len() as u64)?;
+            rooted.write_file(
+                relative,
+                bytes,
+                if executable { 0o755 } else { 0o644 },
+                WriteMode::ReplaceRegular,
+                &|| check(&self.scope, active).is_ok(),
+            )?;
+        }
+        for entry in prefix.entries() {
+            check(&self.scope, active)?;
+            if let SelectedScratchEntry::Directory { path } = entry {
+                let relative = Path::new(path.relative());
+                rooted.ensure_directory(relative, 0o755)?;
+                rooted
+                    .open_directory(relative)?
+                    .set_permissions(std::fs::Permissions::from_mode(entry.mode()))?;
+            }
+        }
+        if backing_identity_for_quota(&self.root, SELECTED_SCRATCH_QUOTA)? != self.mount.attached {
+            return Err(PhysicalRootError::Backing);
+        }
+        check(&self.scope, active)
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn root_for_test(&self) -> &File {
+        &self.root
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn free_inode_units_for_test(&self) -> u64 {
+        let quota = super::quota::facts_for_quota(&self.root, SELECTED_SCRATCH_QUOTA).unwrap();
+        quota.inodes - quota.used_inodes
+    }
+}
+
+struct Bootstrap {
+    candidate: Option<(File, AttachedMountClone)>,
+    prefix: ObservedSelectedExtensionScratchPrefix,
+    display: NormalizedAbsolutePath,
+    resources: Arc<RepositoryRootResources>,
+    scope: Arc<SourceServiceScope>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    credit: resources::ResourceCredit,
+}
+
+impl ProcessLaunch for Bootstrap {
+    type Output = SelectedScratchVolume;
+
+    fn mode(&self) -> RunMode {
+        RunMode::InitializeSelectedScratch
+    }
+
+    fn workspace(&self) -> &NormalizedAbsolutePath {
+        self.scope.workspace()
+    }
+
+    fn display_root(&self) -> &NormalizedAbsolutePath {
+        &self.display
+    }
+
+    fn request(&self) -> Option<&RepositoryWorkspaceRequest> {
+        None
+    }
+
+    fn covered_request_owner(&self) -> Option<Arc<CoveredWorkspaceRequest>> {
+        None
+    }
+
+    fn root_identity(&self) -> Option<RootIdentity> {
+        self.candidate.as_ref().map(|(_, mount)| mount.attached)
+    }
+
+    fn scope(&self) -> &Arc<SourceServiceScope> {
+        &self.scope
+    }
+
+    fn resources(&self) -> &Arc<RepositoryRootResources> {
+        &self.resources
+    }
+
+    fn retirement_observer(&self) -> Option<RepositoryWorkspaceRetirementObserver> {
+        Some(self.retirement.clone())
+    }
+
+    fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {
+        Ok(None)
+    }
+
+    fn transfer(&mut self, _: BorrowedFd<'_>, _: &[u8; 16]) -> Result<(), PhysicalRootError> {
+        Err(PhysicalRootError::Mode)
+    }
+
+    fn verify_successor(
+        &mut self,
+        root: File,
+        token: File,
+        owner: File,
+        words: [u64; 8],
+        quota: Option<[u64; 8]>,
+    ) -> Result<(), PhysicalRootError> {
+        if self.candidate.is_some() || quota.is_some() {
+            return Err(PhysicalRootError::Mode);
+        }
+        let mount = attest_successor(&root, token, owner, words, &self.resources)?;
+        let (identity, flags) =
+            backing_identity_and_flags_for_quota(&root, SELECTED_SCRATCH_QUOTA)?;
+        let required = (libc::ST_NOSUID | libc::ST_NODEV | libc::ST_NOEXEC) as u64;
+        if identity != mount.attached || flags & (required | libc::ST_RDONLY as u64) != required {
+            return Err(PhysicalRootError::Backing);
+        }
+        self.candidate = Some((root, mount));
+        Ok(())
+    }
+
+    fn finish_reaped(self, capture: ReapedCapture) -> Result<Self::Output, PhysicalRootError> {
+        let (root, mount) = self.candidate.ok_or(PhysicalRootError::RootIdentity)?;
+        capture
+            .binding()
+            .verify_initialize(mount.attached, RunMode::InitializeSelectedScratch)?;
+        if capture.return_code() != 0
+            || !capture.stdout().is_empty()
+            || !capture.stderr().is_empty()
+        {
+            return Err(PhysicalRootError::Snapshot);
+        }
+        Ok(SelectedScratchVolume {
+            root,
+            mount,
+            prefix: self.prefix,
+            scope: self.scope,
+            _credit: self.credit,
+            _retirement: self.retirement.worker_guard(),
+        })
+    }
+}

@@ -13,6 +13,8 @@ pub(super) const HELPER_ARGUMENT: &str = "--internal-repository-helper-v1";
 pub(super) const CONTROL_FD: i32 = 3;
 pub(super) const PLAN_FD: i32 = 4;
 pub(super) const RESERVED_PREFIX: &str = "/__slug_repositories__";
+pub(super) use slug_bzlmod_v2::SELECTED_SCRATCH_GUEST_ROOT as SELECTED_SCRATCH_ROOT;
+pub(super) const SELECTED_SCRATCH_QUOTA: (u64, u64) = (128 * 1024 * 1024, 4096);
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MAX_ITEMS: usize = 8192;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
@@ -38,8 +40,15 @@ pub(super) enum RunMode {
     FinalizeArchive = 4,
     FinalizeProcess = 5,
     FinalizeSourceArchive = 6,
+    InitializeSelectedScratch = 7,
 }
 impl RunMode {
+    pub fn is_initialize(self) -> bool {
+        matches!(
+            self,
+            Self::InitializeArchive | Self::InitializeSelectedScratch
+        )
+    }
     pub fn has_payload(self) -> bool {
         matches!(self, Self::FirstExecute | Self::ContinueExecute)
     }
@@ -66,6 +75,7 @@ impl TryFrom<u8> for RunMode {
             4 => Ok(Self::FinalizeArchive),
             5 => Ok(Self::FinalizeProcess),
             6 => Ok(Self::FinalizeSourceArchive),
+            7 => Ok(Self::InitializeSelectedScratch),
             _ => Err(invalid()),
         }
     }
@@ -136,7 +146,15 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
 impl RunPlan {
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
-        let mut scaffold = display_components(display)?;
+        let selected = self.mode == RunMode::InitializeSelectedScratch;
+        let mut scaffold = if selected {
+            if display != SELECTED_SCRATCH_ROOT.as_bytes() {
+                return Err(invalid());
+            }
+            1
+        } else {
+            display_components(display)?
+        };
         if !absolute(self.workspace.as_bytes())
             || !absolute(self.cwd.as_bytes())
             || !beneath(self.cwd.as_bytes(), display)
@@ -205,6 +223,7 @@ impl RunPlan {
                     &RESERVED_PREFIX.as_bytes()[1..],
                 ]
                 .contains(&name)
+                || selected && name == &SELECTED_SCRATCH_ROOT.as_bytes()[1..]
                 || self.mirrors[..i].iter().any(|prior| prior.name == row.name)
                 || row.inode == 0
                 || row.fd != 6 + i as i32

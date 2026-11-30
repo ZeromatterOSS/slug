@@ -68,7 +68,7 @@ impl SelectedScratchPrefixBuilder {
         if !workspace.same_budget(resources.descriptor_budget()) {
             return Err(SelectedScratchError::ForeignResources);
         }
-        if GUEST_ROOT.len() > policy.limits().max_descriptor_bytes {
+        if SELECTED_SCRATCH_GUEST_ROOT.len() > policy.limits().max_descriptor_bytes {
             return Err(SelectedScratchError::LimitExceeded(
                 SelectedScratchLimit::DescriptorBytes,
             ));
@@ -88,7 +88,7 @@ impl SelectedScratchPrefixBuilder {
             entries: Vec::new(),
             reservation: resources.descriptor_budget().try_reserve(0)?,
             occurrence_bytes: 0,
-            descriptor_bytes: GUEST_ROOT.len(),
+            descriptor_bytes: SELECTED_SCRATCH_GUEST_ROOT.len(),
             failed: None,
         };
         let root = builder.make_path("")?;
@@ -180,7 +180,9 @@ impl SelectedScratchPrefixBuilder {
                 SelectedScratchLimit::Depth,
             ));
         }
-        self.check_spelling(GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len())
+        self.check_spelling(
+            SELECTED_SCRATCH_GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len(),
+        )
     }
     fn check_spelling(&self, length: usize) -> Result<(), SelectedScratchError> {
         if length > self.limits().max_path_bytes {
@@ -204,7 +206,8 @@ impl SelectedScratchPrefixBuilder {
     }
     fn make_path(&self, relative: &str) -> Result<SelectedScratchPath, SelectedScratchError> {
         self.check_relative(relative)?;
-        let length = GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len();
+        let length =
+            SELECTED_SCRATCH_GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len();
         let reservation = self
             .resources()
             .descriptor_budget()
@@ -218,7 +221,7 @@ impl SelectedScratchPrefixBuilder {
         guest
             .try_reserve_exact(length)
             .map_err(|_| SelectedScratchError::Allocation)?;
-        guest.push_str(GUEST_ROOT);
+        guest.push_str(SELECTED_SCRATCH_GUEST_ROOT);
         if !relative.is_empty() {
             guest.push('/');
             guest.push_str(relative);
@@ -233,8 +236,9 @@ impl SelectedScratchPrefixBuilder {
         let result = (|| {
             let relative = if literal == "." { "" } else { literal };
             self.check_relative(relative)?;
-            let result_length =
-                GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len();
+            let result_length = SELECTED_SCRATCH_GUEST_ROOT.len()
+                + usize::from(!relative.is_empty())
+                + relative.len();
             self.event(literal.len() + result_length)?;
             let path = self.make_path(relative)?;
             let literal = self.text(literal)?;
@@ -253,7 +257,9 @@ impl SelectedScratchPrefixBuilder {
         let result = (|| {
             self.own_path(path)?;
             let relative = path.relative().rsplit_once('/').map_or("", |v| v.0);
-            let length = GUEST_ROOT.len() + usize::from(!relative.is_empty()) + relative.len();
+            let length = SELECTED_SCRATCH_GUEST_ROOT.len()
+                + usize::from(!relative.is_empty())
+                + relative.len();
             self.event(path.guest_spelling().len() + length)?;
             let result = self.make_path(relative)?;
             self.operations.push(SelectedScratchOperation::Parent {
@@ -289,9 +295,13 @@ impl SelectedScratchPrefixBuilder {
             }
             let length =
                 path.relative().len() + usize::from(!path.relative().is_empty()) + literal.len();
-            self.check_spelling(GUEST_ROOT.len() + 1 + length)?;
+            self.check_spelling(SELECTED_SCRATCH_GUEST_ROOT.len() + 1 + length)?;
             self.event(
-                path.guest_spelling().len() + literal.len() + GUEST_ROOT.len() + 1 + length,
+                path.guest_spelling().len()
+                    + literal.len()
+                    + SELECTED_SCRATCH_GUEST_ROOT.len()
+                    + 1
+                    + length,
             )?;
             // Reserve the temporary join peak before allocating, retaining it until join drops.
             let _scratch = self.resources().descriptor_budget().try_reserve(length)?;
@@ -377,7 +387,7 @@ impl SelectedScratchPrefixBuilder {
                 Some(_) => {}
                 None => {
                     missing += 1;
-                    descriptors += GUEST_ROOT.len() + 1 + parent.len();
+                    descriptors += SELECTED_SCRATCH_GUEST_ROOT.len() + 1 + parent.len();
                 }
             }
         }
@@ -510,7 +520,7 @@ impl SelectedScratchPrefixBuilder {
         self.ready()?;
         if call.arguments.is_empty()
             || call.timeout_seconds == 0
-            || !(call.cwd == GUEST_ROOT || call.cwd.starts_with("/__slug_module/"))
+            || !(call.cwd == SELECTED_SCRATCH_GUEST_ROOT || call.cwd.starts_with("/__slug_module/"))
         {
             return Err(SelectedScratchError::InvalidArgument);
         }
@@ -519,7 +529,7 @@ impl SelectedScratchPrefixBuilder {
         }
         self.check_relative(
             call.cwd
-                .strip_prefix(GUEST_ROOT)
+                .strip_prefix(SELECTED_SCRATCH_GUEST_ROOT)
                 .unwrap()
                 .strip_prefix('/')
                 .unwrap_or(""),

@@ -40,6 +40,9 @@ pub(super) mod readonly;
 #[path = "repository_readonly_quota.rs"]
 pub(super) mod readonly_quota;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "repository_physical_root/selected_scratch_volume.rs"]
+pub(super) mod selected_scratch_volume;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "repository_source_root/launch.rs"]
 pub(super) mod source;
 

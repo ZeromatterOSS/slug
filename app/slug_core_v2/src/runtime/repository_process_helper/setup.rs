@@ -451,6 +451,11 @@ fn devices() -> Result<()> {
 }
 
 pub(super) fn mountpoint(plan: &RunPlan) -> Result<()> {
+    if plan.mode == RunMode::InitializeSelectedScratch {
+        // The validated initializer has precisely one root spelling. This
+        // directory is created in the helper's private root tmpfs.
+        return checked(3, unsafe { libc::mkdir(plan.display.as_ptr(), 0o755) });
+    }
     mountpoint_at(&plan.display)?;
     for row in &plan.views {
         mountpoint_at(&row.display)?;
@@ -485,16 +490,21 @@ fn mountpoint_at(display: &CStr) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn initialize_archive(plan: &RunPlan) -> Result<File> {
+pub(super) fn initialize_root(plan: &RunPlan) -> Result<File> {
+    let (options, flags) = match plan.mode {
+        RunMode::InitializeArchive => (c"size=2147483648,nr_inodes=262144,mode=0755", 0),
+        RunMode::InitializeSelectedScratch => {
+            (c"size=134217728,nr_inodes=4096,mode=0755", libc::MS_NOEXEC)
+        }
+        _ => return Err(invalid(5)),
+    };
     checked(5, unsafe {
         libc::mount(
             c"tmpfs".as_ptr(),
             plan.display.as_ptr(),
             c"tmpfs".as_ptr(),
-            libc::MS_NOSUID | libc::MS_NODEV,
-            c"size=2147483648,nr_inodes=262144,mode=0755"
-                .as_ptr()
-                .cast(),
+            libc::MS_NOSUID | libc::MS_NODEV | flags,
+            options.as_ptr().cast(),
         )
     })?;
     std::fs::OpenOptions::new()

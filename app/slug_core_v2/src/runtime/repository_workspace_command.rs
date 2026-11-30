@@ -402,6 +402,24 @@ impl RepositoryWorkspaceCommand {
             state: self._retirement.state.clone(),
         }
     }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)] // Stage 5: private until the certified process profile can consume it.
+    pub(in crate::runtime) async fn initialize_selected_scratch(
+        &self,
+        prefix: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<super::mount_lease::selected_scratch_volume::SelectedScratchVolume, PhysicalRootError> {
+        super::mount_lease::selected_scratch_volume::initialize(
+            prefix,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await
+    }
     /// Pure complete-frontier preadmission. Future snapshots remain actual
     /// per-operation work; this validates every currently knowable replay fact.
     pub(in crate::runtime) fn validate_frontier_request(
