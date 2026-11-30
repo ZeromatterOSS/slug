@@ -1,23 +1,26 @@
-//! The process worker owns interpreter requests until native attachment ends.
+//! The worker owns immutable runtime reads until the selected helper is reaped.
 use super::super::mount_lease::selected_runtime_volume::OpenChannel;
 use super::*;
 
-pub(super) struct InterpreterBroker {
+pub(super) struct SelectedBroker {
     channel: OpenChannel,
     served: usize,
+    payload: bool,
+    closed: bool,
     _credit: resources::ResourceCredit,
 }
 
-impl InterpreterBroker {
+impl SelectedBroker {
     pub(super) fn start(
         owner: &impl ProcessLaunch,
         control: BorrowedFd<'_>,
         successor: &Frame,
     ) -> Result<Option<Self>, PhysicalRootError> {
-        if owner.selected_interpreters().is_empty() {
+        let payload = owner.mode() == RunMode::ExecuteSelectedWorkspace;
+        if owner.selected_interpreters().is_empty() && !payload {
             return Ok(None);
         }
-        if owner.mode() != RunMode::AttachSelectedWorkspace {
+        if !owner.mode().selected_workspace() {
             return Err(PhysicalRootError::Mode);
         }
         let credit = owner.resources().reserve(
@@ -37,6 +40,8 @@ impl InterpreterBroker {
         Ok(Some(Self {
             channel,
             served: 0,
+            payload,
+            closed: false,
             _credit: credit,
         }))
     }
@@ -46,27 +51,39 @@ impl InterpreterBroker {
         owner: &impl ProcessLaunch,
         stop: &AtomicBool,
     ) -> Result<(), PhysicalRootError> {
-        let Some(expected) = owner.selected_interpreters().get(self.served) else {
+        let expected = owner.selected_interpreters().get(self.served);
+        if self.closed || (expected.is_none() && !self.payload) {
             return Ok(());
-        };
+        }
         let ready = self.channel.try_serve(|path| {
-            if path != expected.as_c_str() {
+            if expected.is_some_and(|expected| path != expected.as_c_str()) {
                 return Err(invalid("unexpected selected interpreter spelling"));
             }
             match owner.selected_read(path, &|| !stop.load(Ordering::Acquire)) {
                 Ok(OpenResult::File(file)) => Ok(OpenResult::File(file)),
+                Ok(OpenResult::Missing(reason)) if expected.is_none() => {
+                    Ok(OpenResult::Missing(reason))
+                }
                 Err(PhysicalRootError::Io(error)) => Err(error),
-                _ => Err(invalid("selected interpreter lacks a sealed executable")),
+                _ if expected.is_some() => {
+                    Err(invalid("selected interpreter lacks a sealed executable"))
+                }
+                _ => Err(invalid("selected runtime path lacks a certified read")),
             }
-        })?;
-        if ready.is_ready() {
-            self.served += 1;
+        });
+        match ready {
+            Ok(std::task::Poll::Ready(())) if expected.is_some() => self.served += 1,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && expected.is_none() => {
+                self.closed = true;
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(())
     }
 
     pub(super) fn pending_fd(&self, count: usize) -> i32 {
-        if self.served < count {
+        if !self.closed && (self.served < count || self.payload) {
             self.channel.as_fd().as_raw_fd()
         } else {
             -1

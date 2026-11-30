@@ -29,7 +29,7 @@ pub(super) fn attach(
     incoming: Vec<File>,
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
-) -> Result<()> {
+) -> Result<Option<(u64, u64)>> {
     let [original, token, owner]: [File; 3] = incoming.try_into().map_err(|_| invalid(STAGE))?;
     let _io = resources
         .reserve(IO_SCRATCH, wire::MAX_SELECTED_OVERLAYS + 5, 0)
@@ -82,6 +82,7 @@ pub(super) fn attach(
         return Err(invalid(STAGE));
     }
     let root = RootIo::new(&scratch.file, LEAF_IO).map_err(at)?;
+    let mut executable = None;
     for (path, sealed, token) in leaves {
         scope.check().map_err(|_| invalid(STAGE))?;
         let target = root.open_read_regular(path).map_err(at)?;
@@ -125,9 +126,17 @@ pub(super) fn attach(
             return Err(invalid(STAGE));
         }
         check_readonly(&leaf)?;
+        if let Some(program) = plan.argv.first()
+            && Path::new(std::ffi::OsStr::from_bytes(program.as_bytes()))
+                .strip_prefix(wire::SELECTED_SCRATCH_ROOT)
+                .ok()
+                == Some(path)
+        {
+            executable = Some((actual.dev(), actual.ino()));
+        }
     }
     scope.check().map_err(|_| invalid(STAGE))?;
-    Ok(())
+    Ok(executable)
 }
 
 /// The caller has closed setup FDs and selected the assembled root as cwd.
@@ -147,10 +156,9 @@ pub(super) fn switch_root(expected: RootIdentity) -> Result<()> {
 
 /// The kernel resolves PT_INTERP itself. Before execute can use this root,
 /// verify that the observed spelling names the same sealed executable here.
-pub(super) fn check_interpreters(plan: &RunPlan, broker: File, deadline: Instant) -> Result<()> {
+pub(super) fn check_interpreters(plan: &RunPlan, broker: &mut OpenChannel) -> Result<()> {
     const STAGE: u64 = 19;
     let io = |error| failure(STAGE, error);
-    let mut broker = OpenChannel::new(broker, plan.nonce, plan.index, deadline).map_err(io)?;
     let root = File::open("/").map_err(io)?;
     let how = OpenHow::new()
         .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
@@ -174,4 +182,35 @@ pub(super) fn check_interpreters(plan: &RunPlan, broker: File, deadline: Instant
         }
     }
     Ok(())
+}
+
+pub(super) fn open_executable(plan: &RunPlan, expected: (u64, u64)) -> Result<File> {
+    const STAGE: u64 = 20;
+    let io = |error| failure(STAGE, error);
+    let root = File::open("/").map_err(io)?;
+    let how = |flags| {
+        OpenHow::new()
+            .flags(flags | OFlag::O_PATH | OFlag::O_CLOEXEC)
+            .resolve(
+                ResolveFlag::RESOLVE_IN_ROOT
+                    | ResolveFlag::RESOLVE_NO_SYMLINKS
+                    | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+            )
+    };
+    let cwd =
+        openat2(&root, plan.cwd.as_c_str(), how(OFlag::O_DIRECTORY)).map_err(|e| io(e.into()))?;
+    checked(STAGE, unsafe { libc::fchdir(cwd.as_raw_fd()) })?;
+    let file = File::from(
+        openat2(&root, plan.argv[0].as_c_str(), how(OFlag::empty())).map_err(|e| io(e.into()))?,
+    );
+    let metadata = file.metadata().map_err(io)?;
+    let flags = readonly::check_readonly(&file).map_err(|e| native(STAGE, e))?;
+    if !metadata.is_file()
+        || metadata.mode() & 0o111 == 0
+        || (metadata.dev(), metadata.ino()) != expected
+        || flags & libc::ST_NOEXEC as u64 != 0
+    {
+        return Err(invalid(STAGE));
+    }
+    Ok(file)
 }

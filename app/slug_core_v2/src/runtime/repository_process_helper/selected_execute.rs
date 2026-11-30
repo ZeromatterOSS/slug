@@ -1,0 +1,224 @@
+//! Inactive single-child execution in the assembled selected workspace.
+use std::os::fd::OwnedFd;
+use std::task::Poll;
+
+use nix::sys::socket::AddressFamily;
+use nix::sys::socket::SockFlag;
+use nix::sys::socket::SockType;
+use nix::sys::socket::socketpair;
+
+use super::super::selected_runtime_volume::OpenChannel;
+use super::trace::ForkedTrace;
+use super::trace::OpenListener;
+use super::trace::TraceEvent;
+use super::trace::TraceGroup;
+use super::trace::TraceProc;
+use super::*;
+
+const STAGE: u64 = 21;
+use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
+
+fn child(
+    executable: File,
+    channel: OwnedFd,
+    handoff: &Frame,
+    argv: &[*const libc::c_char],
+    env: &[*const libc::c_char],
+) -> ! {
+    let prepare = || -> io::Result<()> {
+        let listener = OpenListener::install()?;
+        wire::send(channel.as_fd(), handoff, &[listener.as_fd()])
+    };
+    let result = prepare();
+    drop(channel);
+    if result.is_ok()
+        && unsafe { libc::close(wire::CONTROL_FD) } == 0
+        && supervisor::reset_child_signals().is_ok()
+        && unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) } == 0
+        && trace::stop_for_parent().is_ok()
+    {
+        unsafe {
+            libc::syscall(
+                libc::SYS_execveat,
+                executable.as_raw_fd() as libc::c_long,
+                c"".as_ptr(),
+                argv.as_ptr(),
+                env.as_ptr(),
+                libc::AT_EMPTY_PATH as libc::c_long,
+            );
+        }
+    }
+    unsafe { libc::_exit(125) }
+}
+
+fn listener(socket: OwnedFd, frame: &Frame, deadline: Instant) -> io::Result<OpenListener> {
+    loop {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match wire::receive(socket.as_fd()) {
+            Ok((actual, files)) if actual == *frame => {
+                let [file] = files.try_into().map_err(|_| io::ErrorKind::InvalidData)?;
+                return OpenListener::received(file);
+            }
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) fn run(
+    plan: &RunPlan,
+    executable: File,
+    proc: TraceProc,
+    mut broker: OpenChannel,
+    deadline: Instant,
+) -> Result<i32> {
+    let at = |error| failure(STAGE, error);
+    let pointers = |values: &[CString]| -> Vec<_> {
+        values
+            .iter()
+            .map(|value| value.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect()
+    };
+    let argv = pointers(&plan.argv);
+    let env = pointers(&plan.env);
+    let handoff = Frame::new(Kind::Ready, plan.nonce, plan.index);
+    let (local, remote) = socketpair(
+        AddressFamily::Unix,
+        SockType::SeqPacket,
+        None,
+        SockFlag::SOCK_CLOEXEC,
+    )
+    .map_err(|error| at(error.into()))?;
+    let mut group = match TraceGroup::fork(deadline, proc).map_err(at)? {
+        ForkedTrace::Child => {
+            drop(local);
+            drop(broker);
+            child(executable, remote, &handoff, &argv, &env);
+        }
+        ForkedTrace::Parent(group) => group,
+    };
+    let executable_fd = executable.as_raw_fd() as u64;
+    drop(executable);
+    drop(remote);
+    // Only the tracee can keep the capture writers alive.
+    unsafe {
+        libc::close(1);
+        libc::close(2);
+    }
+    group
+        .bind_open_listener(listener(local, &handoff, deadline).map_err(at)?)
+        .map_err(at)?;
+    supervise(group, executable_fd, &mut broker).map_err(at)
+}
+
+fn denied() -> io::Error {
+    io::Error::from_raw_os_error(libc::EPERM)
+}
+
+fn supervise(
+    mut group: TraceGroup,
+    executable_fd: u64,
+    broker: &mut OpenChannel,
+) -> io::Result<i32> {
+    let mut exec_entry = false;
+    let mut running = false;
+    let mut terminal = None;
+    loop {
+        match group.poll()? {
+            Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Ready(TraceEvent::Initial(task) | TraceEvent::SyscallExit { task, .. }) => {
+                if exec_entry && !running {
+                    return Err(denied());
+                }
+                if group.resume(task, false)?.is_pending() {
+                    return Err(denied());
+                }
+            }
+            Poll::Ready(TraceEvent::SyscallEntry(task)) => {
+                let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
+                    return Err(denied());
+                };
+                if !running {
+                    let call = entry.call();
+                    let [fd, _, _, _, flags, _] = call.args;
+                    let mut byte = [0];
+                    if exec_entry
+                        || call.number != libc::SYS_execveat as u32
+                        || fd != executable_fd
+                        || flags != libc::AT_EMPTY_PATH as u64
+                        || !entry.read_c_string(1, &mut byte)?.is_empty()
+                    {
+                        return Err(denied());
+                    }
+                    entry.allow()?;
+                    exec_entry = true;
+                } else {
+                    admit(entry, broker)?;
+                }
+            }
+            Poll::Ready(TraceEvent::Exec(task)) if exec_entry && !running => {
+                running = true;
+                if group.resume(task, false)?.is_pending() {
+                    return Err(denied());
+                }
+            }
+            Poll::Ready(TraceEvent::Exit { status, .. }) if running && libc::WIFEXITED(status) => {
+                terminal = Some(status);
+            }
+            Poll::Ready(TraceEvent::Reaped) => return terminal.ok_or_else(denied),
+            _ => return Err(denied()),
+        }
+    }
+}
+
+fn admit(mut entry: trace::ExclusiveEntry<'_>, broker: &mut OpenChannel) -> io::Result<()> {
+    let call = entry.call();
+    let [arg0, _, arg2, arg3, arg4, _] = call.args;
+    match i64::from(call.number) {
+        libc::SYS_openat => return entry.broker_read_open(|path| broker.request(path)),
+        // Bootstrap transferred only stdio and the exec descriptor. The latter
+        // is CLOEXEC. The broker introduces only immutable regular files.
+        libc::SYS_write | libc::SYS_writev if matches!(arg0, 1 | 2) => {}
+        libc::SYS_read
+        | libc::SYS_readv
+        | libc::SYS_pread64
+        | libc::SYS_fstat
+        | libc::SYS_lseek
+        | libc::SYS_close
+            if arg0 < FD_LIMIT => {}
+        libc::SYS_newfstatat if arg0 < FD_LIMIT && arg3 == libc::AT_EMPTY_PATH as u64 => {
+            if !entry.read_c_string(1, &mut [0])?.is_empty() {
+                return Err(denied());
+            }
+        }
+        libc::SYS_fcntl
+            if arg0 < FD_LIMIT
+                && matches!(arg2, 0 | 1)
+                && matches!(
+                    i32::try_from(call.args[1]),
+                    Ok(libc::F_GETFD | libc::F_GETFL | libc::F_SETFD)
+                ) => {}
+        libc::SYS_mmap
+            if arg3 & libc::MAP_TYPE as u64 == libc::MAP_PRIVATE as u64
+                && (arg3 & libc::MAP_ANONYMOUS as u64 != 0 || arg4 < FD_LIMIT) => {}
+        libc::SYS_brk
+        | libc::SYS_mprotect
+        | libc::SYS_munmap
+        | libc::SYS_arch_prctl
+        | libc::SYS_set_tid_address
+        | libc::SYS_set_robust_list
+        | libc::SYS_rseq
+        | libc::SYS_rt_sigaction
+        | libc::SYS_rt_sigprocmask
+        | libc::SYS_exit
+        | libc::SYS_exit_group => {}
+        _ => return Err(denied()),
+    }
+    entry.allow()
+}

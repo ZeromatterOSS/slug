@@ -194,6 +194,22 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
         assert_eq!(decoded.selected_overlays, p.selected_overlays);
         assert_eq!(decoded.selected_interpreters, p.selected_interpreters);
 
+        if mode == RunMode::AttachSelectedWorkspace {
+            p.mode = RunMode::ExecuteSelectedWorkspace;
+            p.cwd = CString::new(SELECTED_SCRATCH_ROOT).unwrap();
+            p.argv.push(p.selected_overlays[0].clone());
+            assert!(
+                RunPlan::decode(&p.encode().unwrap())
+                    .unwrap()
+                    .mode
+                    .has_payload()
+            );
+            p.argv[0] = CString::new("/bin/unowned").unwrap();
+            assert!(p.encode().is_err());
+            p.mode = mode;
+            p.cwd = p.display.clone();
+            p.argv.clear();
+        }
         p.argv.push(CString::new("/bin/sh").unwrap());
         assert!(p.encode().is_err());
         p.argv.clear();

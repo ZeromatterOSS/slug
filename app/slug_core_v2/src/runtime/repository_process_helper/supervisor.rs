@@ -152,6 +152,22 @@ fn child_error_fd(fd: i32, stage: u64, errno: i32) -> ! {
     }
     unsafe { libc::_exit(127) }
 }
+pub(super) fn reset_child_signals() -> io::Result<()> {
+    // Rust startup ignores SIGPIPE. Restore its ordinary payload disposition.
+    let mut disposition = unsafe { std::mem::zeroed::<libc::sigaction>() };
+    disposition.sa_sigaction = libc::SIG_DFL;
+    unsafe { libc::sigemptyset(&mut disposition.sa_mask) };
+    if unsafe { libc::sigaction(libc::SIGPIPE, &disposition, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+    unsafe { libc::sigemptyset(&mut mask) };
+    if unsafe { libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn child_exec(
     executables: &[CString],
     argv: &[*const libc::c_char],
@@ -177,28 +193,8 @@ fn child_exec(
                 .unwrap_or(libc::EIO),
         );
     }
-    // Rust startup ignores SIGPIPE. Restore ordinary payload disposition;
-    // this helper never installed any payload-specific signal handlers.
-    let mut disposition = unsafe { std::mem::zeroed::<libc::sigaction>() };
-    disposition.sa_sigaction = libc::SIG_DFL;
-    unsafe { libc::sigemptyset(&mut disposition.sa_mask) };
-    if unsafe { libc::sigaction(libc::SIGPIPE, &disposition, std::ptr::null_mut()) } != 0 {
-        child_error(
-            9,
-            io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO),
-        );
-    }
-    let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
-    unsafe { libc::sigemptyset(&mut mask) };
-    if unsafe { libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut()) } != 0 {
-        child_error(
-            9,
-            io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO),
-        );
+    if let Err(error) = reset_child_signals() {
+        child_error(9, error.raw_os_error().unwrap_or(libc::EIO));
     }
     if let Err(error) = install(policy) {
         child_error(13, error.raw_os_error().unwrap_or(libc::EIO));

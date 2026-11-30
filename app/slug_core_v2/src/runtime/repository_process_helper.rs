@@ -15,6 +15,8 @@ use wire::RunPlan;
 use super::*;
 use crate::runtime::repository_process_wire as wire;
 
+#[path = "repository_process_helper/selected_execute.rs"]
+mod selected_execute;
 #[path = "repository_process_helper/selected_workspace.rs"]
 mod selected_workspace;
 #[path = "repository_process_helper/setup.rs"]
@@ -269,7 +271,8 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         RunMode::InitializeSelectedScratch => wire::SELECTED_SCRATCH_QUOTA,
         RunMode::InitializeSelectedRuntime
         | RunMode::FinalizeSelectedRuntime
-        | RunMode::AttachSelectedWorkspace => wire::SELECTED_RUNTIME_QUOTA,
+        | RunMode::AttachSelectedWorkspace
+        | RunMode::ExecuteSelectedWorkspace => wire::SELECTED_RUNTIME_QUOTA,
         RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
             quota(RepositoryWorkspaceMode::Archive)
         }
@@ -280,9 +283,10 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     if plan.mode == RunMode::FinalizeSelectedRuntime {
         setup::seal_runtime(plan)?;
     }
-    let successor = if plan.mode == RunMode::AttachSelectedWorkspace {
+    let mut executable = None;
+    let successor = if plan.mode.selected_workspace() {
         let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
-        selected_workspace::attach(plan, root, incoming, &resources, &scope)?;
+        executable = selected_workspace::attach(plan, root, incoming, &resources, &scope)?;
         clone_attached_tree(
             root,
             Path::new(wire::SELECTED_RUNTIME_ROOT),
@@ -330,7 +334,11 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     transfer_views(plan, &resources, &scope, deadline)?;
     receive(plan, Kind::Ack, 0, deadline)?;
     setup::finish_mounts(plan)?;
-    setup::cwd(plan, root, &resources, &scope)?;
+    if plan.mode == RunMode::ExecuteSelectedWorkspace {
+        checked(14, unsafe { libc::fchdir(root.as_raw_fd()) })?;
+    } else {
+        setup::cwd(plan, root, &resources, &scope)?;
+    }
     drop(successor);
     drop(initial);
     drop(attached);
@@ -339,16 +347,32 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         unsafe { libc::syscall(libc::SYS_close_range, 4u32, u32::MAX, 0u32) } as i32,
     )?;
     setup::single_thread()?;
-    if plan.mode == RunMode::AttachSelectedWorkspace {
+    let proc = if plan.mode == RunMode::ExecuteSelectedWorkspace {
+        Some(trace::TraceProc::pin().map_err(|error| failure(20, error))?)
+    } else {
+        None
+    };
+    if plan.mode.selected_workspace() {
         selected_workspace::switch_root(a)?;
     }
     setup::retire_privileges()?;
     setup::limits(plan.timeout_millis)?;
-    if !plan.selected_interpreters.is_empty() {
+    if !plan.selected_interpreters.is_empty() || proc.is_some() {
         let [broker]: [File; 1] = receive(plan, Kind::SelectedBroker, 1, deadline)?
             .try_into()
             .map_err(|_| invalid(19))?;
-        selected_workspace::check_interpreters(plan, broker, deadline)?;
+        let mut broker = super::selected_runtime_volume::OpenChannel::new(
+            broker, plan.nonce, plan.index, deadline,
+        )
+        .map_err(|error| failure(19, error))?;
+        selected_workspace::check_interpreters(plan, &mut broker)?;
+        if let Some(proc) = proc {
+            let executable =
+                selected_workspace::open_executable(plan, executable.ok_or_else(|| invalid(20))?)?;
+            let status = selected_execute::run(plan, executable, proc, broker, deadline)?;
+            send(plan, Kind::Done, [status as u64, 1, 0, 0, 0, 0, 0, 0], &[])?;
+            return Ok(());
+        }
     }
     if !plan.mode.has_payload() {
         let mut status = 0;

@@ -25,6 +25,7 @@ use std::time::Instant;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
+use slug_bzlmod_v2::SelectedScratchProcessCall;
 use wire::Frame;
 use wire::Kind;
 use wire::RunMode;
@@ -87,6 +88,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
     }
     fn selected_interpreters(&self) -> &[CString] {
         &[]
+    }
+    fn selected_process(&self) -> Option<&SelectedScratchProcessCall> {
+        None
     }
     fn selected_read(
         &self,
@@ -253,6 +257,70 @@ fn environment(
     }
     Ok(())
 }
+
+enum Payload<'a> {
+    General(&'a slug_bzlmod_v2::RepositoryWorkspaceExecute),
+    Selected(&'a SelectedScratchProcessCall),
+}
+
+impl Payload<'_> {
+    fn cwd(&self) -> &str {
+        match self {
+            Self::General(e) => e.working_directory().path_str(),
+            Self::Selected(e) => e.cwd(),
+        }
+    }
+
+    fn timeout_seconds(&self) -> Result<u64, PhysicalRootError> {
+        match self {
+            Self::General(e) => {
+                u64::try_from(e.timeout_seconds()).map_err(|_| PhysicalRootError::Mode)
+            }
+            Self::Selected(e) => Ok(e.timeout_seconds()),
+        }
+    }
+
+    fn args(
+        &self,
+        mut visit: impl FnMut(&str) -> Result<(), PhysicalRootError>,
+    ) -> Result<(), PhysicalRootError> {
+        match self {
+            Self::General(e) => e.argv().iter().try_for_each(|arg| visit(arg.text())),
+            Self::Selected(e) => e
+                .arguments()
+                .iter()
+                .try_for_each(|arg| visit(arg.spelling())),
+        }
+    }
+
+    fn environment(
+        &self,
+        mut visit: impl FnMut(&str, &str) -> Result<(), PhysicalRootError>,
+    ) -> Result<(), PhysicalRootError> {
+        match self {
+            Self::General(e) => environment(e, visit),
+            Self::Selected(e) => {
+                let inherited = e.inherited_environment();
+                for entry in inherited.iter() {
+                    if !e
+                        .environment()
+                        .iter()
+                        .any(|change| change.name() == entry.name())
+                    {
+                        visit(entry.name(), entry.value())?;
+                    }
+                }
+                for change in e.environment() {
+                    if let Some(value) = change.value() {
+                        visit(change.name(), value)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 fn plan<L: ProcessLaunch>(
     launch: &L,
     mirrors: Vec<wire::MirrorEntry>,
@@ -260,17 +328,21 @@ fn plan<L: ProcessLaunch>(
 ) -> Result<RunPlan, PhysicalRootError> {
     let display = launch.display_root().as_path().as_os_str().as_bytes();
     let workspace = launch.workspace().as_path().as_os_str().as_bytes();
-    let execute = match launch.request() {
-        Some(request) => match request.operation() {
-            RepositoryWorkspaceOperation::Execute(e) => Some(e),
+    let execute = match (launch.request(), launch.selected_process()) {
+        (Some(request), None) => match request.operation() {
+            RepositoryWorkspaceOperation::Execute(e) => Some(Payload::General(e)),
             _ => return Err(PhysicalRootError::Mode),
         },
-        None => None,
+        (None, Some(selected)) if launch.mode() == RunMode::ExecuteSelectedWorkspace => {
+            Some(Payload::Selected(selected))
+        }
+        (None, None) => None,
+        _ => return Err(PhysicalRootError::Mode),
     };
     if launch.mode().has_payload() != execute.is_some() {
         return Err(PhysicalRootError::Mode);
     }
-    let cwd = execute.map_or(display, |e| e.working_directory().path_str().as_bytes());
+    let cwd = execute.as_ref().map_or(display, |e| e.cwd().as_bytes());
     // Forecast BEFORE cloning a single request string or making env="key=value".
     // The codec header has42bytes, three item lengths, two array counts and one
     // mirror count. Item/mirror payload arithmetic is checked against MAX_PLAN.
@@ -279,14 +351,16 @@ fn plan<L: ProcessLaunch>(
     forecast.item(workspace.len())?;
     forecast.item(cwd.len())?;
     let mut env_count = 0usize;
-    if let Some(e) = execute {
-        if e.argv().len() > wire::MAX_ITEMS {
-            return Err(PhysicalRootError::Resource);
-        }
-        for arg in e.argv() {
-            forecast.item(arg.text().len())?;
-        }
-        environment(e, |name, value| {
+    let mut arg_count = 0usize;
+    if let Some(e) = &execute {
+        e.args(|arg| {
+            arg_count = arg_count
+                .checked_add(1)
+                .filter(|n| *n <= wire::MAX_ITEMS)
+                .ok_or(PhysicalRootError::Resource)?;
+            forecast.item(arg.len())
+        })?;
+        e.environment(|name, value| {
             env_count = env_count
                 .checked_add(1)
                 .filter(|n| *n <= wire::MAX_ITEMS)
@@ -311,7 +385,7 @@ fn plan<L: ProcessLaunch>(
         forecast.item(view.display.as_bytes().len())?;
         forecast.raw(32)?;
     }
-    if launch.mode() == RunMode::AttachSelectedWorkspace {
+    if launch.mode().selected_workspace() {
         forecast.raw(8)?;
         for path in launch
             .selected_overlays()
@@ -332,9 +406,8 @@ fn plan<L: ProcessLaunch>(
             .as_millis(),
     )
     .map_err(|_| PhysicalRootError::Resource)?;
-    let requested = if let Some(e) = execute {
-        u64::try_from(e.timeout_seconds())
-            .map_err(|_| PhysicalRootError::Mode)?
+    let requested = if let Some(e) = &execute {
+        e.timeout_seconds()?
             .checked_mul(1000)
             .ok_or(PhysicalRootError::Resource)?
     } else {
@@ -351,15 +424,16 @@ fn plan<L: ProcessLaunch>(
     let cstring = |s: &[u8]| CString::new(s).map_err(|_| failure("invalid execution string"));
     let mut argv = Vec::new();
     let mut env = Vec::new();
-    if let Some(e) = execute {
-        argv.try_reserve_exact(e.argv().len())
+    if let Some(e) = &execute {
+        argv.try_reserve_exact(arg_count)
             .map_err(|_| PhysicalRootError::Resource)?;
-        for arg in e.argv() {
-            argv.push(cstring(arg.text().as_bytes())?);
-        }
+        e.args(|arg| {
+            argv.push(cstring(arg.as_bytes())?);
+            Ok(())
+        })?;
         env.try_reserve_exact(env_count)
             .map_err(|_| PhysicalRootError::Resource)?;
-        environment(e, |name, value| {
+        e.environment(|name, value| {
             let mut bytes = Vec::new();
             bytes
                 .try_reserve_exact(name.len() + 1 + value.len())
@@ -558,7 +632,7 @@ struct Driver<L: ProcessLaunch> {
     mirror: Option<spawn::HostMirror>,
     plan: Option<RunPlan>,
     credit: Option<resources::ResourceCredit>,
-    selected_broker: Option<selected_broker::InterpreterBroker>,
+    selected_broker: Option<selected_broker::SelectedBroker>,
 }
 impl<L: ProcessLaunch> Drop for Driver<L> {
     fn drop(&mut self) {
@@ -780,7 +854,7 @@ fn drive<L: ProcessLaunch>(
                                 &Frame::new(Kind::Ack, frame.nonce, frame.index),
                                 &[],
                             )?;
-                            driver.selected_broker = selected_broker::InterpreterBroker::start(
+                            driver.selected_broker = selected_broker::SelectedBroker::start(
                                 owner,
                                 child.control.as_fd(),
                                 &frame,

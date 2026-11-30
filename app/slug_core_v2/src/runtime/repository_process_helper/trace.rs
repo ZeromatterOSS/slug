@@ -12,6 +12,7 @@ use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 
 #[path = "trace_entry.rs"]
 mod entry;
+pub(super) use entry::ExclusiveEntry;
 
 #[path = "trace_open.rs"]
 mod open;

@@ -5,6 +5,7 @@ use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
 
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
+use slug_bzlmod_v2::SelectedScratchProcessCall;
 use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
@@ -50,6 +51,7 @@ struct Volume {
     scratch: Option<SelectedScratchVolume>,
     credit: resources::ResourceCredit,
     retirement: RepositoryWorkspaceRetirementGuard,
+    capture: Option<ReapedCapture>,
 }
 
 pub(in crate::runtime::repository_physical_root) async fn install(
@@ -164,9 +166,19 @@ impl SelectedWorkspace {
     pub(in crate::runtime) fn scratch_for_test(&self) -> &SelectedScratchVolume {
         self.volume.scratch.as_ref().expect("paired scratch owner")
     }
+
+    pub(in crate::runtime) fn output_for_test(&self) -> (i32, &[u8], &[u8]) {
+        let capture = self
+            .volume
+            .capture
+            .as_ref()
+            .expect("reaped selected execution");
+        (capture.return_code(), capture.stdout(), capture.stderr())
+    }
 }
 
 pub(in crate::runtime::repository_physical_root) async fn attach(
+    mode: RunMode,
     scratch: SelectedScratchVolume,
     runtime: SelectedRuntimeVolume,
     scope: &Arc<SourceServiceScope>,
@@ -175,6 +187,9 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<SelectedWorkspace, PhysicalRootError> {
+    if !mode.selected_workspace() {
+        return Err(PhysicalRootError::Mode);
+    }
     check(scope, active)?;
     check_bank(scope, resources)?;
     if !Arc::ptr_eq(scope, &runtime.scope) || runtime.volume.scratch.is_some() {
@@ -249,7 +264,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         paths.push(CString::new(path).map_err(|_| PhysicalRootError::Snapshot)?);
     }
     let setup = Setup {
-        mode: RunMode::AttachSelectedWorkspace,
+        mode,
         prior: Some(runtime.volume.root),
         initial_namespace: None,
         candidate: None,
@@ -355,6 +370,22 @@ impl ProcessLaunch for Setup {
             .map_or(&[], |checks| &checks.paths)
     }
 
+    fn selected_process(&self) -> Option<&SelectedScratchProcessCall> {
+        if self.mode != RunMode::ExecuteSelectedWorkspace {
+            return None;
+        }
+        Some(
+            self.interpreters
+                .as_ref()?
+                .facts
+                .profile()
+                .tool_sources()
+                .prefix()
+                .prefix()
+                .process(),
+        )
+    }
+
     fn selected_read(
         &self,
         path: &CStr,
@@ -445,18 +476,19 @@ impl ProcessLaunch for Setup {
             capture
                 .binding()
                 .verify_initialize(root_identity, self.mode)?;
-        } else if self.mode == RunMode::AttachSelectedWorkspace {
+        } else if self.mode.selected_workspace() {
             capture
                 .binding()
-                .verify_selected_attachment(root_identity)?;
+                .verify_selected_attachment(root_identity, self.mode)?;
         } else {
             capture
                 .binding()
                 .verify_finalize(root_identity, self.mode)?;
         }
-        if capture.return_code() != 0
-            || !capture.stdout().is_empty()
-            || !capture.stderr().is_empty()
+        if !self.mode.has_payload()
+            && (capture.return_code() != 0
+                || !capture.stdout().is_empty()
+                || !capture.stderr().is_empty())
         {
             return Err(PhysicalRootError::Snapshot);
         }
@@ -465,6 +497,7 @@ impl ProcessLaunch for Setup {
             scratch: self.scratch,
             credit: self.credit,
             retirement: self.guard,
+            capture: self.mode.has_payload().then_some(capture),
         })
     }
 }

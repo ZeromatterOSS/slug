@@ -46,6 +46,7 @@ pub(super) enum RunMode {
     InitializeSelectedRuntime = 8,
     FinalizeSelectedRuntime = 9,
     AttachSelectedWorkspace = 10,
+    ExecuteSelectedWorkspace = 11,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -57,7 +58,16 @@ impl RunMode {
         )
     }
     pub fn has_payload(self) -> bool {
-        matches!(self, Self::FirstExecute | Self::ContinueExecute)
+        matches!(
+            self,
+            Self::FirstExecute | Self::ContinueExecute | Self::ExecuteSelectedWorkspace
+        )
+    }
+    pub fn selected_workspace(self) -> bool {
+        matches!(
+            self,
+            Self::AttachSelectedWorkspace | Self::ExecuteSelectedWorkspace
+        )
     }
     pub fn is_finalize(self) -> bool {
         matches!(
@@ -79,7 +89,8 @@ impl RunMode {
             Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
             Self::InitializeSelectedRuntime
             | Self::FinalizeSelectedRuntime
-            | Self::AttachSelectedWorkspace => Some(SELECTED_RUNTIME_ROOT),
+            | Self::AttachSelectedWorkspace
+            | Self::ExecuteSelectedWorkspace => Some(SELECTED_RUNTIME_ROOT),
             _ => None,
         }
     }
@@ -98,6 +109,7 @@ impl TryFrom<u8> for RunMode {
             8 => Ok(Self::InitializeSelectedRuntime),
             9 => Ok(Self::FinalizeSelectedRuntime),
             10 => Ok(Self::AttachSelectedWorkspace),
+            11 => Ok(Self::ExecuteSelectedWorkspace),
             _ => Err(invalid()),
         }
     }
@@ -173,6 +185,7 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
 impl RunPlan {
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
+        let selected_exec = self.mode == RunMode::ExecuteSelectedWorkspace;
         let selected = self.mode.selected_root();
         let mut scaffold = if let Some(selected) = selected {
             if display != selected.as_bytes() {
@@ -184,7 +197,14 @@ impl RunPlan {
         };
         if !absolute(self.workspace.as_bytes())
             || !absolute(self.cwd.as_bytes())
-            || !beneath(self.cwd.as_bytes(), display)
+            || !beneath(
+                self.cwd.as_bytes(),
+                if selected_exec {
+                    SELECTED_SCRATCH_ROOT.as_bytes()
+                } else {
+                    display
+                },
+            )
             || !(1..=27000).contains(&self.timeout_millis)
             || self.argv.len() > MAX_ITEMS
             || self.env.len() > MAX_ITEMS
@@ -193,11 +213,12 @@ impl RunPlan {
             || (self.mode.has_payload() && self.argv.is_empty())
             || (!self.mode.has_payload() && self.cwd != self.display)
             || self.views.len() > MAX_VIEWS
-            || (!self.mode.has_payload() && !self.views.is_empty())
+            || ((!self.mode.has_payload() || selected_exec) && !self.views.is_empty())
+            || (selected_exec && self.index != 0)
         {
             return Err(invalid());
         }
-        if self.mode == RunMode::AttachSelectedWorkspace {
+        if self.mode.selected_workspace() {
             if self.selected_overlays.is_empty()
                 || self.selected_overlays.len() > MAX_SELECTED_OVERLAYS
                 || self.selected_interpreters.len() > MAX_SELECTED_INTERPRETERS
@@ -216,6 +237,9 @@ impl RunPlan {
                 {
                     return Err(invalid());
                 }
+            }
+            if selected_exec && !self.selected_overlays.contains(&self.argv[0]) {
+                return Err(invalid());
             }
             for (index, interpreter) in self.selected_interpreters.iter().enumerate() {
                 let path = interpreter.as_bytes();
@@ -373,7 +397,7 @@ impl RunPlan {
                 bytes.extend_from_slice(&number.to_le_bytes());
             }
         }
-        if self.mode == RunMode::AttachSelectedWorkspace {
+        if self.mode.selected_workspace() {
             for paths in [&self.selected_overlays, &self.selected_interpreters] {
                 if bytes.len() > MAX_PLAN - 4 {
                     return Err(invalid());
@@ -478,8 +502,7 @@ impl RunPlan {
                 mount: u64::from_le_bytes(c.take(8)?.try_into().unwrap()),
             });
         }
-        let (selected_overlays, selected_interpreters) = if mode == RunMode::AttachSelectedWorkspace
-        {
+        let (selected_overlays, selected_interpreters) = if mode.selected_workspace() {
             (
                 c.array(MAX_SELECTED_OVERLAYS)?,
                 c.array(MAX_SELECTED_INTERPRETERS)?,
@@ -851,6 +874,9 @@ pub(super) fn receive_body(
             }
             c = libc::CMSG_NXTHDR(&msg, c);
         }
+    }
+    if n == 0 && count == 0 && !bad && msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
     if bad
         || msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0

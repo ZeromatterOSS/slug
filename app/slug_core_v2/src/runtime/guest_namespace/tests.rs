@@ -1813,3 +1813,7 @@ mod data;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "open_probe.rs"]
 mod open_probe;
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "execute_probe.rs"]
+mod execute_probe;
