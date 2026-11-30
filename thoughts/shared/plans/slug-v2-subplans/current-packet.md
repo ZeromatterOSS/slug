@@ -39,8 +39,7 @@ and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
 [Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed path and Host cells. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
-[Path retries][native-retry-cohorts] spent 688 ms in graph. Batching and Lstat
-trials at `f8e5368b4`, lines 75–78.
+[Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
 [CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
@@ -182,7 +181,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [scoped-materialization]: wp1225-materialization-slot-history-2026-11-29.json
 [retry-inputs]: wp1225-native-environment-cells-2026-11-29.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
-[native-retry-cohorts]: wp1225-native-retry-cohorts-2026-11-29.json
+[native-retry-cohorts]: wp1225-grouped-archive-read-census-2026-11-29.json
 [readback-phases]: wp1225-required-readback-phases-2026-11-29.json
 [readback-refill]: wp1225-required-readback-refill-2026-11-29.json
 [upload-phases]: wp1225-after-ack-source-upload-phases-2026-11-29.json

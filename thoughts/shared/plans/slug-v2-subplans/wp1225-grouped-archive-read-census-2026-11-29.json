@@ -1,0 +1,138 @@
+{
+  "source": "55d4bf6a2",
+  "prior": [
+    "wp1225-retained-gate-after-worker-2026-11-29.json",
+    "wp1225-native-retry-cohorts-2026-11-29.json",
+    "wp1225-declared-source-window-trial-2026-11-29.json",
+    "wp1225-frozen-batches-2026-11-29.json",
+    "wp1225-frozen-archive-first-read-cost-2026-11-29.json"
+  ],
+  "scope": "Rebuild the prior bounded parent discovery window with the current pinned O3 Slug. Keep actual native reads, SHA and quota charging serial. Determine their batch positions and timings from two retained protected Slug Builds after exact CrateInfo with fresh verifying NativeLink 1.7.1 stores.",
+  "image_sha256": "0b8ee7fba9fc87bdeeb0daec6ca285dedc139b6d058dad471cec83b70fccf2d3",
+  "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "compile_elapsed": "14.70s",
+  "validation": "Same pinned four worker outputs, eight complete required CAS closures, executed probe and six unchanged sealed Source backings. Temporary window and census sources removed. No new effect, receipt or budget owner.",
+  "lane_columns": [
+    "lane",
+    "build_ns",
+    "first_queue_ns",
+    "physical_batches",
+    "batches_with_first_frozen_reads",
+    "first_frozen_reads",
+    "serial_first_frozen_ns",
+    "modeled_unlimited_overlap_saved_ns",
+    "modeled_two_helpers_saved_ns",
+    "three_largest_singleton_reads [bytes,ns]"
+  ],
+  "lanes": [
+    [
+      "0-slug",
+      6590785068,
+      4839370372,
+      325,
+      11,
+      56,
+      351071395,
+      54123451,
+      36488492,
+      [
+        [
+          186887776,
+          83226196
+        ],
+        [
+          186887776,
+          80525185
+        ],
+        [
+          153291040,
+          68144437
+        ]
+      ]
+    ],
+    [
+      "1-slug",
+      6372394532,
+      4667693489,
+      325,
+      11,
+      56,
+      342490572,
+      53281368,
+      35646370,
+      [
+        [
+          186887776,
+          80291955
+        ],
+        [
+          186887776,
+          79916934
+        ],
+        [
+          153291040,
+          65464957
+        ]
+      ]
+    ]
+  ],
+  "model": "Sum the serial measured reads minus the longest read per actual batch for unlimited concurrent execution. The two-helper estimate groups eligible files in canonical batches of up to three, with a 4 MiB admission floor. Both omit scheduling, contention, custody and accounting.",
+  "decision": "Keep the existing ordered Source observations. Even unlimited overlap saves only 53–54 ms in the measured grouping. The existing two-helper Source window would model 36 ms. Three singleton reads account for 226–232 ms. The current retained Bazel latency gate stays open.",
+  "evidence_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "evidence": [
+    [
+      "/var/tmp/.fb.NPSZAT/summary.json",
+      5493,
+      "efbe309e9411df736377a059087e1f2adf13200a4f4aa8512c499a38cf5762ba"
+    ],
+    [
+      "/var/tmp/.fb.NPSZAT/0-slug/frozen-batches.json",
+      3545,
+      "c2b554fdad6106f6dca7d5f2ecd1b86d49c1584823de75c17bc1cf7a40a11468"
+    ],
+    [
+      "/var/tmp/.fb.NPSZAT/1-slug/frozen-batches.json",
+      3545,
+      "17e3812790f495240e7d0d485adc71f4e51245618f52347d002e7b9b0fdf5763"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/window.patch",
+      3871,
+      "1b182b84e612f7713b17d8454e3b152f37225cae8b5530076dbc7e6b8aa3b3be"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/path_window.rs",
+      4499,
+      "fbd86fba85f0998b3a79aa21410cc42d4b0c154072d2c1cd8272b6cb9eacbbc0"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/census.patch",
+      2103,
+      "76d8a8f6cbe43f00b16fc92dc4c8e1cd66fb4d299172ffd6c4273fe1260501f5"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/probe.rs",
+      874,
+      "5a0747bd77854d305d6dc3b1dc633a3e023b6d845bf91b1727b549492b9d83a5"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/probe-run.tail",
+      198,
+      "45fbc24f1065abbd5206e34a323cd8d48696f0597ba522c358bcc2ee04b50eff"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/verified-closures.json",
+      1785,
+      "f620d2763ecc73324c7bcd5214b6bfb5db1c3a6669e74f123b4c0e5784449548"
+    ],
+    [
+      "/var/tmp/slug-wp425-grouped-archive-reads.eYSvxi/optimization.json",
+      145,
+      "12dace402326c9157d46ab75c8c551435c6c0e0ec6d138da930070567ec3616b"
+    ]
+  ]
+}
