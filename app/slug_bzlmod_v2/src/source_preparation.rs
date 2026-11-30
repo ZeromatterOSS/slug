@@ -15728,12 +15728,12 @@ mod tests {
     fn direct_module_evaluation_structural_boundary_is_private_and_support_gated() {
         let source = include_str!("source_preparation.rs");
         let owner = source
-            .split("struct DirectLocalModuleEvaluationKey")
-            .nth(1)
+            .split_once("struct DirectLocalModuleEvaluationKey")
             .unwrap()
-            .split("pub struct RepositoryMaterializationGeneration")
-            .next()
-            .unwrap();
+            .1
+            .split_once("pub(crate) enum DirectLocalModuleSupport")
+            .unwrap()
+            .0;
         for required in [
             "DirectLocalModulePreparationKey",
             "CaptureEvaluationEvents",
