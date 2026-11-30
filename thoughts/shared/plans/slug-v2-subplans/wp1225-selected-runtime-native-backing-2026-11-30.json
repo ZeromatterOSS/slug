@@ -37,11 +37,22 @@
     "external_native_bindings": 0,
     "stopped_after": "Exact row checks and unpublished command discard"
   },
+  "descriptor_relative_attachment": {
+    "base": "9d9603974997156a2a2bcc814eac106a61e19357",
+    "profile": "Stock installed and Core O3, no wakeup candidate",
+    "compile_seconds": [9, 25],
+    "installed_image_sha256": "4f699a128536ceb7919e2880c3fc66e13e7231abcdba4b544cd551bcb0c63061",
+    "passed": "Selected protected payload and two sealed layers, nested Generic view renewal across both launches, foreign mount and symlink preflight, nine wire tests",
+    "nested_renewal_ms": 183
+  },
   "open": "Stock pinned Generate, read-only view placement and configured cquery under the existing bounds. General production remains Disabled.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
     "pinned/configured-trusted-writes.stderr": [2628, "6f7822d7eac69c2b0d331c3d5b6b1ef4a98fb0368a160fc79d47a708af1c8f5f"],
     "pinned/configured-readonly-tool-shape.stderr": [245, "334b1920858888006145bbd3243c506216794e9457da5fcc9dbe731d0bb445a9"],
-    "pinned/configured-retained-tool-view.stderr": [145, "997178d948fa4207b89659da1a4b19e5339006868fe0c172afd21dde4e30f9b0"]
+    "pinned/configured-retained-tool-view.stderr": [145, "997178d948fa4207b89659da1a4b19e5339006868fe0c172afd21dde4e30f9b0"],
+    "relative-mount.UizLIC/selected-relative-protected.stdout": [268, "094e1b052935dd9c60b0bec421a51c6e99064e80269004e7a089529ac5ed4412"],
+    "relative-mount.UizLIC/generic-readonly.stdout": [290, "fd54e91ca0ca776cf6e9abd3ca209cfbed0e36a1d7d4d65a9a69030863c60502"],
+    "relative-mount.UizLIC/selected-child-negative.stdout": [242, "d88ac8cb8856b3d077343192e26d8442e369d536e88850d967f778ec1d7c4cad"]
   }
 }

@@ -210,7 +210,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         let attached = attach_mount(
             token,
             &owner,
-            Path::new(plan.display.to_str().map_err(|_| invalid(4))?),
+            MountTarget::Display(Path::new(plan.display.to_str().map_err(|_| invalid(4))?)),
             &resources,
             &scope,
             &|| true,
@@ -449,6 +449,8 @@ fn transfer_views(
     scope: &Arc<SourceServiceScope>,
     deadline: Instant,
 ) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     for (slot, row) in plan.views.iter().enumerate() {
         let mut words = [0; 8];
         words[0] = slot as u64;
@@ -462,12 +464,31 @@ fn transfer_views(
             return Err(invalid(16));
         }
         readonly::check_readonly(&token).map_err(|e| native(16, e))?;
-        let _owner_credit = resources.reserve(1024, 1, 0).map_err(|_| invalid(16))?;
+        let _owner_credit = resources.reserve(8192, 2, 0).map_err(|_| invalid(16))?;
         let owner = current_owner(resources).map_err(|e| native(16, e))?;
         let display = Path::new(row.display.to_str().map_err(|_| invalid(16))?);
-        let attached =
-            attach_in_owning_namespace(token, &owner, display, resources, scope, &|| true)
-                .map_err(|e| native(16, e))?;
+        let relative = display
+            .strip_prefix(wire::RESERVED_PREFIX)
+            .map_err(|_| invalid(16))?;
+        let relative = CString::new(relative.as_os_str().as_bytes()).map_err(|_| invalid(16))?;
+        let scaffold = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(wire::RESERVED_PREFIX)
+            .map_err(|error| failure(16, error))?;
+        let attached = attach_mount(
+            token,
+            &owner,
+            MountTarget::Beneath {
+                anchor: &scaffold,
+                relative: &relative,
+            },
+            resources,
+            scope,
+            &|| true,
+            MountRootKind::Tmpfs,
+        )
+        .map_err(|e| native(16, e))?;
         let flags = readonly::check_readonly(&attached.file).map_err(|e| native(16, e))?;
         let successor = readonly::clone_readonly_from_attached_root(
             &attached.file,

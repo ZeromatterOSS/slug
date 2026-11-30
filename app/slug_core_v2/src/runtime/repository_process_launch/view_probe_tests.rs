@@ -353,7 +353,7 @@ fn fixture(large: bool) -> Fixture {
     let temporary = tempfile::tempdir().unwrap();
     let leaf = temporary.path().file_name().unwrap().to_str().unwrap();
     let a = reservation(
-        &Path::new(wire::RESERVED_PREFIX).join(format!("{leaf}-a")),
+        &Path::new(wire::RESERVED_PREFIX).join(leaf).join("source"),
         2201,
     );
     let b = Arc::new(

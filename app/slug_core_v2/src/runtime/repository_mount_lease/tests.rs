@@ -4,6 +4,35 @@ use super::super::tests::resources;
 use super::super::tests::scope;
 use super::*;
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn mount_child_preflight_requires_a_single_unmounted_directory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let parent = File::open(fixture.path()).unwrap();
+    std::fs::create_dir(fixture.path().join("directory")).unwrap();
+    std::os::unix::fs::symlink("directory", fixture.path().join("link")).unwrap();
+    assert!(open_mount_directory(&parent, c"directory", false).is_ok());
+    assert!(matches!(
+        open_mount_directory(&parent, c"link", false),
+        Err(MountLeaseError::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)
+    ));
+    for name in [c"", c".", c"..", c"directory/../directory"] {
+        assert!(matches!(
+            mount_parent(&parent, name),
+            Err(MountLeaseError::AttachedRoot)
+        ));
+    }
+    let root = File::open("/").unwrap();
+    assert!(matches!(
+        open_mount_directory(&root, c"proc", false),
+        Err(MountLeaseError::Io(error)) if error.raw_os_error() == Some(libc::EXDEV)
+    ));
+    assert!(matches!(
+        mount_parent(&root, c"proc/sys"),
+        Err(MountLeaseError::Io(error)) if error.raw_os_error() == Some(libc::EXDEV)
+    ));
+}
+
 #[test]
 fn mint_rejects_host_directory_before_clone_and_releases_all_credits() {
     let fixture = tempfile::tempdir().unwrap();

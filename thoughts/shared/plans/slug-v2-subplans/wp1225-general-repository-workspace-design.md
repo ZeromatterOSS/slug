@@ -43,6 +43,11 @@ read-only view of that same sealed repository. The pinned preparation probe
 matched all 172 guest rows, certificate rows and sealed state entries by path,
 kind, mode and content. The probe discarded the command before launch.
 
+The installed helper pins mount destinations beneath an authenticated
+directory. Selected scratch and nested General read-only views use the same
+transition. Preflight rejects symlinks and existing mount crossings. Only the
+final reopened component may cross, with exact incoming-mount identity.
+
 Qualify placement from the original command's retained read-only view. Require
 every entry's spelling, kind, mode, digest or literal link and source authority
 to agree, and bind the mount to that exact sealed backing and source scope.

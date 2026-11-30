@@ -11,8 +11,6 @@ use super::super::selected_runtime_volume::OpenResult;
 use super::*;
 
 const STAGE: u64 = 17;
-// Linux uapi linux/mount.h, MOVE_MOUNT_T_EMPTY_PATH.
-const MOVE_TO_EMPTY: u32 = 0x40;
 const LEAF_IO: RootIoLimits = RootIoLimits {
     max_path_bytes: 4096,
     max_name_bytes: 255,
@@ -79,18 +77,19 @@ pub(super) fn attach(
         leaves.push((path, metadata, token));
     }
 
-    let display = format!(
-        "{}{}",
-        wire::SELECTED_RUNTIME_ROOT,
-        wire::SELECTED_SCRATCH_ROOT
-    );
-    let scratch = attach_in_owning_namespace(
+    let scratch_name =
+        CString::new(&wire::SELECTED_SCRATCH_ROOT.as_bytes()[1..]).map_err(|_| invalid(STAGE))?;
+    let scratch = attach_mount(
         token,
         &owner,
-        Path::new(&display),
+        MountTarget::Beneath {
+            anchor: runtime,
+            relative: &scratch_name,
+        },
         resources,
         scope,
         &|| true,
+        MountRootKind::Tmpfs,
     )
     .map_err(|e| native(STAGE, e))?;
     let (attached, flags) =
@@ -110,19 +109,7 @@ pub(super) fn attach(
         if metadata.mode() != sealed.mode() || metadata.len() != sealed.len() {
             return Err(invalid(STAGE));
         }
-        if unsafe {
-            libc::syscall(
-                libc::SYS_move_mount,
-                token.as_raw_fd(),
-                c"".as_ptr(),
-                target.as_raw_fd(),
-                c"".as_ptr(),
-                MOVE_FROM_EMPTY | MOVE_TO_EMPTY,
-            )
-        } != 0
-        {
-            return Err(at(io::Error::last_os_error()));
-        }
+        move_mount_to(&token, target.as_raw_fd(), c"", MOVE_TO_EMPTY).map_err(at)?;
         drop(target);
 
         // RootIo deliberately refuses mount crossings. Open the single leaf

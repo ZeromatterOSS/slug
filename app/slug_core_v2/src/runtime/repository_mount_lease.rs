@@ -54,6 +54,8 @@ const NS_GET_USERNS: libc::c_ulong = 0xb701;
 const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
 const CLONE: u32 = 1;
 const MOVE_FROM_EMPTY: u32 = 4;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+const MOVE_TO_EMPTY: u32 = 0x40;
 
 #[derive(Debug)]
 pub(super) enum MountLeaseError {
@@ -317,6 +319,15 @@ pub(super) struct AttachedSetupRoot {
     _credit: resources::ResourceCredit,
 }
 
+enum MountTarget<'a> {
+    Display(&'a Path),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    Beneath {
+        anchor: &'a File,
+        relative: &'a std::ffi::CStr,
+    },
+}
+
 pub(super) fn attach_in_owning_namespace(
     incoming: File,
     owner: &File,
@@ -328,7 +339,7 @@ pub(super) fn attach_in_owning_namespace(
     attach_mount(
         incoming,
         owner,
-        display,
+        MountTarget::Display(display),
         resources,
         scope,
         active,
@@ -339,17 +350,13 @@ pub(super) fn attach_in_owning_namespace(
 fn attach_mount(
     incoming: File,
     owner: &File,
-    display: &Path,
+    target: MountTarget<'_>,
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     kind: MountRootKind,
 ) -> Result<AttachedSetupRoot, MountLeaseError> {
-    use std::os::unix::fs::OpenOptionsExt;
     check(scope, active)?;
-    if display.as_os_str().len() > 4096 {
-        return Err(MountLeaseError::AttachedRoot);
-    }
     let retained = resources.reserve(std::mem::size_of::<AttachedSetupRoot>(), 1, 0)?;
     let _temporary = resources.reserve(IO_SCRATCH, 4, 0)?;
     let current = current_owner(resources)?;
@@ -357,32 +364,37 @@ fn attach_mount(
         return Err(MountLeaseError::Namespace);
     }
     let expected = mount_identity(&incoming, kind)?;
-    let path = std::ffi::CString::new(display.as_os_str().as_bytes())
-        .map_err(|_| MountLeaseError::AttachedRoot)?;
-    if !display.is_absolute() {
-        return Err(MountLeaseError::AttachedRoot);
-    }
-    if unsafe {
-        libc::syscall(
-            libc::SYS_move_mount,
-            incoming.as_raw_fd(),
-            c"".as_ptr(),
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            MOVE_FROM_EMPTY,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error().into());
-    }
-    let root = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(display)?;
+    let root = match target {
+        MountTarget::Display(display) => {
+            use std::os::unix::fs::OpenOptionsExt;
+            if !display.is_absolute() || display.as_os_str().len() > 4096 {
+                return Err(MountLeaseError::AttachedRoot);
+            }
+            let path = std::ffi::CString::new(display.as_os_str().as_bytes())
+                .map_err(|_| MountLeaseError::AttachedRoot)?;
+            move_mount_to(&incoming, libc::AT_FDCWD, &path, 0)?;
+            let root = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(display)?;
+            path_identity(display, expected)?;
+            root
+        }
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        MountTarget::Beneath { anchor, relative } => {
+            let (parent, name) = mount_parent(anchor, relative)?;
+            let parent = parent.as_ref().unwrap_or(anchor);
+            // Only the post-move lookup may cross a mount boundary, at the
+            // final component. The parent stays pinned across the move.
+            let destination = open_mount_directory(parent, name, false)?;
+            move_mount_to(&incoming, destination.as_raw_fd(), c"", MOVE_TO_EMPTY)?;
+            drop(destination);
+            open_mount_directory(parent, name, true)?
+        }
+    };
     if mount_identity(&root, kind)? != expected {
         return Err(MountLeaseError::AttachedRoot);
     }
-    path_identity(display, expected)?;
     check(scope, active)?;
     // Close consumed token before returning the checked attached descriptor.
     drop(incoming);
@@ -390,6 +402,80 @@ fn attach_mount(
         file: root,
         _credit: retained,
     })
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn mount_parent<'path>(
+    anchor: &File,
+    relative: &'path std::ffi::CStr,
+) -> Result<(Option<File>, &'path std::ffi::CStr), MountLeaseError> {
+    let bytes = relative.to_bytes();
+    if bytes.len() > 4096
+        || bytes
+            .split(|&b| b == b'/')
+            .any(|component| component.len() > 255 || matches!(component, b"" | b"." | b".."))
+    {
+        return Err(MountLeaseError::AttachedRoot);
+    }
+    match bytes.iter().rposition(|&b| b == b'/') {
+        None => Ok((None, relative)),
+        Some(split) => {
+            let path = std::ffi::CString::new(&bytes[..split])
+                .map_err(|_| MountLeaseError::AttachedRoot)?;
+            let parent = open_mount_directory(anchor, &path, false)?;
+            let name =
+                std::ffi::CStr::from_bytes_with_nul(&relative.to_bytes_with_nul()[split + 1..])
+                    .map_err(|_| MountLeaseError::AttachedRoot)?;
+            Ok((Some(parent), name))
+        }
+    }
+}
+
+fn move_mount_to(
+    incoming: &File,
+    target: i32,
+    path: &std::ffi::CStr,
+    flags: u32,
+) -> io::Result<()> {
+    if unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            incoming.as_raw_fd(),
+            c"".as_ptr(),
+            target,
+            path.as_ptr(),
+            MOVE_FROM_EMPTY | flags,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn open_mount_directory(
+    parent: &File,
+    path: &std::ffi::CStr,
+    attached: bool,
+) -> Result<File, MountLeaseError> {
+    use nix::fcntl::OFlag;
+    use nix::fcntl::OpenHow;
+    use nix::fcntl::ResolveFlag;
+    use nix::fcntl::openat2;
+    let mut resolve = ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS;
+    let access = if attached {
+        OFlag::O_RDONLY
+    } else {
+        resolve |= ResolveFlag::RESOLVE_NO_XDEV;
+        OFlag::O_PATH
+    };
+    let how = OpenHow::new()
+        .flags(access | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+        .resolve(resolve);
+    openat2(parent, path, how)
+        .map(File::from)
+        .map_err(|error| io::Error::from(error).into())
 }
 
 /// Never-used archive setup authority. No execution index or fabricated
