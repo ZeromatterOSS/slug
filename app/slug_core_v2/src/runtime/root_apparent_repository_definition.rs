@@ -590,6 +590,8 @@ pub(super) mod tests {
     use slug_workspace_v2::PathObservationResult;
     use slug_workspace_v2::PathOperationResult;
 
+    use super::super::generated_repository_definition::tests::assert_repository_activation_scope;
+    use super::super::generated_repository_definition::tests::event_rows_by_owner;
     use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
@@ -792,13 +794,7 @@ pub(super) mod tests {
     }
 
     fn event_rows(tracker: &CompositionTracker) -> Vec<(String, EventBatch)> {
-        tracker
-            .activations
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(owner, _, batch)| batch.dupe().map(|batch| (owner.clone(), batch)))
-            .collect()
+        event_rows_by_owner(&tracker.activations.lock().unwrap())
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1278,10 +1274,7 @@ pub(super) mod tests {
         let dependencies = cancel_tracker.dependencies.lock().unwrap();
         assert!(activations.iter().all(|(name, _, _)| !name.starts_with("host-root-apparent-repository-definition:")));
         assert!(dependencies.iter().all(|(name, children)| !name.starts_with("host-root-apparent-repository-definition:") && children.iter().all(|child| !child.starts_with("host-root-apparent-repository-definition:"))));
-        for forbidden in ["HostRootApparentRepositoryRouteKey", "HostRootApparentRepositorySourceInputKey", "HostRootApparentRepositorySourceObservationKey", "HostRootApparentRepositorySourcePathInputKey", "root-repository-route:", "repository-package-source:", "repository-source-file:", "host-repository-source-file:", "build-command-root:"] {
-            assert!(activations.iter().all(|(name, _, _)| !name.contains(forbidden)));
-            assert!(dependencies.iter().all(|(name, children)| !name.contains(forbidden) && children.iter().all(|child| !child.contains(forbidden))));
-        }
+        assert_repository_activation_scope(&activations, &dependencies, &["HostRootApparentRepositoryRouteKey", "HostRootApparentRepositorySourceInputKey", "HostRootApparentRepositorySourceObservationKey", "HostRootApparentRepositorySourcePathInputKey", "root-repository-route:", "repository-package-source:", "repository-source-file:", "host-repository-source-file:", "build-command-root:"]);
         assert!(!a_mapping.observations().observations().is_empty()); assert!(!a_definition.observations().observations().is_empty());
         assert!(!mapping_b_child.observations().observations().is_empty()); assert!(!mapping_b_definition.observations().observations().is_empty());
     }

@@ -1708,11 +1708,10 @@ mod tests {
                 .iter()
                 .all(|(_, kind, batch)| *kind == ActivationKind::Reused && batch.is_none())
         );
-        for (tracker, expected) in [tracker, main_tracker, builtin_tracker, request_tracker]
-            .into_iter()
-            .zip([8, 2, 0, 0])
-        {
-            assert_eq!(*tracker.events.lock().unwrap(), expected);
+        for tracker in [tracker, main_tracker, builtin_tracker, request_tracker] {
+            assert!(tracker.rich.lock().unwrap().iter().all(|(_, _, batch)| {
+                batch.as_ref().is_none_or(|batch| batch.events().is_empty())
+            }));
         }
     }
 

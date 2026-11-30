@@ -482,6 +482,9 @@ pub(super) mod tests {
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
 
+    use super::super::generated_repository_definition::tests::assert_repository_activation_scope;
+    use super::super::generated_repository_definition::tests::fixture_computation_data;
+    use super::super::generated_repository_definition::tests::event_rows_by_owner;
     use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
@@ -688,13 +691,7 @@ pub(super) mod tests {
     }
     macro_rules! event_rows {
         ($tracker:expr) => {
-            $tracker
-                .activations
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|(owner, _, batch)| batch.dupe().map(|batch| (owner.clone(), batch)))
-                .collect::<Vec<(String, EventBatch)>>()
+            event_rows_by_owner(&$tracker.activations.lock().unwrap())
         };
     }
     macro_rules! complete_after_materialization {
@@ -832,15 +829,20 @@ pub(super) mod tests {
             key.apparent_repo.clone(),
         )
         .unwrap();
-        let mut tx = dice.updater().commit().await;
+        let mut tx = dice
+            .updater_with_data(fixture_computation_data(workspace, None))
+            .commit()
+            .await;
         let mut outcome = tx.compute(&route_key).await.unwrap();
         let mut requests = Vec::<Arc<RepositoryMaterializationRequest>>::new();
         while let SourcePreparationOutcome::Need(need) = &outcome {
+            let previous = requests.len();
             for request in need.repository_materializations().values() {
                 if !requests.iter().any(|seen| seen.id == request.id) {
                     requests.push(request.clone());
                 }
             }
+            assert!(requests.len() > previous, "local fixture requested no new materialization");
             let entries =
                 requests
                     .iter()
@@ -851,7 +853,7 @@ pub(super) mod tests {
                             RepositoryMaterializationSuccess::Local,
                         ),
                     });
-            let mut updater = dice.updater();
+            let mut updater = dice.updater_with_data(fixture_computation_data(workspace, None));
             updater
                 .changed_to(vec![(
                     RepositoryMaterializationResultEpochKey {
@@ -865,10 +867,7 @@ pub(super) mod tests {
         }
         let tracker = Arc::new(Tracker::default());
         tx = dice
-            .updater_with_data(UserComputationData {
-                activation_tracker: Some(tracker.clone()),
-                ..Default::default()
-            })
+            .updater_with_data(fixture_computation_data(workspace, Some(tracker.clone())))
             .commit()
             .await;
         let owner = tx.compute(key).await.unwrap();
@@ -1643,24 +1642,21 @@ pub(super) mod tests {
         assert_eq!(recovered.result(), a.result());
         assert_eq!(recovered_child.result(), a_child.result());
 
-        let trace = format!(
-            "{:?}{:?}",
-            *cancel_tracker.activations.lock().unwrap(),
-            *cancel_tracker.dependencies.lock().unwrap()
+        assert_repository_activation_scope(
+            &cancel_tracker.activations.lock().unwrap(),
+            &cancel_tracker.dependencies.lock().unwrap(),
+            &[
+                "HostRootApparentRepositorySourcePathInputKey",
+                "HostRootApparentRepositorySourceObservationKey",
+                "root-repository-route:",
+                "repository-package-source:",
+                "repository-source-file:",
+                "host-repository-source-file:",
+                "build-command-root:",
+                "RootModuleBootstrap",
+                "bootstrap",
+            ],
         );
-        for forbidden in [
-            "HostRootApparentRepositorySourcePathInputKey",
-            "HostRootApparentRepositorySourceObservationKey",
-            "root-repository-route:",
-            "repository-package-source:",
-            "repository-source-file:",
-            "host-repository-source-file:",
-            "build-command-root:",
-            "RootModuleBootstrap",
-            "bootstrap",
-        ] {
-            assert!(!trace.contains(forbidden));
-        }
         let producer = include_str!("root_apparent_repository_source_input.rs");
         let producer = &producer[producer
             .find("struct HostRootApparentRepositorySourceInputObservationKey")

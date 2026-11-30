@@ -15,6 +15,7 @@ pub(super) mod tests {
     use std::fmt::Write as _;
     use std::sync::Arc;
 
+    use dice::ActivationKind;
     use dice::ActivationTracker;
     use dice::Dice;
     use dice::UserComputationData;
@@ -42,6 +43,7 @@ pub(super) mod tests {
     use slug_bzlmod_v2::SelectedExtensionDownloadTransaction;
     use slug_bzlmod_v2::SourcePreparationOutcome;
     use slug_events_v2::CaptureEvaluationEvents;
+    use slug_events_v2::EventBatch;
     use slug_identity_v2::CanonicalLabel;
     use slug_identity_v2::CanonicalRepoName;
     use slug_loading_v2::HostValidatedGeneratedRepositorySpecsOutcome;
@@ -75,6 +77,66 @@ def impl(ctx):
     repo(name='second', value='two', target='@first//:item')
 ext=module_extension(implementation=impl)
 "#;
+
+    pub(in crate::runtime) fn event_rows_by_owner(
+        activations: &[(String, ActivationKind, Option<EventBatch>)],
+    ) -> Vec<(String, EventBatch)> {
+        let mut rows = activations
+            .iter()
+            .filter_map(|(owner, _, batch)| batch.dupe().map(|batch| (owner.clone(), batch)))
+            .collect::<Vec<_>>();
+        // Independent DICE workers can finish in either order. Compare every
+        // owner's batch in order and leave the composition edges to their own checks.
+        rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+        rows
+    }
+
+    pub(in crate::runtime) fn assert_repository_activation_scope(
+        activations: &[(String, ActivationKind, Option<EventBatch>)],
+        dependencies: &[(String, Vec<String>)],
+        forbidden: &[&str],
+    ) {
+        let keys = activations.iter().map(|(key, _, _)| key).chain(
+            dependencies
+                .iter()
+                .flat_map(|(key, children)| std::iter::once(key).chain(children)),
+        );
+        for key in keys {
+            // The builtin mapping reaches the fixture's pinned MODULE files.
+            let builtin_module = key
+                .strip_prefix("observed-repository-source-file:")
+                .and_then(|label| label.strip_suffix(":MODULE.bazel"))
+                .is_some_and(|name| {
+                    builtin_module_pins::BUILTIN_MODULES
+                        .iter()
+                        .any(|(module, _)| *module == name)
+                });
+            if !builtin_module {
+                for unexpected in forbidden {
+                    assert!(
+                        !key.contains(unexpected),
+                        "unexpected activation {key} matching {unexpected}"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::runtime) fn fixture_computation_data(
+        workspace: &NormalizedAbsolutePath,
+        tracker: Option<Arc<dyn ActivationTracker>>,
+    ) -> UserComputationData {
+        let mut data = UserComputationData {
+            cycle_detector: Some(slug_loading_v2::bzl_load_cycle_detector()),
+            activation_tracker: tracker,
+            ..Default::default()
+        };
+        data.data.set(RepositoryHostInputTransaction::default());
+        data.data.set(SelectedExtensionDownloadTransaction::empty(
+            workspace.dupe(),
+        ));
+        data
+    }
 
     pub(in crate::runtime) async fn transaction(
         dice: &Arc<Dice>,
@@ -306,20 +368,8 @@ ext=module_extension(implementation=impl)
         let mut module = module.to_owned();
         let observations =
             generated_definition_observation_epoch(&mut module, extension, extension_present);
-        let mut user_data = UserComputationData {
-            cycle_detector: Some(slug_loading_v2::bzl_load_cycle_detector()),
-            activation_tracker: tracker,
-            ..Default::default()
-        };
+        let mut user_data = fixture_computation_data(&workspace, tracker);
         user_data.data.set(CaptureEvaluationEvents);
-        user_data
-            .data
-            .set(RepositoryHostInputTransaction::default());
-        user_data
-            .data
-            .set(SelectedExtensionDownloadTransaction::empty(
-                workspace.dupe(),
-            ));
         let mut updater = dice.updater_with_data(user_data);
         super::super::repository_host_input::inject_repository_host_inputs(
             &mut updater,

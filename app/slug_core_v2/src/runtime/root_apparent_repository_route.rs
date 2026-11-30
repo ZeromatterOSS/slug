@@ -582,6 +582,8 @@ mod tests {
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
 
+    use super::super::generated_repository_definition::tests::assert_repository_activation_scope;
+    use super::super::generated_repository_definition::tests::event_rows_by_owner;
     use super::super::generated_repository_definition::tests::fixture_materializations;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
@@ -745,13 +747,7 @@ mod tests {
     }
 
     fn event_rows(tracker: &Tracker) -> Vec<(String, EventBatch)> {
-        tracker
-            .activations
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(owner, _, batch)| batch.dupe().map(|batch| (owner.clone(), batch)))
-            .collect()
+        event_rows_by_owner(&tracker.activations.lock().unwrap())
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1230,28 +1226,20 @@ mod tests {
 
         let activations = cancel_tracker.activations.lock().unwrap();
         let dependencies = cancel_tracker.dependencies.lock().unwrap();
-        for forbidden in [
-            "HostRootApparentRepositorySourceInputKey",
-            "HostRootApparentRepositorySourcePathInputKey",
-            "HostRootApparentRepositorySourceObservationKey",
-            "root-repository-route:",
-            "repository-package-source:",
-            "repository-source-file:",
-            "host-repository-source-file:",
-            "build-command-root:",
-        ] {
-            assert!(
-                activations
-                    .iter()
-                    .all(|(name, _, _)| !name.contains(forbidden))
-            );
-            assert!(
-                dependencies
-                    .iter()
-                    .all(|(name, children)| !name.contains(forbidden)
-                        && children.iter().all(|child| !child.contains(forbidden)))
-            );
-        }
+        assert_repository_activation_scope(
+            &activations,
+            &dependencies,
+            &[
+                "HostRootApparentRepositorySourceInputKey",
+                "HostRootApparentRepositorySourcePathInputKey",
+                "HostRootApparentRepositorySourceObservationKey",
+                "root-repository-route:",
+                "repository-package-source:",
+                "repository-source-file:",
+                "host-repository-source-file:",
+                "build-command-root:",
+            ],
+        );
         assert!(activations.iter().all(|(name, _, _)| {
             !name.starts_with("HostRootApparentRepositoryRouteKey")
                 && !name.starts_with("host-root-apparent-repository-definition:")

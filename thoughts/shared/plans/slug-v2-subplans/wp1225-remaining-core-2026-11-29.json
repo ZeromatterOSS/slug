@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 31,
+  "remaining": 23,
   "raw_columns": [
     "path",
     "bytes",
@@ -52,6 +52,16 @@
       "/tmp/slug-wp425-empty-epoch.2rcgou/receipt.json",
       444,
       "3e7fe4d06b455dbde40bc1ddc3a98d1fe4b7a7ae298ff78c725b9c507d0bcfb0"
+    ],
+    [
+      "/tmp/slug-wp425-repository-composition-final.5cc0W7/preflight.stdout",
+      57,
+      "934581eccf583f72f9ba2f68377d651ea232bbaeef1e63930a86f6612b39bdd7"
+    ],
+    [
+      "/tmp/slug-wp425-repository-composition-final.5cc0W7/replays.json",
+      9637,
+      "3f8ddc39cbee99a48463038fbd1b0225e6a7025ab4d878e1fbdc467ab81163ac"
     ]
   ],
   "generated_repository_fixtures": {
@@ -86,5 +96,25 @@
     ],
     "candidate_seconds": 0.593,
     "passed": true
+  },
+  "repository_composition": {
+    "base": "b5ecffe921522f449d81a335d4bbf5b6d7e1da75",
+    "change": "Compare every event batch by its owner while checking composition edges separately. Expect only the pinned observed MODULE reads along with the selected path. Carry the fixture Host inputs into the legacy replay.",
+    "fixed": [
+      "runtime::root_apparent_repository_definition::tests::observed_root_apparent_repository_definition_lifecycle_cancellation_and_nonactivation",
+      "runtime::root_apparent_repository_definition::tests::observed_root_apparent_repository_definition_real_order_events_and_parity",
+      "runtime::root_apparent_repository_route::tests::observed_root_apparent_repository_route_lifecycle_cancellation_and_nonactivation",
+      "runtime::root_apparent_repository_route::tests::observed_root_apparent_repository_route_real_families_events_and_parity",
+      "runtime::root_apparent_repository_source_input::tests::observed_root_apparent_repository_source_input_lifecycle_cancellation_and_nonactivation",
+      "runtime::root_apparent_repository_source_input::tests::observed_root_apparent_repository_source_input_real_families_events_and_parity",
+      "runtime::root_apparent_repository_source_observation::tests::observed_root_apparent_repository_source_observation_real_order_events_and_parity",
+      "runtime::root_apparent_repository_source_path_input::tests::observed_root_apparent_repository_source_path_input_real_families_events_and_parity"
+    ],
+    "candidate": {
+      "artifact_sha256": "15a59e57547ea2b7b15234aff12beac2862703eb1ff69eefc0e51e55f712f056",
+      "count": 41,
+      "passed": 41
+    },
+    "wall_seconds": 1.132
   }
 }

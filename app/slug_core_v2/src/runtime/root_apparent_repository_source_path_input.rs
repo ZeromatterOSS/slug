@@ -514,6 +514,8 @@ mod tests {
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
 
+    use super::super::generated_repository_definition::tests::fixture_computation_data;
+    use super::super::generated_repository_definition::tests::event_rows_by_owner;
     use super::super::generated_repository_definition::tests::EXTENSION_A;
     use super::super::generated_repository_definition::tests::MODULE;
     use super::super::generated_repository_definition::tests::WORKSPACE;
@@ -747,13 +749,7 @@ mod tests {
     }
     macro_rules! event_rows {
         ($tracker:expr) => {
-            $tracker
-                .activations
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|(owner, _, batch)| batch.dupe().map(|batch| (owner.clone(), batch)))
-                .collect::<Vec<(String, EventBatch)>>()
+            event_rows_by_owner(&$tracker.activations.lock().unwrap())
         };
     }
     async fn completed_observed_path_state(
@@ -1069,7 +1065,10 @@ mod tests {
                 K::new(workspace.clone(), apparent.clone(), "pkg/file.bzl".into()).unwrap();
             let legacy_child = L::new(workspace.clone(), apparent).unwrap();
             let _ = complete_local(&legacy_dice, &workspace, &legacy_child).await;
-            let mut legacy_tx = legacy_dice.updater().commit().await;
+            let mut legacy_tx = legacy_dice
+                .updater_with_data(fixture_computation_data(&workspace, None))
+                .commit()
+                .await;
             let legacy = legacy_tx.compute(&legacy_key).await.unwrap();
             let SourcePreparationOutcome::Complete(legacy) = legacy else {
                 panic!("legacy path")
