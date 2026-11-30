@@ -4,6 +4,9 @@ use slug_workspace_v2::PathObservationInstanceId;
 
 use super::*;
 
+#[path = "../source_staging/test_workspace.rs"]
+mod local_module_fixture;
+
 struct GeneratedPathFixture {
     workspace: tempfile::TempDir,
     policy: BzlmodCommandPolicyKey,
@@ -419,8 +422,8 @@ fn generated_defining_bzl_load_cycle_terminates_and_removal_recovers() {
         fs::create_dir(&dep).unwrap();
         let dep = dep.canonicalize().unwrap();
         let uses = "a=use_extension('//:a.bzl','consumer')\nuse_repo(a,proof='proof')\nb=use_extension('//:b.bzl','producer')\nuse_repo(b,tools='tools')\n";
-        let module = format!("module(name='dep',version='1')\n{uses}");
-        fs::write(dep.join("MODULE.bazel"), &module).unwrap();
+        let safe_module = format!("module(name='dep',version='1')\n{uses}");
+        fs::write(dep.join("MODULE.bazel"), &safe_module).unwrap();
         fs::write(dep.join("BUILD.bazel"), "").unwrap();
         fs::write(dep.join("REPO.bazel"), "").unwrap();
         let safe = fs::read_to_string(fixture.workspace.path().join("ext.bzl")).unwrap();
@@ -437,7 +440,7 @@ fn generated_defining_bzl_load_cycle_terminates_and_removal_recovers() {
         let metadata = registry.join("modules/dep/1");
         fs::create_dir_all(&metadata).unwrap();
         fs::write(registry.join("bazel_registry.json"), "{}").unwrap();
-        fs::write(metadata.join("MODULE.bazel"), &module).unwrap();
+        fs::write(metadata.join("MODULE.bazel"), &safe_module).unwrap();
         let safe_integrity = generated_owner_archive_source(&dep, &metadata, archives.path());
         fixture.registries = vec![
             url::Url::from_directory_path(&registry)
@@ -447,25 +450,40 @@ fn generated_defining_bzl_load_cycle_terminates_and_removal_recovers() {
         let root_uses = uses
             .replace("'//:a.bzl'", "'@dep//:a.bzl'")
             .replace("'//:b.bzl'", "'@dep//:b.bzl'");
-        fs::write(
-            fixture.workspace.path().join("MODULE.bazel"),
-            configured_test_module(&format!(
-                // Match the existing portable registry fixtures: the root
-                // supplies bazel_tools rather than fetching its implicit deps.
-                "module(name='bazel_tools')\nbazel_dep(name='dep',version='1')\n{root_uses}a.path(file='@tools//:marker')\n"
-            )),
-        )
-        .unwrap();
+        local_module_fixture::write_local_module(
+            fixture.workspace.path(),
+            &format!(
+                "module(name='generated_owner_cycle')\nbazel_dep(name='dep',version='1')\n{root_uses}a.path(file='@tools//:marker')\n"
+            ),
+        );
+        let root_path = fixture.workspace.path().join("MODULE.bazel");
+        let safe_root = fs::read_to_string(&root_path).unwrap();
         if warm {
             fixture.completed_path("marker", "producer-a", 1);
         }
+        let cycle_module = format!("module(name='dep',version='2')\n{uses}");
+        let cycle_metadata = registry.join("modules/dep/2");
+        fs::create_dir_all(&cycle_metadata).unwrap();
+        fs::write(cycle_metadata.join("MODULE.bazel"), &cycle_module).unwrap();
+        fs::write(dep.join("MODULE.bazel"), cycle_module).unwrap();
         fs::write(
             dep.join("b.bzl"),
             format!("load('@proof//:helper.bzl','helper')\n{safe}"),
         )
         .unwrap();
-        let cycle_integrity = generated_owner_archive_source(&dep, &metadata, archives.path());
+        let cycle_integrity =
+            generated_owner_archive_source(&dep, &cycle_metadata, archives.path());
         assert_ne!(cycle_integrity, safe_integrity);
+        // Keep each registry version immutable while the retained runtime
+        // selects the cyclic version and then returns to the original one.
+        fs::write(
+            &root_path,
+            safe_root.replace(
+                "bazel_dep(name='dep',version='1')",
+                "bazel_dep(name='dep',version='2')",
+            ),
+        )
+        .unwrap();
         let cycle = fixture.run("//:proof");
         let error = cycle.terminal_for_test().as_ref().as_ref().unwrap_err();
         assert!(
@@ -476,11 +494,7 @@ fn generated_defining_bzl_load_cycle_terminates_and_removal_recovers() {
         );
         assert_eq!(consumer_completion_count(&cycle), 0, "warm={warm}");
         assert!(fixture.generated_roots().is_empty(), "warm={warm}");
-        fs::write(dep.join("b.bzl"), &safe).unwrap();
-        assert_eq!(
-            generated_owner_archive_source(&dep, &metadata, archives.path()),
-            safe_integrity
-        );
+        fs::write(root_path, safe_root).unwrap();
         fixture.completed_path("marker", "producer-a", 1);
     }
 }

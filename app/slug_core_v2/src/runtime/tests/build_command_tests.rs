@@ -29,9 +29,12 @@ fn finalize_epoch_for_test(
 }
 
 #[test]
-fn multi_target_exported_sources_do_not_enter_revision_bridge() {
+fn multi_target_exported_sources_publish_one_shared_revision_certificate() {
     let workspace = tempfile::tempdir().unwrap();
-    fs::write(workspace.path().join("MODULE.bazel"), "").unwrap();
+    let registry = external_source_fixture::write_local_module(
+        workspace.path(),
+        "module(name = 'multi_source_revision')\n",
+    );
     fs::write(
         workspace.path().join("BUILD.bazel"),
         "exports_files([\"one.txt\", \"two.txt\"])\n",
@@ -42,39 +45,59 @@ fn multi_target_exported_sources_do_not_enter_revision_bridge() {
 
     let runtime = test_runtime(workspace.path()).unwrap();
     let workspace_path = NormalizedAbsolutePath::new(workspace.path().to_path_buf()).unwrap();
+    let host = runtime.process_host.default_configuration_inputs().unwrap();
     let root = BuildCommandRootKey::new(
         workspace_path.clone(),
         &[
             TargetPattern::parse("//:one.txt").unwrap(),
             TargetPattern::parse("//:two.txt").unwrap(),
         ],
-        build_test_configuration("target"),
+        ConfigurationKey::from_slug(SlugConfiguration::default_target(&host).unwrap()),
     )
     .unwrap();
     assert!(!root.initializes_request_revision());
-
-    let driven = runtime
-        .drive_command(NativeDemandRequestInputBundle::normalized_initial(), root)
-        .unwrap();
-    let evaluation = driven
-        .accepted
-        .terminal_for_test()
-        .as_ref()
-        .as_ref()
-        .unwrap();
+    let observed = BuildCommandRootObservationKey::new(root).unwrap();
+    assert!(observed.initializes_request_revision());
+    let inputs = NativeDemandRequestInputBundle {
+        registry_urls: RegistryUrls::from_request(workspace.path(), &[registry]).unwrap(),
+        ..NativeDemandRequestInputBundle::normalized_initial()
+    };
+    let driven = runtime.drive_command(inputs, observed).unwrap();
+    let terminal = driven.accepted.terminal_for_test();
+    let evaluation = terminal.result().as_ref().as_ref().unwrap();
+    let aggregate = terminal.source_certificate().unwrap();
+    let accepted = accepted_native_snapshot(&runtime);
     assert_eq!(evaluation.targets.len(), 2);
-    assert!(evaluation.targets.iter().all(|target| {
-        target.completion == BuildTargetCompletion::ObservedExportedSource
-            && target.source_certificate.is_none()
-    }));
-
-    let revision = runtime.runtime.block_on(async {
-        let mut transaction = runtime.dice.updater().existing_state().await;
-        transaction
-            .compute(&RequestRevisionKey::new(workspace_path))
-            .await
-    });
-    assert!(revision.is_err());
+    for (target, (file, expected)) in evaluation
+        .targets
+        .iter()
+        .zip([("one.txt", b"one"), ("two.txt", b"two")])
+    {
+        assert_eq!(
+            target.completion,
+            BuildTargetCompletion::ObservedExportedSource
+        );
+        let demand = PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(workspace_path.as_path().join(file)).unwrap(),
+            PathObservationOperation::FileBytes,
+        );
+        assert!(target.source_certificate.is_none());
+        let observation = aggregate.observations().get(&demand).unwrap();
+        assert!(matches!(
+            observation.as_ref(),
+            PathObservationResult::FileBytes(PathOperationResult::Present(bytes))
+                if bytes.as_ref() == expected
+        ));
+        assert!(Arc::ptr_eq(
+            observation,
+            terminal.observations().get(&demand).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            observation,
+            accepted.path_observations.get(&demand).unwrap()
+        ));
+    }
 }
 
 #[test]
@@ -215,19 +238,28 @@ fn root_exported_source_revision_bridge_retries_changed_terminal_and_preserves_e
 fn epoch_certificate_reobserves_retained_materialization_and_symlink_lifecycle() {
     use compact_str::CompactString;
     use sha2::Digest;
-    use sha2::Sha256;
     use slug_bzlmod_v2::OverrideAttributeValue;
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::RepositoryMaterializationKind;
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 
     let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/incremental/slug-epoch-source-certificate");
     fs::create_dir_all(&stable_parent).unwrap();
     let workspace = tempfile::tempdir_in(stable_parent).unwrap();
-    let archive = workspace.path().join("empty.tar");
-    fs::write(&archive, vec![0; 1_024]).unwrap();
-    let digest = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    let archive = workspace.path().join("source.tar");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    let contents = b"same";
+    header.set_mode(0o644);
+    header.set_size(contents.len() as u64);
+    tar.append_data(&mut header, "a", contents.as_slice())
+        .unwrap();
+    let bytes = tar.into_inner().unwrap();
+    let digest = hex::encode(sha2::Sha256::digest(&bytes));
+    fs::write(&archive, bytes).unwrap();
     let attributes = [
         (
             CompactString::new("urls"),
@@ -269,16 +301,31 @@ fn epoch_certificate_reobserves_retained_materialization_and_symlink_lifecycle()
         .repository_materializer
         .preflight_native(token, std::iter::empty())
         .unwrap();
-    runtime
+    let repositories = runtime
         .repository_materializer
         .materialize_native(token, request, RepositoryMaterializationGeneration(1))
         .unwrap();
+    let repository = repositories
+        .borrowed_entries(&workspace_path, 1)
+        .unwrap()
+        .next()
+        .unwrap();
+    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+        generation_root,
+        observation_instance,
+        ..
+    }) = &repository.result
+    else {
+        panic!(
+            "expected the source archive's materialization: {:?}",
+            repository.result
+        );
+    };
 
-    let target_a = workspace.path().join("a");
+    let target_a = generation_root.join("a");
     let target_b = workspace.path().join("b");
     let logical = workspace.path().join("logical");
     let unrelated = workspace.path().join("unrelated");
-    fs::write(&target_a, b"same").unwrap();
     fs::write(&target_b, b"same").unwrap();
     fs::write(&unrelated, b"unrelated").unwrap();
     std::os::unix::fs::symlink(&target_a, &logical).unwrap();
@@ -288,10 +335,8 @@ fn epoch_certificate_reobserves_retained_materialization_and_symlink_lifecycle()
         PathObservationOperation::ReadLink,
     );
     let materialized = PathObservationDemand::new(
-        PathObservationNamespace::Materialization(
-            slug_workspace_v2::PathObservationInstanceId::new(1),
-        ),
-        NormalizedAbsolutePath::new(target_a).unwrap(),
+        PathObservationNamespace::Materialization(*observation_instance),
+        NormalizedAbsolutePath::new(target_a.clone()).unwrap(),
         PathObservationOperation::FileBytes,
     );
     let unrelated = PathObservationDemand::new(
@@ -397,7 +442,7 @@ fn epoch_certificate_reobserves_retained_materialization_and_symlink_lifecycle()
         .unwrap(),
     )
     .unwrap();
-    fs::write(workspace.path().join("a"), b"changed").unwrap();
+    fs::write(&target_a, b"changed").unwrap();
     fs::remove_file(&logical).unwrap();
     let NativeFinalization::RetrySourceChanged {
         merged_epoch: missing,
@@ -436,8 +481,8 @@ fn epoch_certificate_reobserves_retained_materialization_and_symlink_lifecycle()
     ));
 
     fs::remove_dir(&logical).unwrap();
-    fs::write(workspace.path().join("a"), b"same").unwrap();
-    std::os::unix::fs::symlink(workspace.path().join("a"), &logical).unwrap();
+    fs::write(&target_a, b"same").unwrap();
+    std::os::unix::fs::symlink(&target_a, &logical).unwrap();
     let directory_certificate = SourceCertificate::from_epoch(
         PathObservationEpoch::from_shared(
             [readlink.dupe(), materialized.dupe()]
@@ -1535,34 +1580,43 @@ probe = rule(implementation = _impl)
     let sealed = attempt.seal_terminal().unwrap();
     assert_eq!(sealed.root_count(), 1);
     let sidecars = sealed.select(&transaction).await.unwrap();
-    let texts = sidecars
-        .events()
+    assert_terminal_fixture_prints(sidecars, BUILD_FIXTURE_PRINTS);
+}
+
+const BUILD_FIXTURE_PRINTS: &[&str] = &["MODULE", "MODULE", "BZL", "BUILD", "MODULE", "ANALYSIS"];
+
+fn assert_terminal_fixture_prints(sidecars: SelectedCommandSidecars, expected: &[&str]) {
+    let (events, _, _terminal) = sidecars.into_parts();
+    if expected.is_empty() {
+        assert!(
+            events.batches().is_empty(),
+            "empty terminal producers retained event batches"
+        );
+    }
+    let (published, accepted) = events.reconcile(&AcceptedEventEpoch::empty());
+    let mut producers = SmallSet::new();
+    for (node, batch) in accepted.entries.iter() {
+        if !batch.events().is_empty() {
+            assert!(producers.insert(*node), "duplicate print producer {node:?}");
+        }
+    }
+    assert_eq!(producers.len(), expected.len());
+    let texts = published
         .batches()
         .iter()
-        .flat_map(EventBatch::events)
-        .map(|event| match event {
-            EvaluationEvent::StarlarkPrint { text, .. } => text.as_str(),
-            EvaluationEvent::Diagnostic { .. } => "<diagnostic>",
-            EvaluationEvent::RepositoryExecuteOutput { .. } => {
-                panic!("unexpected repository output in text-only fixture")
-            }
+        .map(|batch| {
+            let [EvaluationEvent::StarlarkPrint { text, .. }] = batch.events() else {
+                panic!("expected one print per fixture producer: {batch:?}");
+            };
+            text.as_str()
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        texts,
-        ["MODULE", "BZL", "BUILD", "MODULE", "MODULE", "ANALYSIS"]
-    );
+    assert_eq!(texts, expected);
 }
 
 #[tokio::test]
 async fn build_command_root_terminal_closure_retains_reused_and_clears_retry_only_batches() {
-    for (retain_prints, expected) in [
-        (
-            true,
-            vec!["MODULE", "BZL", "BUILD", "MODULE", "MODULE", "ANALYSIS"],
-        ),
-        (false, Vec::new()),
-    ] {
+    for (retain_prints, expected) in [(true, BUILD_FIXTURE_PRINTS), (false, &[][..])] {
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
         let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
         let effects = CommandEffectOwner::new();
@@ -1645,26 +1699,7 @@ async fn build_command_root_terminal_closure_retains_reused_and_clears_retry_onl
             .select(&terminal_transaction)
             .await
             .unwrap();
-        if expected.is_empty() {
-            assert!(
-                selected.events().batches().is_empty(),
-                "empty terminal producers retained event batches"
-            );
-        }
-        let texts = selected
-            .events()
-            .batches()
-            .iter()
-            .flat_map(EventBatch::events)
-            .map(|event| match event {
-                EvaluationEvent::StarlarkPrint { text, .. } => text.as_str(),
-                EvaluationEvent::Diagnostic { .. } => "<diagnostic>",
-                EvaluationEvent::RepositoryExecuteOutput { .. } => {
-                    panic!("unexpected repository output in text-only fixture")
-                }
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(texts, expected);
+        assert_terminal_fixture_prints(selected, expected);
     }
 }
 

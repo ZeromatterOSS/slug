@@ -179,23 +179,28 @@ fn progress_refusal_reports_original_retry_need_and_restores() {
             assert!(witness_guard.record.is_empty());
         }
         drop(witness_guard);
-        // Full command preflight must still reject the sticky poisoned scope.
-        // That refusal cleans up its fresh lease/materializer; the original
-        // lower owners can reopen without reviving source acquisition.
+        // Preflight refuses the poisoned scope before allocating a generation.
+        // The workspace lease can reopen while source acquisition stays refused.
+        let next_revision = runtime
+            .next_revision
+            .load(std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(
             runtime.begin_native_demand_command(),
-            Err(NativeDemandSessionError::Repository(
-                crate::runtime::repository_io::RepositorySessionError::SourceService(actual)
-            )) if actual == error
+            Err(NativeDemandSessionError::SourceService(actual)) if actual == error
         ));
+        assert_eq!(
+            runtime
+                .next_revision
+                .load(std::sync::atomic::Ordering::Relaxed),
+            next_revision
+        );
         assert_current_native_snapshot(&runtime, &before);
         let (lease, _) = runtime.native_demand_sessions.acquire().unwrap();
-        let repository = runtime.repository_materializer.begin().unwrap();
-        runtime
-            .native_demand_sessions
-            .attach_repository(lease, repository)
-            .unwrap();
-        runtime.repository_materializer.discard(repository).unwrap();
+        assert!(matches!(
+            runtime.repository_materializer.begin(),
+            Err(crate::runtime::repository_io::RepositorySessionError::SourceService(actual))
+                if actual == error
+        ));
         runtime.native_demand_sessions.close(lease).unwrap();
         drop(root);
         drop(runtime);

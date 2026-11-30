@@ -16,7 +16,7 @@
     "passed": 5,
     "wall_seconds": 15.461
   },
-  "remaining": 6,
+  "remaining": 0,
   "raw_columns": [
     "path",
     "bytes",
@@ -150,6 +150,17 @@
       ["/tmp/slug-wp425-source-owner-trace.Tc6g8Z/gdb-paths.tail", 3535, "4c571d6d568c0d03786a9d4804d8bf27953144e63ba3fcfd20493be580630d92"],
       ["/tmp/slug-wp425-core-lifecycle-final.SM0bRd/count-ordinary.tail", 801, "9dbe3a720c8d4259c5bfd344c985958a3c365eaab8fe4f55e7b2fcc327eb94ec"],
       ["/tmp/slug-wp425-core-lifecycle-final.SM0bRd/replays.json", 3839, "e52948d0652c91af5e9789742ed10054e029912226ed79a06a706df8ec5e2dde"]
+    ]
+  },
+  "build_lifecycle_fixtures": {
+    "base": "780df68af576c42e3806fd4bd09f05b8643e2e1c",
+    "change": "Verify ordered prints and unique producers after reconciliation. Check both exported sources in the shared revision certificate. Use the actual USTAR materialization instance, immutable registry versions for cycle recovery, and early sticky-scope refusal.",
+    "fixed": 6,
+    "artifact_sha256": "195ca1c2bc6f29ddaef58891f9bddecad0696e6bc8a748c431f6f86e2a1aeca9",
+    "passed": 16,
+    "wall_seconds": 0.752,
+    "raw": [
+      ["/tmp/slug-wp425-core-lifecycle-composed.yvCkHH/replays.json", 3828, "26fa793a695f5d41dd2f5b286cab58b0160f8c93b374771345cf9be76616d543"]
     ]
   },
   "repository_composition": {
