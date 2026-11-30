@@ -4,35 +4,32 @@
     "wp1225-current-public-rust-analysis-2026-11-29.json",
     "wp1225-installed-lease-quota-sweep-2026-11-29.json"
   ],
-  "scope": "Checkpoint the current exact ordinary Core and direct CLI Cargo integration sweep, preserving completed outcomes and pending cases. Ignored native and worker-dependent fixtures keep their existing designated supervisors.",
+  "scope": "Run exact ordinary Core tests and the ordinary targets cli, graph_output, and requested_build from the current CLI Cargo integration suite. Ignored native and worker-dependent fixtures keep their existing designated supervisors.",
   "toolchain": "Pinned nightly-2025-09-14. Cargo test profile for assertions. The separately qualified installed helper image was built at O3.",
-  "test_method": "Resolve test executables from Cargo artifact JSON. Batch preflight each complete ordinary name set and execute selectors serially. The first bounded Core pass filled its stdout cap. Later collection kept bounded per-group status and failure evidence. Three Core cases interrupted by aggregate batch deadlines are tracked separately. Individual retries use the same executable and exact selectors.",
+  "test_method": "Resolve test executables from Cargo artifact JSON. Batch preflight each complete ordinary name set and execute selectors serially. The first bounded Core pass filled its stdout cap. Later collection kept bounded per-group status and failure evidence. Three Core cases interrupted by aggregate batch deadlines were each selected and rerun through their own deadline.",
   "result_columns": [
     "target",
     "selected",
     "passed",
     "assertion failures",
-    "individual deadline",
-    "pending",
+    "timed out",
     "test executable sha256"
   ],
   "results": [
     [
       "core",
       1220,
-      1116,
+      1119,
       101,
       0,
-      3,
       "26add91404690bf25ef93644b991ad5a6f75e86e2f960b62b726ff3cb0059733"
     ],
     [
       "cli",
       68,
-      22,
+      67,
       1,
-      1,
-      44,
+      0,
       "f4a7e25739a524a1be995a79256fc5f408492c4b6d2aec7bddbad850a4d7886d"
     ],
     [
@@ -41,14 +38,12 @@
       5,
       0,
       0,
-      0,
       "7cbb1324da76447a2fd0fe329dfcebac2f5afcf2868d41581a1e224fe655d4dd"
     ],
     [
       "requested_build",
       4,
       4,
-      0,
       0,
       0,
       "745752fef8eaa2f7508956319710f1f9b56df6d229b4bf9ff87cec062056754d"
@@ -104,12 +99,55 @@
       2
     ]
   ],
-  "core_cases_interrupted_by_batch_deadlines": [
-    "runtime::dice::tests::cquery_command_tests::cquery_executables_named_kind_upper_depths",
-    "runtime::dice::tests::cquery_deps_direct_normalized_one",
-    "runtime::dice::tests::cquery_deps_zero_and_one_reverse_topology"
+  "core_cases_recovered_after_batch_deadlines": [
+    [
+      "runtime::dice::tests::cquery_command_tests::cquery_executables_named_kind_upper_depths",
+      "ok",
+      8816758559,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "runtime::dice::tests::cquery_deps_direct_normalized_one",
+      "ok",
+      5710464120,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "runtime::dice::tests::cquery_deps_zero_and_one_reverse_topology",
+      "ok",
+      5670801566,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
   ],
-  "core_individual_retries": [],
+  "cli_initial_pass_fail_timeout": [
+    65,
+    1,
+    2
+  ],
+  "cli_isolated_replays": [
+    [
+      "build_load_files_provenance_fixture_matches_all_fifty_seven_text_bazel_rows_through_cli",
+      "ok",
+      149499260718,
+      480,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "path_topology_fixture_covers_all_forty_three_bazel_rows_through_cli",
+      "ok",
+      119806081215,
+      480,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "configured_action_conflicts::one_shot_aquery_literal_conflict_is_atomic_and_recovers",
+      "ok",
+      14655347921,
+      120,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+  ],
+  "cli_replay_interpretation": "Both many-command fixtures finished successfully in isolation. The initial literal aquery conflict failure also passed on exact replay and remains recorded in the suite totals.",
   "failure_examples": {
     "prior": "/tmp/slug-wp425-installed-integration.Sawjfv/core-0.stdout",
     "findings": [
@@ -118,8 +156,8 @@
       "The source byte certificate fixture returned an additional path Need where the test expected an authoritative metadata error."
     ]
   },
-  "qualification": "These are current assertions and diagnostics. Baseline causes still require controlled reproduction per family. The public Rust comparison and the focused native owner evidence cover their separate declared fixtures.",
-  "decision": "Finish pending suite cases and triage the source-view and configured command failures before activation. Keep the distinct Host-proc fixture and retained Build performance gates open.",
+  "qualification": "Failure causes require controlled reproduction per family. The public Rust comparison and native owner checks cover their declared fixtures.",
+  "decision": "Triage broad source-view and configured command failures before activation. Keep the distinct Host-proc fixture and retained Build performance gates open.",
   "raw_columns": [
     "path",
     "bytes",
@@ -145,6 +183,16 @@
       "/tmp/slug-wp425-installed-integration.Sawjfv/core-recovery.tail",
       421,
       "3b65b3f1f0dd8621d835d7d593a27a2889c964dc9d3d04bcba370252038bcb81"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-cutoff-retries.json",
+      549,
+      "ada384fd60fa283aefa3613b5d978122514d756a33e638ff0c9defffe2727fad"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/core-cutoff-preflight.stdout",
+      56,
+      "b3e64e1e161e40cd579d568c80ce6163b9e5ecd1e17df3b050ab35e65f3d5a27"
     ],
     [
       "/tmp/slug-wp425-installed-integration.Sawjfv/cli-executables.json",
@@ -192,9 +240,54 @@
       "9013dcaffff21a6abe5451d458da1e979f7697024474fc0a8d452c9635908319"
     ],
     [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-checkpoint-progress.json",
-      1183,
-      "d51ff99e86f2e4c871a6964c811667e7f0c0101b556a18c66dc7ff01a8511cc7"
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-0.stdout",
+      465,
+      "01d7bf354293d679411caf0bbd562d3cd38672ea29bfb444ea90685cb866e8a8"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-1.stdout",
+      426,
+      "33b4e7f9aa84d7b08e7c3070e9e0b9b1dcc420f2c5505b1c4c985eb70039f1a7"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-2.stdout",
+      465,
+      "22407c244480ca190dc7484a1689d6d4368589249fbdb5f04d9a99ae0cfb5199"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-0.stderr",
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-1.stderr",
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-2.stderr",
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated.json",
+      615,
+      "9cdda0bf179c144c833888cff1b192ebd150cf0eeb909f8cfd9facaba7340cbb"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-isolated-preflight.stdout",
+      56,
+      "b3e64e1e161e40cd579d568c80ce6163b9e5ecd1e17df3b050ab35e65f3d5a27"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-recovery.json",
+      3120,
+      "c2df9cdab1becc2ffe9a1e65ff1ae5b537a678604779722eff4b08a152dcf1ef"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/cli-recovery.tail",
+      357,
+      "deb4daa5ec632bc48709e98918e6349e38a6aa357c4e9a60ca9fea6516e7fb01"
     ],
     [
       "/tmp/slug-wp425-installed-integration.Sawjfv/cli-recovery-preflight.stdout",
@@ -212,14 +305,14 @@
       "e9c9d8188150e393f01b6a70a3df892480f1d4b57207f0d6154fcaa6e5cab663"
     ],
     [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery-preflight.stdout",
-      56,
-      "5973eb858aa5727b937d3b66f199adc893ad134aa1ab7a4e2baab7fb7fed92ae"
-    ],
-    [
       "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery.tail",
       35,
       "946ade0ba24884ea8cf08ca00e24a9528742b1aa50bfb38b9793a4add397e49f"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/graph_output-recovery-preflight.stdout",
+      56,
+      "5973eb858aa5727b937d3b66f199adc893ad134aa1ab7a4e2baab7fb7fed92ae"
     ],
     [
       "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery.json",
@@ -227,14 +320,14 @@
       "29b741ee333f35d7ccbdd2dd181c979501eb4b51cf8e2c123b6e507e61139da9"
     ],
     [
-      "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery-preflight.stdout",
-      56,
-      "d3de99936612be438931e4aebac8c78ec23b081e8d66cc5460d0e9fa599e0e9b"
-    ],
-    [
       "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery.tail",
       38,
       "af06ecfa4f4a202e05dd35c06b1170ff289d1792f69a1b05adf3baf7fad1d038"
+    ],
+    [
+      "/tmp/slug-wp425-installed-integration.Sawjfv/requested_build-recovery-preflight.stdout",
+      56,
+      "d3de99936612be438931e4aebac8c78ec23b081e8d66cc5460d0e9fa599e0e9b"
     ],
     [
       "/tmp/slug-wp425-installed-integration.Sawjfv/core-0.stdout",
