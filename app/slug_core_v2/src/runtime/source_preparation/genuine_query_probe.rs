@@ -8,6 +8,7 @@ use slug_bzlmod_v2::GuestNamespaceLimits;
 use slug_bzlmod_v2::GuestNamespacePolicy;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
+use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
@@ -18,10 +19,11 @@ use crate::runtime::ProcessHostOwner;
 use crate::runtime::dice::guest_namespace::tests::execute_probe;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
+use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 
 #[test]
-#[ignore = "requires the supervised checkout, pinned distdir and host GNU loader assets"]
-fn actual_slug_crates_prepares_locked_query_label_data() {
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_crates_executes_locked_query() {
     let workspace = std::env::current_dir().unwrap();
     let runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
     let policy = execute_probe::cargo_policy(
@@ -70,7 +72,8 @@ fn actual_slug_crates_prepares_locked_query_label_data() {
         RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(27);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(27);
     let scope = source_service::SourceServiceScope::new_command(
         normalized.dupe(),
         deadline,
@@ -174,5 +177,36 @@ fn actual_slug_crates_prepares_locked_query_label_data() {
             .image_resources
             .descriptor_budget()
             .peak_reserved_bytes()
+    );
+    let command = RepositoryWorkspaceCommand::new(
+        scope.workspace().dupe(),
+        1,
+        RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        scope.command_resources().unwrap().clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let prepared_at = started.elapsed();
+    let observation = execute_probe::execute_selected_view(&runtime, &command, view, None)
+        .expect("execute the prepared pinned extension's first process");
+    let result = observation.result();
+    assert_eq!(
+        result.return_code(),
+        0,
+        "{}",
+        String::from_utf8_lossy(result.stderr())
+    );
+    assert!(result.stdout().is_empty());
+    assert!(result.stderr().is_empty());
+    let replay = command
+        .authorize_selected_process_replay(&observation, None, &runtime.scratch_resources, &|| true)
+        .unwrap();
+    assert_eq!(replay.records().unwrap().completed(), 1);
+    println!("PINNED_QUERY execute=locked-query-ok");
+    println!(
+        "PINNED_QUERY original_clock_ms={} prepared_at_ms={}",
+        started.elapsed().as_millis(),
+        prepared_at.as_millis(),
     );
 }

@@ -184,7 +184,7 @@ fn data_view_sparse_parents_unknown_and_listing_are_sticky_unowned() {
 
 #[test]
 fn data_view_current_source_mode_frontier_policy_a_b_a_and_stale_refusal() {
-    let (f, _host, p, k) = fixture("//:data");
+    let (f, host, p, k) = fixture("//:data");
     let source = f.workspace.path().join("data");
     let a = run(&f, &p, &k, enabled(2));
     let paths = originals(&a);
@@ -239,27 +239,38 @@ fn data_view_current_source_mode_frontier_policy_a_b_a_and_stale_refusal() {
     );
     assert!(too_small.is_err());
     f.restored();
-    let changed = Cell::new(false);
-    let stale = f.runtime.prepare_selected_guest_namespace_view_inner(
-        k.clone(),
-        Some(p.dupe()),
-        Some(enabled(2)),
-        Some(&|phase| {
-            if matches!(phase, selected_tool_source::ToolPhase::BeforeCapture)
-                && !changed.replace(true)
-            {
-                fs::write(
-                    f.workspace.path().join("BUILD.bazel"),
-                    "exports_files(['marker','data'])\n# changed after normal facts\n",
-                )
-                .unwrap();
-            }
-            Ok(())
-        }),
-    );
-    assert!(changed.get());
-    assert!(stale.is_err());
-    f.restored();
+    for (path, replacement) in [
+        (
+            f.workspace.path().join("BUILD.bazel"),
+            "exports_files(['marker','data'])\n# changed after normal facts\n",
+        ),
+        (host.path().join("asset"), "runtime input changed"),
+    ] {
+        let previous = fs::read(&path).unwrap();
+        let changed = Cell::new(false);
+        let captured = Cell::new(false);
+        let stale = f.runtime.prepare_selected_guest_namespace_view_inner(
+            k.clone(),
+            Some(p.dupe()),
+            Some(enabled(2)),
+            Some(&|phase| {
+                if matches!(phase, selected_tool_source::ToolPhase::BeforeCapture)
+                    && !changed.replace(true)
+                {
+                    fs::write(&path, replacement).unwrap();
+                }
+                if matches!(phase, selected_tool_source::ToolPhase::AfterCapture) {
+                    captured.set(true);
+                }
+                Ok(())
+            }),
+        );
+        assert!(changed.get());
+        assert!(stale.is_err());
+        assert!(!captured.get());
+        f.restored();
+        fs::write(&path, previous).unwrap();
+    }
     let repaired = run(&f, &p, &k, enabled(2));
     assert_eq!(read(&repaired, &paths[0]), b"root-A");
     drop(a);

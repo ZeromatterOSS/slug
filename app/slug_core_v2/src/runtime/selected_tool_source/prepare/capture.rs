@@ -22,12 +22,116 @@ pub(super) struct Completion<'a, 'request> {
     pub(super) hook: Option<&'a dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
 }
 impl Completion<'_, '_> {
+    fn verify_before_capture(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        reachable: &SelectedWorkspaceDemands,
+    ) -> Result<(), NativeDemandSessionError> {
+        let Some(profile) = self.runtime_profile.as_ref() else {
+            return verify_final(
+                command,
+                self.key,
+                self.plan,
+                &self.certificate,
+                reachable,
+                self.catalog,
+                self.deadline,
+            );
+        };
+        let runtime_key = match self.mode {
+            PreparationMode::Runtime { key, .. }
+            | PreparationMode::Namespace {
+                runtime_key: key, ..
+            } => key,
+            PreparationMode::Tools => unreachable!("runtime profile requires a runtime mode"),
+        };
+        let runtime_plan = self.runtime_plan.expect("current runtime plan");
+        let runtime_catalog = self.runtime_catalog.expect("current runtime catalogue");
+        // The full runtime epoch must include the exact selected tool epoch.
+        // Each additional family retains its own authority validation even
+        // when the richest frontier supplies the shared physical reads.
+        if profile.tool_sources() != &self.certificate
+            || !covers(profile.observations(), self.certificate.observations())
+        {
+            return Err(refusal("runtime frontier does not cover selected tools"));
+        }
+        let Some(data_plan) = self.data_plan else {
+            return runtime_sources::prepare::verify_final(
+                command,
+                runtime_key,
+                runtime_plan,
+                profile,
+                reachable,
+                self.catalog,
+                runtime_catalog,
+                self.deadline,
+            );
+        };
+        let data = self
+            .namespace_facts
+            .as_ref()
+            .and_then(|facts| facts.data_sources())
+            .ok_or_else(|| refusal("missing normal data sources"))?;
+        if data.profile() != profile || !covers(data.observations(), profile.observations()) {
+            return Err(refusal("data frontier does not cover the runtime profile"));
+        }
+        let validate_runtime = || {
+            runtime_sources::validate_final(
+                command,
+                runtime_key,
+                runtime_plan,
+                profile,
+                reachable,
+                self.deadline,
+            )
+        };
+        validate_runtime()?;
+        selected_label_data::prepare::verify_final(
+            command,
+            runtime_key,
+            data_plan,
+            data,
+            reachable,
+            self.catalog,
+            runtime_catalog,
+            self.data_catalog.expect("current data catalogue"),
+            self.deadline,
+        )?;
+        validate_runtime()
+    }
+
     pub(super) fn complete(
         self,
         runtime: &WorkspaceRuntime,
         command: &NativeDemandCommand<'_>,
         stages: &mut setup::Stages,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
+        let reachable = self.selected.sidecars().demands();
+        if let (PreparationMode::Namespace { key, .. }, Some(facts)) =
+            (self.mode, &self.namespace_facts)
+        {
+            guest_namespace::validate(command, key, facts, self.runtime_profile.as_ref().unwrap())?;
+        }
+        validate_final(
+            command,
+            self.key,
+            self.plan,
+            &self.certificate,
+            reachable,
+            self.deadline,
+        )?;
+        #[cfg(test)]
+        if let Some(hook) = self.hook {
+            hook(ToolPhase::BeforeCapture)?;
+        }
+        super::super::super::source_preparation::attempt::verify(
+            command,
+            self.owner,
+            reachable,
+            self.deadline,
+        )?;
+        self.verify_before_capture(command, reachable)?;
+
         let Self {
             mode,
             key,
@@ -47,64 +151,6 @@ impl Completion<'_, '_> {
             hook,
         } = self;
         let reachable = selected.sidecars().demands();
-        if let (PreparationMode::Namespace { key, .. }, Some(facts)) = (mode, &namespace_facts) {
-            guest_namespace::validate(command, key, facts, runtime_profile.as_ref().unwrap())?;
-        }
-
-        validate_final(command, key, plan, &certificate, reachable, deadline)?;
-        #[cfg(test)]
-        if let Some(hook) = hook {
-            hook(ToolPhase::BeforeCapture)?;
-        }
-        super::super::super::source_preparation::attempt::verify(
-            command, owner, reachable, deadline,
-        )?;
-        verify_final(
-            command,
-            key,
-            plan,
-            &certificate,
-            reachable,
-            &catalog,
-            deadline,
-        )?;
-        if let (Some(data_plan), Some(facts), Some(data_catalog)) =
-            (&data_plan, &namespace_facts, &data_catalog)
-        {
-            let data = facts
-                .data_sources()
-                .ok_or_else(|| refusal("missing normal data sources"))?;
-            selected_label_data::prepare::verify_final(
-                command,
-                data_catalog_key(mode),
-                data_plan,
-                data,
-                reachable,
-                &catalog,
-                runtime_catalog.unwrap(),
-                data_catalog,
-                deadline,
-            )?;
-        }
-        if let (
-            PreparationMode::Runtime { key, .. }
-            | PreparationMode::Namespace {
-                runtime_key: key, ..
-            },
-            Some(profile),
-        ) = (mode, &runtime_profile)
-        {
-            runtime_sources::prepare::verify_final(
-                command,
-                key,
-                runtime_plan.unwrap(),
-                profile,
-                reachable,
-                &catalog,
-                runtime_catalog.unwrap(),
-                deadline,
-            )?;
-        }
 
         let mut image_for_role = [None; 3];
         for (index, source) in certificate.sources().enumerate() {
@@ -281,4 +327,11 @@ impl Completion<'_, '_> {
             Ok(PreparedLease::Tools(tools))
         };
     }
+}
+
+fn covers(frontier: &PathObservationEpoch, included: &PathObservationEpoch) -> bool {
+    included
+        .observations()
+        .iter()
+        .all(|(demand, expected)| frontier.get(demand) == Some(expected))
 }

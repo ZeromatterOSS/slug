@@ -1,0 +1,72 @@
+{
+  "base": "4090e9254cea976f8b2ba3cd564f19ea594c1035",
+  "prior": "wp1225-pinned-query-null-stat-2026-11-30.json",
+  "change": "Before capture reobserve the complete selected epoch. Require exact observed tool and runtime membership, validate each current authority, and retain all post-capture checks.",
+  "genuine_query": {
+    "result": "Pinned Slug checkout and rules_rust 0.73.0 locked Query exit zero with empty streams. Owner discovery, source preparation, execution, result capture and authorization of replay ordinal one share the original clock.",
+    "clock_work_ms": 27000,
+    "clock_cleanup_ms": 3000,
+    "attempts": [
+      {
+        "source": "4090e9254cea976f8b2ba3cd564f19ea594c1035",
+        "work_ms": 23186,
+        "ready_ms": 18645,
+        "descriptor_peak": 65761028,
+        "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+        "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
+      },
+      {
+        "source": "4090e9254cea976f8b2ba3cd564f19ea594c1035",
+        "work_ms": 23230,
+        "ready_ms": 18648,
+        "descriptor_peak": 65737508,
+        "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+        "generator_sha256": "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
+      }
+    ]
+  },
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 O3",
+    "core": {
+      "passed": 106,
+      "executable_sha256": "3be2972f1b2f9966779df6a6582363283cb31fdf1524afbb7530daad790767e0"
+    },
+    "combined_runtime_drift": "Runtime and Label input mutations refuse without exporting a view under the combined data policy.",
+    "installed_image_sha256": "9d66ac4af239d86799301bc3e6a18528a12ab0172d59d6093bd72654c8e50582",
+    "installed_ms": {
+      "archive": 1025,
+      "cargo": 2579,
+      "descendant": 3539,
+      "dynamic": 2719,
+      "execute": 1690,
+      "generator": 8901,
+      "runtime": 447,
+      "rust": 2273,
+      "scratch": 92
+    }
+  },
+  "open": "Replay the genuine Query to the Generate checkpoint. Complete locked generation, publication and the production self-query. General remains Disabled.",
+  "raw_root": "/var/tmp/slug-wp425-query-original-clock.teUdYI",
+  "raw_columns": [
+    "bytes",
+    "sha256"
+  ],
+  "raw": {
+    "original.stdout": [
+      494,
+      "c4ee4931b82111fdf933b1ea696dabc000987c3851f35da693c30f50e7c3b251"
+    ],
+    "final.stdout": [
+      494,
+      "322e099ac9fb4f733bdf4a37c157ce324944417d5f31e8d30df211d385182231"
+    ],
+    "source-agreement.sha256": [
+      525,
+      "a2b6c8aa9574b3a1057f2ff3b730fb43a2d8f5693e4cf78c2f45c4aa9ebfc89d"
+    ],
+    "core.json": [
+      476,
+      "d85fd53fbf258bb9566b9de2d9383ac6ff4273c9d2930703f47a871831f4e198"
+    ]
+  }
+}

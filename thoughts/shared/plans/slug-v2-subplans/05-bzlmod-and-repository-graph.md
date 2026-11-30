@@ -487,8 +487,14 @@ An explicit scratch `HOME` moves the version probe past `getuid`.
 Pathname metadata calls with a null pathname return `EFAULT` through the
 existing matched notification. Named paths still require authorization.
 The original pinned Query exits zero with separate owner discovery. The
-run including discovery reaches the 27-second work deadline.
+run including discovery initially reached the 27-second work deadline.
 [Null metadata receipt](wp1225-pinned-query-null-stat-2026-11-30.json).
+
+Before capture, the complete data or runtime epoch can serve the included
+tool and runtime observations after equality and coverage checks. Each
+authority and post-capture freshness check still runs. The genuine Query
+exits zero on its original clock and yields an authorized replay record.
+[Original clock receipt](wp1225-pinned-query-original-clock-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

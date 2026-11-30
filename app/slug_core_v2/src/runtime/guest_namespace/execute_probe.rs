@@ -776,7 +776,8 @@ ext=module_extension(implementation=impl)
                     Err(PhysicalRootError::Reservation)
                 ));
                 let second =
-                    execute_selected_view(&fixture, command, next_view, Some(&replay)).unwrap();
+                    execute_selected_view(&fixture.runtime, command, next_view, Some(&replay))
+                        .unwrap();
                 assert_selected_process_input_revoked(&fixture);
                 let output = second.result();
                 assert_eq!(
@@ -1679,7 +1680,7 @@ fn run_selected_command(
     .unwrap();
     let view = prepare(&scope);
     let base = resources.snapshot();
-    let result = execute_selected_view(fixture, &command, view, None);
+    let result = execute_selected_view(&fixture.runtime, &command, view, None);
     let released = resources.snapshot();
     assert_eq!(
         (
@@ -1693,14 +1694,14 @@ fn run_selected_command(
     verify(&command, result);
 }
 
-fn execute_selected_view(
-    fixture: &Fixture,
+pub(in crate::runtime::dice) fn execute_selected_view(
+    runtime: &WorkspaceRuntime,
     command: &RepositoryWorkspaceCommand,
     view: PreparedGuestNamespaceViewLease,
     replay: Option<&crate::runtime::repository_physical_root::SelectedProcessReplay>,
 ) -> Result<crate::runtime::repository_physical_root::SelectedProcessObservation, PhysicalRootError>
 {
-    fixture.runtime.runtime.block_on(async {
+    runtime.runtime.block_on(async {
         let scratch = command
             .initialize_selected_scratch_for_replay(
                 view.facts().profile().tool_sources().prefix().dupe(),
