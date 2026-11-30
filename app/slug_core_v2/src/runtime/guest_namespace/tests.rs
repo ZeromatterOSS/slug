@@ -165,6 +165,25 @@ fn host_leaf_policy(
     .unwrap()
 }
 
+fn add_host_library(
+    library: &Path,
+    files: &mut Vec<std::path::PathBuf>,
+    aliases: &mut Vec<std::path::PathBuf>,
+) {
+    let metadata = fs::symlink_metadata(library).unwrap();
+    if metadata.is_symlink() {
+        let target = fs::read_link(library).unwrap();
+        assert_eq!(target.parent(), Some(Path::new("")));
+        let target = library.with_file_name(target);
+        assert!(fs::symlink_metadata(&target).unwrap().is_file());
+        files.push(target);
+        aliases.push(library.to_owned());
+    } else {
+        assert!(metadata.is_file());
+        files.push(library.to_owned());
+    }
+}
+
 #[test]
 fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
     let f = Fixture::new(&scratch_program(1));
@@ -495,18 +514,7 @@ fn exact_host_runtime_loader_assets_and_missing_preload_are_certified() {
         if library == &interpreter {
             continue;
         }
-        let meta = fs::symlink_metadata(library).unwrap();
-        if meta.is_symlink() {
-            let target = fs::read_link(library).unwrap();
-            assert_eq!(target.parent(), Some(Path::new("")));
-            let target = library.with_file_name(target);
-            assert!(fs::symlink_metadata(&target).unwrap().is_file());
-            files.push(target);
-            aliases.push(library.clone());
-        } else {
-            assert!(meta.is_file());
-            files.push(library.clone());
-        }
+        add_host_library(library, &mut files, &mut aliases);
     }
     let file_paths: Vec<_> = files.iter().map(|path| path.as_path()).collect();
     let alias_paths: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();

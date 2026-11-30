@@ -79,6 +79,15 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     {
         return Err(PhysicalRootError::Reservation);
     }
+    // Process-owned proc observations and catalogue paths cannot share the
+    // same namespace. A declared descendant would also create /proc.
+    if !matches!(
+        view.facts()
+            .lookup("/proc", slug_loading_v2::GuestNamespaceOperation::Stat),
+        Err(slug_loading_v2::GuestLookupError::Unowned)
+    ) {
+        return Err(PhysicalRootError::Mode);
+    }
     let namespace =
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
     let namespace_credit = resources.reserve(std::mem::size_of::<PinnedNamespace>(), 1, 0)?;

@@ -120,6 +120,13 @@ impl TraceProc {
         Ok(())
     }
 
+    pub(in super::super) fn open_maps(&self, tid: libc::pid_t) -> io::Result<File> {
+        // Opening the fixed proc entry binds the trace task's address space.
+        // The payload never receives the proc root or the task directory.
+        let task = self.open_task(tid)?;
+        open_entry(&task, c"maps", OFlag::O_RDONLY).map(File::from)
+    }
+
     fn open_task(&self, tid: libc::pid_t) -> io::Result<OwnedFd> {
         let name = CString::new(tid.to_string()).map_err(|_| invalid())?;
         open_entry(&self.0, &name, OFlag::O_PATH | OFlag::O_DIRECTORY)

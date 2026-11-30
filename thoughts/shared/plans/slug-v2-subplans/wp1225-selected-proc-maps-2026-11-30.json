@@ -1,0 +1,88 @@
+{
+  "base": "941027d58eb371d4e817d5ceb21c9f50c4ba7709",
+  "prior": "wp1225-selected-executable-link-2026-11-30.json",
+  "compatibility": "Inactive Slug-native Linux x86_64 self process maps and bounded GNU Rust startup.",
+  "owner": "After notification correlation the tracer opens only the fixed maps node of the traced task on its private proc pin. The payload receives only its read-only file description. The static runtime catalogue cannot claim /proc. Poll, self affinity and alternate-stack scope stay process local.",
+  "proof": "GNU Rust built with pinned rustc at O3 reaches main, confirms stdout and returns 37. The kernel supplies its live map to glibc pthread_getattr_np. Foreign map and writable self map opens refuse. All cases restore credit. The libgcc runtime link and target are certified separately.",
+  "abi": "https://raw.githubusercontent.com/torvalds/linux/v7.2/fs/proc/task_mmu.c",
+  "validation": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "test_build_seconds": 29,
+    "installed_profile": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "core": {
+      "passed": 92,
+      "elapsed_ms": 5447,
+      "executable_sha256": "7d6efe9b8409ffa1400d3b92fbd58ced2fbe8ffbe44aaa390ccb20751f4116ba"
+    },
+    "loader_assets": {
+      "elapsed_ms": 153,
+      "libraries": 7,
+      "passed": 1
+    },
+    "native_trace_ms": {
+      "attests_parked_robust_owners_without_interrupting_wait": 64,
+      "brokers_open_without_replaying_tracee_path": 42,
+      "guards_shared_path_through_kernel_open": 25,
+      "proves_stopped_robust_futex_targets": 118,
+      "refuses_shared_kernel_writer_ranges": 36,
+      "stops_fork_clone_and_vfork_before_create": 117
+    },
+    "protected_control_ms": {
+      "runtime": 448,
+      "execute": 1423,
+      "scratch": 96,
+      "archive": 1024,
+      "dynamic": 1159,
+      "rust": 985
+    }
+  },
+  "self_query": {
+    "target": "//app/slug_cli_v2:slug",
+    "image_sha256": "ab8c48a005023ed886fa84e3456eb13f4fda738a6ec28a16020f0628a29d6ee2",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "exit": 2,
+    "runtime_ms": 7524,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "a1528c258c0beb3bf7db11ab03dae22896dd88ed9a7f25c945f01620e6a0a6bc",
+    "terminal": "rules_rust 0.73.0 extensions.bzl:578:19, module_extension_scratch_path lacks get_child"
+  },
+  "open": "Full Cargo runtime closure, descendants, publication and locked generate remain open. General stays Disabled.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/slug-wp425-proc-maps.83IEz6/native/rust-native.stdout",
+      240,
+      "e45ff6fc0aa357eb3f824f1bd5a2d1f706434b549353f37708ae66c8df59424f"
+    ],
+    [
+      "/var/tmp/slug-wp425-proc-maps.83IEz6/core.stdout",
+      11678,
+      "494ab0857f7722fa9952cb4c616bfccabacd1adee22ecfbeaacaf5b27da9e2bf"
+    ],
+    [
+      "/var/tmp/slug-wp425-proc-maps.83IEz6/rust-fixture-host.stdout",
+      2166,
+      "410d8ea8b53a10541222b74b629451deed53864c7f844d00439528dc0c4e67de"
+    ],
+    [
+      "/var/tmp/slug-wp425-proc-maps.83IEz6/self/source-agreement.sha256",
+      807,
+      "630b56cea34a052227f5142bddc8324bc0826c0f02b60398c8b425f1ba3098dc"
+    ],
+    [
+      "/var/tmp/slug-wp425-proc-maps.83IEz6/self/cquery.stderr",
+      810,
+      "a1528c258c0beb3bf7db11ab03dae22896dd88ed9a7f25c945f01620e6a0a6bc"
+    ]
+  ]
+}

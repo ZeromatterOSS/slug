@@ -75,6 +75,10 @@ impl ExclusiveEntry<'_> {
         self.call
     }
 
+    pub(in super::super) fn targets_self(&self, pid: u64) -> bool {
+        pid == 0 || pid == self.task.tid as u64
+    }
+
     pub(in super::super) fn read_c_string<'a>(
         &mut self,
         arg: usize,
@@ -123,7 +127,7 @@ impl ExclusiveEntry<'_> {
         self,
         resolve: impl FnOnce(&CStr) -> io::Result<OpenResult<T>>,
     ) -> io::Result<()> {
-        self.broker_open(|call, path| {
+        self.broker_open(|call, path, _, _| {
             if !call.read_only_absolute(path) {
                 return Err(invalid());
             }
@@ -134,7 +138,7 @@ impl ExclusiveEntry<'_> {
 
     pub(in super::super) fn broker_open<T: AsFd>(
         mut self,
-        resolve: impl FnOnce(OpenCall, &CStr) -> io::Result<OpenResult<T>>,
+        resolve: impl FnOnce(OpenCall, &CStr, &TraceProc, libc::pid_t) -> io::Result<OpenResult<T>>,
     ) -> io::Result<Option<i32>> {
         let [dirfd, _, flags, mode, _, _] = self.call.args;
         if self.group.listener.is_none() || self.call.number != libc::SYS_openat as u32 {
@@ -144,7 +148,12 @@ impl ExclusiveEntry<'_> {
         let mut bytes = [0u8; OPEN_PATH_BYTES];
         let path = self.read_c_string(1, &mut bytes)?;
         let id = self.begin_broker()?;
-        let result = resolve(OpenCall { dirfd, flags, mode }, path)?;
+        let result = resolve(
+            OpenCall { dirfd, flags, mode },
+            path,
+            &self.group.proc,
+            self.task.tid,
+        )?;
         self.group.check_active()?;
         let returned = self
             .group

@@ -104,6 +104,7 @@ query plus locked generate remain open.
 [selected-dynamic]: wp1225-selected-dynamic-2026-11-30.json
 [selected-path-stat]: wp1225-selected-path-stat-2026-11-30.json
 [selected-executable-link]: wp1225-selected-executable-link-2026-11-30.json
+[selected-proc-maps]: wp1225-selected-proc-maps-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -373,6 +374,12 @@ The tracer uses its private proc pin to confirm the launched task's executable
 link against the sealed guest path. Only the matching `readlink` or `readlinkat`
 text is returned. Cargo's Rust stack guard also reads `/proc/self/maps` via
 glibc `pthread_getattr_np`. [Executable link receipt][selected-executable-link].
+
+The selected broker opens the traced task's read-only `maps` entry on the
+private proc pin. The runtime catalogue reserves `/proc` for process facts.
+Finite zero-time poll, self affinity and alternate-stack calls let GNU Rust
+reach `main`. Foreign and writable map opens refuse.
+[Rust startup receipt][selected-proc-maps].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

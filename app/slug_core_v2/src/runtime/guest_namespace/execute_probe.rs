@@ -363,6 +363,82 @@ ext=module_extension(implementation=impl)
 }
 
 #[test]
+#[ignore = "requires installed native helper, GNU loader assets and pinned host rustc"]
+fn installed_selected_rust_startup_uses_only_its_process_maps() {
+    let input = tempfile::tempdir().unwrap();
+    let source = input.path().join("probe.rs");
+    let elf = input.path().join("rust-startup");
+    fs::write(
+        &source,
+        r#"
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("foreign") => { let _ = std::fs::File::open("/proc/1/maps"); }
+        Some("write") => { let _ = std::fs::OpenOptions::new().write(true).open("/proc/self/maps"); }
+        Some("good") => println!("Rust startup output"),
+        _ => std::process::exit(48),
+    }
+    std::process::exit(37);
+}
+"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("SLUG_RUNTIME_RUSTC").expect("select the pinned host rustc");
+    assert!(
+        Command::new(rustc)
+            .args(["-C", "opt-level=3", "-o"])
+            .arg(&elf)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
+    let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
+    let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let mut files = vec![loader.clone(), Path::new("/etc/ld.so.cache").to_owned()];
+    let mut aliases = vec![alias];
+    for name in ["libc.so.6", "libgcc_s.so.1"] {
+        add_host_library(&loader.with_file_name(name), &mut files, &mut aliases);
+    }
+    let files: Vec<_> = files.iter().map(|path| path.as_path()).collect();
+    let aliases: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
+    for case in ["good", "foreign", "write"] {
+        let fixture = Fixture::new(&format!(
+            r#"
+def impl(ctx):
+    tool=ctx.path('bin/generator')
+    ctx.download(url='file://{}',output=tool,sha256='{sha}',executable=True)
+    ctx.execute([tool, '{case}'])
+ext=module_extension(implementation=impl)
+"#,
+            elf.display()
+        ));
+        let policy = host_leaf_policy(
+            &fixture,
+            &files,
+            &aliases,
+            &[Path::new("/etc/ld.so.preload")],
+        );
+        run_selected(&fixture, &policy, |result| match (case, result) {
+            ("good", Ok(workspace)) => assert_eq!(
+                workspace.output_for_test(),
+                (37, b"Rust startup output\n".as_slice(), b"".as_slice())
+            ),
+            ("foreign", Err(PhysicalRootError::Io(error))) => assert_eq!(
+                error.to_string(),
+                "selected runtime path lacks a certified read"
+            ),
+            ("write", Err(PhysicalRootError::Io(error))) => {
+                assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
+            }
+            (_, Err(error)) => panic!("selected Rust startup {case}: {error:?}"),
+            _ => panic!("unexpected successful selected Rust startup {case}"),
+        });
+    }
+}
+
+#[test]
 #[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
 fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_operations() {
     let input = tempfile::tempdir().unwrap();

@@ -193,17 +193,20 @@ fn admit(
     writable: &mut [bool; FD_LIMIT as usize],
 ) -> io::Result<()> {
     let call = entry.call();
-    let [arg0, _, arg2, arg3, arg4, _] = call.args;
+    let [arg0, arg1, arg2, arg3, arg4, _] = call.args;
     match i64::from(call.number) {
         libc::SYS_openat => {
             let mut can_write = false;
-            let fd = entry.broker_open(|request, path| {
+            let fd = entry.broker_open(|request, path, proc, tid| {
                 if let Some((result, is_writable)) = scratch.open(request, path)? {
                     can_write = is_writable;
                     return Ok(result);
                 }
                 if !request.read_only_absolute(path) {
                     return Err(denied());
+                }
+                if path == c"/proc/self/maps" {
+                    return proc.open_maps(tid).map(OpenResult::File);
                 }
                 broker.request(path)
             })?;
@@ -257,6 +260,11 @@ fn admit(
             if arg0 == 0 && call.args[1] == libc::RLIMIT_STACK as u64 && arg2 == 0 => {}
         libc::SYS_getrandom
             if call.args[1] <= 256 && arg2 & !u64::from(libc::GRND_NONBLOCK) == 0 => {}
+        // GNU Rust checks its three standard streams without waiting and
+        // initializes its own stack guard via pthread_getattr_np.
+        libc::SYS_poll if arg1 <= 3 && arg2 == 0 => {}
+        libc::SYS_sched_getaffinity if entry.targets_self(arg0) && (1..=4096).contains(&arg1) => {}
+        libc::SYS_sigaltstack if arg0 == 0 || arg1 == 0 => {}
         libc::SYS_brk
         | libc::SYS_mprotect
         | libc::SYS_munmap
