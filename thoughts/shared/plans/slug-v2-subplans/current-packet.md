@@ -143,7 +143,7 @@ correctness][installed-sweep] reviewed. Broader Rust and Slug closure [open][rea
 Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] uses empty CAS/AC after both primes.
-Wall 1.93×–1.94× vs 1.25×, RSS 0.62×–0.72×. First queue is 2.59–2.69 s later.
+Wall 1.91×–2.03× vs 1.25×, RSS 0.83×–0.86×. First queue is 2.46–2.76 s later.
 [Query medians][startup-query] (first/repeat ms) are Bazel 785/20, Slug 32/1.8 and Zabel 24/23.
 
 ## Evidence and history
@@ -197,7 +197,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
 [configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
 [package-projection]: wp1225-package-inventory-projection-2026-11-29.json
-[prequeue-current]: wp1225-retained-gate-after-manifest-buffer-2026-11-30.json
+[prequeue-current]: wp1225-retained-gate-after-upload-body-sha-2026-11-30.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
 [compact-frames]: wp1225-compact-source-frames-2026-11-29.json
