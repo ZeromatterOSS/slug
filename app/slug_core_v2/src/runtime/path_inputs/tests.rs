@@ -31,6 +31,62 @@ fn epoch(demand: PathObservationDemand, bytes: &[u8]) -> PathObservationEpoch {
 }
 
 #[tokio::test]
+async fn observed_append_transfers_the_table_and_stages_only_new_cells() {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let existing = demand("existing");
+    let added = demand("added");
+    let mut desired = epoch(existing.clone(), b"old");
+    let original_table = std::ptr::from_ref(desired.observations());
+    let ledger = NativePathInputLedger::new(&desired);
+    let mut update = dice.updater();
+    ledger.inject_attempt(&mut update, &desired).unwrap();
+    let mut historical = update.commit().await;
+    ledger.confirm_attempt(&desired);
+
+    let batch = epoch(existing.clone(), b"old")
+        .try_union(&epoch(added.clone(), b"new"))
+        .unwrap();
+    ledger.append_observations(&mut desired, &batch).unwrap();
+    assert_eq!(std::ptr::from_ref(desired.observations()), original_table);
+    let mut discarded = dice.updater();
+    ledger.inject_attempt(&mut discarded, &desired).unwrap();
+    // The equal existing row belongs to the left table and is not staged.
+    discarded
+        .changed_to([(
+            PathObservationInputKey::new(existing.clone()),
+            desired.get(&existing).cloned(),
+        )])
+        .unwrap();
+    drop(discarded);
+
+    let mut update = dice.updater();
+    ledger.inject_attempt(&mut update, &desired).unwrap();
+    let mut current = update.commit().await;
+    let added_key = PathObservationInputKey::new(added.clone());
+    assert_eq!(
+        current.compute(&added_key).await.unwrap().as_ref(),
+        desired.get(&added)
+    );
+    assert!(historical.compute(&added_key).await.is_err());
+
+    // An independently replaced table invalidates the append witness. Full
+    // staging updates that row and clears the previously staged addition.
+    let replacement = epoch(existing.clone(), b"replacement");
+    let mut restore = dice.updater();
+    ledger.inject_attempt(&mut restore, &replacement).unwrap();
+    let mut restored = restore.commit().await;
+    assert!(restored.compute(&added_key).await.unwrap().is_none());
+    assert_eq!(
+        restored
+            .compute(&PathObservationInputKey::new(existing.clone()))
+            .await
+            .unwrap()
+            .as_ref(),
+        replacement.get(&existing),
+    );
+}
+
+#[tokio::test]
 async fn discarded_selected_updater_keeps_union_for_abort_revocation_and_restoration() {
     let dice = Dice::builder().build(DetectCycles::Enabled);
     let original = demand("original");

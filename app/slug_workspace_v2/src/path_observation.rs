@@ -1266,6 +1266,11 @@ impl PathObservationEpoch {
     pub fn get(&self, demand: &PathObservationDemand) -> Option<&Arc<PathObservationResult>> {
         self.observations.get(demand)
     }
+
+    #[doc(hidden)]
+    pub fn shares_observations(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.observations, &other.observations)
+    }
 }
 
 /// The singleton injected owner for the operational path epoch.
@@ -1509,7 +1514,7 @@ pub fn inject_path_observation_input_delta(
     desired: &PathObservationEpoch,
     mut record_staged: impl FnMut(&PathObservationDemand),
 ) -> Result<(), PathObservationInputInjectionError> {
-    if Arc::ptr_eq(&committed.observations, &desired.observations) {
+    if committed.shares_observations(desired) {
         return Ok(());
     }
 
@@ -1544,6 +1549,30 @@ pub fn inject_path_observation_input_delta(
             record_staged(demand);
         }
         updates.push((PathObservationInputKey::new(demand.dupe()), result.cloned()));
+    }
+    updater
+        .changed_to(updates)
+        .map_err(|_| PathObservationInputInjectionError::Injection)
+}
+
+/// Stage only the validated rows added by an exact union with a confirmed
+/// per-demand epoch. The native publisher owns that proof and rebase.
+#[doc(hidden)]
+pub fn inject_added_path_observation_inputs(
+    updater: &mut dice::DiceTransactionUpdater,
+    desired: &PathObservationEpoch,
+    added: &[PathObservationDemand],
+) -> Result<(), PathObservationInputInjectionError> {
+    let mut updates = Vec::with_capacity(added.len());
+    for demand in added {
+        let result = desired
+            .get(demand)
+            .ok_or(PathObservationInputInjectionError::Injection)?;
+        validate_path_input(demand, result)?;
+        updates.push((
+            PathObservationInputKey::new(demand.dupe()),
+            Some(result.dupe()),
+        ));
     }
     updater
         .changed_to(updates)

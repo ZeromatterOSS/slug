@@ -1,0 +1,169 @@
+{
+  "source": "3539104505bb3d4e4f66d44e4726d333cd27aa02",
+  "change": "Bind exactly new Path cells to the successful union of the confirmed epoch. Native append releases the prior ledger reference before the checked union and transfers left rows when its table is uniquely owned. The next commit injects only newly captured cells.",
+  "recovery": "The append proof is scoped to the exact merged workset. A conflicting union leaves the original table and baseline intact. A replacement after append uses full staging and known-cell revocation. Earlier versions retain their injected values.",
+  "prior": [
+    "wp1225-workspace-slot-history-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-native-retry-cohorts-2026-11-29.json",
+    "wp1225-committed-path-input-deltas-2026-11-28.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "Pass both round orders explicitly and verify actual variant sequences.",
+  "images": {
+    "baseline": "14f2df5b74d1a00a4b69a2dd48e520227c2864b6d8ab618ee266f164b80927f7",
+    "candidate": "5ad3e01f29f574768cb2249024208771bc61fa9d3e2ccc57a0b130c93fc7e550"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6668827788,
+        4733870990,
+        651732
+      ],
+      [
+        "candidate",
+        6685836905,
+        4760921266,
+        653060
+      ],
+      [
+        "candidate",
+        6685065652,
+        4762630693,
+        655804
+      ],
+      [
+        "baseline",
+        6627793794,
+        4702106426,
+        652668
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6698033092,
+        4772164103,
+        657016
+      ],
+      [
+        "baseline",
+        6672432028,
+        4750354104,
+        657092
+      ],
+      [
+        "baseline",
+        6707386660,
+        4795153887,
+        652008
+      ],
+      [
+        "candidate",
+        6643300178,
+        4727820352,
+        655052
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      -17009117,
+      -27050276,
+      1.002038
+    ],
+    [
+      -57271858,
+      -60524267,
+      1.004805
+    ],
+    [
+      -25601064,
+      -21809999,
+      0.999884
+    ],
+    [
+      64086482,
+      67333535,
+      1.004669
+    ]
+  ],
+  "median_wall_savings_ns": -21305090,
+  "validation": "Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "o3_focused_tests": {
+    "slug_workspace_v2": 31,
+    "slug_core_v2": 13
+  },
+  "workload_basis": "The previous Path cohort presented 613,480 old rows across 406 merges. The focused witness verifies transfer of a unique table, equal-overlap handling, addition-only injection, old-version absence, discarded staging and full restoration after a divergent epoch.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.pa.vpBi7H/summary.json",
+      7691,
+      "fb05a6b777f19b735144cf7a1e44b26b8424384dd17e7ba42f61bc6e5e6d62ea"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.pb.FfRMFk/summary.json",
+      7693,
+      "f6ca616933d76c116fe5066a12faa03a840e5f37a1f8c54cb17eb1cc901a6db0"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/slug_workspace_v2-preflight.tail",
+      57,
+      "284d081b007e0c0205c1c78e7da746a98960a6b8a83864f683112ac72de6befd"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/slug_workspace_v2-tests.tail",
+      3413,
+      "e9acb6a86b72eee1401806187105dc89c2c6d2b2f0d22b1adb46d77ecfddf0b0"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/slug_core_v2-preflight.tail",
+      57,
+      "3d8ce2649dba2567b177a129f9de3c75f79d98d271e4a628d1fc2aacc0a92f52"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/slug_core_v2-tests.tail",
+      1592,
+      "dba65a3494c5f6e05f00c5ca851aeb8c92957f6d91a43f92d8a49920ed7a9ebd"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/change-stat.tail",
+      385,
+      "3fdc404122ed909d8d89ceadafb12324bf23f3152170b4d4b08c3f49a888444a"
+    ],
+    [
+      "/var/tmp/slug-wp425-path-appends.a4sMwk/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ]
+  ],
+  "decision": "Keep the exact append publication for the smaller retry workset. Paired wall time ranges from 57 ms slower to 64 ms faster, with a 21 ms median slowdown. Peak RSS changes by -0.01% to +0.48%."
+}

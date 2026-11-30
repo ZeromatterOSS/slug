@@ -8771,8 +8771,8 @@ impl NativeDemandCommand<'_> {
             if !new_demands.is_empty() {
                 let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
                 self.check_source_scope()?;
-                self.path_observations
-                    .try_union_assign(&observed)
+                self.path_input_ledger
+                    .append_observations(&mut self.path_observations, &observed)
                     .map_err(NativeDemandSessionError::PathEpoch)?;
                 finish_probe_phase!(need_phase);
                 return Ok(NativeDemandProgress::Paths);

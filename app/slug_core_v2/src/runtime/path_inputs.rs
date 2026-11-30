@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use dice::DiceTransactionUpdater;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
+use slug_workspace_v2::PathObservationEpochError;
 use starlark_map::small_set::SmallSet;
 
 pub(super) struct NativePathInputLedger {
@@ -12,7 +13,16 @@ pub(super) struct NativePathInputLedger {
 
 struct StagedPathInputs {
     known: SmallSet<PathObservationDemand>,
-    committed_attempt: Option<PathObservationEpoch>,
+    attempt: AttemptInputs,
+}
+
+enum AttemptInputs {
+    Full,
+    Confirmed(PathObservationEpoch),
+    Appended {
+        target: PathObservationEpoch,
+        added: Vec<PathObservationDemand>,
+    },
 }
 
 impl StagedPathInputs {
@@ -38,7 +48,7 @@ impl NativePathInputLedger {
         Self {
             state: Mutex::new(StagedPathInputs {
                 known: prior.observations().keys().cloned().collect(),
-                committed_attempt: None,
+                attempt: AttemptInputs::Full,
             }),
         }
     }
@@ -60,23 +70,68 @@ impl NativePathInputLedger {
         desired: &PathObservationEpoch,
     ) -> anyhow::Result<()> {
         let mut state = self.state.lock().expect("path input ledger poisoned");
-        let StagedPathInputs {
-            known,
-            committed_attempt,
-        } = &mut *state;
-        if let Some(committed) = committed_attempt {
-            slug_workspace_v2::inject_path_observation_input_delta(
-                updater,
-                committed,
-                desired,
-                |demand| {
-                    known.insert(demand.clone());
-                },
-            )?;
-            Ok(())
-        } else {
-            state.inject_full(updater, desired)
+        let StagedPathInputs { known, attempt } = &mut *state;
+        match attempt {
+            AttemptInputs::Confirmed(committed) => {
+                slug_workspace_v2::inject_path_observation_input_delta(
+                    updater,
+                    committed,
+                    desired,
+                    |demand| {
+                        known.insert(demand.clone());
+                    },
+                )?;
+                Ok(())
+            }
+            AttemptInputs::Appended { target, added } if target.shares_observations(desired) => {
+                known.extend(added.iter().cloned());
+                slug_workspace_v2::inject_added_path_observation_inputs(updater, desired, added)?;
+                Ok(())
+            }
+            _ => state.inject_full(updater, desired),
         }
+    }
+
+    /// Carry the newly observed rows only when they extend the exact committed
+    /// attempt. Releasing that baseline permits the union to transfer its rows.
+    pub(super) fn append_observations(
+        &self,
+        desired: &mut PathObservationEpoch,
+        observed: &PathObservationEpoch,
+    ) -> Result<(), PathObservationEpochError> {
+        let added = {
+            let mut state = self.state.lock().expect("path input ledger poisoned");
+            match &state.attempt {
+                AttemptInputs::Confirmed(committed) if committed.shares_observations(desired) => {
+                    let added = observed
+                        .observations()
+                        .keys()
+                        .filter(|demand| desired.get(demand).is_none())
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    state.attempt = AttemptInputs::Full;
+                    Some(added)
+                }
+                _ => None,
+            }
+        };
+        let result = desired.try_union_assign(observed);
+        if let Some(added) = added {
+            let next = if result.is_ok() {
+                AttemptInputs::Appended {
+                    target: desired.clone(),
+                    added,
+                }
+            } else {
+                // Returned errors preserve the original table.
+                AttemptInputs::Confirmed(desired.clone())
+            };
+            self.state
+                .lock()
+                .expect("path input ledger poisoned")
+                .attempt = next;
+        }
+        result
     }
 
     /// Called by the exclusive native command after the attempt updater commits.
@@ -84,7 +139,7 @@ impl NativePathInputLedger {
         self.state
             .lock()
             .expect("path input ledger poisoned")
-            .committed_attempt = Some(desired.clone());
+            .attempt = AttemptInputs::Confirmed(desired.clone());
     }
 
     /// A revision retry may publish independently of the attempt updater.
@@ -92,7 +147,7 @@ impl NativePathInputLedger {
         self.state
             .lock()
             .expect("path input ledger poisoned")
-            .committed_attempt = None;
+            .attempt = AttemptInputs::Full;
     }
 }
 
