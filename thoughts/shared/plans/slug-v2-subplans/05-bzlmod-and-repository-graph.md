@@ -475,9 +475,15 @@ share one repository session. They release the DICE attempt before capture and
 refresh observations after repository mutations. Issued Label paths retain
 derivation lineage and qualify as file inputs when passed to execute or
 rendered as Starlark text. The pinned Query prepares the lockfile, manifest
-and Cargo config while retaining the lexical host-tools marker. Genuine
-execution remains open.
+and Cargo config while retaining the lexical host-tools marker.
 [Pinned Query inputs receipt](wp1225-pinned-query-inputs-2026-11-30.json).
+
+Combined source observation preflights one partition and retains its
+descriptor credit through the final comparison or merge. The genuine Query
+prepares the GNU runtime and reaches confinement within the existing bank.
+An explicit scratch `HOME` moves the version probe past `getuid`. A version
+child's `statx` still refuses.
+[Runtime receipt](wp1225-pinned-query-runtime-2026-11-30.json).
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

@@ -429,7 +429,12 @@ ext=module_extension(implementation=impl)
             elf.display()
         ));
         let absence = if missing { &[preload][..] } else { &[] };
-        let policy = host_leaf_policy(&fixture, &[&loader, &libc, cache], &[&alias], absence);
+        let policy = host_leaf_policy(
+            &fixture.runtime,
+            &[&loader, &libc, cache],
+            &[&alias],
+            absence,
+        );
         run_selected(&fixture, &policy, |result| match (missing, case, result) {
             (true, "good", Ok(workspace)) => assert_eq!(
                 process_output(workspace.result()),
@@ -545,7 +550,7 @@ ext=module_extension(implementation=impl)
             elf.display()
         ));
         let policy = host_leaf_policy(
-            &fixture,
+            &fixture.runtime,
             &files,
             &aliases,
             &[Path::new("/etc/ld.so.preload")],
@@ -640,7 +645,7 @@ ext=module_extension(implementation=impl)
             path.display()
         );
         let fixture = Fixture::new(&source);
-        let policy = host_leaf_policy(&fixture, &[&asset], &[], &[]);
+        let policy = host_leaf_policy(&fixture.runtime, &[&asset], &[], &[]);
         let mut request = NativeDemandRequestInputBundle::normalized_initial();
         request.runtime_sources = Some(policy.dupe());
         request.guest_namespace = Some(guest(11));
@@ -855,8 +860,8 @@ fn copy_pinned(source: &Path, destination: &Path, expected: &str) {
     assert_eq!(hex::encode(digest.finalize()), expected);
 }
 
-fn cargo_policy(
-    fixture: &Fixture,
+pub(in crate::runtime::dice) fn cargo_policy(
+    runtime: &WorkspaceRuntime,
     certify_root: bool,
     extra_libraries: &[&str],
     extra_missing: &[&Path],
@@ -890,7 +895,7 @@ fn cargo_policy(
         missing.push(Path::new("/.cargo"));
     }
     missing.extend_from_slice(extra_missing);
-    host_leaf_policy(fixture, &files, &aliases, &missing)
+    host_leaf_policy(runtime, &files, &aliases, &missing)
 }
 
 #[test]
@@ -917,7 +922,7 @@ ext=module_extension(implementation=impl)
 "#,
         ));
         install_pinned_cargo(&fixture);
-        let policy = cargo_policy(&fixture, certify_root, &[], &[]);
+        let policy = cargo_policy(&fixture.runtime, certify_root, &[], &[]);
         run_selected(&fixture, &policy, |result| {
             match (certify_tree && certify_root, result) {
                 (true, Ok(workspace)) => assert_eq!(
@@ -1229,7 +1234,7 @@ ext=module_extension(implementation=impl)
         if case == "unselected" {
             fs::copy(&launcher, fixture.workspace.path().join("bin/unselected")).unwrap();
         }
-        let policy = cargo_policy(&fixture, true, &[], &[]);
+        let policy = cargo_policy(&fixture.runtime, true, &[], &[]);
         let tools = slug_loading_v2::SelectedExtensionToolSourcesKey::new(
             fixture.key.clone(),
             SelectedToolSourcesPolicy::new(
@@ -1341,7 +1346,7 @@ ext=module_extension(implementation=impl)
         copy_pinned(&lib.join(name), &root.join("lib").join(name), digest);
     }
     let policy = cargo_policy(
-        &fixture,
+        &fixture.runtime,
         true,
         &["libz.so.1"],
         &[Path::new("/etc/malloc.conf")],

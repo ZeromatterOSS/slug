@@ -121,17 +121,15 @@ fn retire(
 }
 
 fn host_leaf_policy(
-    f: &Fixture,
+    runtime: &WorkspaceRuntime,
     files: &[&Path],
     aliases: &[&Path],
     missing: &[&Path],
 ) -> RuntimeSourceDeclarationPolicy {
-    let budget = f.runtime.image_resources.descriptor_budget();
-    let workspace = ImageChargedPath::pin_existing(
-        f.runtime.repository_materializer.workspace().dupe(),
-        budget,
-    )
-    .unwrap();
+    let budget = runtime.image_resources.descriptor_budget();
+    let workspace =
+        ImageChargedPath::pin_existing(runtime.repository_materializer.workspace().dupe(), budget)
+            .unwrap();
     let declarations: Vec<_> = files
         .iter()
         .map(|path| RuntimeSourceSelectorInput::ExplicitHostFile {
@@ -194,7 +192,7 @@ fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
         .unwrap()
         .set_len(8 << 30)
         .unwrap();
-    let policy = host_leaf_policy(&f, &[&source], &[], &[]);
+    let policy = host_leaf_policy(&f.runtime, &[&source], &[], &[]);
     let mut views = Vec::new();
     for (expected, mode) in [(b'A', 0o755), (b'B', 0o644), (b'A', 0o755)] {
         fs::write(&source, [expected]).unwrap();
@@ -284,7 +282,7 @@ fn exact_host_runtime_alias_preserves_literal_and_parent_traversal() {
     let chain = host.path().join("chain");
     symlink("branch", &chain).unwrap();
     let policy = host_leaf_policy(
-        &f,
+        &f.runtime,
         &[
             &first.join("loader"),
             &first.join("nested/member"),
@@ -400,7 +398,7 @@ fn exact_host_runtime_absence_is_sparse_and_rechecked_before_export() {
     let preload = host.path().join("preload");
     let preload_text = preload.to_str().unwrap();
     fs::write(&cache, b"cache").unwrap();
-    let policy = host_leaf_policy(&f, &[&cache], &[], &[&preload]);
+    let policy = host_leaf_policy(&f.runtime, &[&cache], &[], &[&preload]);
     let first = prepare(&f, &policy, guest(7));
     let profile = first.facts().profile();
     let missing = profile.images().nth(1).unwrap();
@@ -518,7 +516,7 @@ fn exact_host_runtime_loader_assets_and_missing_preload_are_certified() {
     }
     let file_paths: Vec<_> = files.iter().map(|path| path.as_path()).collect();
     let alias_paths: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
-    let policy = host_leaf_policy(&f, &file_paths, &alias_paths, &[preload]);
+    let policy = host_leaf_policy(&f.runtime, &file_paths, &alias_paths, &[preload]);
     let view = prepare(&f, &policy, guest(7));
     assert_eq!(
         view.read_link(alias.to_str().unwrap()).unwrap(),
@@ -592,7 +590,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     let literal = fs::read_link(&alias).unwrap();
     let host = tempfile::tempdir().unwrap();
     let absent = host.path().join("missing");
-    let policy = host_leaf_policy(&f, &[&loader], &[&alias], &[&absent]);
+    let policy = host_leaf_policy(&f.runtime, &[&loader], &[&alias], &[&absent]);
     let view = prepare(&f, &policy, guest(7));
 
     let workspace = f.key.workspace().clone();
@@ -854,7 +852,7 @@ fn sealed_selected_workspace_preserves_loader_and_protects_generator() {
     // insufficient. The actual worker must refuse and reap the attachment.
     let incomplete = prepare(
         &f,
-        &host_leaf_policy(&f, &[&loader], &[], &[&absent]),
+        &host_leaf_policy(&f.runtime, &[&loader], &[], &[&absent]),
         guest(7),
     );
     let scratch = initialize();
@@ -1829,4 +1827,4 @@ mod open_probe;
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "execute_probe.rs"]
-mod execute_probe;
+pub(in crate::runtime::dice) mod execute_probe;

@@ -188,16 +188,15 @@ pub(in crate::runtime::dice) fn verify_final(
         reachable,
         deadline,
     )?;
-    let _credit = selected_tool_source::frontier_credit(command, data.observations())?;
-    let fresh = runtime_sources::prepare::observe_combined_with_data(
+    let fresh = runtime_sources::prepare::CombinedPathBatch::prepare(
         command,
         tool,
         runtime,
         Some(catalogue),
-        data.observations().observations().keys().cloned().collect(),
-        deadline,
-    )?;
-    if &fresh != data.observations() {
+        || data.observations().observations().keys(),
+    )?
+    .observe(command, deadline)?;
+    if &fresh.epoch != data.observations() {
         return Err(NativeDemandSessionError::InputImage(
             input_image::InputImageCaptureError::StaleSource,
         ));

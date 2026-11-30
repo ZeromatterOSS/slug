@@ -142,61 +142,92 @@ impl Storage {
     }
 }
 
-pub(in crate::runtime::dice) fn observe_combined(
-    command: &NativeDemandCommand<'_>,
-    tool: &selected_tool_source::declarations::Catalog,
-    runtime: &catalogue::Catalogue,
-    demands: Vec<PathObservationDemand>,
-    deadline: std::time::Instant,
-) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    observe_combined_with_data(command, tool, runtime, None, demands, deadline)
+/// The partition is authorized before any source factory runs. Its credit also
+/// covers the combined epoch until the caller finishes comparing or merging it.
+pub(in crate::runtime::dice) struct CombinedPathBatch<'a> {
+    tool: &'a selected_tool_source::declarations::Catalog,
+    runtime: &'a catalogue::Catalogue,
+    data: Option<&'a selected_label_data::catalogue::Catalogue>,
+    tool_rows: Vec<PathObservationDemand>,
+    runtime_rows: Vec<PathObservationDemand>,
+    data_rows: Vec<PathObservationDemand>,
+    credit: ImageDescriptorReservation,
 }
 
-pub(in crate::runtime::dice) fn observe_combined_with_data(
-    command: &NativeDemandCommand<'_>,
-    tool: &selected_tool_source::declarations::Catalog,
-    runtime: &catalogue::Catalogue,
-    data: Option<&selected_label_data::catalogue::Catalogue>,
-    demands: Vec<PathObservationDemand>,
-    deadline: std::time::Instant,
-) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    // Admission and every Vec/path/merge replacement peak precede all factories.
-    let _credit = selected_tool_source::demand_credit(command, demands.iter())?;
-    let mut data_rows = Vec::with_capacity(if data.is_some() { demands.len() } else { 0 });
-    let mut runtime_rows = Vec::with_capacity(demands.len());
-    let mut other_rows = Vec::with_capacity(demands.len());
-    for demand in demands {
-        if data
-            .map(|d| d.observes(&demand))
-            .transpose()?
-            .unwrap_or(false)
-        {
-            data_rows.push(demand)
-        } else if runtime.is_runtime(&demand)? {
-            runtime_rows.push(demand)
-        } else {
-            other_rows.push(demand)
+pub(in crate::runtime::dice) struct ObservedCombinedPaths {
+    pub(in crate::runtime::dice) epoch: PathObservationEpoch,
+    _credit: ImageDescriptorReservation,
+}
+
+impl<'a> CombinedPathBatch<'a> {
+    pub(in crate::runtime::dice) fn prepare<'d, Demands>(
+        command: &NativeDemandCommand<'_>,
+        tool: &'a selected_tool_source::declarations::Catalog,
+        runtime: &'a catalogue::Catalogue,
+        data: Option<&'a selected_label_data::catalogue::Catalogue>,
+        demands: impl Fn() -> Demands,
+    ) -> Result<Self, NativeDemandSessionError>
+    where
+        Demands: ExactSizeIterator<Item = &'d PathObservationDemand>,
+    {
+        let credit = selected_tool_source::demand_credit(command, demands())?;
+        let demands = demands();
+        let count = demands.len();
+        let mut batch = Self {
+            tool,
+            runtime,
+            data,
+            tool_rows: Vec::with_capacity(count),
+            runtime_rows: Vec::with_capacity(count),
+            data_rows: Vec::with_capacity(if data.is_some() { count } else { 0 }),
+            credit,
+        };
+        for demand in demands {
+            if data
+                .map(|catalogue| catalogue.observes(demand))
+                .transpose()?
+                .unwrap_or(false)
+            {
+                batch.data_rows.push(demand.clone());
+            } else if runtime.is_runtime(demand)? {
+                batch.runtime_rows.push(demand.clone());
+            } else {
+                batch.tool_rows.push(demand.clone());
+            }
         }
+        if let Some(data) = data {
+            data.preflight(command, &batch.data_rows)?;
+        }
+        runtime.preflight(command, &batch.runtime_rows)?;
+        tool.preflight(command, &batch.tool_rows)?;
+        Ok(batch)
     }
-    if let Some(data) = data {
-        data.preflight(command, &data_rows)?;
+
+    pub(in crate::runtime::dice) fn observe(
+        self,
+        command: &NativeDemandCommand<'_>,
+        deadline: std::time::Instant,
+    ) -> Result<ObservedCombinedPaths, NativeDemandSessionError> {
+        let first = self.tool.observe(command, self.tool_rows, deadline)?;
+        let second = self.runtime.observe(command, self.runtime_rows)?;
+        let third = self
+            .data
+            .map(|data| data.observe(command, self.data_rows))
+            .transpose()?;
+        let epoch = PathObservationEpoch::from_shared(
+            first
+                .observations()
+                .iter()
+                .chain(second.observations().iter())
+                .chain(third.iter().flat_map(|epoch| epoch.observations().iter()))
+                .map(|(demand, value)| (demand.clone(), value.dupe())),
+        )
+        .map_err(NativeDemandSessionError::PathEpoch)?;
+        Ok(ObservedCombinedPaths {
+            epoch,
+            _credit: self.credit,
+        })
     }
-    runtime.preflight(command, &runtime_rows)?;
-    tool.preflight(command, &other_rows)?;
-    let first = tool.observe(command, other_rows, deadline)?;
-    let second = runtime.observe(command, runtime_rows)?;
-    let third = data
-        .map(|data| data.observe(command, data_rows))
-        .transpose()?;
-    PathObservationEpoch::from_shared(
-        first
-            .observations()
-            .iter()
-            .chain(second.observations().iter())
-            .chain(third.iter().flat_map(|epoch| epoch.observations().iter()))
-            .map(|(demand, value)| (demand.clone(), value.dupe())),
-    )
-    .map_err(NativeDemandSessionError::PathEpoch)
 }
 
 pub(in crate::runtime::dice) fn verify_final(
@@ -219,20 +250,11 @@ pub(in crate::runtime::dice) fn verify_final(
         reachable,
         deadline,
     )?;
-    let _credit = selected_tool_source::frontier_credit(command, profile.observations())?;
-    let fresh = observe_combined(
-        command,
-        tool,
-        runtime,
-        profile
-            .observations()
-            .observations()
-            .keys()
-            .cloned()
-            .collect(),
-        deadline,
-    )?;
-    if &fresh != profile.observations() {
+    let fresh = CombinedPathBatch::prepare(command, tool, runtime, None, || {
+        profile.observations().observations().keys()
+    })?
+    .observe(command, deadline)?;
+    if &fresh.epoch != profile.observations() {
         return Err(NativeDemandSessionError::InputImage(
             input_image::InputImageCaptureError::StaleSource,
         ));
@@ -278,38 +300,14 @@ pub(in crate::runtime::dice) fn progress_sources_with_data(
     }
     // Split/admit the entire incoming batch without IO; scratch proof must not
     // start merely because its first request is valid.
-    let mut _credit = None;
-    if let Some(batch) = need.path_observations() {
-        _credit = Some(selected_tool_source::demand_credit(
-            guard.command(),
-            batch.demands().iter(),
-        )?);
-        let mut data_rows = Vec::with_capacity(if data.is_some() {
-            batch.demands().len()
-        } else {
-            0
-        });
-        let mut runtime_rows = Vec::with_capacity(batch.demands().len());
-        let mut other = Vec::with_capacity(batch.demands().len());
-        for demand in batch.demands() {
-            if data
-                .map(|d| d.observes(demand))
-                .transpose()?
-                .unwrap_or(false)
-            {
-                data_rows.push(demand.clone())
-            } else if runtime.is_runtime(demand)? {
-                runtime_rows.push(demand.clone())
-            } else {
-                other.push(demand.clone())
-            }
-        }
-        if let Some(data) = data {
-            data.preflight(guard.command(), &data_rows)?;
-        }
-        runtime.preflight(guard.command(), &runtime_rows)?;
-        tool.preflight(guard.command(), &other)?;
-    }
+    let path_batch = need
+        .path_observations()
+        .map(|batch| {
+            CombinedPathBatch::prepare(guard.command(), tool, runtime, data, || {
+                batch.demands().iter()
+            })
+        })
+        .transpose()?;
     if let Some(batch) = need.scratch_elf_metadata_requests() {
         guard
             .command()
@@ -335,17 +333,10 @@ pub(in crate::runtime::dice) fn progress_sources_with_data(
         guard.command.as_mut().unwrap().scratch_metadata = Some(next);
         return Ok(());
     }
-    if let Some(batch) = need.path_observations() {
+    if let Some(batch) = path_batch {
         let command = guard.command();
-        let fresh = observe_combined_with_data(
-            command,
-            tool,
-            runtime,
-            data,
-            batch.demands().iter().cloned().collect(),
-            deadline,
-        )?;
-        if fresh.observations().iter().any(|(demand, value)| {
+        let fresh = batch.observe(command, deadline)?;
+        if fresh.epoch.observations().iter().any(|(demand, value)| {
             command
                 .path_observations
                 .get(demand)
@@ -356,6 +347,7 @@ pub(in crate::runtime::dice) fn progress_sources_with_data(
             ));
         }
         if fresh
+            .epoch
             .observations()
             .keys()
             .all(|d| command.path_observations.get(d).is_some())
@@ -368,7 +360,7 @@ pub(in crate::runtime::dice) fn progress_sources_with_data(
                 .path_observations
                 .observations()
                 .iter()
-                .chain(fresh.observations().iter())
+                .chain(fresh.epoch.observations().iter())
                 .map(|(d, v)| (d.clone(), v.dupe())),
         )
         .map_err(NativeDemandSessionError::PathEpoch)?;

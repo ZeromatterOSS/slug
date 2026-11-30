@@ -1,4 +1,5 @@
 //! Supervised private checkpoint on the unchanged Slug crate-universe source.
+use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -8,25 +9,30 @@ use slug_bzlmod_v2::GuestNamespacePolicy;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
-use slug_bzlmod_v2::RuntimeSourceLimits;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
 use slug_loading_v2::SelectedGuestNamespaceFactsKey;
-use slug_workspace_v2::ImageChargedPath;
 
 use super::*;
 use crate::runtime::ProcessHostOwner;
+use crate::runtime::dice::guest_namespace::tests::execute_probe;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 
 #[test]
-#[ignore = "requires the supervised current checkout, pinned registry and archive distdir"]
+#[ignore = "requires the supervised checkout, pinned distdir and host GNU loader assets"]
 fn actual_slug_crates_prepares_locked_query_label_data() {
     let workspace = std::env::current_dir().unwrap();
+    let runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
+    let policy = execute_probe::cargo_policy(
+        &runtime,
+        true,
+        &["libz.so.1"],
+        &[Path::new("/etc/malloc.conf")],
+    );
     let registry = std::env::var("SLUG_GENUINE_QUERY_REGISTRY").unwrap();
     let distdir = std::env::var("SLUG_GENUINE_QUERY_DISTDIR").unwrap();
     assert!(registry.starts_with("file://"));
-    let runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
     let normalized = runtime.repository_materializer.workspace().dupe();
     let mut request = NativeDemandRequestInputBundle::normalized_initial();
     request.registry_urls = RegistryUrls::from_request(&workspace, &[registry]).unwrap();
@@ -35,15 +41,14 @@ fn actual_slug_crates_prepares_locked_query_label_data() {
     request.lockfile_mode = LockfileMode::Off;
     request.repository_environment = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
         RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),
+        RepositoryEnvironmentEntry::new(
+            "HOME",
+            crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT,
+        ),
         RepositoryEnvironmentEntry::new("PATH", "/usr/bin:/bin"),
     ]))
     .unwrap();
-    let budget = runtime.image_resources.descriptor_budget();
-    let pinned = ImageChargedPath::pin_existing(normalized.dupe(), budget).unwrap();
-    request.runtime_sources = Some(
-        RuntimeSourceDeclarationPolicy::new(&pinned, &[], RuntimeSourceLimits::default(), budget)
-            .unwrap(),
-    );
+    request.runtime_sources = Some(policy);
     request.guest_namespace = Some(
         GuestNamespacePolicy::new(
             1001,
@@ -163,4 +168,11 @@ fn actual_slug_crates_prepares_locked_query_label_data() {
         .discard()
         .unwrap();
     println!("PINNED_QUERY preparation=label-data-ready");
+    println!(
+        "PINNED_QUERY descriptor_peak={}",
+        runtime
+            .image_resources
+            .descriptor_budget()
+            .peak_reserved_bytes()
+    );
 }
