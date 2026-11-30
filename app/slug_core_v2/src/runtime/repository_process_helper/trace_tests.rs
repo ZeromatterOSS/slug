@@ -152,12 +152,10 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     let pathname = std::str::from_utf8(path.to_bytes()).unwrap();
     assert!(!fs::exists(pathname).unwrap());
     let deadline = Instant::now() + Duration::from_secs(2);
-    let pid = unsafe { libc::fork() };
-    assert!(pid >= 0, "{}", io::Error::last_os_error());
-    if pid == 0 {
-        fixture_child(path, birth);
-    }
-    let mut group = TraceGroup::new(pid, deadline).unwrap();
+    let mut group = match TraceGroup::fork(deadline).unwrap() {
+        ForkedTrace::Child => fixture_child(path, birth),
+        ForkedTrace::Parent(group) => group,
+    };
     let mut parent_id = None;
     let mut child_id = None;
     let mut saw_access = false;
@@ -293,14 +291,27 @@ const INSPECTED: &CStr = c"/tmp/path-inspected";
 const RACED: &CStr = c"/tmp/path-raced";
 const PATH_OFFSET: usize = 7;
 
-extern "C" fn race_and_wait(mapping: *mut c_void) -> i32 {
-    let bytes = RACED.to_bytes_with_nul();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathFixture {
+    Race,
+    CloneTid,
+    RegisterTid,
+    RobustList,
+}
+
+impl PathFixture {
+    fn pathname(self) -> &'static CStr {
+        match self {
+            Self::Race => INSPECTED,
+            Self::CloneTid => c"/tmp/clone-tid",
+            Self::RegisterTid => c"/tmp/registered-tid",
+            Self::RobustList => c"/tmp/robust-list",
+        }
+    }
+}
+
+extern "C" fn park_peer(mapping: *mut c_void) -> i32 {
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            mapping.cast::<u8>().add(PATH_OFFSET),
-            bytes.len(),
-        );
         libc::syscall(
             libc::SYS_futex,
             mapping,
@@ -314,7 +325,39 @@ extern "C" fn race_and_wait(mapping: *mut c_void) -> i32 {
     88
 }
 
-fn race_fixture_child() -> ! {
+extern "C" fn race_and_wait(mapping: *mut c_void) -> i32 {
+    let bytes = RACED.to_bytes_with_nul();
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            mapping.cast::<u8>().add(PATH_OFFSET),
+            bytes.len(),
+        );
+    }
+    park_peer(mapping)
+}
+
+extern "C" fn register_tid_and_wait(mapping: *mut c_void) -> i32 {
+    let address = unsafe { mapping.cast::<u8>().add(PATH_OFFSET) };
+    if unsafe { libc::syscall(libc::SYS_set_tid_address, address) } <= 0 {
+        return 86;
+    }
+    park_peer(mapping)
+}
+
+extern "C" fn register_robust_and_wait(mapping: *mut c_void) -> i32 {
+    // An actual empty native robust-list head held in the shared mapping.
+    let head = unsafe { mapping.cast::<u64>().add(8) };
+    unsafe {
+        head.write(head as u64);
+        if libc::syscall(libc::SYS_set_robust_list, head, 24usize) != 0 {
+            return 87;
+        }
+    }
+    park_peer(mapping)
+}
+
+fn path_fixture_child(fixture: PathFixture) -> ! {
     if stop_for_parent().is_err() {
         unsafe { libc::_exit(80) };
     }
@@ -336,32 +379,46 @@ fn race_fixture_child() -> ! {
             libc::_exit(82);
         }
         let path = mapping.cast::<u8>().add(PATH_OFFSET);
-        let initial = INSPECTED.to_bytes_with_nul();
+        let initial = fixture.pathname().to_bytes_with_nul();
         std::ptr::copy_nonoverlapping(initial.as_ptr(), path, initial.len());
-        if libc::clone(race_and_wait, clone_stack_top(), libc::CLONE_VM, mapping) < 0 {
+        let (peer, child_tid): (extern "C" fn(*mut c_void) -> i32, *mut c_void) = match fixture {
+            PathFixture::Race => (race_and_wait, mapping),
+            PathFixture::CloneTid => (park_peer, path.cast()),
+            PathFixture::RegisterTid => (register_tid_and_wait, std::ptr::null_mut()),
+            PathFixture::RobustList => (register_robust_and_wait, std::ptr::null_mut()),
+        };
+        let mut flags = libc::CLONE_VM;
+        if !child_tid.is_null() {
+            flags |= libc::CLONE_CHILD_CLEARTID;
+        }
+        if libc::clone(
+            peer,
+            clone_stack_top(),
+            flags,
+            mapping,
+            std::ptr::null_mut::<c_void>(),
+            std::ptr::null_mut::<c_void>(),
+            child_tid,
+        ) < 0
+        {
             libc::_exit(83);
         }
-        if create(path.cast()) != 0 || create(path.cast()) != 0 {
+        if create(path.cast()) != 0 || (fixture == PathFixture::Race && create(path.cast()) != 0) {
             libc::_exit(84);
         }
         libc::_exit(85);
     }
 }
 
-#[test]
-#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
-fn native_selected_trace_guards_shared_path_through_kernel_open() {
-    retire_fixture_privileges();
-    let inspected = INSPECTED.to_str().unwrap();
+fn run_path_fixture(fixture: PathFixture) {
+    let inspected = fixture.pathname().to_str().unwrap();
     let raced = RACED.to_str().unwrap();
     assert!(!fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
     let deadline = Instant::now() + Duration::from_secs(3);
-    let pid = unsafe { libc::fork() };
-    assert!(pid >= 0, "{}", io::Error::last_os_error());
-    if pid == 0 {
-        race_fixture_child();
-    }
-    let mut group = TraceGroup::new(pid, deadline).unwrap();
+    let mut group = match TraceGroup::fork(deadline).unwrap() {
+        ForkedTrace::Child => path_fixture_child(fixture),
+        ForkedTrace::Parent(group) => group,
+    };
     let TraceEvent::Initial(leader) = next_event(&mut group) else {
         panic!("first task must be the leader");
     };
@@ -380,19 +437,39 @@ fn native_selected_trace_guards_shared_path_through_kernel_open() {
                 assert_eq!(parent, leader);
                 assert!(peer.replace(child).is_none());
                 if stopped {
-                    assert!(group.resume(leader, false).unwrap().is_ready());
+                    let first = if fixture == PathFixture::Race {
+                        leader
+                    } else {
+                        child
+                    };
+                    assert!(group.resume(first, false).unwrap().is_ready());
                 }
             }
             TraceEvent::Initial(task) => {
                 assert_eq!(Some(task), peer);
-                assert!(group.resume(leader, false).unwrap().is_ready());
+                let first = if fixture == PathFixture::Race {
+                    leader
+                } else {
+                    task
+                };
+                assert!(group.resume(first, false).unwrap().is_ready());
             }
             TraceEvent::SyscallEntry(task) => {
                 let mut guard = take_entry(&mut group, task);
                 let call = guard.call();
                 if Some(task) == peer {
-                    assert_eq!(call.number, libc::SYS_futex as u32);
-                    guard.park_futex().unwrap();
+                    match i64::from(call.number) {
+                        libc::SYS_set_tid_address if fixture == PathFixture::RegisterTid => {
+                            guard.allow().unwrap();
+                            continue;
+                        }
+                        libc::SYS_set_robust_list if fixture == PathFixture::RobustList => {
+                            guard.allow().unwrap();
+                            continue;
+                        }
+                        libc::SYS_futex => guard.park_futex().unwrap(),
+                        number => panic!("unexpected writer registration {number}"),
+                    }
                     peer_parked = true;
                     assert!(group.resume(leader, false).unwrap().is_ready());
                     continue;
@@ -403,7 +480,19 @@ fn native_selected_trace_guards_shared_path_through_kernel_open() {
                     continue;
                 }
                 let mut path = [0; 64];
-                let observed = guard.read_c_string(1, &mut path).unwrap();
+                let observed = guard.read_c_string(1, &mut path);
+                if fixture != PathFixture::Race {
+                    assert!(peer_parked);
+                    assert_eq!(
+                        observed.unwrap_err().kind(),
+                        io::ErrorKind::PermissionDenied
+                    );
+                    assert!(guard.allow().is_err());
+                    retire(&mut group, deadline);
+                    assert!(!fs::exists(inspected).unwrap());
+                    break;
+                }
+                let observed = observed.unwrap();
                 if let Some(address) = guarded_open {
                     assert!(peer_parked);
                     assert_eq!(address, call.args[1]);
@@ -437,5 +526,25 @@ fn native_selected_trace_guards_shared_path_through_kernel_open() {
             }
             event => panic!("unexpected trace event {event:?}"),
         }
+    }
+}
+
+#[test]
+#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
+fn native_selected_trace_guards_shared_path_through_kernel_open() {
+    retire_fixture_privileges();
+    run_path_fixture(PathFixture::Race);
+}
+
+#[test]
+#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
+fn native_selected_trace_refuses_shared_kernel_writer_ranges() {
+    retire_fixture_privileges();
+    for fixture in [
+        PathFixture::CloneTid,
+        PathFixture::RegisterTid,
+        PathFixture::RobustList,
+    ] {
+        run_path_fixture(fixture);
     }
 }

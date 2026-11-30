@@ -13,6 +13,12 @@ use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 #[path = "trace_entry.rs"]
 mod entry;
 
+#[path = "trace_writers.rs"]
+mod writers;
+use writers::BirthMemory;
+use writers::Effect;
+use writers::Writers;
+
 const TRACE_OPTIONS: usize = (libc::PTRACE_O_EXITKILL
     | libc::PTRACE_O_TRACESYSGOOD
     | libc::PTRACE_O_TRACECLONE
@@ -180,7 +186,7 @@ enum Stop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Boundary,
-    Syscall(u32),
+    Syscall { number: u32, effect: Effect },
     FutexWait,
 }
 
@@ -195,12 +201,14 @@ impl Step {
             }
             TraceEvent::Spawn { .. } => matches!(
                 self,
-                Self::Syscall(n) if [libc::SYS_fork, libc::SYS_vfork, libc::SYS_clone, libc::SYS_clone3]
-                    .contains(&(n as i64))
+                Self::Syscall {
+                    effect: Effect::Birth(_),
+                    ..
+                }
             ),
             TraceEvent::Exec(_) => matches!(
                 self,
-                Self::Syscall(n) if [libc::SYS_execve, libc::SYS_execveat].contains(&(n as i64))
+                Self::Syscall { number, .. } if [libc::SYS_execve, libc::SYS_execveat].contains(&(number as i64))
             ),
             TraceEvent::Exit { .. } => true,
             _ => false,
@@ -213,6 +221,8 @@ struct Task {
     tid: libc::pid_t,
     id: TaskId,
     state: TaskState,
+    address_space: u64,
+    writers: Writers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,10 +269,15 @@ pub(super) struct TraceGroup {
     _tracer_thread: PhantomData<*mut ()>,
 }
 
+pub(super) enum ForkedTrace {
+    Child,
+    Parent(TraceGroup),
+}
+
 impl TraceGroup {
     /// Binds the PID returned by this supervisor's fresh trusted fork.
     /// The caller owns the namespace and retains backing through outer reap.
-    pub(super) fn new(main: libc::pid_t, deadline: Instant) -> io::Result<Self> {
+    fn new(main: libc::pid_t, deadline: Instant) -> io::Result<Self> {
         if main <= 1 || unsafe { libc::getpid() } != 1 {
             return Err(invalid());
         }
@@ -279,18 +294,42 @@ impl TraceGroup {
         Ok(group)
     }
 
+    /// The first child must come from the kernel fork directly. A libc fork
+    /// wrapper can register a robust-list writer before the initial stop.
+    pub(super) fn fork(deadline: Instant) -> io::Result<ForkedTrace> {
+        if unsafe { libc::getpid() } != 1 {
+            return Err(invalid());
+        }
+        match unsafe { libc::syscall(libc::SYS_fork) } {
+            0 => Ok(ForkedTrace::Child),
+            pid if pid > 1 => Ok(ForkedTrace::Parent(Self::new(
+                pid as libc::pid_t,
+                deadline,
+            )?)),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn next_generation(&mut self) -> io::Result<u64> {
+        self.generation = self.generation.checked_add(1).ok_or_else(invalid)?;
+        Ok(self.generation)
+    }
+
     fn add(&mut self, tid: libc::pid_t, state: TaskState) -> io::Result<TaskId> {
         let slot = self
             .tasks
             .iter()
             .position(Option::is_none)
             .ok_or_else(invalid)?;
-        self.generation = self.generation.checked_add(1).ok_or_else(invalid)?;
-        let id = TaskId {
-            slot,
-            generation: self.generation,
-        };
-        self.tasks[slot] = Some(Task { tid, id, state });
+        let generation = self.next_generation()?;
+        let id = TaskId { slot, generation };
+        self.tasks[slot] = Some(Task {
+            tid,
+            id,
+            state,
+            address_space: generation,
+            writers: Writers::default(),
+        });
         Ok(id)
     }
 
@@ -309,7 +348,21 @@ impl TraceGroup {
             .state = state;
     }
 
-    fn spawn(&mut self, parent: TaskId, tid: libc::pid_t, kind: Birth) -> io::Result<TraceEvent> {
+    fn spawn(
+        &mut self,
+        parent: Task,
+        tid: libc::pid_t,
+        kind: Birth,
+        step: Step,
+    ) -> io::Result<TraceEvent> {
+        let Step::Syscall {
+            effect: Effect::Birth(memory),
+            ..
+        } = step
+        else {
+            return Err(invalid());
+        };
+        let BirthMemory { shared, clear_tid } = memory;
         let (child, stopped) = match self.find(tid) {
             Some(task) if task.state == TaskState::UnmatchedNewborn => {
                 self.set_state(task.id, TaskState::Stopped(Stop::Boundary(0)));
@@ -318,12 +371,28 @@ impl TraceGroup {
             None => (self.add(tid, TaskState::ExpectedNewborn)?, false),
             _ => return Err(invalid()),
         };
+        let newborn = self.tasks[child.slot]
+            .as_mut()
+            .expect("matched trace birth");
+        if shared {
+            newborn.address_space = parent.address_space;
+        }
+        newborn.writers.clear_tid = clear_tid;
         Ok(TraceEvent::Spawn {
-            parent,
+            parent: parent.id,
             child,
             kind,
             stopped,
         })
+    }
+
+    fn refresh_rseq(&mut self, id: TaskId, tid: libc::pid_t) -> io::Result<()> {
+        self.tasks[id.slot]
+            .as_mut()
+            .expect("owned trace task")
+            .writers
+            .rseq = writers::observed_rseq(tid)?;
+        Ok(())
     }
 
     fn transition(&mut self, tid: libc::pid_t, status: i32) -> io::Result<Option<TraceEvent>> {
@@ -332,7 +401,8 @@ impl TraceGroup {
                 return Err(invalid());
             }
             // Linux can report the child stop before the parent's birth event.
-            self.add(tid, TaskState::UnmatchedNewborn)?;
+            let id = self.add(tid, TaskState::UnmatchedNewborn)?;
+            self.refresh_rseq(id, tid)?;
             return Ok(None);
         };
         let id = task.id;
@@ -341,6 +411,7 @@ impl TraceGroup {
                 if task.state == TaskState::Bootstrap {
                     ptrace(libc::PTRACE_SETOPTIONS as u32, tid, 0, TRACE_OPTIONS)?;
                 }
+                self.refresh_rseq(id, tid)?;
                 self.set_state(id, TaskState::Stopped(Stop::Boundary(0)));
                 return Ok(Some(TraceEvent::Initial(id)));
             }
@@ -372,13 +443,13 @@ impl TraceGroup {
                 },
             },
             (libc::SIGTRAP, libc::PTRACE_EVENT_FORK) => {
-                self.spawn(id, event_tid(tid)?, Birth::Fork)?
+                self.spawn(task, event_tid(tid)?, Birth::Fork, step)?
             }
             (libc::SIGTRAP, libc::PTRACE_EVENT_VFORK) => {
-                self.spawn(id, event_tid(tid)?, Birth::Vfork)?
+                self.spawn(task, event_tid(tid)?, Birth::Vfork, step)?
             }
             (libc::SIGTRAP, libc::PTRACE_EVENT_CLONE) => {
-                self.spawn(id, event_tid(tid)?, Birth::Clone)?
+                self.spawn(task, event_tid(tid)?, Birth::Clone, step)?
             }
             (libc::SIGTRAP, libc::PTRACE_EVENT_EXEC) if event_tid(tid)? == tid => {
                 TraceEvent::Exec(id)
@@ -412,7 +483,36 @@ impl TraceGroup {
                 kind: Birth::Vfork,
                 ..
             } => stop = Stop::Vfork(child),
-            TraceEvent::Exec(task) => self.release_vfork_parent(task),
+            TraceEvent::Exec(task) => {
+                self.release_vfork_parent(task);
+                let address_space = self.next_generation()?;
+                let executed = self.tasks[id.slot].as_mut().expect("executed trace task");
+                executed.address_space = address_space;
+                executed.writers = Writers::default();
+                self.refresh_rseq(id, tid)?;
+            }
+            TraceEvent::SyscallExit { failed: false, .. } => {
+                if let Step::Syscall { effect, .. } = step {
+                    match effect {
+                        Effect::ClearTid(range) => {
+                            self.tasks[id.slot]
+                                .as_mut()
+                                .expect("owned trace task")
+                                .writers
+                                .clear_tid = range
+                        }
+                        Effect::RobustList(present) => {
+                            self.tasks[id.slot]
+                                .as_mut()
+                                .expect("owned trace task")
+                                .writers
+                                .robust_list = present
+                        }
+                        Effect::Rseq => self.refresh_rseq(id, tid)?,
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
         self.finish_step(id, step)?;

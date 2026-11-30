@@ -94,6 +94,7 @@ query plus locked generate remain open.
 [selected-workspace]: wp1225-selected-workspace-2026-11-30.json
 [selected-trace]: wp1225-selected-trace-admission-2026-11-30.json
 [selected-trace-guard]: wp1225-selected-trace-guard-2026-11-30.json
+[kernel-writers]: wp1225-selected-kernel-writers-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -302,7 +303,14 @@ fixture proves that a sibling stays stopped while openat uses the inspected
 pathname, then sees the sibling's mutation on the next guarded access.
 [Trace guard receipt][selected-trace-guard].
 
-Kernel and external writer admission, finite syscall/FD/ABI coverage and
+The trace guard attributes clear-TID and rseq ranges to address spaces through
+raw fork, matched clone and exec. It refuses overlapping pathname bytes,
+untraced clone flags, shared mappings and known asynchronous writer entry
+points. A sibling robust-list registration requires proof of its indirect
+targets. Native checks cover overlapping clone and set_tid_address ranges,
+a disjoint range and sticky refusal. [Kernel writer receipt][kernel-writers].
+
+Indirect and external writer proofs, finite syscall/FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.
 Preown PT_INTERP loader facts. Declared missing observations retain their
 real errno. Unowned access invalidates the attempt even if a child handles

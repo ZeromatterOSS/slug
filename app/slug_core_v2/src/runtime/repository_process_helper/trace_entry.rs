@@ -68,7 +68,10 @@ impl ExclusiveEntry<'_> {
                 .get(arg)
                 .filter(|addr| **addr != 0)
                 .ok_or_else(invalid)?;
-            read_c_string(self.task.tid, address as usize, output)
+            let text = read_c_string(self.task.tid, address as usize, output)?;
+            self.group
+                .check_kernel_writes(self.task, address, text.to_bytes_with_nul().len())?;
+            Ok(text)
         });
         if result.is_err() {
             self.group.begin_retirement();
@@ -77,11 +80,15 @@ impl ExclusiveEntry<'_> {
     }
 
     pub(in super::super) fn allow(mut self) -> io::Result<()> {
-        if self.call.number == libc::SYS_restart_syscall as u32 {
-            return Err(invalid());
-        }
-        self.group
-            .start_step(self.task, Step::Syscall(self.call.number), 0)?;
+        let effect = Effect::admit(self.call)?;
+        self.group.start_step(
+            self.task,
+            Step::Syscall {
+                number: self.call.number,
+                effect,
+            },
+            0,
+        )?;
         self.decided = true;
         Ok(())
     }

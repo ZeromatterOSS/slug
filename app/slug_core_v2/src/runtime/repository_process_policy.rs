@@ -50,7 +50,7 @@ const SETFL_MASK: u32 = (libc::O_ACCMODE
     | libc::O_DSYNC
     | libc::O_SYNC) as u32
     | KERNEL_O_LARGEFILE;
-const CLONE_MASK: u32 = (libc::CSIGNAL
+pub(super) const CLONE_MASK: u32 = (libc::CSIGNAL
     | libc::CLONE_VM
     | libc::CLONE_FS
     | libc::CLONE_FILES

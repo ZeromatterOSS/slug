@@ -47,12 +47,12 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-Protected O3 checks passed paired runtime/scratch attachment and guarded
-pathname consumption across traced tasks. The self-query still stops at
-crate-universe's first scratch path operation. Runtime closure, access
-mediation, confined execution and capture, broader Rust coverage, Slug closure,
-Stage 10 and whole-goal memory fit remain open. Finish correctness before
-resuming broader performance work. [Trace guard receipt](./slug-v2-subplans/wp1225-selected-trace-guard-2026-11-30.json).
+Protected O3 checks passed paired runtime/scratch attachment and refusal of
+overlapping kernel write ranges. The self-query still stops at crate-universe's
+first scratch path operation. Runtime closure, access mediation, confined
+execution and capture, broader Rust coverage, Slug closure, Stage 10 and
+whole-goal memory fit remain open. Finish correctness before resuming broader
+performance work. [Kernel writer receipt](./slug-v2-subplans/wp1225-selected-kernel-writers-2026-11-30.json).
 
 ### Bootstrap command queue
 
