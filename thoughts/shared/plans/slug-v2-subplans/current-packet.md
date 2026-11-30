@@ -45,7 +45,7 @@ trials at `f8e5368b4`, lines 75–78.
 [CAS hashing][readback-phases] 946 ms. [Reader refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] favor serial staging. [PID1][native-child-exit], [Archive
 pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[Whole-stream trial][sha-worker] saved 0.31 s in replay. [Handoff][sha-handoff], [backends][sha-backends].
+[Whole-stream][sha-worker] saved 316–355 ms on Build. [Handoff][sha-handoff], [backends][sha-backends].
 [Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
 retirement and both manifests.
 [Staging][action-staging] measured 1.26 s of CAS readback between actions.

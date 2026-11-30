@@ -47,7 +47,7 @@
     294.354
   ],
   "validation": "32 O3 cache tests passed, including retirement while the only IO driver stops polling a pending connection. The earlier multithreaded configuration also improved eight pairs. Active-response EOF stalls and production Source deadline recovery still need candidate coverage.",
-  "next": "Compare a full retained Build and verify response retirement before Source cleanup at the original deadline. Resolve bounded worker ownership and independent review before production integration.",
+  "next": "Verify response retirement before Source cleanup at the original deadline. Resolve bounded worker ownership and independent review before production integration.",
   "prior_trial": "wp1225-cas-stream-sha-worker-trial-2026-11-29.json",
   "raw_columns": [
     "path",
@@ -125,5 +125,70 @@
       7624,
       "164c2b6223383354245d45f8a1f1fcf251ac03b44cf811b50a1197f594124215"
     ]
-  ]
+  ],
+  "retained_build": {
+    "base": "be04ff4bcdb101d9d786f6bc0d2fc09d6942befd",
+    "scope": "Installed O3 baseline/candidate/candidate/baseline in fresh workspaces on the same Host volume. Same protected CLI image, authenticated daemon retained after exact CrateInfo, empty NativeLink caches per Build, and four actions. The first untimed prime refused an install under world-writable /var/tmp. The timed lanes used the same image under a protected install directory.",
+    "same_image_sha256": "95af602f0c14403f870c9e6b59276df3db2850ed0c31173cf646b83f98b79181",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "columns": [
+      "mode",
+      "wall_ns",
+      "accounted_peak_kib"
+    ],
+    "lanes": [
+      [
+        "baseline",
+        6629666516,
+        652816
+      ],
+      [
+        "candidate",
+        6313525940,
+        654704
+      ],
+      [
+        "candidate",
+        6346651710,
+        652400
+      ],
+      [
+        "baseline",
+        6701755319,
+        657248
+      ]
+    ],
+    "paired_savings_ns": [
+      316140576,
+      355103609
+    ],
+    "checks": "All 16 closures match exact blob, Directory, Action and Command digests. Each lane matches six retained sealed archives and four ordered worker outputs, then executes the published probe. Candidate daemons each start and join four verifier workers. RSS moves in opposite directions across the two pairs.",
+    "raw": [
+      [
+        "/var/tmp/.sb.wHZBLO/summary.json",
+        7911,
+        "c95cdbc2372c77bd5e26327cc8e456925bb5fcfa6998a9b725e093b24353864f"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/verified-closures.json",
+        3585,
+        "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/retained.py",
+        12658,
+        "40ffb8ff7010aae435b83906fa3533f57b5810dd91d9be0ac5d477237439d04d"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/verify-closures.py",
+        2118,
+        "3167a73cf908c65e1d1f88c1bc798ab54441377f371e6f05df469869649c1d76"
+      ],
+      [
+        "/var/tmp/slug-wp425-whole-stream-build.o9rKdX/retained.tail",
+        432,
+        "9c7577e752d7df134bfdbff1f403807f8dff963bd341b57f0ccf53c273079816"
+      ]
+    ]
+  }
 }
