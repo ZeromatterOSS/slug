@@ -38,7 +38,7 @@ Charge launcher FDs until drop. Attest directory, mount and namespace at admissi
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
 [Workspace][scoped-workspace] keeps input history.
 [Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs] reuse committed path and Host cells. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
-uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
+takes ~3.46 s before upload. [Digest window][source-digest-window] saved 276 ms.
 [Grouped Archive digests][native-retry-cohorts] model at most 54 ms of overlap.
 [Terminal input tests][root-cohorts] cover paths, reads and which. [Refills][readback-refill] saved 205 ms.
 [Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
@@ -237,7 +237,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [capture-refund]: wp1225-sealed-capture-backing-refund-2026-11-29.json
 [sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
-[first-execute]: wp1225-current-phases-2026-11-29.json
+[first-execute]: wp1225-prequeue-refresh-2026-11-30.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
