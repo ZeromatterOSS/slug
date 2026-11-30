@@ -120,11 +120,25 @@ impl TraceProc {
         Ok(())
     }
 
-    pub(in super::super) fn open_maps(&self, tid: libc::pid_t) -> io::Result<File> {
-        // Opening the fixed proc entry binds the trace task's address space.
-        // The payload never receives the proc root or the task directory.
+    pub(in super::super) fn open_payload_read(
+        &self,
+        tid: libc::pid_t,
+        path: &CStr,
+    ) -> Option<io::Result<File>> {
+        match path {
+            p if p == c"/proc/self/maps" => Some(self.open_task_read(tid, c"maps")),
+            p if p == c"/proc/self/statm" => Some(self.open_task_read(tid, c"statm")),
+            p if p == c"/proc/sys/vm/overcommit_memory" => Some(
+                open_entry(&self.0, c"sys/vm/overcommit_memory", OFlag::O_RDONLY).map(File::from),
+            ),
+            _ => None,
+        }
+    }
+
+    fn open_task_read(&self, tid: libc::pid_t, entry: &CStr) -> io::Result<File> {
+        // Only the tracer retains the proc root and the task directory.
         let task = self.open_task(tid)?;
-        open_entry(&task, c"maps", OFlag::O_RDONLY).map(File::from)
+        open_entry(&task, entry, OFlag::O_RDONLY).map(File::from)
     }
 
     fn open_task(&self, tid: libc::pid_t) -> io::Result<OwnedFd> {

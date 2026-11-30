@@ -305,6 +305,10 @@ int main(int argc, char **argv) {
         readlink("/etc/slug-unowned-link", link, sizeof link);
         return 69;
     }
+    if (argv[1][0] == 's') {
+        fcntl(0, F_SETFL, O_NONBLOCK);
+        return 72;
+    }
     if (argv[1][0] == 'f') {
         open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         return 55;
@@ -338,6 +342,12 @@ int main(int argc, char **argv) {
         madvise(grown, 4096, MADV_FREE) ||
         madvise(grown + 4096, 4096, 102 /* MADV_GUARD_INSTALL */)) return 71;
     if (munmap(grown, 8192)) return 63;
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC) || fcntl(ends[1], F_SETFL, O_NONBLOCK) ||
+        (fcntl(ends[1], F_GETFL, 0) & O_NONBLOCK) != O_NONBLOCK ||
+        fcntl(ends[1], F_SETFL, 0) ||
+        (fcntl(ends[1], F_GETFL, 0) & O_NONBLOCK) != 0 ||
+        close(ends[0]) || close(ends[1])) return 73;
     puts("GNU dynamic output");
     return 37;
 }
@@ -376,6 +386,7 @@ int main(int argc, char **argv) {
         (true, "remap"),
         (true, "discard"),
         (true, "link"),
+        (true, "setfl"),
     ] {
         let fixture = Fixture::new(&format!(
             r#"
@@ -404,7 +415,7 @@ ext=module_extension(implementation=impl)
             (true, "writer" | "zero" | "remap" | "discard", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 22")
             }
-            (true, "proc", Err(PhysicalRootError::Io(error))) => {
+            (true, "proc" | "setfl", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
             }
             (true, "follow", Err(PhysicalRootError::Io(error))) => {
@@ -434,11 +445,27 @@ fn installed_selected_rust_startup_uses_only_its_process_maps() {
     fs::write(
         &source,
         r#"
+const OVERCOMMIT: &str = "/proc/sys/vm/overcommit_memory";
+const THP: &str = "/sys/kernel/mm/transparent_hugepage/enabled";
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("foreign") => { let _ = std::fs::File::open("/proc/1/maps"); }
+        Some("foreign-statm") => { let _ = std::fs::File::open("/proc/1/statm"); }
+        Some("sibling-sysctl") => { let _ = std::fs::File::open("/proc/sys/vm/overcommit_ratio"); }
+        Some("sibling-sysfs") => {
+            let _ = std::fs::File::open("/sys/kernel/mm/transparent_hugepage/defrag");
+        }
         Some("write") => { let _ = std::fs::OpenOptions::new().write(true).open("/proc/self/maps"); }
-        Some("good") => println!("Rust startup output"),
+        Some("write-kernel") => { let _ = std::fs::OpenOptions::new().write(true).open(THP); }
+        Some("good") => {
+            let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+            let mut words = statm.split_ascii_whitespace();
+            assert!(words.next().unwrap().parse::<u64>().unwrap() > 0);
+            assert_eq!(words.count(), 6);
+            print!("{}{}", std::fs::read_to_string(OVERCOMMIT).unwrap(),
+                std::fs::read_to_string(THP).unwrap());
+        }
         _ => std::process::exit(48),
     }
     std::process::exit(37);
@@ -466,7 +493,17 @@ fn main() {
     }
     let files: Vec<_> = files.iter().map(|path| path.as_path()).collect();
     let aliases: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
-    for case in ["good", "foreign", "write"] {
+    let mut expected = fs::read("/proc/sys/vm/overcommit_memory").unwrap();
+    expected.extend(fs::read("/sys/kernel/mm/transparent_hugepage/enabled").unwrap());
+    for case in [
+        "good",
+        "foreign",
+        "foreign-statm",
+        "sibling-sysctl",
+        "sibling-sysfs",
+        "write",
+        "write-kernel",
+    ] {
         let fixture = Fixture::new(&format!(
             r#"
 def impl(ctx):
@@ -486,13 +523,16 @@ ext=module_extension(implementation=impl)
         run_selected(&fixture, &policy, |result| match (case, result) {
             ("good", Ok(workspace)) => assert_eq!(
                 workspace.output_for_test(),
-                (37, b"Rust startup output\n".as_slice(), b"".as_slice())
+                (37, expected.as_slice(), b"".as_slice())
             ),
-            ("foreign", Err(PhysicalRootError::Io(error))) => assert_eq!(
+            (
+                "foreign" | "foreign-statm" | "sibling-sysctl" | "sibling-sysfs",
+                Err(PhysicalRootError::Io(error)),
+            ) => assert_eq!(
                 error.to_string(),
                 "selected runtime path lacks a certified read"
             ),
-            ("write", Err(PhysicalRootError::Io(error))) => {
+            ("write" | "write-kernel", Err(PhysicalRootError::Io(error))) => {
                 assert_eq!(error.to_string(), "repository helper stage 21 errno 1")
             }
             (_, Err(error)) => panic!("selected Rust startup {case}: {error:?}"),

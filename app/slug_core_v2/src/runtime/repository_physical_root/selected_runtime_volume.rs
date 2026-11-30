@@ -37,6 +37,9 @@ pub(in crate::runtime) use read_open::PathUse;
 pub(in crate::runtime) use read_open::SealedPath;
 pub(in crate::runtime) use read_open::read_sealed_link;
 
+pub(in crate::runtime) const THP_SETTING_PATH: &CStr =
+    c"/sys/kernel/mm/transparent_hugepage/enabled";
+
 /// The retained facts travel with the installed image. Scratch writes live
 /// in the separately owned scratch volume.
 #[allow(dead_code)]
@@ -82,11 +85,11 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     {
         return Err(PhysicalRootError::Reservation);
     }
-    // Process-owned proc entries and null stdin cannot collide with catalogue
-    // paths. A declared proc descendant would also create /proc.
-    for path in ["/proc", "/dev/null"] {
+    // Dedicated process observations cannot collide with catalogue paths.
+    // A declared proc descendant would also create /proc.
+    for path in ["/proc", "/dev/null", THP_SETTING_PATH.to_str().unwrap()] {
         if !matches!(
-            view.facts().lookup(path, GuestNamespaceOperation::Stat),
+            view.facts().lookup(path, GuestNamespaceOperation::Lstat),
             Err(slug_loading_v2::GuestLookupError::Unowned)
         ) {
             return Err(PhysicalRootError::Mode);

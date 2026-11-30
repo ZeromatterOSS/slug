@@ -110,6 +110,7 @@ query plus locked generate remain open.
 [selected-pipe-drain]: wp1225-selected-pipe-drain-2026-11-30.json
 [selected-generator-io]: wp1225-selected-generator-io-2026-11-30.json
 [selected-readlink]: wp1225-selected-readlink-2026-11-30.json
+[selected-kernel-leaves]: wp1225-selected-kernel-leaves-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -417,6 +418,14 @@ remap covers discard, free and guard page advice. With certified
 `/etc/malloc.conf` absence the pinned generator reaches Rustc's overcommit
 setting. Kernel setting reads need byte bounds independent of inode size.
 [Link and memory advice receipt][selected-readlink].
+
+The private proc pin opens task statm and the overcommit setting. The broker
+attests the sysfs root and opens one hugepage setting. Both issue read-only
+leaf FDs. Kernel reads supply bytes independently of inode size.
+`F_SETFL` changes only `O_NONBLOCK` on owned pipe ends. The pinned query
+reaches `clone3`. Thread birth needs argument and writer checks, a shared FD
+table, and retirement before the parent can publish.
+[Kernel reads receipt][selected-kernel-leaves].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

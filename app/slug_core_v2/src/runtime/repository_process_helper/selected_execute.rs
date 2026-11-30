@@ -12,6 +12,7 @@ use nix::sys::socket::socketpair;
 
 use super::super::selected_runtime_volume::OPEN_PATH_BYTES;
 use super::super::selected_runtime_volume::OpenChannel;
+use super::super::selected_runtime_volume::OpenError;
 use super::super::selected_runtime_volume::OpenResult;
 use super::trace::Birth;
 use super::trace::ForkedTrace;
@@ -328,8 +329,13 @@ fn admit(
                 if !request.read_only_absolute(path) {
                     return Err(denied());
                 }
-                if path == c"/proc/self/maps" {
-                    return proc.open_maps(tid).map(OpenResult::File);
+                if let Some(result) = proc.open_payload_read(tid, path) {
+                    return match result {
+                        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                            Ok(OpenResult::Error(OpenError::NoEntry))
+                        }
+                        result => result.map(OpenResult::File),
+                    };
                 }
                 if path == c"/dev/null" {
                     kind = DescriptorKind::NullInput;

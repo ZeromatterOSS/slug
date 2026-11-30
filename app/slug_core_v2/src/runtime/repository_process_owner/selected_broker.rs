@@ -1,6 +1,34 @@
-//! The worker owns immutable runtime reads until the selected helper is reaped.
+//! The worker serves certified runtime reads until the selected helper is reaped.
+use nix::fcntl::OFlag;
+use nix::fcntl::OpenHow;
+use nix::fcntl::ResolveFlag;
+use nix::fcntl::open;
+use nix::fcntl::openat2;
+use nix::sys::stat::Mode;
+use nix::sys::statfs::SYSFS_MAGIC;
+use nix::sys::statfs::fstatfs;
+
 use super::super::mount_lease::selected_runtime_volume::OpenChannel;
+use super::super::mount_lease::selected_runtime_volume::OpenError;
+use super::super::mount_lease::selected_runtime_volume::THP_SETTING_PATH;
 use super::*;
+
+enum ReadDescriptor<'a> {
+    Runtime(SealedPath<'a>),
+    Kernel {
+        file: File,
+        _credit: resources::ResourceCredit,
+    },
+}
+
+impl AsFd for ReadDescriptor<'_> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Runtime(file) => file.as_fd(),
+            Self::Kernel { file, .. } => file.as_fd(),
+        }
+    }
+}
 
 pub(super) struct SelectedBroker {
     channel: OpenChannel,
@@ -61,8 +89,11 @@ impl SelectedBroker {
             {
                 return Err(invalid("unexpected selected interpreter spelling"));
             }
+            if expected.is_none() && purpose == PathUse::Read && path == THP_SETTING_PATH {
+                return read_hugepage_setting(owner, stop);
+            }
             match owner.selected_read(path, purpose, &|| !stop.load(Ordering::Acquire)) {
-                Ok(OpenResult::File(file)) => Ok(OpenResult::File(file)),
+                Ok(OpenResult::File(file)) => Ok(OpenResult::File(ReadDescriptor::Runtime(file))),
                 Ok(OpenResult::Error(reason)) if expected.is_none() => {
                     Ok(OpenResult::Error(reason))
                 }
@@ -106,5 +137,58 @@ impl SelectedBroker {
             return Err(invalid("selected interpreter channel was not exhausted"));
         }
         Ok(())
+    }
+}
+
+fn read_hugepage_setting(
+    owner: &impl ProcessLaunch,
+    stop: &AtomicBool,
+) -> io::Result<OpenResult<ReadDescriptor<'static>>> {
+    let check = || -> io::Result<()> {
+        if stop.load(Ordering::Acquire) || owner.scope().check().is_err() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    };
+    check()?;
+    let credit = owner
+        .resources()
+        .reserve(0, 2, 0)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    let root = open(
+        c"/sys",
+        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    if fstatfs(&root)?.filesystem_type() != SYSFS_MAGIC {
+        return Err(invalid("selected kernel setting lacks a sysfs root"));
+    }
+    let result = openat2(
+        &root,
+        c"kernel/mm/transparent_hugepage/enabled",
+        OpenHow::new()
+            .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+            .resolve(
+                ResolveFlag::RESOLVE_BENEATH
+                    | ResolveFlag::RESOLVE_NO_XDEV
+                    | ResolveFlag::RESOLVE_NO_SYMLINKS,
+            ),
+    );
+    check()?;
+    match result {
+        Ok(fd) => {
+            let file = File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(invalid(
+                    "selected kernel setting is not a regular sysfs entry",
+                ));
+            }
+            Ok(OpenResult::File(ReadDescriptor::Kernel {
+                file,
+                _credit: credit,
+            }))
+        }
+        Err(nix::errno::Errno::ENOENT) => Ok(OpenResult::Error(OpenError::NoEntry)),
+        Err(error) => Err(error.into()),
     }
 }

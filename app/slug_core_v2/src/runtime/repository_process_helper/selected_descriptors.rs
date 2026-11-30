@@ -112,18 +112,24 @@ impl Descriptors {
 
     pub(super) fn fcntl(&mut self, entry: trace::ExclusiveEntry<'_>) -> io::Result<()> {
         let [fd, command, arg, ..] = entry.call().args;
-        if fd >= FD_LIMIT || !matches!(arg, 0 | 1) {
+        if fd >= FD_LIMIT {
             return Err(denied());
         }
         match i32::try_from(command) {
-            Ok(libc::F_GETFL | libc::F_GETFD) => entry.allow(),
-            Ok(libc::F_SETFD) => self.change(
+            Ok(libc::F_GETFL | libc::F_GETFD) if matches!(arg, 0 | 1) => entry.allow(),
+            Ok(libc::F_SETFD) if matches!(arg, 0 | 1) => self.change(
                 entry,
                 Change::CloseOnExec {
                     fd: fd as usize,
                     enabled: arg != 0,
                 },
             ),
+            Ok(libc::F_SETFL)
+                if matches!(self.kind(fd), Kind::PipeRead | Kind::PipeWrite)
+                    && arg & !(libc::O_NONBLOCK as u64) == 0 =>
+            {
+                entry.allow()
+            }
             _ => Err(denied()),
         }
     }
