@@ -15,10 +15,10 @@ fn trace_syscall_decode_refuses_foreign_abi_truncation_and_ambiguous_stop() {
     entry[32..40].copy_from_slice(&42u64.to_le_bytes());
     assert_eq!(
         decode_syscall(&entry).unwrap(),
-        Syscall::Entry {
+        Syscall::Entry(SyscallEntry {
             number: nr as u32,
             args: [42, 0, 0, 0, 0, 0]
-        }
+        })
     );
     assert!(decode_syscall(&entry[..ENTRY_BYTES - 1]).is_err());
     assert!(decode_syscall(&entry[..23]).is_err());
@@ -89,6 +89,24 @@ extern "C" fn create_then_exec(path: *mut c_void) -> libc::c_int {
     97
 }
 
+fn clone_stack_top() -> *mut c_void {
+    const STACK_BYTES: usize = 64 * 1024;
+    unsafe {
+        let stack = libc::mmap(
+            std::ptr::null_mut(),
+            STACK_BYTES,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
+            -1,
+            0,
+        );
+        if stack == libc::MAP_FAILED {
+            libc::_exit(94);
+        }
+        stack.cast::<u8>().add(STACK_BYTES).cast()
+    }
+}
+
 fn fixture_child(path: &'static CStr, birth: Birth) -> ! {
     if stop_for_parent().is_err() {
         unsafe { libc::_exit(93) };
@@ -105,20 +123,6 @@ fn fixture_child(path: &'static CStr, birth: Birth) -> ! {
                 other
             }
             Birth::Clone | Birth::Vfork => {
-                // A dedicated mapping remains live until both sharers exit.
-                const STACK_BYTES: usize = 64 * 1024;
-                let stack = libc::mmap(
-                    std::ptr::null_mut(),
-                    STACK_BYTES,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
-                    -1,
-                    0,
-                );
-                if stack == libc::MAP_FAILED {
-                    libc::_exit(94);
-                }
-                let top = stack.cast::<u8>().add(STACK_BYTES).cast();
                 let (entry, flags): (extern "C" fn(*mut c_void) -> i32, i32) = match birth {
                     Birth::Clone => (create, libc::CLONE_VM),
                     Birth::Vfork => (
@@ -127,7 +131,7 @@ fn fixture_child(path: &'static CStr, birth: Birth) -> ! {
                     ),
                     Birth::Fork => unreachable!(),
                 };
-                libc::clone(entry, top, flags, pointer)
+                libc::clone(entry, clone_stack_top(), flags, pointer)
             }
         }
     };
@@ -160,13 +164,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     let mut saw_exec = false;
     let mut exits = 0;
     loop {
-        let event = match group.poll().unwrap() {
-            Poll::Pending => {
-                std::thread::sleep(Duration::from_millis(1));
-                continue;
-            }
-            Poll::Ready(event) => event,
-        };
+        let event = next_event(&mut group);
         match event {
             TraceEvent::Initial(task) => {
                 if parent_id.is_none() {
@@ -174,7 +172,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
                 } else {
                     assert_eq!(Some(task), child_id);
                 }
-                group.resume(task, false).unwrap();
+                assert!(group.resume(task, false).unwrap().is_ready());
             }
             TraceEvent::Spawn {
                 parent,
@@ -186,45 +184,53 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
                 assert_eq!(kind, birth);
                 assert!(child_id.replace(child).is_none());
                 if stopped {
-                    group.resume(child, false).unwrap();
+                    assert!(group.resume(child, false).unwrap().is_ready());
                 }
-                group.resume(parent, false).unwrap();
+                if kind == Birth::Vfork {
+                    assert!(group.resume(parent, false).unwrap().is_pending());
+                }
+                // Let the descendant finish before its parent enters wait4.
+                // wait4 with a status pointer is an exclusive kernel writer.
             }
-            TraceEvent::Syscall { task, call } => {
-                if let Syscall::Entry { number, args } = call {
-                    if number == libc::SYS_openat as u32 && !saw_exec {
-                        assert_eq!(Some(task), child_id);
-                        assert_eq!(
-                            args[..4],
-                            [
-                                libc::AT_FDCWD as i64 as u64,
-                                path.as_ptr() as u64,
-                                CREATE as u64,
-                                0o600
-                            ]
-                        );
-                        assert!(!saw_access);
+            TraceEvent::SyscallEntry(task) => {
+                let guard = take_entry(&mut group, task);
+                let SyscallEntry { number, args } = guard.call();
+                if number == libc::SYS_openat as u32 && !saw_exec {
+                    assert_eq!(Some(task), child_id);
+                    assert_eq!(
+                        args[..4],
+                        [
+                            libc::AT_FDCWD as i64 as u64,
+                            path.as_ptr() as u64,
+                            CREATE as u64,
+                            0o600,
+                        ]
+                    );
+                    assert!(!saw_access);
+                    assert!(!fs::exists(pathname).unwrap());
+                    saw_access = true;
+                    if !permit {
+                        drop(guard);
+                        retire(&mut group, deadline);
                         assert!(!fs::exists(pathname).unwrap());
-                        saw_access = true;
-                        if !permit {
-                            while group.poll_retired().unwrap().is_pending() {
-                                assert!(Instant::now() < deadline);
-                                std::thread::sleep(Duration::from_millis(1));
-                            }
-                            assert!(!fs::exists(pathname).unwrap());
-                            break;
-                        }
+                        break;
                     }
                 }
-                group.resume(task, false).unwrap();
+                guard.allow().unwrap();
+            }
+            TraceEvent::SyscallExit { task, .. } => {
+                assert!(group.resume(task, false).unwrap().is_ready())
             }
             TraceEvent::Signal { task, number } => {
                 assert_eq!(number, libc::SIGCHLD);
-                group.resume(task, true).unwrap();
+                assert!(group.resume(task, true).unwrap().is_ready());
             }
-            TraceEvent::Exit { status, .. } => {
+            TraceEvent::Exit { task, status } => {
                 assert_eq!(status, 0);
                 exits += 1;
+                if Some(task) == child_id {
+                    assert!(group.resume(parent_id.unwrap(), false).unwrap().is_ready());
+                }
             }
             TraceEvent::Reaped => {
                 assert!(permit);
@@ -237,7 +243,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
                 assert_eq!(birth, Birth::Vfork);
                 assert!(saw_access && !saw_exec);
                 saw_exec = true;
-                group.resume(task, false).unwrap();
+                assert!(group.resume(task, false).unwrap().is_ready());
             }
         }
     }
@@ -245,13 +251,191 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     assert_eq!(saw_exec, birth == Birth::Vfork);
 }
 
-#[test]
-#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
-fn native_selected_trace_stops_fork_clone_and_vfork_before_create() {
+fn next_event(group: &mut TraceGroup) -> TraceEvent {
+    loop {
+        match group.poll().unwrap() {
+            Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Ready(event) => return event,
+        }
+    }
+}
+
+fn take_entry(group: &mut TraceGroup, task: TaskId) -> entry::ExclusiveEntry<'_> {
+    let Poll::Ready(guard) = group.guarded_entry(task).unwrap() else {
+        panic!("trace entry should have the sole slot");
+    };
+    guard
+}
+
+fn retire(group: &mut TraceGroup, deadline: Instant) {
+    while group.poll_retired().unwrap().is_pending() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn retire_fixture_privileges() {
     assert_eq!(unsafe { libc::getpid() }, 1);
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
     super::super::setup::retire_privileges().unwrap();
+}
+
+#[test]
+#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
+fn native_selected_trace_stops_fork_clone_and_vfork_before_create() {
+    retire_fixture_privileges();
     fixture_trace(c"/tmp/allowed", Birth::Fork, true);
     fixture_trace(c"/tmp/refused", Birth::Clone, false);
     fixture_trace(c"/tmp/exec", Birth::Vfork, true);
+}
+
+const INSPECTED: &CStr = c"/tmp/path-inspected";
+const RACED: &CStr = c"/tmp/path-raced";
+const PATH_OFFSET: usize = 7;
+
+extern "C" fn race_and_wait(mapping: *mut c_void) -> i32 {
+    let bytes = RACED.to_bytes_with_nul();
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            mapping.cast::<u8>().add(PATH_OFFSET),
+            bytes.len(),
+        );
+        libc::syscall(
+            libc::SYS_futex,
+            mapping,
+            (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as libc::c_long,
+            0usize,
+            0usize,
+            0usize,
+            0usize,
+        );
+    }
+    88
+}
+
+fn race_fixture_child() -> ! {
+    if stop_for_parent().is_err() {
+        unsafe { libc::_exit(80) };
+    }
+    unsafe {
+        // Only this fixed fixture child enables dumpability, after the
+        // initial trace stop. The supervisor remains nondumpable.
+        if libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) != 0 {
+            libc::_exit(81);
+        }
+        let mapping = libc::mmap(
+            std::ptr::null_mut(),
+            4096,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if mapping == libc::MAP_FAILED {
+            libc::_exit(82);
+        }
+        let path = mapping.cast::<u8>().add(PATH_OFFSET);
+        let initial = INSPECTED.to_bytes_with_nul();
+        std::ptr::copy_nonoverlapping(initial.as_ptr(), path, initial.len());
+        if libc::clone(race_and_wait, clone_stack_top(), libc::CLONE_VM, mapping) < 0 {
+            libc::_exit(83);
+        }
+        if create(path.cast()) != 0 || create(path.cast()) != 0 {
+            libc::_exit(84);
+        }
+        libc::_exit(85);
+    }
+}
+
+#[test]
+#[ignore = "requires finite supervisor and a fresh native user/PID namespace"]
+fn native_selected_trace_guards_shared_path_through_kernel_open() {
+    retire_fixture_privileges();
+    let inspected = INSPECTED.to_str().unwrap();
+    let raced = RACED.to_str().unwrap();
+    assert!(!fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "{}", io::Error::last_os_error());
+    if pid == 0 {
+        race_fixture_child();
+    }
+    let mut group = TraceGroup::new(pid, deadline).unwrap();
+    let TraceEvent::Initial(leader) = next_event(&mut group) else {
+        panic!("first task must be the leader");
+    };
+    assert!(group.resume(leader, false).unwrap().is_ready());
+    let mut peer = None;
+    let mut guarded_open = None;
+    let mut peer_parked = false;
+    loop {
+        match next_event(&mut group) {
+            TraceEvent::Spawn {
+                parent,
+                child,
+                kind: Birth::Clone,
+                stopped,
+            } => {
+                assert_eq!(parent, leader);
+                assert!(peer.replace(child).is_none());
+                if stopped {
+                    assert!(group.resume(leader, false).unwrap().is_ready());
+                }
+            }
+            TraceEvent::Initial(task) => {
+                assert_eq!(Some(task), peer);
+                assert!(group.resume(leader, false).unwrap().is_ready());
+            }
+            TraceEvent::SyscallEntry(task) => {
+                let mut guard = take_entry(&mut group, task);
+                let call = guard.call();
+                if Some(task) == peer {
+                    assert_eq!(call.number, libc::SYS_futex as u32);
+                    guard.park_futex().unwrap();
+                    peer_parked = true;
+                    assert!(group.resume(leader, false).unwrap().is_ready());
+                    continue;
+                }
+                assert_eq!(task, leader);
+                if call.number != libc::SYS_openat as u32 {
+                    guard.allow().unwrap();
+                    continue;
+                }
+                let mut path = [0; 64];
+                let observed = guard.read_c_string(1, &mut path).unwrap();
+                if let Some(address) = guarded_open {
+                    assert!(peer_parked);
+                    assert_eq!(address, call.args[1]);
+                    assert_eq!(observed, RACED);
+                    drop(guard);
+                    retire(&mut group, deadline);
+                    assert!(!fs::exists(raced).unwrap());
+                    assert_eq!(fs::read(inspected).unwrap(), b"descendant");
+                    break;
+                }
+                assert_eq!(observed, INSPECTED);
+                assert!(!fs::exists(inspected).unwrap());
+                guard.allow().unwrap();
+                guarded_open = Some(call.args[1]);
+                // The kernel owns the slot until its actual exit is consumed.
+                assert!(group.resume(peer.unwrap(), false).unwrap().is_pending());
+                let TraceEvent::SyscallExit {
+                    task: exited,
+                    failed: false,
+                    ..
+                } = next_event(&mut group)
+                else {
+                    panic!("the guarded open must exit before a sibling can run");
+                };
+                assert_eq!(exited, leader);
+                assert!(fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
+                assert!(group.resume(peer.unwrap(), false).unwrap().is_ready());
+            }
+            TraceEvent::SyscallExit { task, .. } => {
+                assert!(group.resume(task, false).unwrap().is_ready());
+            }
+            event => panic!("unexpected trace event {event:?}"),
+        }
+    }
 }

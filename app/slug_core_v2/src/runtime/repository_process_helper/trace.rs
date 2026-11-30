@@ -10,6 +10,9 @@ use super::setup::MAX_PAYLOAD_TASKS;
 use crate::runtime::repository_process_policy::AUDIT_ARCH_X86_64;
 use crate::runtime::repository_process_policy::X32_SYSCALL_BIT;
 
+#[path = "trace_entry.rs"]
+mod entry;
+
 const TRACE_OPTIONS: usize = (libc::PTRACE_O_EXITKILL
     | libc::PTRACE_O_TRACESYSGOOD
     | libc::PTRACE_O_TRACECLONE
@@ -61,8 +64,14 @@ pub(super) fn stop_for_parent() -> io::Result<()> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Syscall {
-    Entry { number: u32, args: [u64; 6] },
+    Entry(SyscallEntry),
     Exit { value: i64, failed: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SyscallEntry {
+    pub(super) number: u32,
+    pub(super) args: [u64; 6],
 }
 
 fn decode_syscall(bytes: &[u8]) -> io::Result<Syscall> {
@@ -82,10 +91,10 @@ fn decode_syscall(bytes: &[u8]) -> io::Result<Syscall> {
                 return Err(invalid());
             }
             let args = std::array::from_fn(|i| word((i + 1) * 8));
-            Ok(Syscall::Entry {
+            Ok(Syscall::Entry(SyscallEntry {
                 number: number as u32,
                 args,
-            })
+            }))
         }
         (2, EXIT_BYTES) if body[8] <= 1 => Ok(Syscall::Exit {
             value: i64::from_le_bytes(body[..8].try_into().unwrap()),
@@ -157,8 +166,46 @@ enum TaskState {
     Bootstrap,
     ExpectedNewborn,
     UnmatchedNewborn,
-    Stopped { signal: i32 },
-    Running,
+    Stopped(Stop),
+    Running(Step),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Boundary(i32),
+    Entry(SyscallEntry),
+    Vfork(TaskId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Boundary,
+    Syscall(u32),
+    FutexWait,
+}
+
+impl Step {
+    fn accepts(self, event: TraceEvent) -> bool {
+        match event {
+            TraceEvent::SyscallEntry(_) | TraceEvent::Signal { .. } => self == Self::Boundary,
+            TraceEvent::SyscallExit { value, .. } => {
+                // Linux internal restart results. A separate policy is needed
+                // before resuming a continuation with saved kernel arguments.
+                !matches!(value, -512 | -513 | -514 | -516)
+            }
+            TraceEvent::Spawn { .. } => matches!(
+                self,
+                Self::Syscall(n) if [libc::SYS_fork, libc::SYS_vfork, libc::SYS_clone, libc::SYS_clone3]
+                    .contains(&(n as i64))
+            ),
+            TraceEvent::Exec(_) => matches!(
+                self,
+                Self::Syscall(n) if [libc::SYS_execve, libc::SYS_execveat].contains(&(n as i64))
+            ),
+            TraceEvent::Exit { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -184,9 +231,11 @@ pub(super) enum TraceEvent {
         kind: Birth,
         stopped: bool,
     },
-    Syscall {
+    SyscallEntry(TaskId),
+    SyscallExit {
         task: TaskId,
-        call: Syscall,
+        value: i64,
+        failed: bool,
     },
     Exec(TaskId),
     Signal {
@@ -203,6 +252,7 @@ pub(super) enum TraceEvent {
 pub(super) struct TraceGroup {
     tasks: [Option<Task>; MAX_PAYLOAD_TASKS],
     generation: u64,
+    exclusive: Option<TaskId>,
     deadline: Instant,
     retiring: bool,
     reaped: bool,
@@ -219,6 +269,7 @@ impl TraceGroup {
         let mut group = Self {
             tasks: [None; MAX_PAYLOAD_TASKS],
             generation: 0,
+            exclusive: None,
             deadline,
             retiring: false,
             reaped: false,
@@ -261,7 +312,7 @@ impl TraceGroup {
     fn spawn(&mut self, parent: TaskId, tid: libc::pid_t, kind: Birth) -> io::Result<TraceEvent> {
         let (child, stopped) = match self.find(tid) {
             Some(task) if task.state == TaskState::UnmatchedNewborn => {
-                self.set_state(task.id, TaskState::Stopped { signal: 0 });
+                self.set_state(task.id, TaskState::Stopped(Stop::Boundary(0)));
                 (task.id, true)
             }
             None => (self.add(tid, TaskState::ExpectedNewborn)?, false),
@@ -285,19 +336,21 @@ impl TraceGroup {
             return Ok(None);
         };
         let id = task.id;
-        match task.state {
+        let step = match task.state {
             TaskState::Bootstrap | TaskState::ExpectedNewborn if status == INITIAL_STOP => {
                 if task.state == TaskState::Bootstrap {
                     ptrace(libc::PTRACE_SETOPTIONS as u32, tid, 0, TRACE_OPTIONS)?;
                 }
-                self.set_state(id, TaskState::Stopped { signal: 0 });
+                self.set_state(id, TaskState::Stopped(Stop::Boundary(0)));
                 return Ok(Some(TraceEvent::Initial(id)));
             }
-            TaskState::Running => {}
+            TaskState::Running(step) => step,
             _ => return Err(invalid()),
-        }
+        };
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            self.finish_step(id, step)?;
             self.tasks[id.slot] = None;
+            self.release_vfork_parent(id);
             return Ok(Some(TraceEvent::Exit { task: id, status }));
         }
         if !libc::WIFSTOPPED(status) {
@@ -305,11 +358,18 @@ impl TraceGroup {
         }
         let signal = libc::WSTOPSIG(status);
         let event = status >> 16;
-        let mut deliverable = 0;
+        let mut stop = Stop::Boundary(0);
         let event = match (signal, event) {
-            (SYSCALL_STOP, 0) => TraceEvent::Syscall {
-                task: id,
-                call: syscall_info(tid)?,
+            (SYSCALL_STOP, 0) => match syscall_info(tid)? {
+                Syscall::Entry(call) => {
+                    stop = Stop::Entry(call);
+                    TraceEvent::SyscallEntry(id)
+                }
+                Syscall::Exit { value, failed } => TraceEvent::SyscallExit {
+                    task: id,
+                    value,
+                    failed,
+                },
             },
             (libc::SIGTRAP, libc::PTRACE_EVENT_FORK) => {
                 self.spawn(id, event_tid(tid)?, Birth::Fork)?
@@ -335,7 +395,7 @@ impl TraceGroup {
                 if unsafe { info.assume_init() }.si_signo != signal {
                     return Err(invalid());
                 }
-                deliverable = signal;
+                stop = Stop::Boundary(signal);
                 TraceEvent::Signal {
                     task: id,
                     number: signal,
@@ -343,13 +403,39 @@ impl TraceGroup {
             }
             _ => return Err(invalid()),
         };
-        self.set_state(
-            id,
-            TaskState::Stopped {
-                signal: deliverable,
-            },
-        );
+        if !step.accepts(event) {
+            return Err(invalid());
+        }
+        match event {
+            TraceEvent::Spawn {
+                child,
+                kind: Birth::Vfork,
+                ..
+            } => stop = Stop::Vfork(child),
+            TraceEvent::Exec(task) => self.release_vfork_parent(task),
+            _ => {}
+        }
+        self.finish_step(id, step)?;
+        self.set_state(id, TaskState::Stopped(stop));
         Ok(Some(event))
+    }
+
+    fn finish_step(&mut self, id: TaskId, step: Step) -> io::Result<()> {
+        if step == Step::FutexWait {
+            return Ok(());
+        }
+        if self.exclusive.take() != Some(id) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn release_vfork_parent(&mut self, child: TaskId) {
+        for task in self.tasks.iter_mut().flatten() {
+            if task.state == TaskState::Stopped(Stop::Vfork(child)) {
+                task.state = TaskState::Stopped(Stop::Boundary(0));
+            }
+        }
     }
 
     pub(super) fn poll(&mut self) -> io::Result<Poll<TraceEvent>> {
@@ -362,12 +448,7 @@ impl TraceGroup {
 
     fn poll_event(&mut self) -> io::Result<Poll<TraceEvent>> {
         loop {
-            if self.retiring || self.reaped {
-                return Err(invalid());
-            }
-            if Instant::now() >= self.deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
+            self.check_active()?;
             match wait()? {
                 KernelWait::Pending => return Ok(Poll::Pending),
                 KernelWait::Event { tid, status } => {
@@ -384,30 +465,62 @@ impl TraceGroup {
         }
     }
 
-    /// The caller must decide the event before resuming. Signal forwarding is
-    /// restricted to the actual pending delivery. A stale task cannot resume a
-    /// later occupant of the same slot or PID.
-    pub(super) fn resume(&mut self, id: TaskId, deliver_signal: bool) -> io::Result<()> {
+    fn check_active(&self) -> io::Result<()> {
+        if self.retiring || self.reaped {
+            return Err(invalid());
+        }
+        if Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    }
+
+    fn stopped(&self, id: TaskId) -> io::Result<(Task, Stop)> {
+        self.check_active()?;
+        let task = self.tasks[id.slot]
+            .filter(|task| task.id == id)
+            .ok_or_else(invalid)?;
+        let TaskState::Stopped(stop) = task.state else {
+            return Err(invalid());
+        };
+        Ok((task, stop))
+    }
+
+    fn start_step(&mut self, task: Task, step: Step, deliver: i32) -> io::Result<()> {
+        self.check_active()?;
+        if self.exclusive.is_some() {
+            return Err(invalid());
+        }
+        ptrace(libc::PTRACE_SYSCALL as u32, task.tid, 0, deliver as usize)?;
+        self.set_state(task.id, TaskState::Running(step));
+        if step != Step::FutexWait {
+            self.exclusive = Some(task.id);
+        }
+        Ok(())
+    }
+
+    /// Reaches the next kernel stop. Syscall entries require an owned decision
+    /// through guarded_entry. At most one task can run beyond a boundary.
+    pub(super) fn resume(&mut self, id: TaskId, deliver_signal: bool) -> io::Result<Poll<()>> {
         let result = (|| {
-            if self.retiring || self.reaped {
-                return Err(invalid());
-            }
-            if Instant::now() >= self.deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            let task = self.tasks[id.slot]
-                .filter(|task| task.id == id)
-                .ok_or_else(invalid)?;
-            let TaskState::Stopped { signal } = task.state else {
-                return Err(invalid());
+            let (task, stop) = self.stopped(id)?;
+            let signal = match stop {
+                Stop::Boundary(signal) => signal,
+                Stop::Vfork(_) if !deliver_signal => return Ok(Poll::Pending),
+                _ => return Err(invalid()),
             };
             if deliver_signal && signal == 0 {
                 return Err(invalid());
             }
-            let deliver = if deliver_signal { signal } else { 0 };
-            ptrace(libc::PTRACE_SYSCALL as u32, task.tid, 0, deliver as usize)?;
-            self.set_state(id, TaskState::Running);
-            Ok(())
+            if self.exclusive.is_some() {
+                return Ok(Poll::Pending);
+            }
+            self.start_step(
+                task,
+                Step::Boundary,
+                if deliver_signal { signal } else { 0 },
+            )?;
+            Ok(Poll::Ready(()))
         })();
         if result.is_err() {
             self.begin_retirement();

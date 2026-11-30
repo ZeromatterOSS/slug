@@ -93,6 +93,7 @@ query plus locked generate remain open.
 [runtime-volume]: wp1225-selected-runtime-volume-2026-11-30.json
 [selected-workspace]: wp1225-selected-workspace-2026-11-30.json
 [selected-trace]: wp1225-selected-trace-admission-2026-11-30.json
+[selected-trace-guard]: wp1225-selected-trace-guard-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -295,13 +296,17 @@ native syscall entry and exit records. The O3 fixture observes fork, clone
 and vfork before file creation, verifies exec and drains the denied group.
 [Native trace receipt][selected-trace].
 
-Future implementation must prove the complete sharing-task/writer barrier through
-kernel argument consumption, descendant-before-access tracking, finite syscall/
-FD/ABI coverage and irreversible denial attribution. Seccomp inspect+CONTINUE
-cannot authorize mutable pathnames; PT_INTERP also requires preowned loader facts.
-Declared missing observations retain their real errno; unowned access invalidates
-an attempt even if the child handles denial. Namespace/API support alone is not
-mediation, quota or process correctness evidence.
+The guarded tracer owns the stopped entry and holds one resume slot through
+the kernel stop. A narrowly typed private futex wait can overlap. The shared-VM
+fixture proves that a sibling stays stopped while openat uses the inspected
+pathname, then sees the sibling's mutation on the next guarded access.
+[Trace guard receipt][selected-trace-guard].
+
+Kernel and external writer admission, finite syscall/FD/ABI coverage and
+irreversible denial attribution remain required. Kernel restarts refuse.
+Preown PT_INTERP loader facts. Declared missing observations retain their
+real errno. Unowned access invalidates the attempt even if a child handles
+denial. Seccomp inspect+CONTINUE cannot authorize mutable pathnames.
 
 Select max2 workspace128MiB scratch leases with4096 inodes including root. Retain
 keeper/root capability and slot through all writer/descendant drain, complete

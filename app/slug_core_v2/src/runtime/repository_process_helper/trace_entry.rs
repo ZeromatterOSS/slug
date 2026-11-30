@@ -1,0 +1,143 @@
+//! Holds the traced task set across inspection and kernel argument use.
+use std::ffi::CStr;
+
+use super::*;
+
+const MAX_PATH: usize = 4096;
+const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
+
+impl TraceGroup {
+    /// Acquires the sole syscall decision while all other tasks are stopped or
+    /// in an admitted read-only kernel wait. Payload policy must separately
+    /// exclude asynchronous and externally shared writers.
+    pub(in super::super) fn guarded_entry(
+        &mut self,
+        id: TaskId,
+    ) -> io::Result<Poll<ExclusiveEntry<'_>>> {
+        let (task, call) = match self.stopped(id) {
+            Ok((task, Stop::Entry(call))) => (task, call),
+            Ok(_) => {
+                self.begin_retirement();
+                return Err(invalid());
+            }
+            Err(error) => {
+                self.begin_retirement();
+                return Err(error);
+            }
+        };
+        if self.exclusive.is_some()
+            || self.tasks.iter().flatten().any(|task| {
+                !matches!(
+                    task.state,
+                    TaskState::Stopped(_) | TaskState::Running(Step::FutexWait)
+                )
+            })
+        {
+            return Ok(Poll::Pending);
+        }
+        Ok(Poll::Ready(ExclusiveEntry {
+            group: self,
+            task,
+            call,
+            decided: false,
+        }))
+    }
+}
+
+pub(in super::super) struct ExclusiveEntry<'a> {
+    group: &'a mut TraceGroup,
+    task: Task,
+    call: SyscallEntry,
+    decided: bool,
+}
+
+impl ExclusiveEntry<'_> {
+    pub(in super::super) fn call(&self) -> SyscallEntry {
+        self.call
+    }
+
+    pub(in super::super) fn read_c_string<'a>(
+        &mut self,
+        arg: usize,
+        output: &'a mut [u8],
+    ) -> io::Result<&'a CStr> {
+        let result = self.group.check_active().and_then(|()| {
+            let address = *self
+                .call
+                .args
+                .get(arg)
+                .filter(|addr| **addr != 0)
+                .ok_or_else(invalid)?;
+            read_c_string(self.task.tid, address as usize, output)
+        });
+        if result.is_err() {
+            self.group.begin_retirement();
+        }
+        result
+    }
+
+    pub(in super::super) fn allow(mut self) -> io::Result<()> {
+        if self.call.number == libc::SYS_restart_syscall as u32 {
+            return Err(invalid());
+        }
+        self.group
+            .start_step(self.task, Step::Syscall(self.call.number), 0)?;
+        self.decided = true;
+        Ok(())
+    }
+
+    /// Private, untimed FUTEX_WAIT reads a word and produces no user-memory,
+    /// FD or filesystem output. It can wait while another task owns the slot.
+    pub(in super::super) fn park_futex(mut self) -> io::Result<()> {
+        let [address, op, expected, timeout, second, val3] = self.call.args;
+        if self.call.number != libc::SYS_futex as u32
+            || address == 0
+            || address % 4 != 0
+            || op != FUTEX_WAIT_PRIVATE
+            || expected > u32::MAX as u64
+            || [timeout, second, val3] != [0; 3]
+        {
+            return Err(invalid());
+        }
+        self.group.start_step(self.task, Step::FutexWait, 0)?;
+        self.decided = true;
+        Ok(())
+    }
+}
+
+impl Drop for ExclusiveEntry<'_> {
+    fn drop(&mut self) {
+        if !self.decided {
+            self.group.begin_retirement();
+        }
+    }
+}
+
+fn read_c_string(tid: libc::pid_t, mut address: usize, output: &mut [u8]) -> io::Result<&CStr> {
+    const WORD: usize = size_of::<libc::c_ulong>();
+    let limit = output.len().min(MAX_PATH);
+    let mut filled = 0;
+    while filled < limit {
+        let aligned = address & !(WORD - 1);
+        let mut word: libc::c_ulong = 0;
+        // The Linux raw ptrace syscall writes PEEKDATA through its data pointer.
+        ptrace(
+            libc::PTRACE_PEEKDATA as u32,
+            tid,
+            aligned,
+            &mut word as *mut _ as usize,
+        )?;
+        let bytes = word.to_ne_bytes();
+        let start = address - aligned;
+        let take = (WORD - start).min(limit - filled);
+        let remaining = &bytes[start..start + take];
+        if let Some(end) = remaining.iter().position(|byte| *byte == 0) {
+            output[filled..filled + end + 1].copy_from_slice(&remaining[..=end]);
+            return CStr::from_bytes_with_nul(&output[..filled + end + 1]).map_err(|_| invalid());
+        }
+        output[filled..filled + take].copy_from_slice(remaining);
+        filled += take;
+        address = address.checked_add(take).ok_or_else(invalid)?;
+    }
+    Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG))
+}
