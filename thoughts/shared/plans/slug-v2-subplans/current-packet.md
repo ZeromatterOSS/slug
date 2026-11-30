@@ -139,7 +139,7 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Six-archive, General glob and [owner recheck][installed-quota] passed. Activation,
+Six-archive, General glob and [O3 recheck][installed-quota] passed. Activation,
 Rust REAPI and Slug closure [remain open][readiness]. Count shared address spaces once.
 [Fresh Build][cold-build] starts both daemons. Wall 1.10×–1.12×, RSS 0.62×–0.63×.
 [Retained Build][prequeue-current] primes both daemons with empty CAS/AC.

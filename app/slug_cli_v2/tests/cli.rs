@@ -2232,6 +2232,61 @@ fn cquery_starlark_label_daemon_recovers_after_missing() {
 }
 
 #[test]
+fn default_cquery_refuses_repository_execute_in_both_runtime_modes() {
+    let (workspace, registry) = offline_cquery_workspace(
+        "repository-execute-policy",
+        "module(name = 'execute_policy')\nextension = use_extension('//:ext.bzl', 'extension')\nuse_repo(extension, 'proof')\n",
+    );
+    write(
+        workspace.join("BUILD.bazel"),
+        "filegroup(name = 'probe', srcs = ['@proof//:out'])\n",
+    );
+    write(
+        workspace.join("ext.bzl"),
+        r#"def _repository(ctx):
+    ctx.execute(['/usr/bin/true'])
+    ctx.file('out', 'executed')
+    ctx.file('BUILD.bazel', "exports_files(['out'])\n")
+
+_proof = repository_rule(implementation = _repository)
+
+def _extension(_ctx):
+    _proof(name = 'proof')
+
+extension = module_extension(implementation = _extension)
+"#,
+    );
+    let output_base = workspace.join("daemon");
+    let cleanup = DaemonCleanup(output_base.clone());
+    let output_base_arg = format!("--output_base={}", output_base.display());
+    for (startup, mode) in [
+        (None, "one-shot"),
+        (Some(output_base_arg.as_str()), "daemon"),
+    ] {
+        let output = slug()
+            .current_dir(&workspace)
+            .args(startup)
+            .args(["cquery", "//:probe", "--lockfile_mode=off"])
+            .arg(&registry)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["error"], "cquery_runtime_error");
+        assert_eq!(diagnostic["runtime_mode"], mode);
+        assert!(
+            diagnostic["message"].as_str().unwrap().ends_with(
+                "repository_ctx.execute requires the general repository workspace capability; it is disabled"
+            ),
+            "{diagnostic}"
+        );
+    }
+    drop(cleanup);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
 fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
     let (workspace, registry) = offline_cquery_workspace(
         "cquery-label-configuration-workspace",
