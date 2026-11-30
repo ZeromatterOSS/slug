@@ -1,0 +1,19 @@
+{
+  "baseline": "cdaa254223af12ebde1eaddcbf741877361ff76a",
+  "prior": "wp1225-current-repository-root-cohorts-2026-11-29.json",
+  "scope": "The 52 recurring File and pinned Archive roots take 0.90–0.91 s. Loading now has a test-only witness of exact external Label addresses and paths resolved against validated current bindings. Successful General invocations expose the witness.",
+  "discriminator": "An original rule resolves an own Label and repeats an external Label resolution after an accepted File. An unused prepared Label in the same repository leaves the witness equal when changed. Changing the resolved external path alone changes the witness with equal workspace realization. A missing prepared path requests the exact Label and a foreign instance refuses as WorkspaceReplay. The initial File demand carries no selected entries.",
+  "comparison": "Bazel 9.2 DigestWriter verifies predeclared inputs and then current recorded input values. Zabel retains marker inputs, durable root closure and external bindings as separate parts of its repository record. Slug's witness covers one kind of current command input.",
+  "validation": {
+    "toolchain": "nightly-2025-09-14",
+    "cargo_profile": "locked offline release O3",
+    "loading_harness_sha256": "e9ae31eabb1461116b2dd4930a78dd5ec04b9a9d73adf15bc230ef755175866f",
+    "loading_compile_seconds": 64.22,
+    "loading_exact_passed": 47,
+    "loading_test_seconds": 0.09,
+    "direct_dependent": "slug_core_v2 release library build passed",
+    "direct_dependent_seconds": 111.41,
+    "independent_review": "Accepted capture after binding validation, success-only visibility, exact discriminator and original prefix assertions."
+  },
+  "decision": "Production General remains Disabled. Keep new reservation and Execute semantics. Retained root eligibility still requires complete consumed inputs, lease-independent rule identity and Core validation under current scope."
+}

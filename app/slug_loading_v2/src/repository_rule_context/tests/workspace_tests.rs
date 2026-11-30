@@ -1,5 +1,10 @@
 //! Actual original evaluation against immutable accepted-prefix observations.
+use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
+use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryMaterializationRequest;
+use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
+use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceEntry;
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
@@ -422,17 +427,16 @@ async fn general_execute_validates_argv_before_timeout_and_all_environment_keys_
     ));
 }
 
-#[tokio::test]
-async fn general_prefix_declarations_ignore_later_prepared_paths_and_refuse_unbridged_sources() {
-    use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
-    use slug_bzlmod_v2::RepositoryMaterializationKind;
-    use slug_bzlmod_v2::RepositoryMaterializationRequest;
+fn materialized_dependency(
+    epoch: &RepositoryWorkspaceEpoch,
+) -> (
+    Arc<RepositoryWorkspaceReservation>,
+    RepositoryMaterializationResultEpoch,
+) {
     use slug_bzlmod_v2::RepositoryMaterializationRequestId;
-    use slug_bzlmod_v2::RepositoryMaterializationResult;
-    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
-    let (epoch, demand) = binding(7).await;
-    let selected = epoch.transcripts().unwrap()[0].reservation().clone();
+    let transcripts = epoch.transcripts().unwrap();
+    let selected = transcripts[0].reservation();
     let source = Arc::new(
         RepositoryWorkspaceReservation::new(
             selected.workspace().clone(),
@@ -467,11 +471,23 @@ async fn general_prefix_declarations_ignore_later_prepared_paths_and_refuse_unbr
     let selected_epoch = RepositoryMaterializationResultEpoch::new(
         selected.workspace().clone(),
         [RepositoryMaterializationEpochEntry {
-            request: source_request.clone(),
-            result: result.clone(),
+            request: source_request,
+            result,
         }],
     )
     .unwrap();
+    (source, selected_epoch)
+}
+
+#[tokio::test]
+async fn general_prefix_declarations_ignore_later_prepared_paths_and_refuse_unbridged_sources() {
+    let (epoch, demand) = binding(7).await;
+    let (source, selected_epoch) = materialized_dependency(&epoch);
+    let source_request = selected_epoch
+        .entry_for_repository(source.repository())
+        .unwrap()
+        .request
+        .clone();
     let label = CanonicalLabel::parse("@@dep//:data").unwrap();
     let paths = SmallMap::from_iter([(
         RepositoryLabelPathAddress::from_label(&label),
@@ -522,7 +538,7 @@ async fn general_prefix_declarations_ignore_later_prepared_paths_and_refuse_unbr
         ),
     };
     let legacy_epoch = RepositoryMaterializationResultEpoch::new(
-        selected.workspace().clone(),
+        source.workspace().clone(),
         [RepositoryMaterializationEpochEntry {
             request: Arc::new(legacy),
             result: RepositoryMaterializationResult::Success(
@@ -541,6 +557,113 @@ async fn general_prefix_declarations_ignore_later_prepared_paths_and_refuse_unbr
         attempt_selected(original, &epoch, &demand, &paths, legacy_epoch).result,
         Err(RepositoryRuleInvocationError::WorkspaceUnsupported)
     ));
+}
+
+#[tokio::test]
+async fn general_terminal_label_paths_record_only_successful_external_resolutions() {
+    let (epoch, demand) = binding(7).await;
+    let (source, selected_epoch) = materialized_dependency(&epoch);
+    let address =
+        |label| RepositoryLabelPathAddress::from_label(&CanonicalLabel::parse(label).unwrap());
+    let used = address("@@dep//:data");
+    let unused = address("@@dep//:other");
+    let instance = source.instance();
+    let path = |leaf, instance| {
+        HostRepositoryLabelPathValue::new(
+            NormalizedAbsolutePath::new(source.display_root().as_path().join(leaf)).unwrap(),
+            PathObservationNamespace::Materialization(instance),
+        )
+        .unwrap()
+    };
+    let mut paths = SmallMap::from_iter([
+        (used.clone(), path("data", instance)),
+        (unused.clone(), path("other", instance)),
+    ]);
+    let original = r#"
+def implementation(ctx):
+    ctx.file("out", "body", executable = False)
+    own = str(ctx.path(Label("@@repo//:out")))
+    first = str(ctx.path(Label("@@dep//:data")))
+    second = str(ctx.path(Label("@@dep//:data")))
+"#;
+    let run = |epoch: &RepositoryWorkspaceEpoch, paths: &PreparedRepositoryLabelPaths| {
+        attempt_selected(original, epoch, &demand, paths, selected_epoch.clone()).result
+    };
+    let Err(RepositoryRuleInvocationError::WorkspaceNeed(need)) = run(&epoch, &paths) else {
+        panic!("File needs an accepted record before the external Label can resolve");
+    };
+    assert!(need.selected_entries().is_empty());
+    assert!(need.file_tail().is_empty());
+    let request = need.request();
+    let RepositoryWorkspaceOperation::File {
+        path: output,
+        body,
+        mode,
+    } = request.operation()
+    else {
+        panic!("expected a File observation");
+    };
+    let mut rows = request.predecessor().entries().to_vec();
+    rows.push(entry(
+        output,
+        *mode,
+        RepositoryWorkspaceNode::File(body.clone()),
+    ));
+    let epoch = epoch
+        .complete(
+            request.as_ref().clone(),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Archive,
+            rows,
+        )
+        .unwrap();
+
+    let baseline = run(&epoch, &paths).unwrap();
+    assert_eq!(baseline.consumed_label_paths.len(), 1);
+    assert_eq!(baseline.consumed_label_paths.get(&used), paths.get(&used));
+
+    paths.insert(unused, path("other-replaced", instance));
+    let unused_changed = run(&epoch, &paths).unwrap();
+    assert_eq!(
+        unused_changed.consumed_label_paths,
+        baseline.consumed_label_paths
+    );
+    assert_eq!(
+        unused_changed.workspace_realization,
+        baseline.workspace_realization
+    );
+
+    paths.insert(used.clone(), path("data-replaced", instance));
+    let used_changed = run(&epoch, &paths).unwrap();
+    assert_eq!(used_changed.consumed_label_paths.len(), 1);
+    assert_eq!(
+        used_changed.consumed_label_paths.get(&used),
+        paths.get(&used)
+    );
+    assert_ne!(
+        used_changed.consumed_label_paths,
+        baseline.consumed_label_paths
+    );
+    assert_eq!(
+        used_changed.workspace_realization,
+        baseline.workspace_realization
+    );
+
+    paths.insert(
+        used.clone(),
+        path(
+            "data",
+            slug_workspace_v2::PathObservationInstanceId::new(99),
+        ),
+    );
+    assert!(matches!(
+        run(&epoch, &paths),
+        Err(RepositoryRuleInvocationError::WorkspaceReplay)
+    ));
+    paths.shift_remove(&used);
+    assert!(
+        matches!(run(&epoch, &paths), Err(RepositoryRuleInvocationError::LabelPathNeed(needed)) if needed == used)
+    );
 }
 
 #[tokio::test]

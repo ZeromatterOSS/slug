@@ -84,6 +84,8 @@ pub(super) struct WorkspaceReplay {
         slug_identity_v2::CanonicalRepoName,
         slug_bzlmod_v2::RepositorySourceSnapshotState,
     >,
+    #[cfg(test)]
+    pub(super) consumed_label_paths: PreparedRepositoryLabelPaths,
     #[allocative(skip)]
     pub(super) error: Option<RepositoryRuleInvocationError>,
 }
@@ -102,6 +104,8 @@ impl WorkspaceReplay {
             pending_files: None,
             declarations: SmallMap::new(),
             sources: SmallMap::new(),
+            #[cfg(test)]
+            consumed_label_paths: SmallMap::new(),
             error: None,
         }
     }
@@ -414,10 +418,11 @@ pub(super) fn resolve_label(
     state: &RepositoryRuleInvocationState,
     address: &RepositoryLabelPathAddress,
 ) -> Result<HostRepositoryLabelPathValue, RepositoryRuleInvocationError> {
-    let selected = state
+    let replay = state
         .workspace
         .as_ref()
-        .ok_or(RepositoryRuleInvocationError::WorkspaceReplay)?
+        .ok_or(RepositoryRuleInvocationError::WorkspaceReplay)?;
+    let selected = replay
         .lock()
         .expect("workspace replay poisoned")
         .reservation()
@@ -445,6 +450,12 @@ pub(super) fn resolve_label(
         .get(address)
         .ok_or_else(|| RepositoryRuleInvocationError::LabelPathNeed(address.clone()))?;
     register(state, path, Some(address.repo()))?;
+    #[cfg(test)]
+    replay
+        .lock()
+        .expect("workspace replay poisoned")
+        .consumed_label_paths
+        .insert(address.clone(), path.clone());
     Ok(path.clone())
 }
 pub(super) fn own_relative(

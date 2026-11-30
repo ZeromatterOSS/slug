@@ -505,8 +505,16 @@ impl RepositoryRuleHostObservation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RepositoryRuleInvocationError { PathArgument, LabelPathArgument, LabelPathNeed(RepositoryLabelPathAddress), HostPathNeed(NormalizedAbsolutePath), HostReadNeed(NormalizedAbsolutePath), ReadArgument, ReadLimit, TemplateDestinationArgument, TemplateSourceArgument, SymlinkArgument, RepositorySourceNeed(RepositoryLabelPathAddress), TemplateSubstitutions, TemplateLimit, WhichArgument(CompactString), WhichLimit, WhichNeed(NormalizedAbsolutePath), ExecuteArgument, ExecuteOptions, ExecuteLimit, ExecuteUnsupported, Workspace(slug_bzlmod_v2::RepositoryWorkspaceError), WorkspaceNeed(Arc<slug_bzlmod_v2::RepositoryWorkspaceOperationDemand>), WorkspaceReplay, WorkspaceUnsupported, DeleteArgument, ArchiveArgument, ArchiveAuth, FilesystemLimit, FilesystemNeed(Arc<RepositoryFilesystemRequest>), FilesystemReplay, ArchiveOptions, ArchivePathObservation, Plan(GeneratedRepositoryFileEffectPlanError), Evaluation(CompactString), Result(CompactString) }
 
-#[rustfmt::skip]
-pub(crate) struct RepositoryRuleInvocation { pub(crate) plan: GeneratedRepositoryFileEffectPlan, pub(crate) metadata: RepositoryMetadata, pub(crate) filesystem_realization: Option<RepositoryFilesystemRealization>, pub(crate) dynamic_environment: Arc<[CompactString]>, pub(crate) execute_transcript: RepositoryExecuteTranscript, pub(crate) workspace_realization: Option<slug_bzlmod_v2::RepositoryWorkspaceRealization> }
+pub(crate) struct RepositoryRuleInvocation {
+    pub(crate) plan: GeneratedRepositoryFileEffectPlan,
+    pub(crate) metadata: RepositoryMetadata,
+    pub(crate) filesystem_realization: Option<RepositoryFilesystemRealization>,
+    pub(crate) dynamic_environment: Arc<[CompactString]>,
+    pub(crate) execute_transcript: RepositoryExecuteTranscript,
+    pub(crate) workspace_realization: Option<slug_bzlmod_v2::RepositoryWorkspaceRealization>,
+    #[cfg(test)]
+    consumed_label_paths: PreparedRepositoryLabelPaths,
+}
 
 pub(crate) struct RepositoryRuleInvocationAttempt {
     pub(crate) result: Result<RepositoryRuleInvocation, RepositoryRuleInvocationError>,
@@ -610,7 +618,20 @@ impl RepositoryRuleInvocationState {
         };
         let mut dynamic_environment = self.dynamic_environment.borrow().clone(); dynamic_environment.sort(); dynamic_environment.dedup();
         let workspace_realization = self.workspace.as_ref().map(|replay| replay.lock().expect("workspace replay poisoned").finish()).transpose()?;
-        Ok(RepositoryRuleInvocation { workspace_realization, plan, metadata: RepositoryMetadata::nonreproducible(), filesystem_realization, dynamic_environment: dynamic_environment.into(), execute_transcript: RepositoryExecuteTranscript::empty() })
+        #[cfg(test)]
+        let consumed_label_paths = self.workspace.as_ref().map(|replay| {
+            std::mem::take(&mut replay.lock().expect("workspace replay poisoned").consumed_label_paths)
+        }).unwrap_or_default();
+        Ok(RepositoryRuleInvocation {
+            workspace_realization,
+            plan,
+            metadata: RepositoryMetadata::nonreproducible(),
+            filesystem_realization,
+            dynamic_environment: dynamic_environment.into(),
+            execute_transcript: RepositoryExecuteTranscript::empty(),
+            #[cfg(test)]
+            consumed_label_paths,
+        })
     }
 
 }
