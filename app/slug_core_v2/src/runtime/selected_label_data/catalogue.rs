@@ -186,7 +186,7 @@ impl Catalogue {
         index: usize,
         image: ObservedInputImage,
         stage: &mut input_image::PreparedInputImageStage,
-    ) -> Result<input_image::CapturedInputFileLease, NativeDemandSessionError> {
+    ) -> Result<input_image::CapturedInputLeafLease, NativeDemandSessionError> {
         let row = self
             .plan
             .requests()

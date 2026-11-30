@@ -174,13 +174,20 @@ impl std::error::Error for InputImageError {}
 
 pub type InputImageSpecError = InputImageError;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative, Dupe)]
+enum ImageRootShape {
+    Directory,
+    RegularFile,
+    Symlink,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative, Dupe)]
 pub struct ObservedInputImageKey {
     namespace: PathObservationNamespace,
     anchor_root: ImageChargedPath,
     source_root: ImageChargedPath,
     policy: InputImagePolicy,
-    regular_root: bool,
+    root_shape: ImageRootShape,
 }
 
 impl ObservedInputImageKey {
@@ -215,7 +222,7 @@ impl ObservedInputImageKey {
             anchor_root,
             source_root: subtree_root,
             policy,
-            regular_root: false,
+            root_shape: ImageRootShape::Directory,
         })
     }
     /// An exact file footprint. Root shape is semantic and checked before any
@@ -227,11 +234,26 @@ impl ObservedInputImageKey {
         policy: InputImagePolicy,
     ) -> Result<Self, InputImageSpecError> {
         let mut key = Self::from_charged(namespace, anchor_root, file, policy)?;
-        key.regular_root = true;
+        key.root_shape = ImageRootShape::RegularFile;
+        Ok(key)
+    }
+    /// An exact literal link. The consumer must resolve it against its
+    /// complete namespace, which may span several independently owned images.
+    pub fn symlink_from_charged(
+        namespace: PathObservationNamespace,
+        anchor_root: ImageChargedPath,
+        link: ImageChargedPath,
+        policy: InputImagePolicy,
+    ) -> Result<Self, InputImageSpecError> {
+        let mut key = Self::from_charged(namespace, anchor_root, link, policy)?;
+        key.root_shape = ImageRootShape::Symlink;
         Ok(key)
     }
     pub fn is_regular_file_root(&self) -> bool {
-        self.regular_root
+        self.root_shape == ImageRootShape::RegularFile
+    }
+    pub fn is_symlink_root(&self) -> bool {
+        self.root_shape == ImageRootShape::Symlink
     }
     pub fn namespace(&self) -> PathObservationNamespace {
         self.namespace
@@ -257,10 +279,11 @@ impl fmt::Display for ObservedInputImageKey {
             self.source_root(),
             self.policy
         )?;
-        if self.regular_root {
-            f.write_str(":regular-file")?;
+        match self.root_shape {
+            ImageRootShape::Directory => Ok(()),
+            ImageRootShape::RegularFile => f.write_str(":regular-file"),
+            ImageRootShape::Symlink => f.write_str(":symlink"),
         }
-        Ok(())
     }
 }
 
@@ -327,6 +350,9 @@ impl ObservedInputImage {
 
     pub fn is_regular_file_root(&self) -> bool {
         self.0.get().spec.is_regular_file_root()
+    }
+    pub fn is_symlink_root(&self) -> bool {
+        self.0.get().spec.is_symlink_root()
     }
     pub fn namespace(&self) -> PathObservationNamespace {
         self.0.get().spec.namespace()
@@ -539,8 +565,11 @@ impl ImageBuilder<'_, '_, '_> {
         }
         self.entries
             .sort_by(|left, right| left.path.cmp(&right.path));
-        if let Err(error) = resolve_aliases(&mut self.entries, self.key, &mut self.reservation) {
-            return failed(error);
+        if !self.key.is_symlink_root() {
+            if let Err(error) = resolve_aliases(&mut self.entries, self.key, &mut self.reservation)
+            {
+                return failed(error);
+            }
         }
         // from_shared sorts a vector and constructs its compact immutable map.
         // Reserve both conversion arrays before it allocates either of them.
@@ -637,8 +666,16 @@ impl ImageBuilder<'_, '_, '_> {
         }
         self.path_limit(&path)?;
         let stat = self.lstat(&path).await?;
-        if depth == 0 && key.regular_root && stat.kind() != PathNodeKind::RegularFile {
-            return Err(failed(InputImageError::WrongKind));
+        if depth == 0 {
+            match key.root_shape {
+                ImageRootShape::RegularFile if stat.kind() != PathNodeKind::RegularFile => {
+                    return Err(failed(InputImageError::WrongKind));
+                }
+                ImageRootShape::Symlink if stat.kind() != PathNodeKind::Symlink => {
+                    return Err(failed(InputImageError::WrongKind));
+                }
+                _ => {}
+            }
         }
         let mode = u32::try_from(stat.permissions())
             .map_err(|_| failed(InputImageError::UnsupportedMode))?;
@@ -724,7 +761,7 @@ impl ImageBuilder<'_, '_, '_> {
                 }
             }
             PathNodeKind::RegularFile => {
-                if depth == 0 && !key.regular_root {
+                if depth == 0 && !key.is_regular_file_root() {
                     return Err(failed(InputImageError::WrongKind));
                 }
                 let size = u64::try_from(stat.size())
@@ -773,7 +810,8 @@ impl ImageBuilder<'_, '_, '_> {
                 entry.kind = InputImageEntryKind::RegularFile(digest);
             }
             PathNodeKind::Symlink => {
-                if key.policy.aliases == InputImageAliasPolicy::Deny || depth == 0 {
+                let exact = depth == 0 && key.is_symlink_root();
+                if !exact && (key.policy.aliases == InputImageAliasPolicy::Deny || depth == 0) {
                     return Err(failed(InputImageError::InvalidAlias));
                 }
                 let result = self
@@ -786,7 +824,11 @@ impl ImageBuilder<'_, '_, '_> {
                     .await?;
                 match result.data() {
                     ImageObservationData::ReadLink(PathOperationResult::Present(target)) => {
-                        self.descriptor(target.as_os_str().len())?
+                        let bytes = target.as_os_str().len();
+                        if exact && usize::try_from(stat.size()) != Ok(bytes) {
+                            return Err(failed(InputImageError::InvalidAlias));
+                        }
+                        self.descriptor(bytes)?
                     }
                     ImageObservationData::ReadLink(PathOperationResult::Missing) => {
                         return Err(failed(InputImageError::Missing));

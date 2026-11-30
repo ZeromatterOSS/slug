@@ -137,7 +137,7 @@ pub(in crate::runtime::input_image) fn regular(root: &File, relative: &Path) -> 
     Ok(file)
 }
 
-pub(in crate::runtime::input_image) fn read_link_into(
+pub(in crate::runtime) fn read_link_into(
     root: &File,
     relative: &Path,
     buffer: &mut [u8],

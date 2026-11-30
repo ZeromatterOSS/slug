@@ -87,6 +87,7 @@ impl std::error::Error for GuestNamespaceFactsError {}
 pub enum GuestNamespaceNodeKind {
     Directory,
     RegularFile(FileContentDigest),
+    Symlink,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
 pub enum GuestNamespaceBinding {
@@ -175,6 +176,7 @@ pub enum GuestLookupError {
     Unsupported,
     InvalidPath,
     PathLimit,
+    AliasLimit,
     ObservationRejected,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
@@ -229,6 +231,24 @@ impl ObservedGuestNamespaceFacts {
             return &[];
         };
         &self.0.get().children[n.first_child..n.first_child + n.child_count]
+    }
+    pub fn link_target(&self, node: &GuestNamespaceNode) -> Option<&str> {
+        self.link(node).map(|(target, _)| target)
+    }
+
+    fn link(&self, node: &GuestNamespaceNode) -> Option<(&str, usize)> {
+        if node.kind() != GuestNamespaceNodeKind::Symlink || self.node(node.index()) != Some(node) {
+            return None;
+        }
+        let GuestNamespaceBinding::RuntimeImage { declaration, entry } = node.binding() else {
+            return None;
+        };
+        let image = self.profile().images().nth(declaration)?;
+        if !image.is_symlink_root() {
+            return None;
+        }
+        let target = image.entries().get(entry)?.link_target()?.to_str()?;
+        Some((target, image.policy().limits().max_alias_hops))
     }
     pub fn matches_key(&self, key: &SelectedGuestNamespaceFactsKey) -> bool {
         &self.0.get().key == key && self.profile().matches_key(key.profile_key())

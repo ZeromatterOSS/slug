@@ -52,7 +52,7 @@ pub(in crate::runtime) struct PreparedInputImageStage {
 pub(super) enum PreparedStageState {
     Ready(TempDir),
     PartialDirectory(CapturedImageOwner),
-    PartialFile(super::file_capture::FileOwner),
+    PartialLeaf(super::file_capture::LeafOwner),
     // Only reached when ownership has transferred into a verified normal lease.
     // A consumed or partial stage is never a retry/read capability.
     Consumed,
@@ -68,7 +68,7 @@ impl PreparedInputImageStage {
     pub(in crate::runtime) fn test_is_partial(&self) -> bool {
         matches!(
             self.state,
-            PreparedStageState::PartialDirectory(_) | PreparedStageState::PartialFile(_)
+            PreparedStageState::PartialDirectory(_) | PreparedStageState::PartialLeaf(_)
         )
     }
     #[cfg(test)]
@@ -76,7 +76,7 @@ impl PreparedInputImageStage {
         match &self.state {
             PreparedStageState::Ready(stage) => stage.path(),
             PreparedStageState::PartialDirectory(owner) => owner.stage.as_ref().unwrap().path(),
-            PreparedStageState::PartialFile(owner) => owner.stage_path(),
+            PreparedStageState::PartialLeaf(owner) => owner.stage_path(),
             PreparedStageState::Consumed => panic!("completed stage has transferred its owner"),
         }
     }

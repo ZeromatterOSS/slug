@@ -123,7 +123,7 @@ struct RuntimeInputOwner {
 
 enum RuntimeCapture {
     Tree(input_image::CapturedInputImageLease),
-    File(input_image::CapturedInputFileLease),
+    Leaf(input_image::CapturedInputLeafLease),
 }
 impl RuntimeCapture {
     fn with_source<R>(
@@ -134,7 +134,7 @@ impl RuntimeCapture {
             Self::Tree(image) => {
                 image.with_read_root(|root, actual| visitor(root, std::path::Path::new(""), actual))
             }
-            Self::File(file) => file.with_read_leaf(visitor),
+            Self::Leaf(leaf) => leaf.with_read_leaf(visitor),
         }
     }
 
@@ -142,7 +142,7 @@ impl RuntimeCapture {
     fn test_path(&self) -> &std::path::Path {
         match self {
             Self::Tree(image) => image.test_path(),
-            Self::File(file) => file.test_stage_path(),
+            Self::Leaf(leaf) => leaf.test_stage_path(),
         }
     }
 }

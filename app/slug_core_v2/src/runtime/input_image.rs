@@ -32,9 +32,12 @@ pub(super) use capture::capture_prepared_input_image;
 pub(super) use capture::capture_prepared_input_image_retaining;
 pub(super) use capture::prepare_input_image_stage;
 pub(super) use capture::verify_frontier;
-pub(super) use file_capture::CapturedInputFileLease;
+pub(super) use file_capture::CapturedInputLeafLease;
 pub(super) use file_capture::capture_prepared_input_file;
 pub(super) use file_capture::capture_prepared_input_file_retaining;
+pub(super) use file_capture::capture_prepared_input_symlink_retaining;
+#[cfg(target_os = "linux")]
+pub(super) use linux::fs::read_link_into;
 
 #[derive(Debug)]
 pub(super) enum InputImageCaptureError {

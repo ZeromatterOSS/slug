@@ -426,12 +426,17 @@ fn image_member_at_base<R>(
             GuestNamespaceNodeKind::RegularFile(a),
             slug_workspace_v2::InputImageEntryKind::RegularFile(b),
         ) => a == b,
+        (GuestNamespaceNodeKind::Symlink, slug_workspace_v2::InputImageEntryKind::Symlink) => {
+            image.is_symlink_root()
+                && e.link_target()
+                    .is_some_and(|target| target.as_os_str().len() as u64 == node.metadata().size)
+        }
         _ => false,
     };
     if !same || node.mode() != e.mode() {
         return Err(reader::ViewError::Stale);
     }
-    if image.is_regular_file_root() {
+    if image.is_regular_file_root() || image.is_symlink_root() {
         if entry != 0
             || image.entries().len() != 1
             || e.path().as_path() != image.source_root().as_path()

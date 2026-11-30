@@ -43,7 +43,8 @@ pub(in crate::runtime::dice) fn source(
         .expect("validated index");
     let source = match declaration.selector() {
         RuntimeSourceSelectorRef::ExplicitHostDirectory { anchor }
-        | RuntimeSourceSelectorRef::ExplicitHostFile { parent: anchor, .. } => {
+        | RuntimeSourceSelectorRef::ExplicitHostFile { parent: anchor, .. }
+        | RuntimeSourceSelectorRef::ExplicitHostAlias { parent: anchor, .. } => {
             // No ambient fallback: every ancestor is nofollow, and the selected
             // exact anchor must remain the same named filesystem object.
             let fd = input_image::open_image_anchor(anchor.normalized_ref())
@@ -103,6 +104,8 @@ pub(in crate::runtime::dice) fn preflight(
         || key.source_root().as_path() == Path::new("/")
         || key.is_regular_file_root()
             != matches!(selector, RuntimeSourceSelectorRef::ExplicitHostFile { .. })
+        || key.is_symlink_root()
+            != matches!(selector, RuntimeSourceSelectorRef::ExplicitHostAlias { .. })
     {
         return Err(refusal("foreign runtime source scope"));
     }
@@ -137,7 +140,8 @@ pub(in crate::runtime::dice) fn preflight(
                 return Err(refusal("foreign external runtime root"));
             }
         }
-        RuntimeSourceSelectorRef::ExplicitHostFile { parent, path } => {
+        RuntimeSourceSelectorRef::ExplicitHostFile { parent, path }
+        | RuntimeSourceSelectorRef::ExplicitHostAlias { parent, path } => {
             let workspace = command.runtime.workspace.as_path();
             if !parent.same_budget(budget)
                 || !path.same_budget(budget)
@@ -149,7 +153,7 @@ pub(in crate::runtime::dice) fn preflight(
                 || key.source_root() != path.normalized_ref()
                 || row.selected_label_source().is_some()
             {
-                return Err(refusal("foreign external runtime file"));
+                return Err(refusal("foreign external runtime leaf"));
             }
         }
         RuntimeSourceSelectorRef::WorkspaceRelativeDirectory { components } => {

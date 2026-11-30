@@ -70,10 +70,13 @@ pub(super) async fn compute(
         if !image.same_budget(r.descriptor_budget()) || !image.matches_key(row.image_key()) {
             return Err(RuntimeSourcesError::Operational);
         }
-        // AliasDeny images count each original path once, exactly as ImageBuilder's
-        // semantic descriptor counter. Capacity/headers/frontiers use separate credits.
+        // Match the image's path and literal link accounting across all
+        // declarations. Capacities and frontiers have separate credits.
         let descriptors = image.entries().iter().try_fold(0usize, |n, e| {
             n.checked_add(e.path().as_path().as_os_str().len())
+                .and_then(|n| {
+                    n.checked_add(e.link_target().map_or(0, |target| target.as_os_str().len()))
+                })
                 .ok_or(RuntimeSourcesError::AggregateLimit)
         })?;
         totals.entries = totals

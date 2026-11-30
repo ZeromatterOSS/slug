@@ -118,21 +118,37 @@ fn retire(
     assert_eq!(budget.used_bytes(), 0);
 }
 
-fn exact_host_file_policy(f: &Fixture, path: &Path) -> RuntimeSourceDeclarationPolicy {
+fn host_leaf_policy(
+    f: &Fixture,
+    files: &[&Path],
+    aliases: &[&Path],
+) -> RuntimeSourceDeclarationPolicy {
     let budget = f.runtime.image_resources.descriptor_budget();
     let workspace = ImageChargedPath::pin_existing(
         f.runtime.repository_materializer.workspace().dupe(),
         budget,
     )
     .unwrap();
+    let declarations: Vec<_> = files
+        .iter()
+        .map(|path| RuntimeSourceSelectorInput::ExplicitHostFile {
+            path: path.to_str().unwrap(),
+        })
+        .chain(
+            aliases
+                .iter()
+                .map(|path| RuntimeSourceSelectorInput::ExplicitHostAlias {
+                    path: path.to_str().unwrap(),
+                }),
+        )
+        .map(|source| RuntimeSourceDeclarationInput {
+            source,
+            guest_mapping: slug_bzlmod_v2::RuntimeSourceGuestMappingInput::OriginalSource,
+        })
+        .collect();
     RuntimeSourceDeclarationPolicy::new(
         &workspace,
-        &[RuntimeSourceDeclarationInput {
-            source: RuntimeSourceSelectorInput::ExplicitHostFile {
-                path: path.to_str().unwrap(),
-            },
-            guest_mapping: slug_bzlmod_v2::RuntimeSourceGuestMappingInput::OriginalSource,
-        }],
+        &declarations,
         RuntimeSourceLimits::default(),
         budget,
     )
@@ -149,7 +165,7 @@ fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
         .unwrap()
         .set_len(8 << 30)
         .unwrap();
-    let policy = exact_host_file_policy(&f, &source);
+    let policy = host_leaf_policy(&f, &[&source], &[]);
     let mut views = Vec::new();
     for (expected, mode) in [(b'A', 0o755), (b'B', 0o644), (b'A', 0o755)] {
         fs::write(&source, [expected]).unwrap();
@@ -224,22 +240,158 @@ fn exact_host_runtime_file_keeps_sparse_parent_and_retained_a_b_a() {
 }
 
 #[test]
-#[ignore = "actual Linux runtime loader source; finite supervisor and SLUG_RUNTIME_LOADER_SOURCE required"]
-fn exact_host_runtime_loader_reads_the_installed_elf_bytes() {
+fn exact_host_runtime_alias_preserves_literal_and_parent_traversal() {
+    let f = Fixture::new(&scratch_program(1));
+    let host = tempfile::tempdir().unwrap();
+    let first = host.path().join("a");
+    let second = host.path().join("b");
+    for (directory, bytes) in [(&first, b"A"), (&second, b"B")] {
+        fs::create_dir_all(directory.join("nested")).unwrap();
+        fs::write(directory.join("nested/member"), b"certified").unwrap();
+        fs::write(directory.join("loader"), bytes).unwrap();
+    }
+    fs::write(host.path().join("loader"), b"undeclared sibling").unwrap();
+    let branch = host.path().join("branch");
+    let chain = host.path().join("chain");
+    symlink("branch", &chain).unwrap();
+    let policy = host_leaf_policy(
+        &f,
+        &[
+            &first.join("loader"),
+            &first.join("nested/member"),
+            &second.join("loader"),
+            &second.join("nested/member"),
+        ],
+        &[&branch, &chain],
+    );
+    let through_parent = chain.join("../loader");
+    let branch_text = branch.to_str().unwrap();
+    let chain_text = chain.to_str().unwrap();
+    let absolute_target = second.join("nested");
+    let mut views = Vec::new();
+    for (target, bytes) in [
+        (Path::new("a/nested"), b"A"),
+        (absolute_target.as_path(), b"B"),
+        (Path::new("a/nested"), b"A"),
+    ] {
+        if !views.is_empty() {
+            fs::remove_file(&branch).unwrap();
+        }
+        symlink(target, &branch).unwrap();
+        let view = prepare(&f, &policy, guest(7));
+        assert_eq!(
+            view.read_link(branch_text).unwrap(),
+            target.to_str().unwrap()
+        );
+        assert_eq!(view.read_link(chain_text).unwrap(), "branch");
+        assert_eq!(
+            view.lookup(chain_text, GuestNamespaceOperation::Lstat)
+                .unwrap()
+                .kind(),
+            GuestNamespaceNodeKind::Symlink
+        );
+        assert_eq!(
+            view.lookup(chain_text, GuestNamespaceOperation::Stat)
+                .unwrap()
+                .kind(),
+            GuestNamespaceNodeKind::Directory
+        );
+        known(
+            &view,
+            &format!("{chain_text}/"),
+            GuestNamespaceOperation::ReadLink,
+            GuestLookupError::NotSymlink,
+        );
+        assert_eq!(read(&view, through_parent.to_str().unwrap()), bytes);
+        f.restored();
+        views.push(view);
+    }
+    assert_eq!(read(&views[0], through_parent.to_str().unwrap()), b"A");
+    assert_eq!(read(&views[1], through_parent.to_str().unwrap()), b"B");
+    let bounded_input = format!("{chain_text}/{}", "x".repeat(4095 - chain_text.len()));
+    assert!(matches!(
+        views[2]
+            .facts()
+            .lookup(&bounded_input, GuestNamespaceOperation::Stat),
+        Err(GuestLookupError::PathLimit)
+    ));
+    let root = host.path().to_str().unwrap();
+    let at_hop_limit = format!("{root}/{}chain", "chain/../../".repeat(15));
+    let over_hop_limit = format!("{root}/{}branch", "chain/../../".repeat(16));
+    assert_eq!(
+        views[2]
+            .facts()
+            .lookup(&at_hop_limit, GuestNamespaceOperation::Stat)
+            .unwrap()
+            .kind(),
+        GuestNamespaceNodeKind::Directory
+    );
+    assert!(matches!(
+        views[2]
+            .facts()
+            .lookup(&over_hop_limit, GuestNamespaceOperation::Stat),
+        Err(GuestLookupError::AliasLimit)
+    ));
+
+    for invalid in ["chain", "loader", "/__slug_module"] {
+        fs::remove_file(&branch).unwrap();
+        symlink(invalid, &branch).unwrap();
+        assert!(
+            f.runtime
+                .prepare_selected_guest_namespace_view(key(&f), Some(policy.dupe()), Some(guest(7)))
+                .is_err(),
+            "refuse cycle, undeclared or non-runtime target {invalid}"
+        );
+        f.restored();
+    }
+    assert_eq!(read(&views[2], through_parent.to_str().unwrap()), b"A");
+    let staged_link = views[2].sources().test_image_path(4).join("leaf");
+    fs::remove_file(&staged_link).unwrap();
+    symlink("b/nested", staged_link).unwrap();
+    let cloned_view = views[2].dupe();
+    assert!(matches!(
+        cloned_view.read_link(branch_text),
+        Err(ViewError::Stale)
+    ));
+    assert!(!views[2].is_valid());
+    assert!(matches!(
+        views[1].list_directory(chain_text),
+        Err(ViewError::Lookup(GuestLookupError::Unowned))
+    ));
+    drop((views, cloned_view));
+    assert_eq!(f.runtime.image_resources.logical_bytes_used(), 0);
+}
+
+#[test]
+#[ignore = "actual Linux loader and alias; finite supervisor and loader paths required"]
+fn exact_host_runtime_loader_resolves_certified_original_alias() {
     let path = std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE")
         .expect("select the actual nofollow interpreter file");
     let path = Path::new(&path);
+    let alias = std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").expect("select the actual alias");
+    let alias = Path::new(&alias);
+    let interpreter = alias.join(path.file_name().unwrap());
     assert!(fs::symlink_metadata(path).unwrap().is_file());
     let digest = sha2::Sha256::digest(fs::read(path).unwrap());
     let f = Fixture::new(&scratch_program(1));
-    let policy = exact_host_file_policy(&f, path);
+    let policy = host_leaf_policy(&f, &[path], &[alias]);
     let view = prepare(&f, &policy, guest(7));
-    let bytes = read(&view, path.to_str().unwrap());
+    assert_eq!(
+        view.read_link(alias.to_str().unwrap()).unwrap(),
+        fs::read_link(alias).unwrap().to_str().unwrap()
+    );
+    let bytes = read(&view, interpreter.to_str().unwrap());
     assert_eq!(bytes.get(..4), Some(&b"\x7fELF"[..]));
     assert_eq!(sha2::Sha256::digest(&bytes), digest);
     let image = view.facts().profile().images().next().unwrap();
     assert_eq!(image.entries().len(), 1);
     assert_eq!(image.source_root().as_path(), path);
+    assert_eq!(
+        view.lookup(interpreter.to_str().unwrap(), GuestNamespaceOperation::Stat)
+            .unwrap()
+            .path(),
+        path.to_str().unwrap()
+    );
     f.restored();
 }
 

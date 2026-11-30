@@ -182,6 +182,7 @@ impl Catalogue {
         }
         let active = || selected_scratch_source::active(command, self.deadline).is_ok();
         let file = image.is_regular_file_root();
+        let symlink = image.is_symlink_root();
         let request = input_image::AuthorizedObservedInputImage::new(
             self.source(command, index, &active)?,
             image,
@@ -189,7 +190,12 @@ impl Catalogue {
         let resources = &command.runtime.image_resources;
         if file {
             input_image::capture_prepared_input_file_retaining(request, resources, &active, stage)
-                .map(RuntimeCapture::File)
+                .map(RuntimeCapture::Leaf)
+        } else if symlink {
+            input_image::capture_prepared_input_symlink_retaining(
+                request, resources, &active, stage,
+            )
+            .map(RuntimeCapture::Leaf)
         } else {
             input_image::capture_prepared_input_image_retaining(request, resources, &active, stage)
                 .map(RuntimeCapture::Tree)
@@ -216,12 +222,15 @@ fn allows(key: &slug_workspace_v2::ObservedInputImageKey, demand: &PathObservati
         return matches!(scope.operation(), ImageObservationOperation::Lstat);
     }
     let limits = key.policy().limits();
-    if key.is_regular_file_root() {
+    if key.is_regular_file_root() || key.is_symlink_root() {
         return path == key.source_root().as_path()
             && match scope.operation() {
                 ImageObservationOperation::Lstat => true,
                 ImageObservationOperation::BoundedDigest { max_bytes } => {
-                    max_bytes == limits.max_file_bytes
+                    key.is_regular_file_root() && max_bytes == limits.max_file_bytes
+                }
+                ImageObservationOperation::BoundedReadLink { max_target_bytes } => {
+                    key.is_symlink_root() && max_target_bytes == limits.max_path_bytes
                 }
                 _ => false,
             };

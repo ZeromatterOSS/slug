@@ -1,6 +1,62 @@
 //! Borrowed sequential path resolution over a complete normal namespace table.
 use super::*;
 
+const PATH_CAPACITY: usize = 4096;
+
+struct PendingPath {
+    bytes: [u8; PATH_CAPACITY],
+    cursor: usize,
+    len: usize,
+}
+
+impl PendingPath {
+    fn new(path: &str) -> Self {
+        let mut bytes = [0; PATH_CAPACITY];
+        bytes[..path.len()].copy_from_slice(path.as_bytes());
+        Self {
+            bytes,
+            cursor: 0,
+            len: path.len(),
+        }
+    }
+
+    fn next(&mut self) -> Option<&str> {
+        while self.cursor < self.len && self.bytes[self.cursor] == b'/' {
+            self.cursor += 1;
+        }
+        if self.cursor == self.len {
+            return None;
+        }
+        let start = self.cursor;
+        self.cursor += self.bytes[start..self.len]
+            .iter()
+            .position(|&byte| byte == b'/')
+            .unwrap_or(self.len - start);
+        // The buffer contains UTF-8 input and link bytes, split only at '/'.
+        Some(std::str::from_utf8(&self.bytes[start..self.cursor]).expect("UTF-8 pathname"))
+    }
+
+    fn has_tail(&self) -> bool {
+        self.cursor < self.len
+    }
+
+    fn ends_with_slash(&self) -> bool {
+        self.bytes[..self.len].last() == Some(&b'/')
+    }
+
+    fn expand(&mut self, target: &str, prefix: usize, max: usize) -> Result<(), GuestLookupError> {
+        let len = target.len() + self.len - self.cursor;
+        if len > PATH_CAPACITY || len + prefix > max {
+            return Err(GuestLookupError::PathLimit);
+        }
+        self.bytes.copy_within(self.cursor..self.len, target.len());
+        self.bytes[..target.len()].copy_from_slice(target.as_bytes());
+        self.cursor = 0;
+        self.len = len;
+        Ok(())
+    }
+}
+
 impl ObservedGuestNamespaceFacts {
     pub fn lookup(
         &self,
@@ -19,7 +75,8 @@ impl ObservedGuestNamespaceFacts {
         if !path.starts_with('/') || path.as_bytes().contains(&0) {
             return Err(GuestLookupError::InvalidPath);
         }
-        if path.len() > 4096 || path.len() > self.policy().limits().max_path_bytes {
+        let max_path = self.policy().limits().max_path_bytes;
+        if path.len() > PATH_CAPACITY || path.len() > max_path {
             return Err(GuestLookupError::PathLimit);
         }
         if matches!(operation, GuestNamespaceOperation::Unsupported)
@@ -35,17 +92,16 @@ impl ObservedGuestNamespaceFacts {
             .lookup_budget
             .try_reserve(4352)
             .map_err(|_| GuestLookupError::ObservationRejected)?;
-        let mut buffer = [0u8; 4096];
-        buffer[..path.len()].copy_from_slice(path.as_bytes());
-        // The copied input is already UTF8. Preserve raw components rather than
-        // normalizing away file/., file/.. or permission-before-missing.
-        let raw = std::str::from_utf8(&buffer[..path.len()])
-            .map_err(|_| GuestLookupError::InvalidPath)?;
-        let mut current = self
+        let mut pending = PendingPath::new(path);
+        let root = self
             .node(0)
             .filter(|node| node.path() == "/")
             .ok_or(GuestLookupError::Unowned)?;
-        for component in raw.split('/').filter(|component| !component.is_empty()) {
+        let mut current = root;
+        let mut hops = 0;
+        let mut traversed = false;
+        while let Some(component) = pending.next() {
+            traversed = true;
             self.search_directory(current, check)?;
             match component {
                 "." => {}
@@ -74,10 +130,46 @@ impl ObservedGuestNamespaceFacts {
                     };
                 }
             }
+            if hops != 0
+                && matches!(
+                    current.binding(),
+                    GuestNamespaceBinding::ScratchEntry { .. }
+                        | GuestNamespaceBinding::DataLeaf { .. }
+                )
+            {
+                return Err(GuestLookupError::Unowned);
+            }
+            // A remaining slash, including a trailing one, makes this link
+            // an intermediate component even for lstat and readlink.
+            if current.kind() == GuestNamespaceNodeKind::Symlink
+                && (pending.has_tail()
+                    || !matches!(
+                        operation,
+                        GuestNamespaceOperation::Lstat | GuestNamespaceOperation::ReadLink
+                    ))
+            {
+                checked(current, GuestDirectoryCheck::Metadata, check)?;
+                let (target, limit) = self.link(current).ok_or(GuestLookupError::Unowned)?;
+                if hops >= limit {
+                    return Err(GuestLookupError::AliasLimit);
+                }
+                hops += 1;
+                let prefix = if target.starts_with('/') {
+                    current = root;
+                    0
+                } else {
+                    current = self
+                        .node(current.parent.ok_or(GuestLookupError::Unowned)?)
+                        .ok_or(GuestLookupError::Unowned)?;
+                    let len = current.path().len();
+                    len + usize::from(len != 1)
+                };
+                pending.expand(target, prefix, max_path)?;
+            }
         }
         // A final slash requires a directory search; plain stat("/dir") does
         // not require final-directory R/X permission. Root has no parent edge.
-        if raw.ends_with('/') && raw.bytes().any(|byte| byte != b'/') {
+        if traversed && pending.ends_with_slash() {
             self.search_directory(current, check)?;
         }
         self.finish_lookup(current, operation, check)
@@ -150,6 +242,9 @@ impl ObservedGuestNamespaceFacts {
                     return Err(GuestLookupError::IsDirectory);
                 }
                 self.permission(node, 4)?;
+                Ok(node)
+            }
+            GuestNamespaceOperation::ReadLink if node.kind() == GuestNamespaceNodeKind::Symlink => {
                 Ok(node)
             }
             GuestNamespaceOperation::ReadLink => Err(GuestLookupError::NotSymlink),

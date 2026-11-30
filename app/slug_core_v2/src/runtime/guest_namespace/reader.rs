@@ -112,11 +112,17 @@ impl PreparedGuestNamespaceViewLease {
                 .try_reserve(8192)
                 .map_err(|_| ViewError::Resource)?;
             self.with_bound_source(node, |root, relative| {
-                check_named(root, relative, node).map(|_| ())
+                self.check_bound_named(root, relative, node).map(|_| ())
             })?;
         }
         check_active(self, active)?;
         Ok(node)
+    }
+    pub(super) fn read_link(&self, path: &str) -> Result<&str, ViewError> {
+        self.operation(|| {
+            let node = self.lookup_checked(path, GuestNamespaceOperation::ReadLink, &|| true)?;
+            self.facts().link_target(node).ok_or(ViewError::Stale)
+        })
     }
     pub(super) fn list_directory(&self, path: &str) -> Result<&[usize], ViewError> {
         self.operation(|| {
@@ -201,7 +207,7 @@ impl PreparedGuestNamespaceViewLease {
             .try_reserve(8192)
             .map_err(|_| ViewError::Resource)?;
         self.with_bound_source(node, |root, relative| {
-            let before = check_named(root, relative, node)?;
+            let before = self.check_bound_named(root, relative, node)?;
             if !matches!(
                 purpose,
                 GuestDirectoryCheck::Membership | GuestDirectoryCheck::Listing
@@ -291,6 +297,26 @@ impl PreparedGuestNamespaceViewLease {
             Ok(())
         })
     }
+
+    fn check_bound_named(
+        &self,
+        root: &File,
+        relative: &Path,
+        node: &GuestNamespaceNode,
+    ) -> Result<libc::stat, ViewError> {
+        let before = check_named(root, relative, node)?;
+        if node.kind() == GuestNamespaceNodeKind::Symlink {
+            let target = self.facts().link_target(node).ok_or(ViewError::Stale)?;
+            let mut bytes = [0u8; 4097];
+            let count = crate::runtime::input_image::read_link_into(root, relative, &mut bytes)?;
+            if bytes.get(..count) != Some(target.as_bytes())
+                || !unchanged(&before, &check_named(root, relative, node)?)
+            {
+                return Err(ViewError::Stale);
+            }
+        }
+        Ok(before)
+    }
 }
 fn check_active(
     view: &PreparedGuestNamespaceViewLease,
@@ -366,6 +392,12 @@ fn compatible(s: &libc::stat, node: &GuestNamespaceNode) -> Result<(), ViewError
                 return Err(ViewError::Stale);
             }
             libc::S_IFREG
+        }
+        GuestNamespaceNodeKind::Symlink => {
+            if s.st_size < 0 || s.st_size as u64 != node.metadata().size {
+                return Err(ViewError::Stale);
+            }
+            libc::S_IFLNK
         }
     };
     if s.st_mode & libc::S_IFMT != kind || s.st_mode & 0o7777 != node.mode() {

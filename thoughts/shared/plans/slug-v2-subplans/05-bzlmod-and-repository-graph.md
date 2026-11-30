@@ -64,12 +64,16 @@ scratch reference. Core uses the command Source scope for acquisition. Its
 normal profile and retained view. The host's `/usr/lib64` tree has 3,973,063,981
 regular-file bytes, above the 2 GiB image limit. Exact Host declarations bind
 one nofollow file and its parent descriptor. Sparse guest parents own no
-sibling or listing facts. The `/lib64` alias still needs normal link facts
-and bounded union lookup.
+sibling or listing facts. [Exact runtime aliases][runtime-alias] retain the
+literal link and its nofollow frontier. The bounded resolver follows declared
+runtime paths and applies parent components after link expansion. This
+certifies `/lib64/ld-linux-x86-64.so.2` through the original Host alias.
+The remaining loader assets and confined execution still need proof.
 
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
 [runtime-file]: wp1225-runtime-file-leaf-2026-11-30.json
+[runtime-alias]: wp1225-runtime-alias-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

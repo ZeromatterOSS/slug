@@ -1,4 +1,4 @@
-//! Exact regular-root certificates use private directory storage, never a tree.
+//! Exact regular and symlink roots use private directory storage.
 use std::fs::File;
 use std::path::Path;
 
@@ -10,19 +10,19 @@ use tempfile::TempDir;
 
 use super::*;
 
-pub(super) struct FileOwner {
+pub(super) struct LeafOwner {
     certificate: ObservedInputImage,
     root: File,
     stage: Option<TempDir>,
     logical: Option<LogicalByteReservation>,
 }
-impl FileOwner {
+impl LeafOwner {
     #[cfg(test)]
     pub(super) fn stage_path(&self) -> &Path {
         self.stage.as_ref().unwrap().path()
     }
 }
-impl Drop for FileOwner {
+impl Drop for LeafOwner {
     fn drop(&mut self) {
         // Private storage stays traversable even when the certified file is000.
         if self
@@ -37,8 +37,8 @@ impl Drop for FileOwner {
     }
 }
 #[derive(Clone, Dupe)]
-pub(in crate::runtime) struct CapturedInputFileLease(BudgetedImageBlock<FileOwner>);
-impl CapturedInputFileLease {
+pub(in crate::runtime) struct CapturedInputLeafLease(BudgetedImageBlock<LeafOwner>);
+impl CapturedInputLeafLease {
     pub(in crate::runtime) fn with_read_leaf<R>(
         &self,
         visitor: impl FnOnce(&File, &Path, &ObservedInputImage) -> R,
@@ -60,7 +60,7 @@ pub(in crate::runtime) fn capture_prepared_input_file(
     resources: &WorkspaceImageResources,
     active: &dyn Fn() -> bool,
     mut stage: PreparedInputImageStage,
-) -> Result<CapturedInputFileLease, InputImageCaptureError> {
+) -> Result<CapturedInputLeafLease, InputImageCaptureError> {
     capture_prepared_input_file_retaining(authorized, resources, active, &mut stage)
 }
 
@@ -69,7 +69,31 @@ pub(in crate::runtime) fn capture_prepared_input_file_retaining(
     resources: &WorkspaceImageResources,
     active: &dyn Fn() -> bool,
     prepared: &mut PreparedInputImageStage,
-) -> Result<CapturedInputFileLease, InputImageCaptureError> {
+) -> Result<CapturedInputLeafLease, InputImageCaptureError> {
+    if !authorized.certificate.is_regular_file_root() {
+        return Err(InputImageCaptureError::Unauthorized);
+    }
+    capture_prepared_leaf(authorized, resources, active, prepared)
+}
+
+pub(in crate::runtime) fn capture_prepared_input_symlink_retaining(
+    authorized: AuthorizedObservedInputImage,
+    resources: &WorkspaceImageResources,
+    active: &dyn Fn() -> bool,
+    prepared: &mut PreparedInputImageStage,
+) -> Result<CapturedInputLeafLease, InputImageCaptureError> {
+    if !authorized.certificate.is_symlink_root() {
+        return Err(InputImageCaptureError::Unauthorized);
+    }
+    capture_prepared_leaf(authorized, resources, active, prepared)
+}
+
+fn capture_prepared_leaf(
+    authorized: AuthorizedObservedInputImage,
+    resources: &WorkspaceImageResources,
+    active: &dyn Fn() -> bool,
+    prepared: &mut PreparedInputImageStage,
+) -> Result<CapturedInputLeafLease, InputImageCaptureError> {
     use super::capture::PreparedStageState;
     let AuthorizedObservedInputImage {
         source,
@@ -81,13 +105,8 @@ pub(in crate::runtime) fn capture_prepared_input_file_retaining(
             .as_ref()
             .is_some_and(|r| r.same_budget(resources.descriptor_budget()))
         || !certificate.same_budget(resources.descriptor_budget())
-        || !certificate.is_regular_file_root()
         || certificate.entries().len() != 1
         || certificate.entries()[0].path().as_path() != certificate.source_root().as_path()
-        || !matches!(
-            certificate.entries()[0].kind(),
-            InputImageEntryKind::RegularFile(_)
-        )
         || source.namespace != certificate.namespace()
         || &source.anchor != certificate.anchor_root()
         || !certificate
@@ -101,7 +120,7 @@ pub(in crate::runtime) fn capture_prepared_input_file_retaining(
         .reservation
         .as_mut()
         .unwrap()
-        .try_grow(std::mem::size_of::<FileOwner>() + 256)?;
+        .try_grow(std::mem::size_of::<LeafOwner>() + 256)?;
     super::capture::verify_frontier(&source, &certificate, resources, active)?;
     let logical = resources.reserve_logical(certificate.total_file_bytes())?;
     #[cfg(target_os = "linux")]
@@ -115,26 +134,50 @@ pub(in crate::runtime) fn capture_prepared_input_file_retaining(
         else {
             unreachable!()
         };
-        prepared.state = PreparedStageState::PartialFile(FileOwner {
+        prepared.state = PreparedStageState::PartialLeaf(LeafOwner {
             certificate,
             root,
             stage: Some(stage),
             logical: Some(logical),
         });
         let owner = match &prepared.state {
-            PreparedStageState::PartialFile(owner) => owner,
+            PreparedStageState::PartialLeaf(owner) => owner,
             _ => unreachable!(),
         };
-        let _scratch = resources
-            .descriptor_budget()
-            .try_reserve(64 * 1024 + 8192)?;
-        super::linux::file_copy::copy_file(&source, &owner.root, &owner.certificate, active)?;
+        let entry = &owner.certificate.entries()[0];
+        match entry.kind() {
+            InputImageEntryKind::RegularFile(_) if owner.certificate.is_regular_file_root() => {
+                let _scratch = resources
+                    .descriptor_budget()
+                    .try_reserve(64 * 1024 + 8192)?;
+                super::linux::file_copy::copy_file(
+                    &source,
+                    &owner.root,
+                    &owner.certificate,
+                    active,
+                )?;
+            }
+            InputImageEntryKind::Symlink
+                if owner.certificate.is_symlink_root() && entry.mode() == 0o777 =>
+            {
+                let _scratch = resources.descriptor_budget().try_reserve(8192)?;
+                let literal = entry
+                    .link_target()
+                    .ok_or(InputImageCaptureError::Unauthorized)?;
+                if !active() {
+                    return Err(InputImageCaptureError::Cancelled);
+                }
+                nix::unistd::symlinkat(literal, &owner.root, Path::new("leaf"))
+                    .map_err(std::io::Error::from)?;
+            }
+            _ => return Err(InputImageCaptureError::Unauthorized),
+        }
         super::capture::verify_frontier(&source, &owner.certificate, resources, active)?;
         source.check_current_anchor(active)?;
         if !active() {
             return Err(InputImageCaptureError::Cancelled);
         }
-        let PreparedStageState::PartialFile(owner) =
+        let PreparedStageState::PartialLeaf(owner) =
             std::mem::replace(&mut prepared.state, PreparedStageState::Consumed)
         else {
             unreachable!()
@@ -145,9 +188,9 @@ pub(in crate::runtime) fn capture_prepared_input_file_retaining(
             .unwrap()
             .freeze_preserving(owner)
         {
-            Ok(block) => Ok(CapturedInputFileLease(block)),
+            Ok(block) => Ok(CapturedInputLeafLease(block)),
             Err((error, owner, reservation)) => {
-                prepared.state = PreparedStageState::PartialFile(owner);
+                prepared.state = PreparedStageState::PartialLeaf(owner);
                 prepared.reservation = Some(reservation);
                 Err(error.into())
             }

@@ -5,7 +5,7 @@ use super::*;
 
 struct Owner {
     sources: ObservedSelectedDataLabelSources,
-    captures: [Option<input_image::CapturedInputFileLease>; 64],
+    captures: [Option<input_image::CapturedInputLeafLease>; 64],
     capture_for_occurrence: [Option<usize>; 64],
     _unused: [Option<input_image::PreparedInputImageStage>; 64],
 }
@@ -47,7 +47,7 @@ impl Lease {
 }
 pub(in crate::runtime::dice) struct Storage {
     stages: [Option<input_image::PreparedInputImageStage>; 64],
-    captures: [Option<input_image::CapturedInputFileLease>; 64],
+    captures: [Option<input_image::CapturedInputLeafLease>; 64],
     capture_for_occurrence: [Option<usize>; 64],
     failed_owner: Option<Owner>,
     credit: Option<ImageDescriptorReservation>,

@@ -27,6 +27,7 @@ enum Data<'a> {
     Directory,
     Digest(FileContentDigest),
     Bytes(&'a [u8]),
+    Alias(&'a str),
 }
 struct Row<'a> {
     root: &'a str,
@@ -144,6 +145,16 @@ fn visit(
             let data = match item.kind() {
                 InputImageEntryKind::Directory => Data::Directory,
                 InputImageEntryKind::RegularFile(d) => Data::Digest(d),
+                InputImageEntryKind::Symlink
+                    if image.is_symlink_root() && matches!(scope.kind, ScopeKind::Runtime(_)) =>
+                {
+                    let target = item
+                        .link_target()
+                        .and_then(Path::to_str)
+                        .filter(|target| !target.is_empty() && !target.as_bytes().contains(&0))
+                        .ok_or(GuestNamespaceFactsError::UnsupportedSource)?;
+                    Data::Alias(target)
+                }
                 _ => return Err(GuestNamespaceFactsError::UnsupportedSource),
             };
             let binding = match scope.kind {
@@ -216,6 +227,7 @@ impl Totals {
         root: &str,
         suffix: &str,
         bytes: u64,
+        target_bytes: usize,
         policy: GuestNamespacePolicy,
     ) -> Result<(), GuestNamespaceFactsError> {
         let len = root
@@ -232,6 +244,7 @@ impl Totals {
         self.paths = self
             .paths
             .checked_add(len)
+            .and_then(|paths| paths.checked_add(target_bytes))
             .ok_or(GuestNamespaceFactsError::Limit)?;
         self.bytes = self
             .bytes
@@ -239,6 +252,7 @@ impl Totals {
             .ok_or(GuestNamespaceFactsError::Limit)?;
         let limits = policy.limits();
         if len > limits.max_path_bytes
+            || target_bytes > limits.max_path_bytes
             || depth > limits.max_depth
             || self.entries > limits.max_entries
             || self.paths > limits.max_descriptor_bytes
@@ -251,7 +265,7 @@ impl Totals {
 }
 fn size(data: Data<'_>) -> u64 {
     match data {
-        Data::Directory => 0,
+        Data::Directory | Data::Alias(_) => 0,
         Data::Digest(d) => d.size_bytes(),
         Data::Bytes(b) => b.len() as u64,
     }
@@ -295,6 +309,7 @@ fn append(
     let kind = match row.data {
         Data::Directory => GuestNamespaceNodeKind::Directory,
         Data::Digest(d) => GuestNamespaceNodeKind::RegularFile(d),
+        Data::Alias(_) => GuestNamespaceNodeKind::Symlink,
         Data::Bytes(bytes) => {
             let mut hash = Sha256::new();
             for chunk in bytes.chunks(64 * 1024) {
@@ -307,9 +322,10 @@ fn append(
             )
         }
     };
-    let size = match kind {
-        GuestNamespaceNodeKind::Directory => 4096,
-        GuestNamespaceNodeKind::RegularFile(d) => d.size_bytes(),
+    let size = match row.data {
+        Data::Directory => 4096,
+        Data::Alias(target) => target.len() as u64,
+        other => size(other),
     };
     let metadata = GuestNamespaceMetadata {
         device: policy.device(),
@@ -318,7 +334,8 @@ fn append(
         mode: row.mode
             | match kind {
                 GuestNamespaceNodeKind::Directory => 0o040000,
-                _ => 0o100000,
+                GuestNamespaceNodeKind::RegularFile(_) => 0o100000,
+                GuestNamespaceNodeKind::Symlink => 0o120000,
             },
         uid: policy.owner_uid(),
         gid: policy.owner_gid(),
@@ -426,9 +443,13 @@ pub(super) fn build(
             if r.mode & !0o777 != 0 {
                 return Err(GuestNamespaceFactsError::UnsupportedSource);
             }
-            totals.add(r.root, r.suffix, size(r.data), policy)
+            let target_bytes = match r.data {
+                Data::Alias(target) => target.len(),
+                _ => 0,
+            };
+            totals.add(r.root, r.suffix, size(r.data), target_bytes, policy)
         })?;
-        parents(scope.root, &mut |p| totals.add(p, "", 0, policy))?;
+        parents(scope.root, &mut |p| totals.add(p, "", 0, 0, policy))?;
     }
     if let Some(data) = &data_sources {
         preflight_data(data, &mounts[..length])?;
@@ -437,8 +458,8 @@ pub(super) fn build(
             if r.mode & !0o777 != 0 {
                 return Err(GuestNamespaceFactsError::UnsupportedSource);
             }
-            totals.add(r.root, "", size(r.data), policy)?;
-            parents(r.root, &mut |p| totals.add(p, "", 0, policy))
+            totals.add(r.root, "", size(r.data), 0, policy)?;
+            parents(r.root, &mut |p| totals.add(p, "", 0, 0, policy))
         })?;
     }
     let mut nodes = reserve::<GuestNamespaceNode>(&mut credit, totals.entries)?;
@@ -452,7 +473,7 @@ pub(super) fn build(
             let mut row = scaffold(p, policy);
             if scope
                 .image
-                .is_some_and(ObservedInputImage::is_regular_file_root)
+                .is_some_and(|image| image.is_regular_file_root() || image.is_symlink_root())
             {
                 row.binding = GuestNamespaceBinding::DataScaffold;
             }
@@ -506,7 +527,7 @@ pub(super) fn build(
     nodes.dedup_by(|a, b| a.path == b.path);
     let children = link(&mut nodes, &mut credit, check)?;
     active(check)?;
-    credit
+    let facts = credit
         .freeze(FactsInner {
             key: key.clone(),
             profile,
@@ -517,7 +538,21 @@ pub(super) fn build(
             lookup_budget: resources.descriptor_budget().dupe(),
         })
         .map(ObservedGuestNamespaceFacts)
-        .map_err(|_| GuestNamespaceFactsError::Operational)
+        .map_err(|_| GuestNamespaceFactsError::Operational)?;
+    for node in facts
+        .nodes()
+        .iter()
+        .filter(|node| node.kind() == GuestNamespaceNodeKind::Symlink)
+    {
+        active(check)?;
+        facts
+            .lookup(node.path(), GuestNamespaceOperation::Stat)
+            .map_err(|error| match error {
+                GuestLookupError::ObservationRejected => GuestNamespaceFactsError::Operational,
+                _ => GuestNamespaceFactsError::UnsupportedSource,
+            })?;
+    }
+    Ok(facts)
 }
 
 fn is_scaffold(b: GuestNamespaceBinding) -> bool {

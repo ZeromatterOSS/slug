@@ -133,10 +133,22 @@ fn exact_host_file_declarations_preserve_shape_and_reject_overlaps() {
             if parent.as_path() == std::path::Path::new("/")
                 && path.as_path() == std::path::Path::new("/loader")
     ));
+    let alias = RuntimeSourceDeclarationInput {
+        source: RuntimeSourceSelectorInput::ExplicitHostAlias { path: "/loader" },
+        guest_mapping: RuntimeSourceGuestMappingInput::OriginalSource,
+    };
+    let alias_policy =
+        RuntimeSourceDeclarationPolicy::new(&workspace, &[alias], limits, &budget).unwrap();
+    assert_eq!(
+        alias_policy.fact_tier(),
+        RuntimeSourceFactTier::TreeFileAndAlias
+    );
+    assert_ne!(policy, alias_policy);
     for rows in [
         [file("/usr/lib/loader"), input("/usr/lib", "/runtime")],
         [input("/usr/lib", "/runtime"), file("/usr/lib/loader")],
         [row, row],
+        [row, alias],
         [row, file("/workspace/file")],
     ] {
         assert_eq!(
