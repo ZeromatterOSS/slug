@@ -420,6 +420,26 @@ impl RepositoryWorkspaceCommand {
         )
         .await
     }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)]
+    pub(in crate::runtime) async fn install_selected_runtime(
+        &self,
+        scratch: &super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
+        view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<super::mount_lease::selected_runtime_volume::SelectedRuntimeVolume, PhysicalRootError> {
+        super::mount_lease::selected_runtime_volume::install(
+            scratch,
+            view,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await
+    }
     /// Pure complete-frontier preadmission. Future snapshots remain actual
     /// per-operation work; this validates every currently knowable replay fact.
     pub(in crate::runtime) fn validate_frontier_request(

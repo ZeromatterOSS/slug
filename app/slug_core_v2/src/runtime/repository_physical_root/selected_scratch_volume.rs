@@ -65,6 +65,17 @@ pub(in crate::runtime::repository_physical_root) async fn initialize(
 }
 
 impl SelectedScratchVolume {
+    pub(super) fn runtime_namespace(
+        &self,
+        prefix: &ObservedSelectedExtensionScratchPrefix,
+        scope: &Arc<SourceServiceScope>,
+    ) -> Result<&File, PhysicalRootError> {
+        if !Arc::ptr_eq(scope, &self.scope) || prefix != &self.prefix {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(&self.mount.owner)
+    }
+
     fn seed(
         &self,
         resources: &Arc<RepositoryRootResources>,

@@ -451,8 +451,8 @@ fn devices() -> Result<()> {
 }
 
 pub(super) fn mountpoint(plan: &RunPlan) -> Result<()> {
-    if plan.mode == RunMode::InitializeSelectedScratch {
-        // The validated initializer has precisely one root spelling. This
+    if plan.mode.selected_root().is_some() {
+        // The validated setup has precisely one root spelling. This
         // directory is created in the helper's private root tmpfs.
         return checked(3, unsafe { libc::mkdir(plan.display.as_ptr(), 0o755) });
     }
@@ -496,6 +496,7 @@ pub(super) fn initialize_root(plan: &RunPlan) -> Result<File> {
         RunMode::InitializeSelectedScratch => {
             (c"size=134217728,nr_inodes=4096,mode=0755", libc::MS_NOEXEC)
         }
+        RunMode::InitializeSelectedRuntime => (c"size=2147483648,nr_inodes=65536,mode=0755", 0),
         _ => return Err(invalid(5)),
     };
     checked(5, unsafe {
@@ -512,6 +513,20 @@ pub(super) fn initialize_root(plan: &RunPlan) -> Result<File> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(Path::new(plan.display.to_str().map_err(|_| invalid(5))?))
         .map_err(|e| failure(5, e))
+}
+
+pub(super) fn seal_runtime(plan: &RunPlan) -> Result<()> {
+    // Plain MS_REMOUNT seals the tmpfs superblock. MS_BIND would change only
+    // the new mount and would leave older descriptors able to modify it.
+    checked(6, unsafe {
+        libc::mount(
+            std::ptr::null(),
+            plan.display.as_ptr(),
+            std::ptr::null(),
+            libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
+            std::ptr::null(),
+        )
+    })
 }
 pub(super) fn finish_mounts(_plan: &RunPlan) -> Result<()> {
     attributes(c"/__slug_repositories__", false, RO | NOSUID | NODEV, 0)?;

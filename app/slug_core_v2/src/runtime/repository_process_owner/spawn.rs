@@ -118,8 +118,9 @@ impl HostMirror {
                 &wire::RESERVED_PREFIX.as_bytes()[1..],
             ]
             .contains(&name)
-                || mode == wire::RunMode::InitializeSelectedScratch
-                    && name == &wire::SELECTED_SCRATCH_ROOT.as_bytes()[1..]
+                || mode
+                    .selected_root()
+                    .is_some_and(|root| name == &root.as_bytes()[1..])
             {
                 continue;
             }

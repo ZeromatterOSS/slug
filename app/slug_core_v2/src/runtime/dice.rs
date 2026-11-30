@@ -500,7 +500,7 @@ fn read_file_observations(
 }
 
 #[path = "guest_namespace.rs"]
-mod guest_namespace;
+pub(in crate::runtime) mod guest_namespace;
 #[path = "input_image_bridge.rs"]
 mod input_image_bridge;
 #[path = "materialization_inputs.rs"]

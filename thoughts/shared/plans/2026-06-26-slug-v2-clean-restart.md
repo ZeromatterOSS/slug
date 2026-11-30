@@ -48,8 +48,8 @@ Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
 The [selected scratch volume](./slug-v2-subplans/wp1225-selected-scratch-volume-2026-11-30.json)
-passed protected setup and the [startup assets](./slug-v2-subplans/wp1225-runtime-startup-assets-2026-11-30.json)
-passed certified lookup. The self-query still stops at crate-universe scratch.
+passed protected setup and the [runtime mount](./slug-v2-subplans/wp1225-selected-runtime-volume-2026-11-30.json)
+passed the native read-only seal. The self-query still stops at crate-universe scratch.
 Runtime closure, confined execution/capture, broader Rust coverage, Slug closure,
 Stage 10 and whole-goal memory fit remain open. Finish correctness before
 resuming broader performance work.

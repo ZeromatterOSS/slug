@@ -72,13 +72,19 @@ The [startup asset check][runtime-assets] binds the loaded Host libraries,
 the loader cache bytes and the exact missing preload path. A missing leaf
 retains the parent and nofollow observation without creating staging storage.
 New preparation rechecks absence. Retained views use their captured outcome.
-Full query runtime closure and confined execution still need proof.
+The [runtime volume][runtime-volume] joins the exact scratch invocation's
+user namespace and streams certified readonly files, including the generator,
+into a separate tmpfs. A no-payload helper remounts the superblock readonly,
+attests both old and new descriptors, and reaps before export. Scratch stays
+writable. Remaining gates include confined attachment, the generator overlay,
+access mediation, and query plus locked generate.
 
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
 [runtime-file]: wp1225-runtime-file-leaf-2026-11-30.json
 [runtime-alias]: wp1225-runtime-alias-2026-11-30.json
 [runtime-assets]: wp1225-runtime-startup-assets-2026-11-30.json
+[runtime-volume]: wp1225-selected-runtime-volume-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256

@@ -263,6 +263,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     };
     let root_quota = match plan.mode {
         RunMode::InitializeSelectedScratch => wire::SELECTED_SCRATCH_QUOTA,
+        RunMode::InitializeSelectedRuntime | RunMode::FinalizeSelectedRuntime => {
+            wire::SELECTED_RUNTIME_QUOTA
+        }
         RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
             quota(RepositoryWorkspaceMode::Archive)
         }
@@ -270,6 +273,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     };
     backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
         .map_err(|_| invalid(6))?;
+    if plan.mode == RunMode::FinalizeSelectedRuntime {
+        setup::seal_runtime(plan)?;
+    }
     let successor = if plan.mode.is_finalize() {
         readonly::clone_readonly_from_attached_root(
             root,

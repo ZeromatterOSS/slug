@@ -19,6 +19,9 @@ use super::*;
 
 #[path = "guest_namespace/attempt.rs"]
 pub(super) mod attempt;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "guest_namespace/install.rs"]
+mod install;
 #[path = "guest_namespace/reader.rs"]
 mod reader;
 #[cfg(all(test, target_os = "linux"))]
@@ -89,7 +92,7 @@ struct ViewOwner {
     budget: slug_workspace_v2::ImageDescriptorBudget,
 }
 #[derive(Clone, Dupe)]
-pub(super) struct PreparedGuestNamespaceViewLease(BudgetedImageBlock<ViewOwner>);
+pub(in crate::runtime) struct PreparedGuestNamespaceViewLease(BudgetedImageBlock<ViewOwner>);
 impl fmt::Debug for PreparedGuestNamespaceViewLease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedGuestNamespaceViewLease")
@@ -259,7 +262,7 @@ impl PreparedGuestNamespaceViewLease {
     ) -> &runtime_sources::CertifiedRuntimeSourcesLease {
         &self.0.get().sources
     }
-    pub(super) fn facts(&self) -> &ObservedGuestNamespaceFacts {
+    pub(in crate::runtime) fn facts(&self) -> &ObservedGuestNamespaceFacts {
         &self.0.get().facts
     }
     pub(super) fn is_valid(&self) -> bool {

@@ -15,6 +15,8 @@ pub(super) const PLAN_FD: i32 = 4;
 pub(super) const RESERVED_PREFIX: &str = "/__slug_repositories__";
 pub(super) use slug_bzlmod_v2::SELECTED_SCRATCH_GUEST_ROOT as SELECTED_SCRATCH_ROOT;
 pub(super) const SELECTED_SCRATCH_QUOTA: (u64, u64) = (128 * 1024 * 1024, 4096);
+pub(super) const SELECTED_RUNTIME_ROOT: &str = "/__slug_runtime";
+pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 65_536);
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MAX_ITEMS: usize = 8192;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
@@ -41,12 +43,16 @@ pub(super) enum RunMode {
     FinalizeProcess = 5,
     FinalizeSourceArchive = 6,
     InitializeSelectedScratch = 7,
+    InitializeSelectedRuntime = 8,
+    FinalizeSelectedRuntime = 9,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
         matches!(
             self,
-            Self::InitializeArchive | Self::InitializeSelectedScratch
+            Self::InitializeArchive
+                | Self::InitializeSelectedScratch
+                | Self::InitializeSelectedRuntime
         )
     }
     pub fn has_payload(self) -> bool {
@@ -55,7 +61,10 @@ impl RunMode {
     pub fn is_finalize(self) -> bool {
         matches!(
             self,
-            Self::FinalizeArchive | Self::FinalizeProcess | Self::FinalizeSourceArchive
+            Self::FinalizeArchive
+                | Self::FinalizeProcess
+                | Self::FinalizeSourceArchive
+                | Self::FinalizeSelectedRuntime
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -63,6 +72,15 @@ impl RunMode {
             self,
             Self::FirstExecute | Self::FinalizeArchive | Self::FinalizeSourceArchive
         )
+    }
+    pub fn selected_root(self) -> Option<&'static str> {
+        match self {
+            Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
+            Self::InitializeSelectedRuntime | Self::FinalizeSelectedRuntime => {
+                Some(SELECTED_RUNTIME_ROOT)
+            }
+            _ => None,
+        }
     }
 }
 impl TryFrom<u8> for RunMode {
@@ -76,6 +94,8 @@ impl TryFrom<u8> for RunMode {
             5 => Ok(Self::FinalizeProcess),
             6 => Ok(Self::FinalizeSourceArchive),
             7 => Ok(Self::InitializeSelectedScratch),
+            8 => Ok(Self::InitializeSelectedRuntime),
+            9 => Ok(Self::FinalizeSelectedRuntime),
             _ => Err(invalid()),
         }
     }
@@ -146,9 +166,9 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
 impl RunPlan {
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
-        let selected = self.mode == RunMode::InitializeSelectedScratch;
-        let mut scaffold = if selected {
-            if display != SELECTED_SCRATCH_ROOT.as_bytes() {
+        let selected = self.mode.selected_root();
+        let mut scaffold = if let Some(selected) = selected {
+            if display != selected.as_bytes() {
                 return Err(invalid());
             }
             1
@@ -223,7 +243,7 @@ impl RunPlan {
                     &RESERVED_PREFIX.as_bytes()[1..],
                 ]
                 .contains(&name)
-                || selected && name == &SELECTED_SCRATCH_ROOT.as_bytes()[1..]
+                || selected.is_some_and(|root| name == &root.as_bytes()[1..])
                 || self.mirrors[..i].iter().any(|prior| prior.name == row.name)
                 || row.inode == 0
                 || row.fd != 6 + i as i32

@@ -541,6 +541,178 @@ fn exact_host_runtime_loader_assets_and_missing_preload_are_certified() {
     f.restored();
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+#[ignore = "actual native runtime volume; finite supervisor, SLUG_V2_BIN and real loader paths required"]
+fn sealed_selected_runtime_volume_preserves_loader_and_refuses_writes() {
+    use std::io::Read;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceServiceScope;
+    use crate::runtime::repository_physical_root::PhysicalRootError;
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+    use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+    use crate::runtime::repository_root_io::RootIo;
+    use crate::runtime::repository_root_io::RootIoLimits;
+    use crate::runtime::repository_root_io::WriteMode;
+
+    let f = Fixture::new(&scratch_program(1));
+    let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
+    let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
+    let positive = fs::read(&loader).unwrap();
+    let literal = fs::read_link(&alias).unwrap();
+    let host = tempfile::tempdir().unwrap();
+    let absent = host.path().join("missing");
+    let policy = host_leaf_policy(&f, &[&loader], &[&alias], &[&absent]);
+    let view = prepare(&f, &policy, guest(7));
+
+    let workspace = f.key.workspace().clone();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(128 << 20, 256, 3 << 30).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(24);
+    let scope = SourceServiceScope::new_command(
+        workspace.clone(),
+        deadline,
+        deadline + Duration::from_secs(3),
+        SourceServiceLimits::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        workspace,
+        1,
+        slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let scratch = f
+        .runtime
+        .runtime
+        .block_on(command.initialize_selected_scratch(
+            view.facts().profile().tool_sources().prefix().dupe(),
+            &|| true,
+        ))
+        .unwrap();
+    let before = resources.snapshot();
+    let foreign_scope = SourceServiceScope::new_command(
+        scope.workspace().clone(),
+        deadline,
+        deadline + Duration::from_secs(3),
+        SourceServiceLimits::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let foreign = RepositoryWorkspaceCommand::new(
+        scope.workspace().clone(),
+        2,
+        slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
+        resources.clone(),
+        foreign_scope,
+        &|| true,
+    )
+    .unwrap();
+    assert!(matches!(
+        f.runtime.runtime.block_on(foreign.install_selected_runtime(
+            &scratch,
+            view.dupe(),
+            &|| true
+        )),
+        Err(PhysicalRootError::Reservation),
+    ));
+    drop(foreign);
+    let written_before = scope.snapshot().written_bytes;
+    let install = || {
+        f.runtime
+            .runtime
+            .block_on(command.install_selected_runtime(&scratch, view.dupe(), &|| true))
+    };
+    let mounted = install().unwrap();
+    assert_eq!(
+        resources.snapshot().backing_bytes - before.backing_bytes,
+        2 << 30
+    );
+    let limits = RootIoLimits {
+        max_path_bytes: 4096,
+        max_name_bytes: 255,
+        max_depth: 32,
+        max_entries: 32_768,
+        max_directory_name_bytes: 1 << 20,
+        max_file_bytes: 512 << 20,
+        max_link_bytes: 4096,
+    };
+    for fd in [mounted.root_for_test(), mounted.mount_for_test()] {
+        let root = RootIo::new(fd, limits).unwrap();
+        let mut file = root
+            .open_read_regular(loader.strip_prefix("/").unwrap())
+            .unwrap();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).unwrap();
+        assert_eq!(body, positive);
+        assert_eq!(
+            file.metadata().unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+        let mut bytes = [0; 4097];
+        assert_eq!(
+            root.read_link(alias.strip_prefix("/").unwrap(), &mut bytes)
+                .unwrap(),
+            literal.as_os_str().as_encoded_bytes()
+        );
+        let generator = Path::new("__slug_module/bin/generator");
+        assert_eq!(
+            root.digest_file(generator, &|| true)
+                .unwrap()
+                .digest
+                .as_slice(),
+            sha2::Sha256::digest(wire(1)).as_slice()
+        );
+        for missing in [
+            Path::new("__slug_module/config.json"),
+            absent.strip_prefix("/").unwrap(),
+        ] {
+            assert_eq!(
+                root.open_read_regular(missing).unwrap_err().raw_os_error(),
+                Some(libc::ENOENT)
+            );
+        }
+        assert_eq!(
+            root.open_write_regular(generator, WriteMode::ReplaceRegular)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+    }
+    let scratch_root = RootIo::new(scratch.root_for_test(), limits).unwrap();
+    drop(
+        scratch_root
+            .open_write_regular(Path::new("still-writable"), WriteMode::CreateNew)
+            .unwrap(),
+    );
+    assert_eq!(
+        scope.snapshot().written_bytes - written_before,
+        (positive.len() + wire(1).len()) as u64
+    );
+    drop(mounted);
+    let staged = view.sources().test_image_path(0).join("leaf");
+    fs::write(staged, vec![0; positive.len()]).unwrap();
+    assert!(install().is_err());
+    let after = resources.snapshot();
+    assert_eq!(
+        (after.retained_bytes, after.native_fds, after.backing_bytes),
+        (
+            before.retained_bytes,
+            before.native_fds,
+            before.backing_bytes
+        )
+    );
+    f.restored();
+}
+
 fn source_occurrences(profile: &slug_loading_v2::ObservedRuntimeSourceProfile) -> (usize, usize) {
     // Count complete normal source occurrences, not the final deduplicated table.
     let ancestors = |root: &Path| root.ancestors().skip(1).count();

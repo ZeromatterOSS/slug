@@ -153,6 +153,33 @@ fn selected_scratch_initialization_has_one_mountpoint_and_no_payload() {
 }
 
 #[test]
+fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
+    for mode in [
+        RunMode::InitializeSelectedRuntime,
+        RunMode::FinalizeSelectedRuntime,
+    ] {
+        let mut p = plan();
+        p.mode = mode;
+        p.display = CString::new(SELECTED_RUNTIME_ROOT).unwrap();
+        p.cwd = p.display.clone();
+        p.index = 0;
+        p.argv.clear();
+        p.env.clear();
+        p.views.clear();
+        assert_eq!(RunPlan::decode(&p.encode().unwrap()).unwrap().mode, mode);
+
+        p.argv.push(CString::new("/bin/sh").unwrap());
+        assert!(p.encode().is_err());
+        p.argv.clear();
+        p.mirrors[0].name = CString::new(&SELECTED_RUNTIME_ROOT[1..]).unwrap();
+        assert!(p.encode().is_err());
+        p.mirrors.clear();
+        p.mode = RunMode::InitializeSelectedScratch;
+        assert!(p.encode().is_err());
+    }
+}
+
+#[test]
 fn readonly_batch_refuses_aliases_overlap_and_scaffold_overflow_before_encoding() {
     let mut p = plan();
     p.views[0].display = p.display.clone();
