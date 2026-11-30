@@ -7099,6 +7099,10 @@ impl WorkspaceRuntime {
                     .command()
                     .materialization_input_ledger
                     .confirm_attempt(&guard.command().repository_results);
+                guard
+                    .command()
+                    .workspace_input_ledger
+                    .confirm_attempt(guard.command().current_workspace_epoch());
                 finish_probe_phase!(attempt_phase);
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
@@ -7338,6 +7342,7 @@ impl WorkspaceRuntime {
                         .command()
                         .materialization_input_ledger
                         .forget_attempt();
+                    guard.command().workspace_input_ledger.forget_attempt();
                     if let Some(epoch) = epoch {
                         guard
                             .command
@@ -8518,9 +8523,9 @@ impl NativeDemandCommand<'_> {
         )
         .map_err(NativeDemandSessionError::Injection)?;
         self.workspace_input_ledger
-            .inject(
+            .inject_attempt(
                 updater,
-                &self.runtime.workspace,
+                self.runtime.repository_materializer.workspace(),
                 self.current_workspace_epoch(),
             )
             .map_err(NativeDemandSessionError::Injection)?;
@@ -8949,7 +8954,7 @@ impl NativeDemandCommand<'_> {
                     self.workspace_input_ledger
                         .inject(
                             &mut updater,
-                            &self.runtime.workspace,
+                            self.runtime.repository_materializer.workspace(),
                             &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
                         )
                         .map_err(NativeDemandSessionError::Restoration)?;
@@ -9838,7 +9843,7 @@ fn prepare_selected_native_demand_snapshot(
         .workspace_input_ledger
         .inject(
             &mut updater,
-            &command.runtime.workspace,
+            command.runtime.repository_materializer.workspace(),
             &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
         )
         .map_err(NativeDemandSessionError::Injection)?;

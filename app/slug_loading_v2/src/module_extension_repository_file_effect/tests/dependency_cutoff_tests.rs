@@ -199,15 +199,15 @@ async fn publish_workspace(
     }
     let mut updater = transaction.into_updater();
     if scoped {
-        updater
-            .changed_to([(
-                RepositoryWorkspaceContextInputKey::new(workspace.clone()),
+        RepositoryWorkspaceContextInputKey::new(workspace.clone())
+            .stage(
+                &mut updater,
                 RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_epoch(
                     &epoch, &workspace,
                 )),
-            )])
+            )
             .unwrap();
-        updater.changed_to(entries).unwrap();
+        RepositoryWorkspaceTranscriptInputKey::stage(&mut updater, entries).unwrap();
     }
     updater.changed_to([(epoch_key, epoch)]).unwrap();
     updater.commit().await

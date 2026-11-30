@@ -2,12 +2,14 @@
 use async_trait::async_trait;
 use dice::DiceComputations;
 use dice::DiceProjectionComputations;
+use dice::DiceTransactionUpdater;
 use dice::Key;
 use dice::ProjectionKey;
 use dice_futures::cancellation::CancellationContext;
 
 use super::*;
 use crate::source_preparation::RepositoryWorkspaceStableKey;
+use crate::versioned_input;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -60,11 +62,19 @@ impl RepositoryWorkspaceContextInputKey {
         Self(workspace)
     }
 
+    pub fn stage(
+        self,
+        updater: &mut DiceTransactionUpdater,
+        value: RepositoryWorkspaceContextInput,
+    ) -> anyhow::Result<()> {
+        versioned_input::stage(updater, [(self, value)])
+    }
+
     pub async fn observe(
         &self,
         ctx: &mut DiceComputations<'_>,
     ) -> anyhow::Result<RepositoryWorkspaceContextObservation> {
-        Ok(match ctx.compute(self).await? {
+        Ok(match versioned_input::observe(self, ctx).await? {
             RepositoryWorkspaceContextInput::Scoped(context) => {
                 RepositoryWorkspaceContextObservation::Scoped(context?)
             }
@@ -90,14 +100,18 @@ impl fmt::Display for RepositoryWorkspaceContextInputKey {
 
 #[async_trait]
 impl Key for RepositoryWorkspaceContextInputKey {
-    type Value = RepositoryWorkspaceContextInput;
+    type Value = versioned_input::VersionedInput<RepositoryWorkspaceContextInput>;
 
-    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        RepositoryWorkspaceContextInput::LegacyEpoch
+    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        versioned_input::historical(self, ctx, RepositoryWorkspaceContextInput::LegacyEpoch).await
     }
 
     fn equality(a: &Self::Value, b: &Self::Value) -> bool {
-        a == b
+        versioned_input::equality(a, b)
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_ok()
     }
 }
 
@@ -132,11 +146,11 @@ impl RepositoryWorkspaceContextObservation {
                 )??)
             }
             Self::Scoped(context) => {
-                let transcript = ctx
-                    .compute(&RepositoryWorkspaceTranscriptInputKey::new(
-                        demand.key().clone(),
-                    ))
-                    .await?;
+                let transcript = versioned_input::observe(
+                    &RepositoryWorkspaceTranscriptInputKey::new(demand.key().clone()),
+                    ctx,
+                )
+                .await?;
                 Ok(RepositoryWorkspaceTranscriptObservation::from_input(
                     context.clone(),
                     demand,
@@ -168,6 +182,13 @@ impl RepositoryWorkspaceTranscriptInputKey {
             reservation.ordinal(),
         )?)))
     }
+
+    pub fn stage(
+        updater: &mut DiceTransactionUpdater,
+        updates: impl IntoIterator<Item = (Self, Option<RepositoryWorkspaceTranscript>)>,
+    ) -> anyhow::Result<()> {
+        versioned_input::stage(updater, updates)
+    }
 }
 
 impl fmt::Display for RepositoryWorkspaceTranscriptInputKey {
@@ -182,14 +203,18 @@ impl fmt::Display for RepositoryWorkspaceTranscriptInputKey {
 
 #[async_trait]
 impl Key for RepositoryWorkspaceTranscriptInputKey {
-    type Value = Option<RepositoryWorkspaceTranscript>;
+    type Value = versioned_input::VersionedInput<Option<RepositoryWorkspaceTranscript>>;
 
-    async fn compute(&self, _: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        None
+    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        versioned_input::historical(self, ctx, None).await
     }
 
     fn equality(a: &Self::Value, b: &Self::Value) -> bool {
-        a == b
+        versioned_input::equality(a, b)
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_ok()
     }
 }
 

@@ -220,6 +220,79 @@ async fn opaque_transcript_cutoff_preserves_presence_own_append_and_freshness() 
     );
 }
 
+#[tokio::test]
+async fn scoped_workspace_first_reads_survive_revocation() {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let reservation = reservation(1, 7);
+    let active = append(
+        &epoch(7).reserve(reservation.clone(), 0o755).unwrap(),
+        &reservation,
+    );
+    let context_key = RepositoryWorkspaceContextInputKey::new(workspace());
+    let slot = RepositoryWorkspaceTranscriptInputKey::from_reservation(&reservation).unwrap();
+    let epoch_key = RepositoryWorkspaceEpochKey::new(workspace());
+    let mut update = dice.updater();
+    context_key
+        .clone()
+        .stage(
+            &mut update,
+            RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_epoch(
+                &active,
+                &workspace(),
+            )),
+        )
+        .unwrap();
+    RepositoryWorkspaceTranscriptInputKey::stage(
+        &mut update,
+        [(slot.clone(), Some(active.transcripts().unwrap()[0].clone()))],
+    )
+    .unwrap();
+    update.changed_to([(epoch_key.clone(), active)]).unwrap();
+    let mut historical = update.commit().await;
+
+    let mut update = dice.updater();
+    context_key
+        .clone()
+        .stage(
+            &mut update,
+            RepositoryWorkspaceContextInput::Scoped(Err(RepositoryWorkspaceError::Revoked)),
+        )
+        .unwrap();
+    RepositoryWorkspaceTranscriptInputKey::stage(&mut update, [(slot.clone(), None)]).unwrap();
+    update
+        .changed_to([(epoch_key, RepositoryWorkspaceEpoch::revoked())])
+        .unwrap();
+    let mut latest = update.commit().await;
+    assert!(latest.compute(&slot).await.unwrap().unwrap().is_none());
+    assert_eq!(
+        context_key
+            .observe(&mut latest)
+            .await
+            .err()
+            .unwrap()
+            .downcast_ref(),
+        Some(&RepositoryWorkspaceError::Revoked)
+    );
+    let transcript = historical
+        .compute(&slot)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("held transcript");
+    assert_eq!(transcript.records().len(), 1);
+    let historical_context = context_key.observe(&mut historical).await.unwrap();
+    assert!(matches!(
+        historical_context,
+        RepositoryWorkspaceContextObservation::Scoped(_)
+    ));
+    let observed = historical_context
+        .transcript(&mut historical, &demand(&reservation))
+        .await
+        .unwrap();
+    assert_eq!(observed.context().lease(), 7);
+    assert_eq!(observed.transcript(), Some(&transcript));
+}
+
 #[test]
 fn observation_factories_reject_foreign_spec_and_keep_full_context_identity() {
     let a = reservation(1, 7);

@@ -54,6 +54,7 @@ mod selected_label_source;
 mod selected_repo_spec;
 mod selected_source_refusal;
 pub mod source_preparation;
+mod versioned_input;
 
 pub use builtin_repository::BuiltinBazelToolsRouteIdentity;
 pub use builtin_repository::BuiltinBazelToolsSnapshot;

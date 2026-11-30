@@ -36,7 +36,7 @@ capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71)
 [Quota, reader release and nested Host proc][installed-quota] passed.
 Charge launcher FDs until drop. Attest directory, mount and namespace at admission
 and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
-[Workspace][scoped-workspace] scopes invalidation.
+[Workspace][scoped-workspace] keeps input history.
 [Materialization][scoped-materialization] keeps slot history. [Path deltas][path-deltas] keep recovery and cut mean Build
 from 11.465 s to 10.657 s. Trials at `852818146`, lines 69–75. [Preparation][first-execute]
 uses 3.36 s before upload. [Digest window][source-digest-window] saved 276 ms.
@@ -179,7 +179,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
-[scoped-workspace]: wp1225-scoped-workspace-inputs-2026-11-28.json
+[scoped-workspace]: wp1225-workspace-slot-history-2026-11-29.json
 [scoped-materialization]: wp1225-materialization-slot-history-2026-11-29.json
 [path-deltas]: wp1225-committed-path-input-deltas-2026-11-28.json
 [source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json

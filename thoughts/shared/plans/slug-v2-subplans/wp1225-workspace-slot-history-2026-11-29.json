@@ -1,0 +1,184 @@
+{
+  "source": "5f58f10033971164bf4c24f572dfda84c586d17a",
+  "change": "Share the Bzlmod versioned input publisher across materialization slots, workspace context and workspace transcripts. Current lookups use their direct key. Cold lookups read the exact per-key injected history or its unpublished default.",
+  "recovery": "Native workspace retries publish changed transcripts against the last completed attempt commit and share the unchanged context. Initial publication, selected publication and restoration retain full slot updates. Revision retry resets the attempt baseline.",
+  "prior": [
+    "wp1225-materialization-slot-history-2026-11-29.json",
+    "wp1225-current-phases-2026-11-29.json",
+    "wp1225-scoped-workspace-inputs-2026-11-28.json"
+  ],
+  "scope": "O3 release. Protected installed baseline and candidate run ABBA then BAAB on the same Host volume. Each lane primes exact CrateInfo on a fresh daemon and executes Build on a fresh pinned verifying NativeLink instance.",
+  "order_control": "Pass both round orders explicitly and verify actual variant sequences.",
+  "images": {
+    "baseline": "601ff467376926f662db79bb7aea56ad81761019a233c2e965b37620056ebdfb",
+    "candidate": "14f2df5b74d1a00a4b69a2dd48e520227c2864b6d8ab618ee266f164b80927f7"
+  },
+  "lane_columns": [
+    "mode",
+    "wall_ns",
+    "first_queue_ns",
+    "verified_accounted_peak_kib"
+  ],
+  "lanes": {
+    "abba": [
+      [
+        "baseline",
+        6719283588,
+        4750478246,
+        645908
+      ],
+      [
+        "candidate",
+        6683510575,
+        4764783992,
+        654048
+      ],
+      [
+        "candidate",
+        6725387092,
+        4788523227,
+        654556
+      ],
+      [
+        "baseline",
+        6680918395,
+        4755683506,
+        649992
+      ]
+    ],
+    "baab": [
+      [
+        "candidate",
+        6693418034,
+        4775557744,
+        654936
+      ],
+      [
+        "baseline",
+        6661018687,
+        4749725783,
+        647004
+      ],
+      [
+        "baseline",
+        6640762516,
+        4729514342,
+        647400
+      ],
+      [
+        "candidate",
+        6665120393,
+        4710403407,
+        652168
+      ]
+    ]
+  },
+  "pair_columns": [
+    "wall_savings_ns",
+    "first_queue_savings_ns",
+    "candidate_over_baseline_peak_rss"
+  ],
+  "pairs": [
+    [
+      35773013,
+      -14305746,
+      1.012602
+    ],
+    [
+      -44468697,
+      -32839721,
+      1.007022
+    ],
+    [
+      -32399347,
+      -25831961,
+      1.01226
+    ],
+    [
+      -24357877,
+      19110935,
+      1.007365
+    ]
+  ],
+  "median_wall_savings_ns": -28378612,
+  "validation": "Eight retained lanes match pinned CrateInfo, six sealed XZ backings, four ordered outputs, 32 required closures and the published probe.",
+  "o3_focused_tests": {
+    "slug_bzlmod_v2": 19,
+    "slug_core_v2": 21,
+    "slug_loading_v2": 2
+  },
+  "historical_control": "The same O3 regression failed on the base checkout when its held transaction first read the transcript after a newer revocation. It now recovers both the exact scoped context and transcript. The current transaction returns no transcript and refuses the revoked context.",
+  "raw_columns": [
+    "path",
+    "bytes",
+    "sha256"
+  ],
+  "raw": [
+    [
+      "/var/tmp/.wh.0L4dun/summary.json",
+      7692,
+      "7440d799f07646a2d996ebd00287cd3342add1c0e7d51ba09436d8c909dc3f57"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/abba-closures.json",
+      3585,
+      "53444ee4856d8db1409f9ee6cf20b9fbdee0fadb2c92c264ab858504af3876dd"
+    ],
+    [
+      "/var/tmp/.wi.5ZAZXO/summary.json",
+      7694,
+      "a78f0a22ddb569fb485ab15265458e66452414f95b5756c37d92302e6a64f9cd"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/baab-closures.json",
+      3585,
+      "8bbb3f82830d4925e43d02d6528fbca36c395d55065bf5c8f5aa065f9f9df713"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_bzlmod_v2-preflight.tail",
+      57,
+      "1aa0f65043f4d294ab708966376c5924af58ed3626de1257b3ad1d6bf954b945"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_bzlmod_v2-tests.tail",
+      2618,
+      "ba326aeba826b87d414c8f0329773a3f715e1d40c19866183c246296e09b6509"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_core_v2-preflight.tail",
+      57,
+      "ac7ace0beeedf9c167ba1a152feafb00e2c1647db61aab6fc981b910f2dbaa84"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_core_v2-tests.tail",
+      2536,
+      "b8ebaa0b956506bb5e00ec92fd8e7d86b39188d64ee421acc2cffa063e57d70d"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_loading_v2-preflight.tail",
+      56,
+      "b0cd46209bd9f85a75bd96df751a0da42e97aad39d1140d6995a9041c9e57936"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/slug_loading_v2-tests.tail",
+      489,
+      "e68d009cdf60c29660a289e30012272c63c94a8d2010f57701c8dff51decdf0d"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/history-baseline.tail",
+      738,
+      "47540d816d3fe13341ba7d7459a9279174b6536c7d409b8374d80a01c637751f"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/change-stat.tail",
+      526,
+      "2cb6c8ff54bf33d4295bc9591c6c962b02e9423692bad128a6fc28cec4edbdc8"
+    ],
+    [
+      "/var/tmp/slug-wp425-workspace-history.eiDduO/retained-explicit-order.py",
+      12147,
+      "c7117cf6b24adf41b68ef3100c47a6353c03065d78536f2bce3d403350948a85"
+    ]
+  ],
+  "decision": "Keep the shared versioned publisher and exact workspace retry deltas. Paired wall time ranges from 44 ms slower to 36 ms faster. Peak RSS rises 0.70% to 1.26% in this sample."
+}
