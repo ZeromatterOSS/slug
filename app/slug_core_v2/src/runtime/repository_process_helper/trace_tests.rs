@@ -223,7 +223,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
                 assert_eq!(number, libc::SIGCHLD);
                 assert!(group.resume(task, true).unwrap().is_ready());
             }
-            TraceEvent::Exit { task, status } => {
+            TraceEvent::Exit { task, status, .. } => {
                 assert_eq!(status, 0);
                 exits += 1;
                 if Some(task) == child_id {
@@ -676,9 +676,9 @@ fn run_path_fixture(fixture: PathFixture) {
                 }
                 assert!(group.resume(task, false).unwrap().is_ready());
             }
-            TraceEvent::Exit { task, status: 0 }
-                if fixture.admits_robust_open() && task == leader =>
-            {
+            TraceEvent::Exit {
+                task, status: 0, ..
+            } if fixture.admits_robust_open() && task == leader => {
                 if fixture == PathFixture::Robust(RobustFixture::Parked) && !peer_woke {
                     let TraceEvent::SyscallExit {
                         task,

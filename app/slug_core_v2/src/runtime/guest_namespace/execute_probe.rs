@@ -650,14 +650,22 @@ fn install_pinned_cargo(fixture: &Fixture) {
         "exports_files(['marker', 'bin/cargo'])\n",
     )
     .unwrap();
-    let tool = root.join("bin/cargo");
-    fs::copy(&cargo, &tool).unwrap();
-    let mut digest = sha2::Sha256::new();
-    std::io::copy(&mut fs::File::open(&tool).unwrap(), &mut digest).unwrap();
-    assert_eq!(hex::encode(digest.finalize()), CARGO_SHA);
+    copy_pinned(Path::new(&cargo), &root.join("bin/cargo"), CARGO_SHA);
 }
 
-fn cargo_policy(fixture: &Fixture, certify_root: bool) -> RuntimeSourceDeclarationPolicy {
+fn copy_pinned(source: &Path, destination: &Path, expected: &str) {
+    fs::copy(source, destination).unwrap();
+    let mut digest = sha2::Sha256::new();
+    std::io::copy(&mut fs::File::open(destination).unwrap(), &mut digest).unwrap();
+    assert_eq!(hex::encode(digest.finalize()), expected);
+}
+
+fn cargo_policy(
+    fixture: &Fixture,
+    certify_root: bool,
+    extra_libraries: &[&str],
+    extra_missing: &[&Path],
+) -> RuntimeSourceDeclarationPolicy {
     let loader = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_SOURCE").unwrap());
     let alias = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOADER_ALIAS").unwrap());
     let mut files = vec![loader.clone(), Path::new("/etc/ld.so.cache").to_owned()];
@@ -674,22 +682,20 @@ fn cargo_policy(fixture: &Fixture, certify_root: bool) -> RuntimeSourceDeclarati
         "libm.so.6",
         "libpthread.so.0",
         "librt.so.1",
-    ] {
+    ]
+    .into_iter()
+    .chain(extra_libraries.iter().copied())
+    {
         add_host_library(&loader.with_file_name(name), &mut files, &mut aliases);
     }
     let files: Vec<_> = files.iter().map(|path| path.as_path()).collect();
     let aliases: Vec<_> = aliases.iter().map(|path| path.as_path()).collect();
-    let missing = [
-        Path::new("/etc/ld.so.preload"),
-        &openssl_absence,
-        Path::new("/.cargo"),
-    ];
-    host_leaf_policy(
-        fixture,
-        &files,
-        &aliases,
-        &missing[..if certify_root { 3 } else { 2 }],
-    )
+    let mut missing = vec![Path::new("/etc/ld.so.preload"), openssl_absence.as_path()];
+    if certify_root {
+        missing.push(Path::new("/.cargo"));
+    }
+    missing.extend_from_slice(extra_missing);
+    host_leaf_policy(fixture, &files, &aliases, &missing)
 }
 
 #[test]
@@ -716,7 +722,7 @@ ext=module_extension(implementation=impl)
 "#,
         ));
         install_pinned_cargo(&fixture);
-        let policy = cargo_policy(&fixture, certify_root);
+        let policy = cargo_policy(&fixture, certify_root, &[], &[]);
         run_selected(&fixture, &policy, |result| {
             match (certify_tree && certify_root, result) {
                 (true, Ok(workspace)) => assert_eq!(
@@ -1028,7 +1034,7 @@ ext=module_extension(implementation=impl)
         if case == "unselected" {
             fs::copy(&launcher, fixture.workspace.path().join("bin/unselected")).unwrap();
         }
-        let policy = cargo_policy(&fixture, true);
+        let policy = cargo_policy(&fixture, true, &[], &[]);
         let tools = slug_loading_v2::SelectedExtensionToolSourcesKey::new(
             fixture.key.clone(),
             SelectedToolSourcesPolicy::new(
@@ -1075,6 +1081,112 @@ ext=module_extension(implementation=impl)
         }
         });
     }
+}
+
+#[test]
+#[ignore = "requires installed native helper, pinned generator, Rust compiler and lockfile"]
+fn installed_selected_crate_universe_query_checks_pinned_tool_versions() {
+    let generator = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_GENERATOR").unwrap());
+    let rustc = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_RUSTC").unwrap());
+    let lock = std::path::PathBuf::from(std::env::var_os("SLUG_RUNTIME_LOCKFILE").unwrap());
+    let fixture = Fixture::new(&format!(
+        r#"
+def impl(ctx):
+    generator=ctx.path('bin/cargo-bazel')
+    ctx.download(url='file://{}',output=generator,sha256='482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656',executable=True)
+    ctx.file('config.json', '{{"generate_binaries":false,"generate_build_scripts":true,"rendering":{{"repository_name":"slug_crates","regen_command":"bazel sync","generate_cargo_toml_env_vars":true}}}}', executable=False)
+    ctx.file('splicing.json', '{{"direct_packages":{{}},"manifests":{{}},"cargo_config":null,"resolver_version":"2"}}', executable=False)
+    ctx.file('.cargo/config.toml', '[net]\noffline = true\n', executable=False)
+    ctx.file('home/.cargo/config.toml', '[term]\ncolor = "never"\n', executable=False)
+    marker=ctx.path(Label('//:marker')).dirname
+    ctx.execute([generator, 'query', '--lockfile', marker.get_child('Cargo.Bazel.lock'),
+        '--config', ctx.path('config.json'), '--splicing-manifest', ctx.path('splicing.json'),
+        '--cargo', marker.get_child('bin/cargo'), '--rustc', marker.get_child('bin/rustc')],
+        environment={{'HOME':str(ctx.path('home'))}})
+ext=module_extension(implementation=impl)
+"#,
+        generator.display(),
+    ));
+    install_pinned_cargo(&fixture);
+    let root = fixture.workspace.path();
+    let fixture_lock = root.join("Cargo.Bazel.lock");
+    copy_pinned(
+        &lock,
+        &fixture_lock,
+        "4befcf0d3523d7918d7b2af2da50ca6aa2f0bf2454b4070924f4baae546d0b60",
+    );
+    // The fixture checksum binds the pinned lock data to the fixture's
+    // config, splicing manifest and tool versions.
+    let tracked_checksum = "758f7a636ed5af627605013cc927aeb20e08648be4109095f1e675a6d49f05bb";
+    let fixture_checksum = "c79b066f7a8935d65e7bbb4e58ed3bdc4f7f13323fec0416c8b3a1c8dbf7f694";
+    let content = fs::read_to_string(&fixture_lock).unwrap();
+    assert_eq!(content.matches(tracked_checksum).count(), 1);
+    let content = content.replacen(tracked_checksum, fixture_checksum, 1);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(content.as_bytes())),
+        "53d800d648a84b8b30ef762e64cabee4d649d13c0ecba56fff4a3744ba1ec801",
+    );
+    fs::write(&fixture_lock, content).unwrap();
+    copy_pinned(
+        &rustc,
+        &root.join("bin/rustc"),
+        "8d07143dd9a7558910b16eb445b4d4ed62cd4c4b365a451810e2ba0e1514995c",
+    );
+    let lib = rustc.parent().unwrap().join("../lib");
+    for (name, digest) in [
+        (
+            "librustc_driver-d4d82e1262b18198.so",
+            "ac4363517f407a8bef685eae9ee7f0c1a2b0c7bb4bd82e3bdb9a3b5b392cc423",
+        ),
+        (
+            "libLLVM.so.21.1-rust-1.91.0-nightly",
+            "21551a960d745c77ed6376642f4762932d513e9be8a1d86b04eb71606287af07",
+        ),
+    ] {
+        copy_pinned(&lib.join(name), &root.join("lib").join(name), digest);
+    }
+    let policy = cargo_policy(
+        &fixture,
+        true,
+        &["libz.so.1"],
+        &[Path::new("/etc/malloc.conf")],
+    );
+    let tools = slug_loading_v2::SelectedExtensionToolSourcesKey::new(
+        fixture.key.clone(),
+        SelectedToolSourcesPolicy::new(
+            &[
+                SelectedToolOperand {
+                    role: SelectedToolRole::Generator,
+                    argument_index: 0,
+                },
+                SelectedToolOperand {
+                    role: SelectedToolRole::Cargo,
+                    argument_index: 9,
+                },
+                SelectedToolOperand {
+                    role: SelectedToolRole::Rustc,
+                    argument_index: 11,
+                },
+            ],
+            ElfMetadataPolicy::default(),
+        )
+        .unwrap(),
+    );
+    let key = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
+        tools.requests_key().clone(),
+    ));
+    let view = fixture
+        .runtime
+        .prepare_selected_guest_namespace_view(key, Some(policy), Some(guest(11)))
+        .unwrap();
+    run_selected_view(&fixture, view, |result| {
+        let workspace =
+            result.unwrap_or_else(|error| panic!("selected generator query: {error:?}"));
+        let (status, stdout, stderr) = workspace.output_for_test();
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(stderr));
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+    });
 }
 
 fn run_selected(

@@ -55,6 +55,9 @@ impl Descendant {
     ) -> io::Result<()> {
         match self.phase {
             Phase::BeforeExec => self.pre_exec(entry, broker),
+            Phase::Running if entry.call().number == libc::SYS_clone3 as u32 => {
+                entry.spawn_thread()
+            }
             Phase::Running => {
                 let path = CStr::from_bytes_with_nul(&self.path[..self.path_bytes])
                     .map_err(|_| denied())?;
@@ -106,11 +109,12 @@ impl Descendant {
     pub(super) fn child_syscall_exit(
         &mut self,
         group: &TraceGroup,
+        task: TaskId,
         value: i64,
         failed: bool,
     ) -> io::Result<()> {
         if matches!(self.phase, Phase::BeforeExec | Phase::Running) {
-            self.descriptors.finish(group, self.task, value, failed)
+            self.descriptors.finish(group, task, value, failed)
         } else {
             Err(denied())
         }

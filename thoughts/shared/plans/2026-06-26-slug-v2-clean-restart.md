@@ -47,13 +47,12 @@ through both routes and completed the pinned four-action Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
-The installed O3 runner covers Rustc's scoped kernel reads and startup pipe
-flags. The pinned generator reaches Rustc's `clone3`. The production self-query
-stops at crate-universe's scratch path `get_child`. Rustc thread lifecycle,
-locked generation, publication, broader Rust coverage, Stage 10 and whole-goal
-memory fit remain open. Finish correctness before resuming broader performance
-work.
-[Kernel reads receipt](./slug-v2-subplans/wp1225-selected-kernel-leaves-2026-11-30.json).
+The installed O3 runner passes `cargo-bazel query` with pinned Cargo and Rustc
+on the checksum-matched fixture. The production self-query stops at
+crate-universe's scratch path `get_child`. Installed generation, publication,
+broader Rust coverage, Stage 10 and whole-goal memory fit remain open. Finish
+correctness before resuming broader performance work.
+[Locked generator query receipt](./slug-v2-subplans/wp1225-selected-pthread-2026-11-30.json).
 
 ### Bootstrap command queue
 

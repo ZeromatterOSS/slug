@@ -65,7 +65,7 @@ pub(super) fn quiescent_writers(
     for (task, _) in owners.clone() {
         match task.state {
             TaskState::Stopped(_) if observed_rseq(task.tid)? == task.writers.rseq => {}
-            TaskState::Running(Step::FutexWait(call)) => {
+            TaskState::Running(Step::FutexWait(call) | Step::PipeIo(call, _)) => {
                 group.proc.attest_wait(group, task.tid, call)?
             }
             _ => return Err(unproved_writer()),

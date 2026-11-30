@@ -111,6 +111,7 @@ query plus locked generate remain open.
 [selected-generator-io]: wp1225-selected-generator-io-2026-11-30.json
 [selected-readlink]: wp1225-selected-readlink-2026-11-30.json
 [selected-kernel-leaves]: wp1225-selected-kernel-leaves-2026-11-30.json
+[selected-pthread]: wp1225-selected-pthread-2026-11-30.json
 
 WP886 audits the next consumer rather than admitting only its lexical method.
 Rules_rust0.73.0 release SHA256
@@ -426,6 +427,13 @@ leaf FDs. Kernel reads supply bytes independently of inode size.
 reaches `clone3`. Thread birth needs argument and writer checks, a shared FD
 table, and retirement before the parent can publish.
 [Kernel reads receipt][selected-kernel-leaves].
+
+The tracer checks the pinned pthread `clone3` arguments and confirms new TIDs
+from the event and syscall result. Threads share one descriptor table. Parked
+pipe reads retain their writer ranges through syscall exit. Kernel group exit
+retires the workers before the leader can complete. The installed locked query
+passes. Two host generation runs produced the same 679 files.
+[Locked generator query receipt][selected-pthread].
 
 External writers, other wait/syscall shapes, finite FD/ABI coverage and
 irreversible denial attribution remain required. Kernel restarts refuse.

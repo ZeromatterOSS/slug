@@ -202,12 +202,16 @@ enum Step {
     Boundary,
     Syscall { number: u32, effect: Effect },
     FutexWait(SyscallEntry),
+    PipeIo(SyscallEntry, Option<writers::WriteRange>),
     LocalWait,
 }
 
 impl Step {
     fn holds_slot(self) -> bool {
-        !matches!(self, Self::FutexWait(_) | Self::LocalWait)
+        !matches!(
+            self,
+            Self::FutexWait(_) | Self::PipeIo(..) | Self::LocalWait
+        )
     }
 
     fn accepts(self, event: TraceEvent) -> bool {
@@ -248,6 +252,9 @@ struct Task {
     id: TaskId,
     state: TaskState,
     address_space: u64,
+    leader: TaskId,
+    thread_birth_result: Option<libc::pid_t>,
+    group_exit: Option<i32>,
     writers: Writers,
 }
 
@@ -280,6 +287,7 @@ pub(super) enum TraceEvent {
     },
     Exit {
         task: TaskId,
+        leader: TaskId,
         status: i32,
     },
     Reaped,
@@ -308,6 +316,19 @@ impl TraceGroup {
             .filter(|task| task.id == id)
             .map(|task| task.tid)
             .ok_or_else(invalid)
+    }
+
+    pub(super) fn leader(&self, id: TaskId) -> Option<TaskId> {
+        self.tasks[id.slot]
+            .filter(|task| task.id == id)
+            .map(|task| task.leader)
+    }
+
+    pub(super) fn has_group_members(&self, leader: TaskId) -> bool {
+        self.tasks
+            .iter()
+            .flatten()
+            .any(|task| task.leader == leader)
     }
 
     pub(super) fn attest_executable(&self, id: TaskId, path: &std::ffi::CStr) -> io::Result<()> {
@@ -410,6 +431,9 @@ impl TraceGroup {
             id,
             state,
             address_space: generation,
+            leader: id,
+            thread_birth_result: None,
+            group_exit: None,
             writers: Writers::default(),
         });
         Ok(id)
@@ -444,7 +468,14 @@ impl TraceGroup {
         else {
             return Err(invalid());
         };
-        let BirthMemory { shared, clear_tid } = memory;
+        let BirthMemory {
+            shared,
+            thread,
+            clear_tid,
+        } = memory;
+        if thread && (!shared || kind != Birth::Clone) {
+            return Err(invalid());
+        }
         let (child, stopped) = match self.find(tid) {
             Some(task) if task.state == TaskState::UnmatchedNewborn => {
                 self.set_state(task.id, TaskState::Stopped(Stop::Boundary(0)));
@@ -459,8 +490,17 @@ impl TraceGroup {
         if shared {
             newborn.address_space = parent.address_space;
         }
+        if thread {
+            newborn.leader = parent.leader;
+        }
         newborn.writers.clear_tid = clear_tid;
         newborn.writers.droppable = parent.writers.droppable;
+        if matches!(step, Step::Syscall { number, .. } if number == libc::SYS_clone3 as u32) {
+            let parent = self.tasks[parent.id.slot].as_mut().expect("trace parent");
+            if parent.thread_birth_result.replace(tid).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok(TraceEvent::Spawn {
             parent: parent.id,
             child,
@@ -489,6 +529,26 @@ impl TraceGroup {
             return Ok(None);
         };
         let id = task.id;
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            match (task.state, task.group_exit) {
+                (_, Some(expected)) if status != expected => return Err(invalid()),
+                (TaskState::Running(step), _) => self.finish_step(id, step)?,
+                (TaskState::Stopped(_), Some(_)) => {}
+                _ => return Err(invalid()),
+            }
+            self.tasks[id.slot] = None;
+            self.release_vfork_parent(id);
+            return Ok(Some(TraceEvent::Exit {
+                task: id,
+                leader: task.leader,
+                status,
+            }));
+        }
+        // Linux retires the marked thread group via exit_group. Any further
+        // nonterminal stop cannot acquire another userspace execution slot.
+        if task.group_exit.is_some() {
+            return Err(invalid());
+        }
         let step = match task.state {
             TaskState::Bootstrap | TaskState::ExpectedNewborn if status == INITIAL_STOP => {
                 if task.state == TaskState::Bootstrap {
@@ -501,12 +561,6 @@ impl TraceGroup {
             TaskState::Running(step) => step,
             _ => return Err(invalid()),
         };
-        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-            self.finish_step(id, step)?;
-            self.tasks[id.slot] = None;
-            self.release_vfork_parent(id);
-            return Ok(Some(TraceEvent::Exit { task: id, status }));
-        }
         if !libc::WIFSTOPPED(status) {
             return Err(invalid());
         }
@@ -559,6 +613,16 @@ impl TraceGroup {
         };
         if !step.accepts(event) {
             return Err(invalid());
+        }
+        if let Some(expected) = task.thread_birth_result {
+            if !matches!(event, TraceEvent::SyscallExit { value, failed: false, .. } if value == i64::from(expected))
+            {
+                return Err(invalid());
+            }
+            self.tasks[id.slot]
+                .as_mut()
+                .expect("trace parent")
+                .thread_birth_result = None;
         }
         match event {
             TraceEvent::Spawn {
@@ -695,6 +759,20 @@ impl TraceGroup {
         }
         ptrace(libc::PTRACE_SYSCALL as u32, task.tid, 0, deliver as usize)?;
         self.set_state(task.id, TaskState::Running(step));
+        if let Step::Syscall {
+            effect: Effect::GroupExit(status),
+            ..
+        } = step
+        {
+            for member in self
+                .tasks
+                .iter_mut()
+                .flatten()
+                .filter(|member| member.leader == task.leader)
+            {
+                member.group_exit = Some(status);
+            }
+        }
         if step.holds_slot() {
             self.exclusive = Some(task.id);
         }
@@ -706,6 +784,9 @@ impl TraceGroup {
     pub(super) fn resume(&mut self, id: TaskId, deliver_signal: bool) -> io::Result<Poll<()>> {
         let result = (|| {
             let (task, stop) = self.stopped(id)?;
+            if task.group_exit.is_some() {
+                return Ok(Poll::Ready(()));
+            }
             let signal = match stop {
                 Stop::Boundary(signal) => signal,
                 Stop::Vfork(_) if !deliver_signal => return Ok(Poll::Pending),

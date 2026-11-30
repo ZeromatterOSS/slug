@@ -15,6 +15,17 @@ use crate::runtime::repository_process_policy::KERNEL_O_LARGEFILE;
 const FUTEX_WAIT_PRIVATE: u64 = (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64;
 // Linux UAPI asm-generic/mman-common.h.
 const MADV_GUARD_INSTALL: libc::c_int = 102;
+const PTHREAD_FLAGS: u64 = (libc::CLONE_VM
+    | libc::CLONE_FS
+    | libc::CLONE_FILES
+    | libc::CLONE_SIGHAND
+    | libc::CLONE_THREAD
+    | libc::CLONE_SYSVSEM
+    | libc::CLONE_SETTLS
+    | libc::CLONE_PARENT_SETTID
+    | libc::CLONE_CHILD_CLEARTID) as u64;
+const CLONE_ARGS_WORDS: usize = 11;
+const CLONE_ARGS_BYTES: usize = CLONE_ARGS_WORDS * size_of::<u64>();
 
 #[derive(Clone, Copy)]
 pub(in super::super) struct OpenCall {
@@ -50,7 +61,8 @@ impl TraceGroup {
         };
         if self.exclusive.is_some()
             || self.tasks.iter().flatten().any(|other| match other.state {
-                TaskState::Stopped(_) | TaskState::Running(Step::FutexWait(_)) => false,
+                TaskState::Stopped(_)
+                | TaskState::Running(Step::FutexWait(_) | Step::PipeIo(..)) => false,
                 TaskState::Running(Step::LocalWait) => other.address_space == task.address_space,
                 _ => true,
             })
@@ -95,6 +107,10 @@ impl ExclusiveEntry<'_> {
         self.call
     }
 
+    pub(in super::super) fn task_id(&self) -> TaskId {
+        self.task.id
+    }
+
     pub(in super::super) fn targets_self(&self, pid: u64) -> bool {
         pid == 0 || pid == self.task.tid as u64
     }
@@ -114,27 +130,63 @@ impl ExclusiveEntry<'_> {
         peek_bytes(self.task.tid, address as usize, bytes)
     }
 
-    /// The selected policy has checked the pipe or child operand. Kernel
-    /// copies during the wait may touch only this VM, which has no peer task.
+    /// The selected policy has checked the pipe or child operand. Scalar
+    /// pipe reads declare their output range through the kernel exit stop.
     pub(in super::super) fn park_local(mut self) -> io::Result<()> {
-        if !matches!(
-            libc::c_long::from(self.call.number),
-            libc::SYS_read
-                | libc::SYS_readv
-                | libc::SYS_write
-                | libc::SYS_writev
-                | libc::SYS_poll
-                | libc::SYS_wait4
-        ) || self
-            .group
-            .tasks
-            .iter()
-            .flatten()
-            .any(|task| task.id != self.task.id && task.address_space == self.task.address_space)
+        let step = match libc::c_long::from(self.call.number) {
+            libc::SYS_read => {
+                let [_, address, length, ..] = self.call.args;
+                let output = (length != 0)
+                    .then(|| WriteRange::new(address, length))
+                    .transpose()?;
+                Step::PipeIo(self.call, output)
+            }
+            libc::SYS_write | libc::SYS_writev => Step::PipeIo(self.call, None),
+            libc::SYS_readv | libc::SYS_poll | libc::SYS_wait4
+                if !self.group.tasks.iter().flatten().any(|task| {
+                    task.id != self.task.id && task.address_space == self.task.address_space
+                }) =>
+            {
+                Step::LocalWait
+            }
+            _ => return Err(invalid()),
+        };
+        self.group.start_step(self.task, step, 0)?;
+        self.decided = true;
+        Ok(())
+    }
+
+    pub(in super::super) fn spawn_thread(mut self) -> io::Result<()> {
+        let [address, size, ..] = self.call.args;
+        if self.call.number != libc::SYS_clone3 as u32
+            || size != CLONE_ARGS_BYTES as u64
+            || !self.group.tasks.iter().any(Option::is_none)
         {
             return Err(invalid());
         }
-        self.group.start_step(self.task, Step::LocalWait, 0)?;
+        let mut bytes = [0; CLONE_ARGS_BYTES];
+        self.read_bytes(address, &mut bytes)?;
+        let words = std::array::from_fn(|index| {
+            let start = index * size_of::<u64>();
+            u64::from_ne_bytes(bytes[start..start + size_of::<u64>()].try_into().unwrap())
+        });
+        let (parent_tid, child_tid) = pthread_tid_words(words)?;
+        // The guarded copy and the parent's TID write precede any admitted
+        // newborn execution. Clear-TID remains a live writer until reap.
+        self.check_memory(parent_tid, 4)?;
+        self.check_memory(child_tid.start, 4)?;
+        self.group.start_step(
+            self.task,
+            Step::Syscall {
+                number: self.call.number,
+                effect: Effect::Birth(BirthMemory {
+                    shared: true,
+                    thread: true,
+                    clear_tid: Some(child_tid),
+                }),
+            },
+            0,
+        )?;
         self.decided = true;
         Ok(())
     }
@@ -452,6 +504,74 @@ impl Drop for ExclusiveEntry<'_> {
     fn drop(&mut self) {
         if !self.decided {
             self.group.begin_retirement();
+        }
+    }
+}
+
+fn pthread_tid_words(words: [u64; CLONE_ARGS_WORDS]) -> io::Result<(u64, WriteRange)> {
+    let [
+        flags,
+        pidfd,
+        child_tid,
+        parent_tid,
+        signal,
+        stack,
+        stack_size,
+        tls,
+        set_tid,
+        set_tid_size,
+        cgroup,
+    ] = words;
+    if flags != PTHREAD_FLAGS
+        || (pidfd != 0 && pidfd != parent_tid)
+        || [signal, set_tid, set_tid_size, cgroup] != [0; 4]
+        || [parent_tid, child_tid]
+            .into_iter()
+            .any(|word| word == 0 || word % 4 != 0)
+        || stack == 0
+        || tls == 0
+    {
+        return Err(invalid());
+    }
+    WriteRange::new(stack, stack_size)?;
+    Ok((parent_tid, WriteRange::new(child_tid, 4)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_pthread_clone_args_reject_extra_authority() {
+        let args = [
+            PTHREAD_FLAGS,
+            0x4020,
+            0x4010,
+            0x4020,
+            0,
+            0x1000,
+            0x2000,
+            0x4000,
+            0,
+            0,
+            0,
+        ];
+        let (parent, child) = pthread_tid_words(args).unwrap();
+        assert_eq!(parent, 0x4020);
+        assert_eq!((child.start, child.end), (0x4010, 0x4014));
+        for (field, value) in [
+            (0, PTHREAD_FLAGS | libc::CLONE_UNTRACED as u64),
+            (0, PTHREAD_FLAGS | libc::CLONE_PIDFD as u64),
+            (2, 0x4011),
+            (4, libc::SIGCHLD as u64),
+            (6, u64::MAX),
+            (8, 0x4030),
+            (9, 1),
+            (10, 7),
+        ] {
+            let mut invalid = args;
+            invalid[field] = value;
+            assert!(pthread_tid_words(invalid).is_err());
         }
     }
 }

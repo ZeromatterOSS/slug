@@ -1,4 +1,5 @@
 //! Inactive selected execution in the assembled workspace.
+use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
@@ -32,6 +33,7 @@ use descriptors::Kind as DescriptorKind;
 
 const STAGE: u64 = 21;
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
+use super::setup::MAX_PAYLOAD_TASKS;
 
 const STATX_MASK: u64 = (libc::STATX_BASIC_STATS | libc::STATX_BTIME) as u64;
 
@@ -141,14 +143,14 @@ fn denied() -> io::Error {
 }
 
 fn schedule(
-    ready: &mut [Option<(trace::TaskId, bool)>; 2],
+    ready: &mut VecDeque<(trace::TaskId, bool)>,
     task: trace::TaskId,
     signal: bool,
 ) -> io::Result<()> {
-    *ready
-        .iter_mut()
-        .find(|slot| slot.is_none())
-        .ok_or_else(denied)? = Some((task, signal));
+    if ready.len() >= MAX_PAYLOAD_TASKS || ready.iter().any(|(queued, _)| *queued == task) {
+        return Err(denied());
+    }
+    ready.push_back((task, signal));
     Ok(())
 }
 
@@ -165,13 +167,13 @@ fn supervise(
     let mut descriptors = Descriptors::new();
     let mut main = None;
     let mut descendant: Option<Descendant> = None;
-    let mut ready = [None; 2];
+    let mut ready = VecDeque::with_capacity(MAX_PAYLOAD_TASKS);
     loop {
         match group.poll()? {
             Poll::Pending => {
-                if let Some((task, signal)) = ready[0] {
+                if let Some((task, signal)) = ready.front().copied() {
                     if group.resume(task, signal)?.is_ready() {
-                        ready[0] = ready[1].take();
+                        ready.pop_front();
                         continue;
                     }
                 }
@@ -182,9 +184,25 @@ fn supervise(
                 schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::Initial(task))
-                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+                if descendant
+                    .as_ref()
+                    .is_some_and(|child| group.leader(task) == Some(child.task)) =>
             {
                 schedule(&mut ready, task, false)?;
+            }
+            Poll::Ready(TraceEvent::Spawn {
+                parent,
+                child,
+                kind: Birth::Clone,
+                stopped,
+            }) if descendant.as_ref().is_some_and(|owner| {
+                group.leader(parent) == Some(owner.task) && group.leader(child) == Some(owner.task)
+            }) =>
+            {
+                if stopped {
+                    schedule(&mut ready, child, false)?;
+                }
+                schedule(&mut ready, parent, false)?;
             }
             Poll::Ready(TraceEvent::Spawn {
                 parent,
@@ -218,21 +236,25 @@ fn supervise(
                 task,
                 value,
                 failed,
-            }) if descendant.as_ref().is_some_and(|child| child.task == task) => {
+            }) if descendant
+                .as_ref()
+                .is_some_and(|child| group.leader(task) == Some(child.task)) =>
+            {
                 descendant
                     .as_mut()
                     .unwrap()
-                    .child_syscall_exit(&group, value, failed)?;
+                    .child_syscall_exit(&group, task, value, failed)?;
                 schedule(&mut ready, task, false)?;
             }
             Poll::Ready(TraceEvent::SyscallEntry(task)) => {
+                let owner = group.leader(task);
                 let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
                     return Err(denied());
                 };
                 if main != Some(task) {
                     descendant
                         .as_mut()
-                        .filter(|child| child.task == task)
+                        .filter(|child| owner == Some(child.task))
                         .ok_or_else(denied)?
                         .admit(entry, broker, scratch)?;
                 } else if !running {
@@ -286,12 +308,25 @@ fn supervise(
                     .signal(&group, task)?;
                 schedule(&mut ready, task, true)?;
             }
-            Poll::Ready(TraceEvent::Exit { task, status })
-                if descendant.as_ref().is_some_and(|child| child.task == task) =>
+            Poll::Ready(TraceEvent::Exit {
+                task,
+                leader,
+                status,
+            }) if descendant
+                .as_ref()
+                .is_some_and(|child| child.task == leader) =>
             {
-                descendant.as_mut().unwrap().exit(status)?;
+                ready.retain(|(queued, _)| *queued != task);
+                if task == leader {
+                    if group.has_group_members(leader) {
+                        return Err(denied());
+                    }
+                    descendant.as_mut().unwrap().exit(status)?;
+                } else if !libc::WIFEXITED(status) {
+                    return Err(denied());
+                }
             }
-            Poll::Ready(TraceEvent::Exit { task, status })
+            Poll::Ready(TraceEvent::Exit { task, status, .. })
                 if main == Some(task)
                     && running
                     && libc::WIFEXITED(status)
@@ -401,6 +436,7 @@ fn admit(
         libc::SYS_poll => return descriptors.poll(entry),
         libc::SYS_sched_getaffinity if entry.targets_self(arg0) && (1..=4096).contains(&arg1) => {}
         libc::SYS_sigaltstack if arg0 == 0 || arg1 == 0 => {}
+        libc::SYS_prctl if arg0 == libc::PR_SET_NAME as u64 && arg1 != 0 => {}
         libc::SYS_getcwd if (1..=OPEN_PATH_BYTES as u64).contains(&arg1) => {}
         // The two captured streams are pipes. Terminal probes on them
         // return the kernel's ENOTTY without exposing an ambient terminal.
@@ -411,6 +447,9 @@ fn admit(
         libc::SYS_futex
             if arg1 == (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as u64
                 && arg2 <= i32::MAX as u64 => {}
+        libc::SYS_futex if arg1 == (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64 => {
+            return entry.park_futex();
+        }
         libc::SYS_brk
         | libc::SYS_mprotect
         | libc::SYS_munmap

@@ -98,6 +98,7 @@ pub(super) struct Writers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BirthMemory {
     pub(super) shared: bool,
+    pub(super) thread: bool,
     pub(super) clear_tid: Option<WriteRange>,
 }
 
@@ -105,6 +106,7 @@ pub(super) struct BirthMemory {
 pub(super) enum Effect {
     None,
     Birth(BirthMemory),
+    GroupExit(i32),
     ClearTid(Option<WriteRange>),
     Rseq,
     RobustList(Option<NonZeroU64>),
@@ -120,6 +122,7 @@ impl Effect {
         match i64::from(call.number) {
             libc::SYS_fork | libc::SYS_vfork => Ok(Self::Birth(BirthMemory {
                 shared: i64::from(call.number) == libc::SYS_vfork,
+                thread: false,
                 clear_tid: None,
             })),
             libc::SYS_clone => {
@@ -133,9 +136,11 @@ impl Effect {
                 };
                 Ok(Self::Birth(BirthMemory {
                     shared: first & libc::CLONE_VM as u64 != 0,
+                    thread: first & libc::CLONE_THREAD as u64 != 0,
                     clear_tid,
                 }))
             }
+            libc::SYS_exit_group => Ok(Self::GroupExit(((first & 0xff) << 8) as i32)),
             libc::SYS_futex if !robust::admits_futex_operation(second) => Err(invalid()),
             libc::SYS_set_tid_address => Ok(Self::ClearTid(WriteRange::tid_word(first)?)),
             libc::SYS_rseq => Ok(Self::Rseq),
@@ -236,6 +241,10 @@ impl TraceGroup {
                         .into_iter()
                         .flatten()
                         .any(|writer| writer.overlaps(range))
+                    || matches!(
+                        task.state,
+                        TaskState::Running(Step::PipeIo(_, Some(writer))) if writer.overlaps(range)
+                    )
             })
     }
 }
@@ -290,6 +299,7 @@ mod tests {
             .unwrap(),
             Effect::Birth(BirthMemory {
                 shared: true,
+                thread: false,
                 clear_tid: Some(WriteRange {
                     start: 0x4000,
                     end: 0x4004

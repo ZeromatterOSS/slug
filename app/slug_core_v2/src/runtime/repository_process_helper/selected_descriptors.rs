@@ -34,7 +34,7 @@ enum Change {
 
 pub(super) struct Descriptors {
     slots: [Slot; FD_LIMIT as usize],
-    pending: Option<Change>,
+    pending: Option<(trace::TaskId, Change)>,
 }
 
 impl Descriptors {
@@ -218,8 +218,9 @@ impl Descriptors {
         if self.pending.is_some() {
             return Err(denied());
         }
+        let task = entry.task_id();
         entry.allow()?;
-        self.pending = Some(change);
+        self.pending = Some((task, change));
         Ok(())
     }
 
@@ -230,7 +231,14 @@ impl Descriptors {
         value: i64,
         failed: bool,
     ) -> io::Result<()> {
-        let Some(change) = self.pending.take().filter(|_| !failed) else {
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|(owner, _)| *owner != task)
+        {
+            return Ok(());
+        }
+        let Some((_, change)) = self.pending.take().filter(|_| !failed) else {
             return Ok(());
         };
         match change {
