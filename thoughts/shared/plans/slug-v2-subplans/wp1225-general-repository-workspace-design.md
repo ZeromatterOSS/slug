@@ -438,8 +438,10 @@ the certificate. Other sources hash the stream. Both copy all bytes through
 EOF, recheck the FD and name, and verify the staged size and mode. The pinned
 Query hashes 6 MB during copying. Configured evaluation still stops before
 `CrateInfo`. The sampled run also reproduces the Kotlin registration refusal
-at the function-owner reference payload storage forecast. Check the reference
-plan's allocation forecast against the distinct storage it owns.
+at the function-owner reference payload storage forecast. The bounded
+[descriptor memo][descriptor-memo] admits every lookup and each growth before
+allocation. The pinned 476-reference owner uses one distinct memo entry.
+Both configured reruns admit the owner and reach the original work deadline.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -520,6 +522,7 @@ plan's allocation forecast against the distinct storage it owns.
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
+[descriptor-memo]: wp1225-function-owner-descriptor-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json

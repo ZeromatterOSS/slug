@@ -27,8 +27,10 @@ check requested root associations. [Exact File replay][file-replay] shares the
 recorded body. [Locked Query and Generate][query-preparation] pass.
 [Function-owner admission][function-owner-admission] charges actual rows.
 The [bounded catalog memo][catalog-memo] addresses the intermittent registered
-toolchain refusal under the 64 MiB cap. The [configured census][remaining-frontier]
-reaches 75 of 76 required crates with 16 diagnostic DICE workers. [Focused
+toolchain refusal under the 64 MiB cap. The [descriptor memo][descriptor-memo]
+grows for distinct allocations and retains every ordinal. The [configured
+census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
+DICE workers. [Focused
 lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
@@ -196,6 +198,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
+[descriptor-memo]: wp1225-function-owner-descriptor-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json

@@ -1,0 +1,179 @@
+{
+  "base": "c772b0f4f65d2ae32f59e5e990d313591ea34c3d",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-selected-image-copy-digest.json",
+  "scope": "Exact pinned Git crate. Locked nightly-2025-09-14 O3. Original 27-second work and 3-second cleanup. Native Archive progress stays serial. Sixteen DICE workers are diagnostic.",
+  "contract": "Bound the transient descriptor memo by actual distinct allocations. Charge lookup work and old/new storage before growth. Retain all ordinal rows, complete structural comparisons, foreign allocations and the original 64 MiB limit.",
+  "regression_control": {
+    "exit": 101,
+    "selected": 1,
+    "passed": 0,
+    "reason": "The O3 fixed preallocation refuses 476 visits to one descriptor at the new exact joint byte boundary.",
+    "stdout": [
+      1043,
+      "978a3cf5b582da5d21cad38e5715eafdc0732d1340bfdb2183f09e8ec03ff802"
+    ]
+  },
+  "ordinary_o3": {
+    "slug_loading_v2": {
+      "selected": 171,
+      "passed": 171,
+      "selection_sha256": "9ae91ec03e377b55648111ace38ff4847ab380dd4d818451cb1e7d04d1a7306e",
+      "stdout": [
+        299,
+        "7f3ca6debed83a9148e8314f7139d105879bb912958d4cae0793144b9be15ae1"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "selected": 4,
+      "passed": 4,
+      "selection_sha256": "59afbf00a846c8307a4376096bcaba817058b4fa629a5b97645f4c1a4ca8b65f",
+      "stdout": [
+        120,
+        "46868eb80cbe50a63bc72b534f7b4eebdd537ac1017baf60b442dac61d06fdc9"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "installed_o3": {
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "sha256": "849c9338b94794d32c926788820b763d90ce9f60ffd6f31fa9af0b4038d1f912",
+    "checks": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies"
+    ]
+  },
+  "descriptor_memo_columns": [
+    "reference_visits",
+    "distinct_allocations",
+    "prior_fixed_forecast_bytes",
+    "new_cumulative_backing_bytes",
+    "reference_work_bytes",
+    "reference_work_records"
+  ],
+  "owner_admission_columns": [
+    "rows",
+    "references",
+    "retained_bytes",
+    "construction_bytes"
+  ],
+  "isolated_registration": {
+    "exit": 0,
+    "elapsed_ms": 3454,
+    "descriptor_memo_476": [
+      [
+        476,
+        1,
+        108766,
+        20,
+        10351729,
+        43480
+      ]
+    ],
+    "memo_samples": 33,
+    "owner_admission": [
+      [
+        118,
+        476,
+        56642840,
+        10352005
+      ]
+    ],
+    "stdout": [
+      300,
+      "8826587278829086415d19e727509521493fc77c9f01b6fd15a2c1048ba865d7"
+    ],
+    "stderr": [
+      2082,
+      "0a4a57b1a69b05c75797fc8984d6afcfd92577b7d18d03e76d5e278ecd3c1667"
+    ],
+    "registered_labels": 283
+  },
+  "configured": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27350,
+      "descriptor_memo_476": [
+        [
+          476,
+          1,
+          108766,
+          20,
+          10355821,
+          43480
+        ]
+      ],
+      "memo_samples": 35,
+      "owner_admission": [
+        [
+          118,
+          476,
+          56717964,
+          10356097
+        ]
+      ],
+      "stdout": [
+        809,
+        "40ba9f11ba1092a048207579e841f9785b966d2cd7a741a6c56d12d53a9ae907"
+      ],
+      "stderr": [
+        10754,
+        "db94ec4c0236d181ae3a7cf2be70c42b4268bb510e2f5e830ceb8e77a7e2a437"
+      ],
+      "adopted_crates": 41,
+      "terminal_stage": "graph",
+      "provider_rows": 0,
+      "terminal": "SourceService(WorkDeadline)"
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27362,
+      "descriptor_memo_476": [
+        [
+          476,
+          1,
+          108766,
+          20,
+          10356844,
+          43480
+        ]
+      ],
+      "memo_samples": 35,
+      "owner_admission": [
+        [
+          118,
+          476,
+          56736745,
+          10357120
+        ]
+      ],
+      "stdout": [
+        809,
+        "b0db8618abe79c87e7496f02002ef37210f872ac9fdf5d973d8bd4a0a2e40fcf"
+      ],
+      "stderr": [
+        10256,
+        "8da7e63611d215162cd12b3097e7d7c82e7ab559fdb05eac46a2c2516af92240"
+      ],
+      "adopted_crates": 53,
+      "terminal_stage": "graph",
+      "provider_rows": 0,
+      "terminal": "SourceService(WorkDeadline)"
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/descriptor-memo-storage.cwwUJX"
+}
