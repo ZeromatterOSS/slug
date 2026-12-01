@@ -279,6 +279,51 @@ fn codec_workspace_bounds_preserve_admission_and_cover_lz4_tables() {
 }
 
 #[test]
+fn packed_comparison_caches_only_a_complete_ordered_digest() {
+    use sha2::Digest;
+
+    let bytes = noise(CHUNK + 11);
+    let body = packed(&bytes);
+    let Repr::Packed(data) = &body.0 else {
+        unreachable!()
+    };
+    let (matched, digest) = body
+        .with_prefetched_verification_digest(|_| None::<()>, |compare| compare(0, &bytes[..CHUNK]));
+    assert!(matched);
+    assert_eq!(digest, None);
+    let (matched, digest) = body.with_prefetched_verification_digest(
+        |_| None::<()>,
+        |compare| compare(CHUNK, &bytes[CHUNK..]) && compare(0, &bytes[..CHUNK]),
+    );
+    assert!(matched);
+    assert_eq!(digest, None);
+    let (matched, digest) = body.with_prefetched_verification_digest(
+        |_| None::<()>,
+        |compare| compare(0, &bytes[..CHUNK]) && compare(CHUNK, &[bytes[CHUNK] ^ 1; 11]),
+    );
+    assert!(!matched);
+    assert_eq!(digest, None);
+    assert!(data.verified_sha256.get().is_none());
+
+    let alias = body.clone();
+    let (matched, digest) = alias.with_prefetched_verification_digest(
+        |_| None::<()>,
+        |compare| compare(0, &bytes[..CHUNK]) && compare(CHUNK, &bytes[CHUNK..]),
+    );
+    let expected: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    assert!(matched);
+    assert_eq!(digest, Some(expected));
+    assert_eq!(data.verified_sha256.get(), Some(&expected));
+
+    let (matched, digest) = body.with_prefetched_verification_digest(
+        |_| None::<()>,
+        |compare| compare(CHUNK, &[bytes[CHUNK] ^ 1; 11]),
+    );
+    assert!(!matched);
+    assert_eq!(digest, Some(expected));
+}
+
+#[test]
 fn independent_valid_block_storage_flags_do_not_enter_content_equality_or_hash() {
     let bytes = vec![0; CHUNK];
     let compressed = packed(&bytes);

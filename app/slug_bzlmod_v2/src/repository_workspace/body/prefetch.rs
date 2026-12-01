@@ -5,6 +5,9 @@ use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::sync_channel;
 use std::thread;
 
+use sha2::Digest;
+use sha2::Sha256;
+
 use super::range_comparison::block_bytes;
 use super::range_comparison::compare_ranges;
 use super::*;
@@ -15,6 +18,46 @@ const BUFFER_BYTES: usize = STRIPE_BLOCKS * CHUNK;
 const WORKER_STACK_BYTES: usize = 256 * 1024;
 
 impl RepositoryWorkspaceBody {
+    /// Run the same range comparisons and supply the pure packed-body SHA-256.
+    /// An uncached digest requires a complete, ordered match. A cached digest
+    /// conveys no result about the caller's current file or range comparisons.
+    #[doc(hidden)]
+    pub fn with_prefetched_verification_digest<R, Credit>(
+        &self,
+        admit_worker: impl FnOnce(usize) -> Option<Credit>,
+        callback: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
+    ) -> (R, Option<[u8; 32]>) {
+        let Repr::Packed(data) = &self.0 else {
+            return (
+                self.with_prefetched_range_comparison(admit_worker, callback),
+                None,
+            );
+        };
+        if let Some(&digest) = data.verified_sha256.get() {
+            return (
+                self.with_prefetched_range_comparison(admit_worker, callback),
+                Some(digest),
+            );
+        }
+        let mut offset = Some(0);
+        let mut hash = Sha256::new();
+        let result = self.with_prefetched_range_comparison(admit_worker, |compare| {
+            callback(&mut |start, bytes| {
+                let matched = compare(start, bytes);
+                offset = if matched && offset == Some(start) {
+                    hash.update(bytes);
+                    start.checked_add(bytes.len())
+                } else {
+                    None
+                };
+                matched
+            })
+        });
+        let digest = (offset == Some(data.logical))
+            .then(|| *data.verified_sha256.get_or_init(|| hash.finalize().into()));
+        (result, digest)
+    }
+
     /// Compare ranges as in `with_range_comparison`, with optional lookahead
     /// for an ordered stream over a large packed body. Admit the requested
     /// worker stack before starting a helper. The caller's existing decode

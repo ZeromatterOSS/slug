@@ -388,8 +388,10 @@ reaches the work deadline with the optional stage observer disabled. The
 [six initial XZ inputs and five replays][query-preparation] are covered by the
 [current O3 profiles][critical-profile]. Each initial input has one XZ block.
 Sealed comparison and realization account for most attributed SHA-256 samples.
-Count repeated packed body allocations before changing either proof. Keep the
-provider comparison on the original clock before comparative timing.
+The [packed-body census and proof][packed-seal-digest] find about 1 GB of
+repeat seal hashing. Each charged packed owner stores a digest earned by a
+complete ordered byte comparison. Current file, scope and frame checks keep
+their existing authority. Realization keeps its original hash stream.
 
 The [exact target closure][configured-dependencies] has 17 Slug crates and
 59 rules_rust helper crates. Bazel's `somepath` reaches Smallvec through
@@ -625,6 +627,7 @@ working directory and cumulative history before exact replay comparison.
 [selected-entry-defer]: wp1225-selected-entry-defer.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
+[packed-seal-digest]: wp1225-packed-seal-digest.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

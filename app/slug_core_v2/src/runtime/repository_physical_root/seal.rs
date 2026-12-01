@@ -3,8 +3,6 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use sha2::Digest;
-use sha2::Sha256;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_workspace_v2::FileContentDigest;
 
@@ -248,25 +246,27 @@ fn verify_impl(
                 }
                 let mut offset = 0usize;
                 let mut mismatch = false;
-                let mut sha = (frames.is_some() && body.raw_arc().is_none()).then(Sha256::new);
-                let resources = frames.as_ref().map(|(_, resources)| resources.as_ref());
-                let captured =
-                    snapshot::body_recovery::compare_with_resources(body, resources, |compare| {
-                        io.read_file_contents(path, &running, |chunk| {
-                            let end = offset.checked_add(chunk.len());
-                            if end.is_none_or(|end| end > body.len() || !compare(offset, chunk)) {
-                                mismatch = true;
-                                return Err(io::Error::other(
-                                    "physical root file differs from final state",
-                                ));
-                            }
-                            if let Some(sha) = &mut sha {
-                                sha.update(chunk);
-                            }
-                            offset = end.unwrap();
-                            Ok(())
-                        })
-                    });
+                let read = |compare: &mut dyn FnMut(usize, &[u8]) -> bool| {
+                    io.read_file_contents(path, &running, |chunk| {
+                        let end = offset.checked_add(chunk.len());
+                        if end.is_none_or(|end| end > body.len() || !compare(offset, chunk)) {
+                            mismatch = true;
+                            return Err(io::Error::other(
+                                "physical root file differs from final state",
+                            ));
+                        }
+                        offset = end.unwrap();
+                        Ok(())
+                    })
+                };
+                let (captured, digest) = if let Some((_, resources)) = frames.as_ref() {
+                    body.with_prefetched_verification_digest(
+                        |stack_bytes| resources.reserve_body_bytes(stack_bytes).ok(),
+                        read,
+                    )
+                } else {
+                    (body.with_range_comparison(read), None)
+                };
                 check(scope, active)?;
                 if mismatch {
                     return Err(PhysicalRootError::Snapshot);
@@ -275,12 +275,11 @@ fn verify_impl(
                 if offset != body.len() || !unchanged(&before, &captured) {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                if let Some(sha) = sha
+                if let Some(digest) = digest
                     && let Some((receipts, resources)) = frames.as_mut()
                 {
-                    let digest =
-                        FileContentDigest::new(sha.finalize().into(), captured.st_size as u64)
-                            .ok_or(PhysicalRootError::Snapshot)?;
+                    let digest = FileContentDigest::new(digest, captured.st_size as u64)
+                        .ok_or(PhysicalRootError::Snapshot)?;
                     receipts.insert(
                         index,
                         ArchiveFileEvidence::Sealed(ArchiveFileFrame {

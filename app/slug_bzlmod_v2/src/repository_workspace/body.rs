@@ -3,6 +3,7 @@ use std::alloc::Layout;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 
 use allocative::Allocative;
@@ -74,6 +75,7 @@ struct Block {
 struct PackedData {
     logical: usize,
     routing: StarlarkHashValue,
+    verified_sha256: OnceLock<[u8; 32]>,
     control: usize,
     native: usize,
     retained: usize,

@@ -1,0 +1,166 @@
+{
+  "base": "e204ee3d5",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. The pinned work and cleanup clocks, native banks and serial Archive remain in force. Sixteen DICE workers are diagnostic.",
+  "baseline": {
+    "method": "Bounded weak owners distinguish exact packed allocations without keeping payloads live. Probe capacity was not reached. Count completed comparisons and workspace hash input in separate routes.",
+    "route_order": [
+      "seal",
+      "workspace_realization"
+    ],
+    "columns": [
+      "body_occurrences",
+      "bytes",
+      "same_owner_repeats",
+      "same_owner_repeat_bytes"
+    ],
+    "1": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "966ddd71f8e3595850e2d734df14b92eaa282af4109fe02e64c64d2e97485065"
+        ],
+        "stderr": [
+          4782,
+          "734145cd4d1267231bf50d7365a330ab47032f495590b0f3e63fd6ba879b7bad"
+        ]
+      },
+      "before_configured": [
+        [
+          145,
+          819834648,
+          7,
+          188636979
+        ],
+        [
+          145,
+          819834648,
+          7,
+          188636979
+        ]
+      ],
+      "configured": [
+        [
+          2206,
+          841875096,
+          185,
+          812520278
+        ],
+        [
+          2759,
+          844032084,
+          195,
+          812535375
+        ]
+      ]
+    },
+    "16": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "cafe1c6bd0fdc8054de80c944503d0b2cb27799286705e7215e64dc6ad24ffae"
+        ],
+        "stderr": [
+          4848,
+          "da4df8cd18df11311067889d1c993fa100916a0c053454661cc1afd59023dcb4"
+        ]
+      },
+      "before_configured": [
+        [
+          145,
+          819834648,
+          7,
+          188636979
+        ],
+        [
+          145,
+          819834648,
+          7,
+          188636979
+        ]
+      ],
+      "configured": [
+        [
+          3012,
+          850990414,
+          188,
+          812546210
+        ],
+        [
+          3565,
+          853147402,
+          198,
+          812561307
+        ]
+      ]
+    }
+  },
+  "candidate": {
+    "contract": "One SHA-256 slot in the charged packed allocation. Only the complete ordered byte comparison can fill it. Archive receipts still require fresh read, frame and scope checks. The workspace source-identity stream is unchanged.",
+    "passed": {
+      "bzlmod": 96,
+      "core": 37,
+      "installed_replay_or_cleanup": 3,
+      "installed_archive": 2
+    },
+    "installed_archive": {
+      "synthetic": {
+        "exit": 0,
+        "stdout": [
+          291,
+          "7fac401e4200beab04a64e577b4ed13986e28dce073433f77d19dd8f8959200f"
+        ],
+        "stderr": [
+          0,
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ]
+      },
+      "pinned_rustc": {
+        "exit": 0,
+        "stdout": [
+          291,
+          "5c269ceaee9641e5b726024deacde750ae445758ae3dc62d0040b2298973f2b9"
+        ],
+        "stderr": [
+          0,
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ]
+      }
+    },
+    "pinned": {
+      "1": {
+        "exit": 101,
+        "terminal": "SourceService(WorkDeadline)",
+        "raw": {
+          "stdout": [
+            809,
+            "0b172f0352ac6d326e8c4eb9a4e723a960278679485c8ec5f7db64a40572ba15"
+          ],
+          "stderr": [
+            4619,
+            "fab6b9cf1813d06d4eedc56e6e598422cacd6b6f931b2f89f0f8babecb44a63e"
+          ]
+        }
+      },
+      "16": {
+        "exit": 101,
+        "terminal": "SourceService(WorkDeadline)",
+        "raw": {
+          "stdout": [
+            809,
+            "128bdba878dab76fa83978feb12a9839c64628de4ead15534d64357315bde1dd"
+          ],
+          "stderr": [
+            4619,
+            "e341c5584400fae683cadb9236baf630c24635c58aa574b0e81fc4199c109f15"
+          ]
+        }
+      }
+    }
+  }
+}

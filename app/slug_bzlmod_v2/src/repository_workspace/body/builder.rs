@@ -101,6 +101,7 @@ impl RepositoryWorkspaceBodyBuilder {
         let data = PackedData {
             logical: self.expected,
             routing: self.routing.finish_small(),
+            verified_sha256: Default::default(),
             control,
             native,
             retained,
