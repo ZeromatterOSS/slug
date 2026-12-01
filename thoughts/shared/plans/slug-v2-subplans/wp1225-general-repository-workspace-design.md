@@ -390,6 +390,14 @@ inputs and five later replays. The unsampled gate run reaches configured
 evaluation with no provider row before the deadline. Complete the provider
 comparison on the same command clock before measuring comparative timings.
 
+The [exact target closure][configured-dependencies] has 17 Slug crates and
+59 rules_rust helper crates. Bazel's `somepath` reaches Smallvec through
+`cargo_toml_env_vars`. One O3 Slug run adopts all 17 Slug crates.
+Another reaches a Starlark function-owner peak refusal during Kotlin
+registration via `@rules_java//java:defs.bzl`. Keep Bazel's registration
+expansion and the 64 MiB cap. Identify the live allocations in the refused
+owner transfer before changing admission.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -466,6 +474,7 @@ comparison on the same command clock before measuring comparative timings.
 [physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [file-replay]: wp1225-file-replay-body-reuse.json
 [query-preparation]: wp1225-pinned-query-preparation.json
+[configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

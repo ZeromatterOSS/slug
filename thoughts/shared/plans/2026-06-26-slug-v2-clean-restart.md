@@ -58,9 +58,9 @@ The layered Archive route passes locked Query and Generate under General.
 Verified local cache input clears the first offline Archive refusal. The pinned
 Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
 issued write clears the Semver refusal within the native caps. The configured
-query reaches graph evaluation and stops at the work deadline before producing
-a comparable provider row.
-[Pinned configured query](./slug-v2-subplans/wp1225-pinned-query-preparation.json).
+query reaches graph evaluation. The O3 trials stop at the work deadline or at
+the function-owner peak during toolchain registration, with no provider row.
+[Pinned configured gate](./slug-v2-subplans/wp1225-pinned-configured-dependencies.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity
 and identify Bazel's cold-server and warm-daemon runs separately.

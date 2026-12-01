@@ -1,0 +1,96 @@
+{
+  "base": "7f6e8aaa3f0b4afb12353a74133f23bf7bcda496",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-pinned-query-preparation.json",
+  "scope": "Bazel 9.2 pinned binary and local mirror. Slug nightly-2025-09-14 release opt_level 3 with test-only markers, target stage 16 and original work, cleanup and native caps.",
+  "bazel": {
+    "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+    "configured_nodes": 3850,
+    "repositories": 89,
+    "slug_crates_repositories": 17,
+    "rules_rust_helper_crate_repositories": 59,
+    "helper_path_labels": [
+      "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+      "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:cargo_toml_env_vars",
+      "@@rules_rust+//cargo/private/cargo_toml_variable_extractor:cargo_toml_variable_extractor",
+      "@@rules_rust+//cargo/3rdparty/crates:cargo-util-schemas",
+      "@@rules_rust++i2+rrc__cargo-util-schemas-0.3.1//:cargo_util_schemas",
+      "@@rules_rust++i2+rrc__url-2.5.4//:url",
+      "@@rules_rust++i2+rrc__idna-1.0.3//:idna",
+      "@@rules_rust++i2+rrc__smallvec-1.13.2//:smallvec"
+    ],
+    "registration_source": "Bazel 9.2.0 RegisteredToolchainsFunction expands patterns and configures declarations before SingleToolchainResolutionFunction filters by type."
+  },
+  "slug": {
+    "first_original_workspace_terminal": "SourceService(WorkDeadline)",
+    "first_original_workspace_shared_slug_crates": 17,
+    "second_original_workspace_terminal": "Analysis registration refusal while loading the Kotlin toolchain through @rules_java//java:defs.bzl.",
+    "second_original_workspace_configured_finish_us": 16557456,
+    "second_original_workspace_general_adoptions": 52,
+    "configured_provider_rows": 0,
+    "joint_peak_bytes": 67154713,
+    "joint_peak_limit_bytes": 67108864,
+    "joint_peak_context": "FunctionOwner / NativeTransfer / NativeRetained",
+    "joint_peak_fields": {
+      "logical_records": 51958,
+      "logical_bytes": 56507856,
+      "scratch_records": 50153,
+      "scratch_bytes": 10646857,
+      "extra_bytes": 0
+    },
+    "isolated_copy_first_attempt": "Backing refusal during initial preparation. The original workspace reached configured evaluation in both sequenced observations.",
+    "owner_attribution_followup": "Reached the work deadline after passing the observed Kotlin loading frontier. The function-owner refusal is intermittent in the pinned runs."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-configured-dependencies.kKltTt",
+  "raw": {
+    "full/bazel-deps.stdout": [
+      4827,
+      "470d081eca08169b687b3cf0a5c1ce4f450b2f7ec9f7f287b370316286188293"
+    ],
+    "full/bazel-deps.stderr": [
+      1222,
+      "fd52331ec67eb08502e2da02120bc8a451bced53334e6c52b66491c265a616d2"
+    ],
+    "bazel-helper-path.stdout": [
+      576,
+      "00f789cb564edcbf230d0d517b389196905538695d7f67814b00dbe906bc3c3e"
+    ],
+    "bazel-helper-path.stderr": [
+      1149,
+      "18c5a8ef4cc70e75855e4d14475366afb1b808622c3b15bdba01af437b07c28a"
+    ],
+    "slug.stderr": [
+      6735,
+      "56ec04b5519c9471192fe7a7a322c2b1abb93ce29ac1ee9dd2e0760541c0825a"
+    ],
+    "slug.json": [
+      750,
+      "39a15c21b270f2fc3e062ea079291a79227701c506c594f89332fd9afe62d252"
+    ],
+    "full/slug.stdout": [
+      809,
+      "e68d05f5808d967f505fa201e2e3e0d71b60680d7ba6115808d28e9cdfc7dd51"
+    ],
+    "full/slug.stderr": [
+      9420,
+      "837d910881a157e3f96d9094591d3d54ddf956752b31102c0d3c6ca16e93e99b"
+    ],
+    "full/slug.json": [
+      750,
+      "f1d4493c54fb17884a9115feb8a4485abcf3b28e2cff619d75415d948cdc6f81"
+    ],
+    "isolated-stage16/phase-target-16.stderr": [
+      915,
+      "060e320b442d235d718b020a5205fc8ee7156d39196bc603a921972c887ae8fa"
+    ],
+    "owner/slug.stderr": [
+      13310,
+      "bdf126e0378f37094cc09165db5878725b46d04f32e17c4b264fc37810c1ad71"
+    ],
+    "owner/slug.json": [
+      750,
+      "ceb11f98f55f0c70d332beb9379f62028630c9c032261ba5a454d0b6540cf225"
+    ]
+  }
+}
