@@ -1,0 +1,238 @@
+{
+  "base": "2cef44150",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-configured-detector-retirement.json",
+  "scope": "Slug-native traversal scratch. Original pinned query and 27-second work plus 3-second cleanup. Native Archive stays serial. O3 profiles at 79 Hz and 16 diagnostic workers. Unsampled replays use the same O3 test harness.",
+  "contract": "Accumulate valid child rows by full demand identity. Consume children in traversal order, preserve the first owner of equal observations and detect the first sorted conflict. Freeze the accepted prefix on the first semantic error. Construct the sorted epoch once at completion.",
+  "compile": {
+    "test_build": "1m 55s",
+    "cli_seconds": 44
+  },
+  "o3": {
+    "slug_loading_v2": {
+      "count": 57,
+      "summary": "test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 1191 filtered out; finished in 0.09s",
+      "stdout": [
+        6104,
+        "30f716a5f6cb7d223604d329e88c20c0d22c65633150d79aee52cf661f72ba6c"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "count": 4,
+      "summary": "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1428 filtered out; finished in 0.12s",
+      "stdout": [
+        599,
+        "23eea763a6488a377cb0e384c477fe448c5e2e0faf355e3eb70ff63fade4c28a"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "installed": {
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_analysis_v2": "3",
+      "slug_core_v2": "3",
+      "slug_loading_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "tests": [
+      {
+        "test": "installed_selected_replay_survives_configured_writer_handoff",
+        "exit": 0,
+        "elapsed_ms": 128,
+        "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.13s"
+      },
+      {
+        "test": "configured_completed_process_replays_with_source_dependencies",
+        "exit": 0,
+        "elapsed_ms": 179,
+        "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.18s"
+      },
+      {
+        "test": "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+        "exit": 0,
+        "elapsed_ms": 61,
+        "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.06s"
+      }
+    ],
+    "sha256": "89ffc50266f5bbf4b64995af8355db1472ead7115f68aa5990ea1f427c90a08a"
+  },
+  "pinned_stock_workers": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27357,
+      "prepared_us": 10402023,
+      "configured_start_us": 12200310,
+      "adopted": 54,
+      "missing_without_operation": 22,
+      "stdout_stderr": {
+        "configured.stdout": [
+          809,
+          "5adad3ef4cd17b50919462e9910cd9ee8a7a405467641feb5252656c27e18ba4"
+        ],
+        "configured.stderr": [
+          8382,
+          "63b534d749c73eb8b3bcc7b6ceb1338f5057b43524746a46fbb35da4e9e7f33a"
+        ]
+      },
+      "provider": null,
+      "terminal": [
+        "SourceService(WorkDeadline)",
+        "graph"
+      ]
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 25318,
+      "prepared_us": 10278104,
+      "configured_start_us": 11967676,
+      "adopted": 76,
+      "missing_without_operation": 0,
+      "stdout_stderr": {
+        "configured.stdout": [
+          809,
+          "0d73d1a1459e4a29c7098cc7742faa69fec23ecbedbe7897386e20bdb1ddcdd4"
+        ],
+        "configured.stderr": [
+          9133,
+          "17fc38f53f4d15a364903faa5885f1fdbe48c99b7eebb1703fe0c63103af1de1"
+        ]
+      },
+      "provider": null,
+      "terminal": [
+        "PublicationOwnerRetainedVisitRefusal",
+        "acceptance"
+      ],
+      "publication": {
+        "rule": "@@rules_rust++i2+rrc__serde_core-1.0.228//:serde_core",
+        "visits": 139550,
+        "limit": 131072,
+        "imported": 80588,
+        "shared": 13606
+      }
+    }
+  },
+  "profiles": {
+    "baseline": {
+      "exit": 101,
+      "elapsed_ms": 27398,
+      "prepared_us": 10861497,
+      "configured_start_us": 12597649,
+      "adopted": 54,
+      "missing_without_operation": 12,
+      "stdout_stderr": {
+        "configured.stdout": [
+          809,
+          "8536ead32a1f606dd8014c262992cca32b879abd53b77c4b23b546c295e6f5ae"
+        ],
+        "configured.stderr": [
+          8560,
+          "2ebe4b3dc25677d96fb2bff77df78c899baa666405d8617fdedb1d61fe418551"
+        ]
+      },
+      "provider": null,
+      "terminal": [
+        "SourceService(WorkDeadline)",
+        "trusted_operation"
+      ],
+      "prepare_samples": [
+        616,
+        284
+      ],
+      "configured_samples": 1331,
+      "published_glob_epoch_chain_samples": 128,
+      "perf": {
+        "preparation-and-configured-retirement-configured.prepare.perf.data": [
+          157876,
+          "7d6df76b59e815d584180dd9d965f73ee176a4509229b652658c2d39a917f47f"
+        ],
+        "preparation-and-configured-retirement-configured.configured.perf.data": [
+          296092,
+          "a115d4a62cf037e295e5467c1da6310a1e285708b8db95d69f5e37e192bf1205"
+        ]
+      },
+      "reductions": {
+        "prepare-samples.json": [
+          7823,
+          "1811c6dd00bea17c057e308a058e4d248666801a4fe77232942769f1fdc34ced"
+        ],
+        "configured-samples.json": [
+          8275,
+          "ddef1e52083708ed04ab9adca8c4a4261b37d89c53b2673f928ab981e1ff23a8"
+        ]
+      }
+    },
+    "candidate": {
+      "exit": 101,
+      "elapsed_ms": 25985,
+      "prepared_us": 10313284,
+      "configured_start_us": 12005169,
+      "adopted": 76,
+      "missing_without_operation": 0,
+      "stdout_stderr": {
+        "configured.stdout": [
+          809,
+          "b1185a13f34ca3b48a9d125f1e6204890fd2bddca09dc3c35ce03096ac0eaa5d"
+        ],
+        "configured.stderr": [
+          9290,
+          "8ab2f7e87eb29a47895ccf202e5c34eb709a6c7b72545c97b1e39081c8254e4c"
+        ]
+      },
+      "provider": null,
+      "terminal": [
+        "PublicationOwnerRetainedVisitRefusal",
+        "acceptance"
+      ],
+      "publication": {
+        "rule": "@@rules_rust++i2+rrc__serde_core-1.0.228//:serde_core",
+        "visits": 139550,
+        "limit": 131072,
+        "imported": 80588,
+        "shared": 13606
+      },
+      "prepare_samples": [
+        592,
+        288
+      ],
+      "configured_samples": 1753,
+      "published_glob_epoch_chain_samples": 0,
+      "glob_epoch_in_any_frame": {
+        "total": 1753,
+        "traversal": 12,
+        "path_epoch_under_traversal": 0
+      },
+      "perf": {
+        "preparation-and-configured-accumulator-configured.prepare.perf.data": [
+          141716,
+          "9a8c9ca709eb050411e3c59988aa5d98ec6faf65e10c3138fd574ca7f22bb744"
+        ],
+        "preparation-and-configured-accumulator-configured.configured.perf.data": [
+          380108,
+          "9a5703d02285e893ea9a752f034cc38222362591d47a52e31d60773d7ca407ae"
+        ]
+      },
+      "reductions": {
+        "prepare-samples.json": [
+          7560,
+          "4c66d3a8cabf9e8c4e605bb1ace4514d60f3b5145a4b2508d0c88671e656dddd"
+        ],
+        "configured-samples.json": [
+          8281,
+          "12423b214c6ce115a05ddc2a529428ef115138a9a337d037fadc1d6b201adc1b"
+        ]
+      }
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/preparation-frame-profile.76owxX"
+}

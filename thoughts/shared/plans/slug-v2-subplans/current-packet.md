@@ -34,7 +34,8 @@ census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
 DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
 [configured detector profile][detector-profile] led to [stable slot
 retirement][detector-retirement], with hidden-dependency cycle and repair
-checks passing through both key families.
+checks passing through both key families. [Host glob traversal][glob-prefix]
+now accumulates valid child observations and sorts the accepted prefix once.
 A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
@@ -44,9 +45,10 @@ than one whole wire millisecond remains.
 single frozen owner. [Image capture][sealed-image-copy] reuses the digest
 of an exact sealed Archive member while copying all bytes. The pinned Git
 `CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
-The latest O3 replays reach the graph deadline with 47 of 76 required crates
-by default and 64 with 16 diagnostic workers. Complete parity before timing
-cold startup and retained-daemon commands separately.
+The latest O3 replays adopt 54 of 76 required crates by the default worker
+deadline. With 16 diagnostic workers, all 76 arrive and `serde_core`
+publication refuses 139,550 retained visits at the unchanged 131,072 limit.
+Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -215,6 +217,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [launch-deadline]: wp1225-native-launch-deadline.json
 [detector-profile]: wp1225-configured-detector-profile.json
 [detector-retirement]: wp1225-configured-detector-retirement.json
+[glob-prefix]: wp1225-host-glob-observation-prefix.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

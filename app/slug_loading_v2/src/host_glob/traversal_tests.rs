@@ -513,6 +513,7 @@ fn observed_prefix_terminals_preserve_ordered_arcs_and_outer_precedence() {
     let duplicate = PathObservationEpoch::new([present("/base", PathNodeKind::Directory)]).unwrap();
     let semantic =
         PathObservationEpoch::new([present("/semantic", PathNodeKind::Directory)]).unwrap();
+    let conflicts = PathObservationEpoch::new([missing("/semantic"), missing("/base")]).unwrap();
     let later = PathObservationEpoch::new([present("/later", PathNodeKind::Directory)]).unwrap();
     let base_demand = demand("/base", PathObservationOperation::Lstat);
     let semantic_demand = demand("/semantic", PathObservationOperation::Lstat);
@@ -545,6 +546,7 @@ fn observed_prefix_terminals_preserve_ordered_arcs_and_outer_precedence() {
         },
     );
     terminals.record_outer(outer.clone());
+    terminals.merge_completed(&conflicts);
     terminals.merge_completed(&later);
     let SourcePreparationOutcome::Complete(Ok((result, observations))) =
         terminals.finish(Vec::new())
@@ -564,12 +566,25 @@ fn observed_prefix_terminals_preserve_ordered_arcs_and_outer_precedence() {
     assert!(observations.get(&later_demand).is_none());
 
     let mut terminals = TraversalTerminals::new();
-    terminals.add_need(need);
+    terminals.add_need(need.clone());
     terminals.record_outer(outer);
     assert!(matches!(
         terminals.finish(Vec::new()),
         SourcePreparationOutcome::Complete(Err(_))
     ));
+
+    let mut terminals = TraversalTerminals::new();
+    terminals.add_need(need);
+    terminals.merge_completed(&semantic);
+    terminals.merge_completed(&base);
+    terminals.merge_completed(&conflicts);
+    let SourcePreparationOutcome::Complete(Err(ObservedPathFrontierError::Epoch(
+        PathObservationEpochError::ConflictingDemand(first),
+    ))) = terminals.finish(Vec::new())
+    else {
+        panic!("the first conflicting demand must take precedence over Need")
+    };
+    assert_eq!(first, base_demand);
 }
 
 #[tokio::test]

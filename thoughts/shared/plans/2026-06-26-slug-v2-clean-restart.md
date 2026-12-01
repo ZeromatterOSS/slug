@@ -58,9 +58,10 @@ The layered Archive route passes locked Query and Generate under General.
 Verified local cache input clears the first offline Archive refusal. The pinned
 Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
 issued write clears the Semver refusal within the native caps. The configured
-query passes the function-owner frontier during toolchain registration and
-reaches the work deadline before producing a provider row.
-[Pinned configured gate](./slug-v2-subplans/wp1225-configured-remaining-frontier.json).
+query passes toolchain registration. The default worker reaches the deadline.
+Sixteen diagnostic workers reach `serde_core` publication, which refuses
+139,550 retained visits at the 131,072 limit.
+[Pinned configured gate](./slug-v2-subplans/wp1225-host-glob-observation-prefix.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity
 and identify Bazel's cold-server and warm-daemon runs separately.

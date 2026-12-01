@@ -464,6 +464,13 @@ checks cover ordered diagnostics, replacement, cancellation and installed
 replay. The full pinned query still reaches the original graph deadline
 before publishing `CrateInfo`.
 
+[Host glob observation accumulation][glob-prefix] preserves first-owner
+identity, sorted conflicts and the first terminal prefix. At least 128 of
+1,331 baseline configured samples include traversal epoch construction.
+The O3 candidate records zero of 1,753. XZ decoding still leads Query
+preparation. The 16-worker diagnostic replays adopt all 76 crates and reach
+the `serde_core` retained-visit refusal before the original deadline.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -552,6 +559,7 @@ before publishing `CrateInfo`.
 [launch-deadline]: wp1225-native-launch-deadline.json
 [detector-profile]: wp1225-configured-detector-profile.json
 [detector-retirement]: wp1225-configured-detector-retirement.json
+[glob-prefix]: wp1225-host-glob-observation-prefix.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
