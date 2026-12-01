@@ -1,7 +1,6 @@
 //! Native lifetime admission. Byte credits reuse the existing descriptor bank;
 //! descriptor counts and virtual tmpfs allowance are separate finite counters.
 use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::Weak;
 
 use slug_workspace_v2::ImageDescriptorBudget;
@@ -61,14 +60,8 @@ pub(in crate::runtime) struct RepositoryRootResources {
     limits: RepositoryRootResourceLimits,
     bytes: ImageDescriptorBudget,
     usage: Mutex<Usage>,
-    archive_replay: OnceLock<ArchiveReplayRegistration>,
+    archive_replay: Mutex<Option<Weak<ArchiveReplay>>>,
     // The native bank's own allocation is retained before this credit retires.
-    _control: ImageDescriptorReservation,
-}
-
-#[derive(Debug)]
-struct ArchiveReplayRegistration {
-    owner: Weak<ArchiveReplay>,
     _control: ImageDescriptorReservation,
 }
 
@@ -84,7 +77,7 @@ impl RepositoryRootResources {
             limits,
             bytes,
             usage: Mutex::new(Usage::default()),
-            archive_replay: OnceLock::new(),
+            archive_replay: Mutex::new(None),
             _control: control,
         }))
     }
@@ -93,20 +86,38 @@ impl RepositoryRootResources {
         self: &Arc<Self>,
         max_entries: usize,
     ) -> Result<Arc<ArchiveReplay>, PhysicalRootError> {
-        let control = self.reserve_body_bytes(arc_bytes::<ArchiveReplay>()?)?;
-        let entries = self.reserve_body_bytes(ArchiveReplay::entry_storage_bytes(max_entries)?)?;
-        let owner = Arc::new(ArchiveReplay::new(max_entries, self.clone(), entries));
-        self.archive_replay
-            .set(ArchiveReplayRegistration {
-                owner: Arc::downgrade(&owner),
-                _control: control,
-            })
+        let mut current = self
+            .archive_replay
+            .lock()
             .map_err(|_| PhysicalRootError::Resource)?;
+        if current.is_some() {
+            return Err(PhysicalRootError::Resource);
+        }
+        let storage = self.reserve_body_bytes(add(
+            arc_bytes::<ArchiveReplay>()?,
+            ArchiveReplay::entry_storage_bytes(max_entries)?,
+        )?)?;
+        let owner = Arc::new(ArchiveReplay::new(max_entries, self.clone(), storage));
+        *current = Some(Arc::downgrade(&owner));
         Ok(owner)
     }
 
     pub(super) fn archive_replay(&self) -> Option<Arc<ArchiveReplay>> {
-        self.archive_replay.get()?.owner.upgrade()
+        self.archive_replay.lock().ok()?.as_ref()?.upgrade()
+    }
+
+    pub(super) fn retire_archive_replay(&self, owner: &ArchiveReplay) {
+        let mut current = self
+            .archive_replay
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if current
+            .as_ref()
+            .is_some_and(|replay| std::ptr::eq(replay.as_ptr(), owner))
+        {
+            // The weak registration drops before the owner's allocation credit.
+            *current = None;
+        }
     }
     /// Byte-only data coverage; carries no descriptor/backing/domain owner.
     pub(super) fn reserve_body_bytes(

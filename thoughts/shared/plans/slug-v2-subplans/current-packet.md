@@ -18,7 +18,7 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
 [pinned hub query][scratch-handoff] passed with the [PID1 wakeup][design].
-Full [self-query][design] reaches the work deadline.
+Full [self-query][design] needs an offline source.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse

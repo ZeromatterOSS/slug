@@ -33,7 +33,7 @@ pub(in crate::runtime) struct ArchiveReplay {
     state: Mutex<Parked>,
     max_entries: usize,
     resources: Arc<RepositoryRootResources>,
-    _entries: ImageDescriptorReservation,
+    _storage: ImageDescriptorReservation,
 }
 
 struct Parked {
@@ -67,7 +67,7 @@ impl ArchiveReplay {
     pub(in crate::runtime::repository_physical_root) fn new(
         max_entries: usize,
         resources: Arc<RepositoryRootResources>,
-        entries: ImageDescriptorReservation,
+        storage: ImageDescriptorReservation,
     ) -> Self {
         Self {
             state: Mutex::new(Parked {
@@ -80,7 +80,7 @@ impl ArchiveReplay {
             }),
             max_entries,
             resources,
-            _entries: entries,
+            _storage: storage,
         }
     }
 
@@ -197,6 +197,12 @@ impl ArchiveReplay {
         }
         state.entries.insert(digest, Arc::new(tar));
         state.logical_backing = logical_backing;
+    }
+}
+
+impl Drop for ArchiveReplay {
+    fn drop(&mut self) {
+        self.resources.retire_archive_replay(self);
     }
 }
 
@@ -419,6 +425,32 @@ mod tests {
             RepositoryRootResourceLimits::new(1024 * 1024, 8, BACKING_STEP).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn retiring_replay_releases_registration_while_a_reader_keeps_its_credit() {
+        let resources = bank();
+        let baseline = resources.snapshot();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        assert!(Arc::ptr_eq(&resources.archive_replay().unwrap(), &owner));
+        assert!(resources.enable_archive_replay(2).is_err());
+        let digest = [1; 32];
+        let mut writer = owner.record().unwrap();
+        writer.record(b"immutable decoded archive");
+        writer.publish(digest);
+        let stored = owner.get(&digest).unwrap();
+        drop(owner);
+        assert!(resources.archive_replay().is_none());
+        assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
+        assert_eq!(resources.snapshot().native_fds, 1);
+
+        let successor = resources.enable_archive_replay(2).unwrap();
+        assert!(successor.get(&digest).is_none());
+        drop(stored);
+        assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
+        assert_eq!(resources.snapshot().native_fds, baseline.native_fds);
+        drop(successor);
+        assert_eq!(resources.snapshot().retained_bytes, baseline.retained_bytes);
     }
 
     #[test]

@@ -1,0 +1,55 @@
+{
+  "base": "13e9e5dcd",
+  "class": "Slug-native command lifetime for verified decoded Archive replay",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "c54725b9950dc16883cc671a1d95889f5add80c3b884b93f200ab35bc36bf915",
+  "tests": {
+    "ordinary": 90,
+    "installed": 20,
+    "installed_layered_pair": 2
+  },
+  "proof": [
+    "Scoped replay is the existing verified cache. The command holds its registration through teardown. The weak registration drops before the owner's allocation credit. A detached reader keeps its own backing charge and a successor starts with empty replay. An existing managed daemon owner keeps its lifetime.",
+    "With write receipts and no replay, the pinned run finishes all twelve toolchain Archives before the work deadline; their ten ordinary Archive snapshots report zero prior body comparisons. Verified replay advances beyond the clock refusal and reaches NetworkDisabled at an Archive acquisition.",
+    "The installed O3 image reproduces NetworkDisabled with the command-owned replay path and the original caps. Locked Query and Generate pass. Resolve offline input and the remaining configured gates."
+  ],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "command-owned-archive-replay.sHt39P/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "command-owned-archive-replay.sHt39P/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "command-owned-archive-replay.sHt39P/passed.json": [
+      149,
+      "c556c78ca040d0ef82f1f523ce84c809fa51292a4b0c7c703a61c8af2f7841c2"
+    ],
+    "command-owned-archive-replay.sHt39P/command-pinned-rustc.stdout": [
+      412,
+      "06771e281dfd001866d8326acbece37e40f47a340340993405edd7c3a50580bc"
+    ],
+    "pinned/layered-write-frontier-stock.stderr": [
+      3828,
+      "328f669d4a85869ccf752d3e987fc94867db607c455c0c244cd098685c012746"
+    ],
+    "pinned/layered-write-frontier-replay.stderr": [
+      3934,
+      "3013e5be1ce298d6967cfc4e0c3f067e29599eeb854c93e5af34b45d2990986c"
+    ],
+    "pinned/command-owned-archive-replay.json": [
+      750,
+      "13817dd1548be9c20402dfb8b35827f81840069e4d07a48981782982091ced42"
+    ],
+    "pinned/command-owned-archive-replay.stdout": [
+      809,
+      "f9d46bb6c57aa588a63386d932258ea5da2881635f229f165d590165883babac"
+    ],
+    "pinned/command-owned-archive-replay.stderr": [
+      417,
+      "f219bff1fe3a86c50b2a221b8680b9a19e7bb9aff41c316bcf0e6ee38218c0b1"
+    ]
+  }
+}

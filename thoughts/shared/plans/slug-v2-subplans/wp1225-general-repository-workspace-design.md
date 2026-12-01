@@ -188,7 +188,10 @@ Without trusted write receipts the configured probe reached Archive record 5
 of the second Rust toolchain at the deadline. A verified replay trial hit four
 inputs and still timed out. [Layered write receipts][layered-write-receipts] use
 the paired mount authority and keep the full framed read of untouched bodies.
-The configured probe now returns the deadline at command scope.
+All twelve toolchain Archives now complete. [Command-owned replay][command-owned-replay]
+uses the existing verified capture cache and retires its registration with the
+command. The pinned O3 self-query reaches the next offline acquisition within
+the existing clock. Identify the missing pinned input.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -222,6 +225,7 @@ The configured probe now returns the deadline at command scope.
 [layered-descendant]: wp1225-layered-descendant-executable-2026-11-30.json
 [layered-history]: wp1225-layered-archive-history-2026-11-30.json
 [layered-write-receipts]: wp1225-layered-write-receipts-2026-11-30.json
+[command-owned-replay]: wp1225-command-owned-archive-replay-2026-11-30.json
 
 ## Compatibility and semantic owner
 

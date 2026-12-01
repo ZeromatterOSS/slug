@@ -628,6 +628,7 @@ mod native {
         resources: Arc<RepositoryRootResources>,
         max_roots: usize,
         pub(super) source_epoch: Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>,
+        _archive_replay: Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         _credit: ResourceCredit,
     }
     struct OperationSelection {
@@ -754,6 +755,9 @@ mod native {
             } else {
                 command
             };
+            // A managed daemon may already own replay for this bank. A
+            // transient command keeps its own optional owner through teardown.
+            let archive_replay = config.resources.enable_archive_replay(max_roots).ok();
             Ok(Some(Self {
                 command: Some(command),
                 retirement,
@@ -768,6 +772,7 @@ mod native {
                     )
                     .map_err(|_| refusal("invalid source snapshot epoch"))?,
                 ),
+                _archive_replay: archive_replay,
                 _credit: credit,
             }))
         }
@@ -1118,9 +1123,9 @@ mod native {
                         }
                         #[cfg(test)]
                         if project_archive {
-                            runtime
-                                .native_demand_sessions
-                                .record_trace(NativeDemandTestTrace::FirstArchiveProjectionSelected);
+                            runtime.native_demand_sessions.record_trace(
+                                NativeDemandTestTrace::FirstArchiveProjectionSelected,
+                            );
                         }
                         demand
                     }
