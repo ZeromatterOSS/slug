@@ -310,7 +310,9 @@ next Source bootstrap requests 2 GiB with 7,131,455,488 bytes live under the
 8 GiB backing cap, after eviction of all decoded replay. The [backing
 census][frozen-archive-capacity] attributes 2 GiB to the two sealed compiler
 lowers. The shared read-only seal admits each at 512 MiB using attested tmpfs
-usage. Full graph parity gates comparative timing.
+usage. The pinned rerun completes the Source bootstrap, starts `anyhow`
+adoption, and reaches the next `libc` repository's filesystem work before the
+original work deadline. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

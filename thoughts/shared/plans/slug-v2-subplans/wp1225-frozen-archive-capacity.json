@@ -47,6 +47,18 @@
     "pinned_lower_written_bytes": 388931931,
     "reclaimed_bytes_for_two_lowers": 1073741824
   },
+  "pinned_query": {
+    "implementation": "7a9a774f443d2fa414d3022bdcfa0a50442c7bdf",
+    "completed_source_bootstraps": 4,
+    "backing_refusal": null,
+    "rules_cc_execute_records": 25,
+    "anyhow_1_0_104_adoption_reached": true,
+    "terminal": "WorkDeadline in trusted filesystem operation 2 for libc-0.2.189",
+    "peak_retained_bytes": 397316552,
+    "peak_native_fds": 359,
+    "peak_backing_bytes": 8062197760,
+    "end_to_end_parity": "Pending"
+  },
   "raw": {
     "source-bootstrap-backing.mE3ska/bootstrap-observer.patch": [
       491,
@@ -119,6 +131,22 @@
     "frozen-archive-half-gib.lF7QMk/projection.selection": [
       164,
       "aa124b5e1510e9049bf5d9f8f2b64b9613b46bc1aa88df2e9ccc33cdbeadb176"
+    ],
+    "frozen-archive-half-gib.lF7QMk/pinned/stage16/phase-target-16.stderr": [
+      9249,
+      "f68eced464352f84805df35ab486bb1e85d787877aaf28022d769b9e025b30be"
+    ],
+    "frozen-archive-half-gib.lF7QMk/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "62496ac68a84ce632869b48918ad2f6736e0dcd991744763160e6e43adb64688"
+    ],
+    "frozen-archive-half-gib.lF7QMk/pinned/stage16/phase-target-16.json": [
+      750,
+      "4c2b7a237002a59bfc2ff5d412068083f491e8e5bec2cf64ccde369ef47fa5db"
+    ],
+    "frozen-archive-half-gib.lF7QMk/pinned/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
     ]
   }
 }
