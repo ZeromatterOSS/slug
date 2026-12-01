@@ -494,6 +494,11 @@ Analysis sweep reproduce on the baseline under the same harness.
 between DICE activation and the typed terminal. The four baseline cases pass
 in the default-feature O3 sweep. Build prints the failure prefix once.
 
+[Shared package lookups][declared-package-sharing] dispatch one DICE inventory
+request per package per dependency batch. Target rows preserve configuration,
+source admission and terminal order. The 16-worker pinned lane adopts all 76
+crates and reaches terminal selection at the original deadline.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -587,6 +592,7 @@ in the default-feature O3 sweep. Build prints the failure prefix once.
 [validated-epoch-union]: wp1225-validated-observation-union.json
 [dependency-preparation]: wp1225-configured-dependency-preparation.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
+[declared-package-sharing]: wp1225-declared-package-sharing.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

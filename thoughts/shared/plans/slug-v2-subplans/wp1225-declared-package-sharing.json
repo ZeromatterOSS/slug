@@ -1,0 +1,137 @@
+{
+  "base": "4ef32133a",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "scope": "Locked nightly-2025-09-14 O3. Original 27-second work and 3-second cleanup, native caps and serial Archive. Census is diagnostic; the 16-worker lane is diagnostic.",
+  "ownership": "One package lookup per exact package in each dependency batch and in its original key family. Target rows borrow their original keys and retain per-target configuration, source admission, stable order and terminal precedence.",
+  "package_census_columns": [
+    "batches",
+    "configured_target_rows",
+    "distinct_package_slots",
+    "batches_with_repetition",
+    "largest_repeated_row_count"
+  ],
+  "baseline": {
+    "exit": 101,
+    "elapsed_ms": 27396,
+    "raw": {
+      "stdout": [
+        809,
+        "50919dc42178b0e8f49ce07e2d4ec7e5522322a79002f6fb220089788dc6370f"
+      ],
+      "stderr": [
+        9029,
+        "231c7573ba3c9131f4d55fd48d0bd193e84f5ec359cb861fe776f946c2be0642"
+      ]
+    },
+    "package_census": [
+      4026,
+      45764,
+      16818,
+      2718,
+      29
+    ],
+    "required_crates_adopted": [
+      42,
+      76
+    ],
+    "stage": "finalization",
+    "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+    "configured_us": [
+      13951427,
+      27271536
+    ]
+  },
+  "original": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27415,
+      "raw": {
+        "stdout": [
+          809,
+          "bc0179e91e430c8c6f29b7f9a1bcd7801e3d4c0bc85899da957cbf18de91d678"
+        ],
+        "stderr": [
+          9013,
+          "b62e2c200c7e0cb79fe275cbfa98ca336b612f15af2d9c00782542cf4f3edd8a"
+        ]
+      },
+      "package_census": [
+        3774,
+        42893,
+        15729,
+        2541,
+        29
+      ],
+      "required_crates_adopted": [
+        41,
+        76
+      ],
+      "stage": "trusted_operation",
+      "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+      "configured_us": [
+        13708835,
+        27277969
+      ]
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27383,
+      "raw": {
+        "stdout": [
+          809,
+          "7c7ec49d1860f08c44d60e26adc9cdee2b934a47bfa731ca6151efddecc508f9"
+        ],
+        "stderr": [
+          7369,
+          "f4e21ddf625888a163b21e9c021322be56901860ebac9d5d80b6b34903db2e85"
+        ]
+      },
+      "package_census": [
+        14780,
+        170152,
+        63720,
+        10409,
+        29
+      ],
+      "required_crates_adopted": [
+        76,
+        76
+      ],
+      "stage": "selection",
+      "terminal": "SourceService(WorkDeadline)",
+      "configured_us": [
+        12796036,
+        27268462
+      ]
+    }
+  },
+  "o3_checks": {
+    "starlark_rule": 313,
+    "subrule": 25,
+    "slug_analysis_v2": 217,
+    "slug_core_v2": 7
+  },
+  "installed_checks": [
+    {
+      "test": "installed_selected_replay_survives_configured_writer_handoff",
+      "exit": 0,
+      "elapsed_ms": 164,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.16s"
+    },
+    {
+      "test": "configured_completed_process_replays_with_source_dependencies",
+      "exit": 0,
+      "elapsed_ms": 217,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.21s"
+    },
+    {
+      "test": "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+      "exit": 0,
+      "elapsed_ms": 72,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.07s"
+    }
+  ],
+  "reference": "Bazel 9.2 ConfiguredTargetFunction shares prerequisite Package values with existing edges. Slug retains one explicit DICE dependency per package; slots are local to this batch."
+}

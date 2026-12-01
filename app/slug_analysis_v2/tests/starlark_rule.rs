@@ -3209,6 +3209,64 @@ cross_b_rule(name = "cross_b")
 }
 
 #[tokio::test]
+async fn declared_dependency_preparation_preserves_error_order_across_shared_packages() {
+    let workspace = scratch();
+    fs::write(workspace.join("MODULE.bazel"), "module(name = 'root')\n").unwrap();
+    fs::write(
+        workspace.join("defs.bzl"),
+        "def _impl(ctx): fail('rule ran before preparing dependencies')\n\
+         subject = rule(implementation = _impl, attrs = {'deps': attr.label_list()})\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("BUILD.bazel"),
+        "load(':defs.bzl', 'subject')\n\
+         subject(name = 'root', deps = ['//a:present', '//b:first_missing', '//a:later_missing'])\n",
+    )
+    .unwrap();
+    for package in ["a", "b"] {
+        fs::create_dir(workspace.join(package)).unwrap();
+    }
+    fs::write(
+        workspace.join("a/BUILD.bazel"),
+        "filegroup(name = 'present')\n",
+    )
+    .unwrap();
+
+    for observed in [false, true] {
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        for (build, missing) in [
+            ("filegroup(name = 'unrelated')\n", "@@//b:first_missing"),
+            ("filegroup(name = 'first_missing')\n", "@@//a:later_missing"),
+            ("filegroup(name = 'unrelated')\n", "@@//b:first_missing"),
+        ] {
+            fs::write(workspace.join("b/BUILD.bazel"), build).unwrap();
+            let tracker = Arc::new(RootActivationTracker::default());
+            let result = if observed {
+                observed_root_target_request_with_inputs(
+                    &dice,
+                    &workspace,
+                    "@@//:root",
+                    test_configuration(),
+                    tracker,
+                    root_epoch(&workspace),
+                    &[],
+                )
+                .await
+            } else {
+                root_target_request(&dice, &workspace, "@@//:root", tracker).await
+            };
+            let error = result.unwrap_err();
+            assert!(
+                error.contains(&format!("target `{missing}` was not found")),
+                "{error}"
+            );
+        }
+    }
+    fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
 async fn nested_selected_toolchain_cycle_fails_deterministically_and_recovers() {
     let workspace = scratch();
     fs::write(
