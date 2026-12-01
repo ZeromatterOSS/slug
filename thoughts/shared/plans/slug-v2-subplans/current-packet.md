@@ -35,7 +35,8 @@ DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
 [configured detector profile][detector-profile] led to [stable slot
 retirement][detector-retirement], with hidden-dependency cycle and repair
 checks passing through both key families. [Host glob traversal][glob-prefix]
-now accumulates valid child observations and sorts the accepted prefix once.
+accumulates valid child observations. [Validated epoch merges][validated-epoch-union]
+reuse the shared accumulator and preserve first owners and terminal prefixes.
 A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
@@ -47,8 +48,9 @@ of an exact sealed Archive member while copying all bytes. The pinned Git
 `CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
 An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
 retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
-clears that refusal on the focused query. Both latest full replays hit the
-graph deadline.
+clears that refusal on the focused query. The latest full runs reach the graph
+deadline at 41 of 76 required crates by default and 50 with 16 diagnostic workers.
+The first 16-worker attempt reproduced the intermittent helper stage 21 EPERM.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -220,6 +222,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [detector-retirement]: wp1225-configured-detector-retirement.json
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [source-mapping-facts]: wp1225-source-mapping-retained-facts.json
+[validated-epoch-union]: wp1225-validated-observation-union.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

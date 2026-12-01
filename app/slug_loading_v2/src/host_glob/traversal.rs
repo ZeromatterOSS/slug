@@ -42,12 +42,9 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathDirectoryEntryKind;
 use slug_workspace_v2::PathDirectoryListing;
-use slug_workspace_v2::PathObservationDemand;
+use slug_workspace_v2::PathObservationAccumulator;
 use slug_workspace_v2::PathObservationEpoch;
-use slug_workspace_v2::PathObservationEpochError;
-use slug_workspace_v2::PathObservationResult;
 use slug_workspace_v2::PathOutcome;
-use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
 use super::HexBytes;
@@ -290,7 +287,7 @@ fn driver_need(need: SourcePreparationNeeds) -> HostGlobTraversalDriverOutcome {
 
 struct TraversalTerminals {
     needs: Option<SourcePreparationNeeds>,
-    observations: SmallMap<PathObservationDemand, Arc<PathObservationResult>>,
+    observations: PathObservationAccumulator,
     first_outer: Option<ObservedPathFrontierError>,
     first_error: Option<((usize, usize), HostGlobTraversalError)>,
 }
@@ -299,7 +296,7 @@ impl TraversalTerminals {
     fn new() -> Self {
         Self {
             needs: None,
-            observations: SmallMap::new(),
+            observations: PathObservationAccumulator::default(),
             first_outer: None,
             first_error: None,
         }
@@ -324,19 +321,8 @@ impl TraversalTerminals {
         if self.first_error.is_some() || self.first_outer.is_some() {
             return;
         }
-        // Child epochs are already valid and sorted. Compare conflicts in
-        // that order and keep the first owner of each equal observation.
-        for (demand, result) in next.observations() {
-            if let Some(previous) = self.observations.get(demand) {
-                if !Arc::ptr_eq(previous, result) && previous.as_ref() != result.as_ref() {
-                    self.record_outer(
-                        PathObservationEpochError::ConflictingDemand(demand.dupe()).into(),
-                    );
-                    break;
-                }
-            } else {
-                self.observations.insert(demand.dupe(), result.dupe());
-            }
+        if let Err(error) = self.observations.merge(next) {
+            self.record_outer(error.into());
         }
     }
 
@@ -355,9 +341,7 @@ impl TraversalTerminals {
             (None, Some(need)) => return driver_need(need),
             (None, None) => Ok(HostGlobTraversal::from_paths(paths)),
         };
-        let observations = PathObservationEpoch::from_shared(self.observations)
-            .expect("merged Host glob observations have already been validated");
-        complete_driver(result, observations)
+        complete_driver(result, self.observations.finish())
     }
 }
 

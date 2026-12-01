@@ -1,0 +1,136 @@
+{
+  "base": "ebe685783",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "O3 locked nightly-2025-09-14. Original 27-second work and 3-second cleanup, native caps and serial Archive. The 16-worker lane and CPU sampling diagnose the gate.",
+  "merge": "Use validated left-biased epoch unions for Source and package routes. Host glob traversal and symlink batches use the shared accumulator, preserving sorted conflicts, first owners, terminal prefixes and Need propagation.",
+  "baseline_profile": {
+    "workers": 16,
+    "configured_samples": 772,
+    "query_preparation_samples": 683,
+    "compact_shared_leaf_owner_samples": 16,
+    "query_lzma_decode_leaf_samples": 281,
+    "owners": [
+      "source_file::resolve_source_with_observations",
+      "canonical_repository_route::compute_canonical_repository_route",
+      "host_package_inventory::drive_inventory",
+      "generated_repository_definition::compute_generated_repository_definition",
+      "host_package::drive_external_repository_package_lookup"
+    ],
+    "pinned": {
+      "exit": 101,
+      "elapsed_ms": 27422,
+      "configured_us": [
+        13901571,
+        27268792
+      ],
+      "raw": {
+        "stdout": [
+          809,
+          "4e3eaffedf54c84fa20dbfa7b7c0c506247b4efea0bc312ec560504d7fff1811"
+        ],
+        "stderr": [
+          9091,
+          "5321721934ae98c7ef1f0545f6af1703b1f324ae9f0ea23854e9a5ae11fe6a80"
+        ]
+      },
+      "adopted_required_crates": [
+        41,
+        76
+      ],
+      "terminal": "SourceService(WorkDeadline)"
+    }
+  },
+  "focused_checks": {
+    "slug_workspace_v2": 16,
+    "slug_bzlmod_v2": 46,
+    "slug_loading_v2": 62,
+    "slug_analysis_v2": 7,
+    "slug_core_v2": 4
+  },
+  "installed_checks": [
+    {
+      "test": "installed_selected_replay_survives_configured_writer_handoff",
+      "exit": 0,
+      "elapsed_ms": 180,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.17s"
+    },
+    {
+      "test": "configured_completed_process_replays_with_source_dependencies",
+      "exit": 0,
+      "elapsed_ms": 240,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.23s"
+    },
+    {
+      "test": "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+      "exit": 0,
+      "elapsed_ms": 80,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.08s"
+    }
+  ],
+  "original": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27403,
+      "configured_us": [
+        13925635,
+        27272185
+      ],
+      "raw": {
+        "stdout": [
+          809,
+          "bc4d378881e5af743e86091c30f5eaea40829682cbf4d3ebbea8708bd4a68b41"
+        ],
+        "stderr": [
+          8927,
+          "c750b536455b5692f28dd597a3983b1f6775a8eface322f255821e86769c5f6a"
+        ]
+      },
+      "adopted_required_crates": [
+        41,
+        76
+      ],
+      "terminal": "SourceService(WorkDeadline)"
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 12992,
+      "configured_us": null,
+      "raw": {
+        "stdout": [
+          570,
+          "a8642b7cc8475b6734da7c0670e9e783b675a39f70870fb2857c13b44c2e3dd1"
+        ],
+        "stderr": [
+          2416,
+          "d38e7debc9922d527995800c66f7ef136b1e7537e906de9ce456f91a139e79f2"
+        ]
+      },
+      "terminal": "\"RepositoryWorkspace(Io(Custom { kind: Other, error: \\\"repository helper stage 21 errno 1\\\" }))\""
+    },
+    "16-graph-recheck": {
+      "exit": 101,
+      "elapsed_ms": 27354,
+      "configured_us": [
+        13187341,
+        27248472
+      ],
+      "raw": {
+        "stdout": [
+          809,
+          "6416adb5ca3c82ba75ad7b82adf696f00523017331eb40ca7d93ea35b96d4d7d"
+        ],
+        "stderr": [
+          8590,
+          "68b89b5ba82ad9be83a2dd55fe322d91fcf7771fabaf161d3e73a2c911023d9f"
+        ]
+      },
+      "adopted_required_crates": [
+        50,
+        76
+      ],
+      "terminal": "SourceService(WorkDeadline)"
+    }
+  }
+}

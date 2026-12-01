@@ -228,14 +228,7 @@ pub(super) fn merge_route_observations(
     selected: &PathObservationEpoch,
     generated: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        selected
-            .observations()
-            .iter()
-            .chain(generated.observations().iter())
-            .map(|(demand, result)| (demand.dupe(), result.dupe())),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    selected.try_union(generated).map_err(Into::into)
 }
 
 #[derive(Clone, Copy)]

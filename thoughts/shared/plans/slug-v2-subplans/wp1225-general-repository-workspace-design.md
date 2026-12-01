@@ -476,6 +476,13 @@ the `serde_core` retained-visit refusal before the original deadline.
 occurrences use 2,531 distinct backing rows. Both full replays reach the
 graph deadline before the provider.
 
+[Validated epoch merges][validated-epoch-union] reuse whole backing maps when
+they retain the original observation owners. Source resolution and package
+routes use the left-biased union. Host glob traversal and symlink batches
+use the shared accumulator, preserving sorted conflicts and terminal prefixes.
+The default and 16-worker graph runs reach the deadline before the provider.
+The stock helper's intermittent stage 21 EPERM remains open.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -566,6 +573,7 @@ graph deadline before the provider.
 [detector-retirement]: wp1225-configured-detector-retirement.json
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [source-mapping-facts]: wp1225-source-mapping-retained-facts.json
+[validated-epoch-union]: wp1225-validated-observation-union.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

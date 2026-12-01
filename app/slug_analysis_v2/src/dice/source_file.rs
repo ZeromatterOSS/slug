@@ -253,14 +253,9 @@ async fn resolve_source_with_observations(
         .map(|result| {
             result.and_then(|mut observed| {
                 if matches!(mode, ConfiguredAnalysisMode::Observed) {
-                    observed.observations = PathObservationEpoch::from_shared(
-                        preference_observations
-                            .observations()
-                            .iter()
-                            .chain(observed.observations.observations().iter())
-                            .map(|(d, r)| (d.dupe(), r.dupe())),
-                    )
-                    .map_err(ObservedPathFrontierError::from)?;
+                    observed.observations = preference_observations
+                        .try_union(&observed.observations)
+                        .map_err(ObservedPathFrontierError::from)?;
                 }
                 Ok(observed)
             })
@@ -422,16 +417,9 @@ async fn resolve_uncaptured_source_with_observations(
                 return LoadingPreparationOutcome::Need(need);
             }
             Ok(LoadingPreparationOutcome::Complete(Ok(observed))) => {
-                observations = match PathObservationEpoch::from_shared(
-                    observations
-                        .observations()
-                        .iter()
-                        .chain(observed.observations().observations().iter())
-                        .map(|(demand, result)| (demand.dupe(), result.dupe())),
-                ) {
-                    Ok(epoch) => epoch,
-                    Err(error) => return LoadingPreparationOutcome::Complete(Err(error.into())),
-                };
+                if let Err(error) = observations.try_union_assign(observed.observations()) {
+                    return LoadingPreparationOutcome::Complete(Err(error.into()));
+                }
                 observed.result().as_ref().clone()
             }
             Ok(LoadingPreparationOutcome::Complete(Err(error))) => {

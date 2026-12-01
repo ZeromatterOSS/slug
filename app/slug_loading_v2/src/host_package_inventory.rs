@@ -280,14 +280,9 @@ fn merge_observations(
     route: &PathObservationEpoch,
     package: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, HostPackageInventoryObservationError> {
-    PathObservationEpoch::from_shared(
-        route
-            .observations()
-            .iter()
-            .chain(package.observations())
-            .map(|(demand, result)| (demand.dupe(), result.dupe())),
-    )
-    .map_err(|error| HostPackageInventoryObservationError::Frontier(error.into()))
+    route
+        .try_union(package)
+        .map_err(|error| HostPackageInventoryObservationError::Frontier(error.into()))
 }
 
 async fn root_inventory(
