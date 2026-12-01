@@ -11,6 +11,7 @@ use slug_bzlmod_v2::RepositorySourceSnapshotState as State;
 use slug_workspace_v2::FileContentDigest;
 
 use super::*;
+use crate::runtime::repository_io::source_snapshots::StagedSourceRead;
 use crate::runtime::repository_root_io::RootedFrame;
 #[path = "repository_source_root/input.rs"]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -175,6 +176,30 @@ impl RepositorySourceRoot {
         }
         Ok(())
     }
+    pub(in crate::runtime) fn check_staged_source_data(&self) -> Result<(), PhysicalRootError> {
+        self.validate_backing()?;
+        mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
+        Ok(())
+    }
+    pub(in crate::runtime) fn check_observation_scope(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        stage: Option<StagedSourceRead<'_>>,
+    ) -> Result<(), PhysicalRootError> {
+        let Some(stage) = stage else {
+            return self.check_origin(scope, active);
+        };
+        if !stage.authorizes(self, scope) || scope.workspace() != self.reservation().workspace() {
+            return Err(PhysicalRootError::SourceService(
+                SourceServiceError::ForeignScope,
+            ));
+        }
+        check_bank(scope, &self.resources)?;
+        check(scope, active)?;
+        self.check_staged_source_data()
+    }
+
     fn native_quota(&self) -> (u64, u64) {
         self.frozen_archive_quota.map_or_else(
             || quota(RepositoryWorkspaceMode::Archive),
@@ -187,8 +212,9 @@ impl RepositorySourceRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
+        stage: Option<StagedSourceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.check_origin(scope, active)?;
+        self.check_observation_scope(scope, active, stage)?;
         let _scratch = self.resources.reserve(IO_SCRATCH, 3, 0)?;
         self.validate_backing()?;
         let io = RootIo::new(&self.file, limits(self.reservation())?)?;
@@ -217,7 +243,7 @@ impl RepositorySourceRoot {
         if certified.is_some() {
             mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
         }
-        self.check_origin(scope, active)?;
+        self.check_observation_scope(scope, active, stage)?;
         Ok(result)
     }
     pub(in crate::runtime) fn open_member(

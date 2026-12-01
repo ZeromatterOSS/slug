@@ -197,7 +197,7 @@ impl WorkspaceReplay {
         request: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
         tail: Vec<RepositoryWorkspaceOperation>,
     ) -> Result<Arc<RepositoryWorkspaceOperationDemand>, RepositoryRuleInvocationError> {
-        let demand = RepositoryWorkspaceOperationDemand::new_with_sources(
+        let demand = RepositoryWorkspaceOperationDemand::new_with_source_context(
             request,
             self.declarations
                 .values()
@@ -205,6 +205,7 @@ impl WorkspaceReplay {
                 .collect::<Vec<_>>()
                 .into(),
             self.sources.values().cloned().collect::<Vec<_>>().into(),
+            self.input.observed.context(),
         )
         .map_err(RepositoryRuleInvocationError::Workspace)?
         .with_file_tail(tail);
@@ -280,6 +281,7 @@ impl WorkspaceReplay {
         binding.validate_path(
             self.reservation().workspace(),
             self.reservation().lease(),
+            self.input.observed.context().request_lease(),
             path,
         )?;
         if let bindings::RepositoryWorkspaceSourceBinding::Source(source) = binding {

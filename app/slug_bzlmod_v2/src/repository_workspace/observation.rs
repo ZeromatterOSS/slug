@@ -66,6 +66,9 @@ impl RepositoryWorkspaceContext {
     pub fn lease(&self) -> u64 {
         self.lease
     }
+    pub fn request_lease(&self) -> u64 {
+        self.request_lease.get()
+    }
     pub fn limits(&self) -> RepositoryWorkspaceRetentionLimits {
         self.limits
     }

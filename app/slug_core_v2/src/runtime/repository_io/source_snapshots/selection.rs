@@ -84,8 +84,7 @@ impl SelectedSourceSnapshots {
                 }
                 Some(general) => {
                     if epoch.workspace() != Some(&actor.workspace)
-                        || epoch.lease() != Some(active.workspace_lease)
-                        || epoch.lease() != Some(general.lease())
+                        || epoch.lease() != Some(general.request_lease())
                         || count != active.source_snapshots.len()
                         || !scope
                             .as_ref()
@@ -172,7 +171,7 @@ impl SelectedSourceSnapshots {
                     })
                     .ok_or_else(refusal)?;
                 let root = &row.root;
-                root.check_origin(scope, &active).map_err(|_| refusal())?;
+                let _ = actor.source_row_current(token, row, scope)?;
                 if !root.source_claim().is_some_and(|claim| {
                     claim.belongs_to(bank) && claim.matches_reservation(root.reservation())
                 }) || !comparison
@@ -203,9 +202,7 @@ impl SelectedSourceSnapshots {
         if let Some(scope) = &self.scope {
             actor.check_command_scope(token, scope)?;
             for row in &self.rows {
-                row.root
-                    .check_origin(scope, &|| actor.session_is_active(token))
-                    .map_err(|_| refusal())?;
+                let _ = actor.source_row_current(token, row, scope)?;
             }
         }
         let state = actor.state.lock().map_err(|_| refusal())?;

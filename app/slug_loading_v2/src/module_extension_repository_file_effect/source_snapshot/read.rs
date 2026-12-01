@@ -19,7 +19,12 @@ pub(in crate::module_extension_repository_file_effect) async fn read(
         repository_source_error(certificate, key.ordinal, message, observations)
     };
     let anchor = binding
-        .anchor(context.workspace(), context.lease(), &path)
+        .anchor(
+            context.workspace(),
+            context.lease(),
+            context.request_lease(),
+            &path,
+        )
         .map_err(|e| {
             complete_effect_error(
                 terminal_repository_rule_invocation_error(certificate, key.ordinal, e),

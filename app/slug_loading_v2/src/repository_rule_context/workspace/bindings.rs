@@ -23,7 +23,8 @@ impl RepositoryWorkspaceSourceBinding {
     pub(crate) fn validate_path(
         &self,
         workspace: &NormalizedAbsolutePath,
-        lease: u64,
+        writer_lease: u64,
+        request_lease: u64,
         path: &HostRepositoryLabelPathValue,
     ) -> Result<(), RepositoryRuleInvocationError> {
         let invalid = RepositoryRuleInvocationError::WorkspaceReplay;
@@ -31,7 +32,7 @@ impl RepositoryWorkspaceSourceBinding {
             Self::Source(state) => {
                 let root = state.reservation();
                 if root.workspace() != workspace
-                    || root.lease() != lease
+                    || root.request().lease() != request_lease
                     || path.namespace()
                         != PathObservationNamespace::Materialization(root.instance())
                     || !path
@@ -64,7 +65,7 @@ impl RepositoryWorkspaceSourceBinding {
                             &entry.request.kind
                         {
                             let root = realization.reservation();
-                            if root.lease() != lease
+                            if root.lease() != writer_lease
                                 || root.instance() != *observation_instance
                                 || root.display_root().as_path() != generation_root.as_path()
                             {
@@ -84,10 +85,11 @@ impl RepositoryWorkspaceSourceBinding {
     pub(crate) fn anchor(
         &self,
         workspace: &NormalizedAbsolutePath,
-        lease: u64,
+        writer_lease: u64,
+        request_lease: u64,
         path: &HostRepositoryLabelPathValue,
     ) -> Result<MaterializationPathAnchor, RepositoryRuleInvocationError> {
-        self.validate_path(workspace, lease, path)?;
+        self.validate_path(workspace, writer_lease, request_lease, path)?;
         match self {
             Self::Source(state) => MaterializationPathAnchor::new(
                 path.namespace(),

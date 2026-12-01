@@ -80,7 +80,7 @@ impl CapturedSourceSnapshotKey {
             ))
             .await
         );
-        let lease = workspace_context.context().lease();
+        let lease = workspace_context.context().request_lease();
         if source_epoch.workspace() != Some(&self.workspace) || source_epoch.lease() != Some(lease)
         {
             return LoadingPreparationOutcome::Complete(Err(AnalysisError::message(

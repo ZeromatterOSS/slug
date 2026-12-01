@@ -292,6 +292,7 @@ struct ReservationSlot {
 }
 pub(super) struct GeneralWorkspaceSession {
     lease: u64,
+    request_lease: u64,
     limits: RepositoryWorkspaceRetentionLimits,
     resources: Arc<RepositoryRootResources>,
     scope: Arc<SourceServiceScope>,
@@ -304,6 +305,9 @@ pub(super) struct GeneralWorkspaceSession {
 impl GeneralWorkspaceSession {
     pub(super) fn lease(&self) -> u64 {
         self.lease
+    }
+    pub(super) fn request_lease(&self) -> u64 {
+        self.request_lease
     }
     pub(super) fn resources(&self) -> &Arc<RepositoryRootResources> {
         &self.resources
@@ -376,6 +380,7 @@ impl RepositoryMaterializer {
         state.claim_domain = Some(domain);
         matching_validated_active_mut(&mut state, token)?.general = Some(GeneralWorkspaceSession {
             lease,
+            request_lease: lease,
             limits,
             resources,
             scope: scope.clone(),
@@ -427,7 +432,6 @@ impl RepositoryMaterializer {
                     .as_ref()
                     .is_some_and(|scope| Arc::ptr_eq(scope, previous))
                 || !Arc::ptr_eq(resources, &general.resources)
-                || !active.source_snapshots.is_empty()
                 || general.slots.len() != retired.roots().len()
                 || general.slots.iter().any(|slot| !slot.adopted)
             {
@@ -442,6 +446,20 @@ impl RepositoryMaterializer {
                 {
                     return Err(refusal());
                 }
+            }
+            let current_sources = || {
+                active
+                    .source_snapshots
+                    .iter()
+                    .filter(|row| row.root.reservation().lease() == retired.lease())
+            };
+            if current_sources().count() != retired.sources().len()
+                || retired
+                    .sources()
+                    .iter()
+                    .any(|root| !current_sources().any(|row| Arc::ptr_eq(root, &row.root)))
+            {
+                return Err(refusal());
             }
             previous
                 .retire_acquisition_stage()

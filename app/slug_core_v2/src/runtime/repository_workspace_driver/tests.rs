@@ -800,9 +800,11 @@ fn configured_original_archives_replay_across_acquisition_stages() {
 def _first(ctx):
     ctx.download_and_extract("{first_url}", sha256="{first_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
+    ctx.file("source-bytes", ctx.read(Label("//data:first.txt")))
 def _second(ctx):
     ctx.download_and_extract("{second_url}", sha256="{second_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
+    ctx.file("source-bytes", ctx.read(Label("//data:second.txt")))
 first = repository_rule(implementation=_first)
 second = repository_rule(implementation=_second)
 def _extension(ctx):
@@ -812,6 +814,11 @@ ext = module_extension(implementation=_extension)
 "#
     );
     let (workspace, policy) = original_workspace(&original, "payload");
+    let source = workspace.path().join("data");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("BUILD.bazel"), "").unwrap();
+    fs::write(source.join("first.txt"), "read by first writer").unwrap();
+    fs::write(source.join("second.txt"), "read by successor writer").unwrap();
     let module = workspace.path().join("MODULE.bazel");
     fs::write(
         &module,
@@ -862,6 +869,7 @@ ext = module_extension(implementation=_extension)
         .accepted
         .clone();
     let mut leases = Vec::new();
+    let mut source_values = Vec::new();
     for request in prior.selected.repository_requests() {
         let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
             continue;
@@ -896,11 +904,48 @@ ext = module_extension(implementation=_extension)
             1
         );
         leases.push(realization.reservation().lease());
+        let slug_bzlmod_v2::RepositoryWorkspaceNode::File(source_body) =
+            state.entry("source-bytes").unwrap().node()
+        else {
+            panic!("expected a captured Source file");
+        };
+        let mut bytes = vec![0; source_body.len()];
+        assert!(source_body.copy_into(0, &mut bytes));
+        source_values.push(String::from_utf8(bytes).unwrap());
     }
     assert_eq!(leases.len(), 2);
     assert_ne!(
         leases[0], leases[1],
         "configured closure must span two writer stages"
+    );
+    source_values.sort_unstable();
+    assert_eq!(
+        source_values,
+        ["read by first writer", "read by successor writer"]
+    );
+    let source_namespace = |name: &str| {
+        let mut reads = prior
+            .path_observations
+            .observations()
+            .keys()
+            .filter(|demand| {
+                demand.operation() == slug_workspace_v2::PathObservationOperation::FileBytes
+                    && demand.path().as_path().ends_with(name)
+                    && matches!(
+                        demand.namespace(),
+                        slug_workspace_v2::PathObservationNamespace::Materialization(_)
+                    )
+            });
+        let namespace = reads
+            .next()
+            .expect("selected captured Source read")
+            .namespace();
+        assert!(reads.next().is_none());
+        namespace
+    };
+    assert_eq!(
+        source_namespace("data/first.txt"),
+        source_namespace("data/second.txt")
     );
 
     fs::write(second, b"changed archive").unwrap();

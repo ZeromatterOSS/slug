@@ -1036,7 +1036,12 @@ async fn resolve_repository_label_path(
         };
         let binding = RepositoryWorkspaceSourceBinding::Materialized(entry.clone());
         binding
-            .validate_path(context.workspace(), context.lease(), &path)
+            .validate_path(
+                context.workspace(),
+                context.lease(),
+                context.request_lease(),
+                &path,
+            )
             .map_err(|e| {
                 complete_effect_error(
                     terminal_repository_rule_invocation_error(certificate, key.ordinal, e),

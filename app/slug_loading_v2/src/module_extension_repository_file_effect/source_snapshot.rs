@@ -119,7 +119,12 @@ pub(super) async fn path(
     .map_err(|e| fail(format!("{e:?}"), observations.dupe()))?;
     let binding = RepositoryWorkspaceSourceBinding::Source(snapshot.clone());
     binding
-        .validate_path(context.workspace(), context.lease(), &path)
+        .validate_path(
+            context.workspace(),
+            context.lease(),
+            context.request_lease(),
+            &path,
+        )
         .map_err(|e| {
             complete_effect_error(
                 terminal_repository_rule_invocation_error(certificate, key.ordinal, e),

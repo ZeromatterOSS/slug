@@ -338,6 +338,7 @@ pub struct RepositorySourceSnapshotReservation {
     request: Arc<RepositorySourceSnapshotRequest>,
     display_root: NormalizedAbsolutePath,
     instance: PathObservationInstanceId,
+    writer_lease: u64,
 }
 impl RepositorySourceSnapshotReservation {
     pub fn new(
@@ -345,9 +346,20 @@ impl RepositorySourceSnapshotReservation {
         display_root: NormalizedAbsolutePath,
         instance: PathObservationInstanceId,
     ) -> Result<Self, RepositoryWorkspaceError> {
+        let writer_lease = request.lease();
+        Self::for_writer(request, display_root, instance, writer_lease)
+    }
+    #[doc(hidden)]
+    pub fn for_writer(
+        request: Arc<RepositorySourceSnapshotRequest>,
+        display_root: NormalizedAbsolutePath,
+        instance: PathObservationInstanceId,
+        writer_lease: u64,
+    ) -> Result<Self, RepositoryWorkspaceError> {
         request.validate()?;
         let path = display_root.as_path();
         if instance.value() == 0
+            || writer_lease == 0
             || !path.starts_with("/__slug_repositories__")
             || path == std::path::Path::new("/__slug_repositories__")
             || path.as_os_str().len() > 4096
@@ -358,6 +370,7 @@ impl RepositorySourceSnapshotReservation {
             request,
             display_root,
             instance,
+            writer_lease,
         })
     }
     pub fn request(&self) -> &Arc<RepositorySourceSnapshotRequest> {
@@ -376,7 +389,7 @@ impl RepositorySourceSnapshotReservation {
         self.instance
     }
     pub fn lease(&self) -> u64 {
-        self.request.lease()
+        self.writer_lease
     }
     pub fn retained_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         add(

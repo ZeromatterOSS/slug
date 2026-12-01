@@ -255,10 +255,14 @@ old writer before publishing those inputs at a retry boundary. An installed O3
 qualification runs two original archive rules through one cquery across two
 leases. A second-stage checksum failure leaves the accepted graph intact.
 
-Preserve request-wide Source observations and process dependencies across
-writer retirement. The pinned cold query already holds four Source roots at
-the observed frontier. Separate stage admission from retained publication
-limits and qualify the pinned cold query before comparing times.
+[Staged Source reads][configured-staged-source] keep the exact captured
+snapshot under the request lease when its writer retires. The installed query
+reads two files from one Source namespace across two writers. Native mount
+admission uses the current writer lease.
+
+Extend retirement to completed Process records and their Source dependencies.
+Separate stage admission from retained publication limits. Qualify the pinned
+cold query before comparing times.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -302,6 +306,7 @@ limits and qualify the pinned cold query before comparing times.
 [archive-stage-reads]: wp1225-archive-stage-reads-2026-11-30.json
 [archive-stage-transcripts]: wp1225-archive-stage-transcripts-2026-11-30.json
 [configured-archive-stages]: wp1225-configured-archive-stages-2026-11-30.json
+[configured-staged-source]: wp1225-configured-staged-source-2026-11-30.json
 
 ## Compatibility and semantic owner
 

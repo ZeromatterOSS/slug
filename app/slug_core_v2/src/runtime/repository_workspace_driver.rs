@@ -511,6 +511,7 @@ impl NativeDemandCommand<'_> {
                 }))?;
         let progress = self.workspace_progress.as_mut().expect("archive writer");
         let writer = progress.command.take().expect("archive writer");
+        let source_epoch = progress.source_epoch.clone();
         self.workspace_input_ledger.forget_attempt();
         let token = self.repository_session;
         let retired = writer
@@ -532,8 +533,12 @@ impl NativeDemandCommand<'_> {
         // construction of the successor writer fails.
         self.command_scope = Some(next);
         drop(self.workspace_progress.take());
-        self.workspace_progress =
-            NativeWorkspaceProgress::new(runtime, token, self.command_scope.as_ref())?;
+        self.workspace_progress = NativeWorkspaceProgress::new(
+            runtime,
+            token,
+            self.command_scope.as_ref(),
+            Some(source_epoch),
+        )?;
         Ok(true)
     }
 
@@ -808,6 +813,7 @@ mod native {
             runtime: &WorkspaceRuntime,
             token: super::super::super::repository_io::RepositorySessionToken,
             command_scope: Option<&Arc<source_service::SourceServiceScope>>,
+            source_epoch: Option<Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>>,
         ) -> Result<Option<Self>, NativeDemandSessionError> {
             let Some(config) = &runtime.general_workspaces else {
                 return Ok(None);
@@ -868,13 +874,17 @@ mod native {
                 scope,
                 resources: config.resources.clone(),
                 max_roots,
-                source_epoch: Arc::new(
-                    slug_bzlmod_v2::RepositorySourceSnapshotEpoch::fresh(
-                        runtime.repository_materializer.workspace().clone(),
-                        lease,
+                source_epoch: if let Some(epoch) = source_epoch {
+                    epoch
+                } else {
+                    Arc::new(
+                        slug_bzlmod_v2::RepositorySourceSnapshotEpoch::fresh(
+                            runtime.repository_materializer.workspace().clone(),
+                            lease,
+                        )
+                        .map_err(|_| refusal("invalid source snapshot epoch"))?,
                     )
-                    .map_err(|_| refusal("invalid source snapshot epoch"))?,
-                ),
+                },
                 _archive_replay: archive_replay,
                 _credit: credit,
             }))

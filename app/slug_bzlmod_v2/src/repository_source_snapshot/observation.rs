@@ -9,7 +9,7 @@ fn validate_context(
     context: &RepositoryWorkspaceContext,
     request: &RepositorySourceSnapshotRequest,
 ) -> Result<(), RepositoryWorkspaceError> {
-    if context.workspace() != request.workspace() || context.lease() != request.lease() {
+    if context.workspace() != request.workspace() || context.request_lease() != request.lease() {
         return Err(RepositoryWorkspaceError::ForeignReservation);
     }
     Ok(())

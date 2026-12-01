@@ -340,6 +340,7 @@ pub(in crate::runtime) struct RetiredArchiveStage {
     scope: Arc<SourceServiceScope>,
     lease: u64,
     roots: Vec<Arc<RepositoryPhysicalRoot>>,
+    sources: Vec<Arc<super::super::source::RepositorySourceRoot>>,
     _control: ResourceCredit,
 }
 
@@ -355,6 +356,9 @@ impl RetiredArchiveStage {
 
     pub(in crate::runtime) fn roots(&self) -> &[Arc<RepositoryPhysicalRoot>] {
         &self.roots
+    }
+    pub(in crate::runtime) fn sources(&self) -> &[Arc<super::super::source::RepositorySourceRoot>] {
+        &self.sources
     }
 }
 
@@ -465,7 +469,6 @@ impl RepositoryWorkspaceCommand {
     pub(in crate::runtime) fn archive_stage_ready(&self, target: usize) -> bool {
         self.finalized.len() >= target
             && self.roots.is_empty()
-            && self.source_slots.is_empty()
             && self.finalized.iter().all(|slot| {
                 slot.process_view
                     .as_ref()
@@ -489,7 +492,9 @@ impl RepositoryWorkspaceCommand {
         let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;
         let control = self.resources.reserve(
             add(
-                self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>(),
+                self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>()
+                    + self.source_slots.len()
+                        * std::mem::size_of::<Arc<super::super::source::RepositorySourceRoot>>(),
                 std::mem::size_of::<RetiredArchiveStage>(),
             )?,
             0,
@@ -504,6 +509,19 @@ impl RepositoryWorkspaceCommand {
                 .ok_or(PhysicalRootError::Reservation)?;
             root.check_staged_archive()?;
             roots.push(root.clone());
+        }
+        let mut sources = Vec::with_capacity(self.source_slots.len());
+        for slot in &self.source_slots {
+            let root = slot
+                .process_view
+                .as_ref()
+                .and_then(|view| view.data.source_root())
+                .ok_or(PhysicalRootError::Reservation)?;
+            if root.reservation() != &slot.reservation {
+                return Err(PhysicalRootError::Reservation);
+            }
+            root.check_staged_source_data()?;
+            sources.push(root.clone());
         }
         let scope = self.scope.clone();
         let retirement = self.retirement_observer();
@@ -525,6 +543,7 @@ impl RepositoryWorkspaceCommand {
             scope,
             lease,
             roots,
+            sources,
             _control: control,
         })
     }

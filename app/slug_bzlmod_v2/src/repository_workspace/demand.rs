@@ -182,6 +182,36 @@ impl RepositoryWorkspaceOperationDemand {
         selected: Arc<[RepositoryMaterializationEpochEntry]>,
         prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
     ) -> Result<Self, RepositoryWorkspaceError> {
+        let lease = request.reservation().lease();
+        Self::with_request_sources(request, selected, prefix_source_states, lease)
+    }
+
+    #[doc(hidden)]
+    pub fn new_with_source_context(
+        request: Arc<RepositoryWorkspaceRequest>,
+        selected: Arc<[RepositoryMaterializationEpochEntry]>,
+        prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
+        context: &RepositoryWorkspaceContext,
+    ) -> Result<Self, RepositoryWorkspaceError> {
+        if request.reservation().workspace() != context.workspace()
+            || request.reservation().lease() != context.lease()
+        {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        Self::with_request_sources(
+            request,
+            selected,
+            prefix_source_states,
+            context.request_lease(),
+        )
+    }
+
+    fn with_request_sources(
+        request: Arc<RepositoryWorkspaceRequest>,
+        selected: Arc<[RepositoryMaterializationEpochEntry]>,
+        prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
+        source_request_lease: u64,
+    ) -> Result<Self, RepositoryWorkspaceError> {
         if selected
             .len()
             .checked_add(prefix_source_states.len())
@@ -250,11 +280,20 @@ impl RepositoryWorkspaceOperationDemand {
                 }
             }
         }
+        let uses_native_source_view = matches!(
+            request.operation(),
+            RepositoryWorkspaceOperation::Execute(_)
+                | RepositoryWorkspaceOperation::Symlink {
+                    source: Some(_),
+                    ..
+                }
+        );
         for (index, state) in prefix_source_states.iter().enumerate() {
             let source = state.reservation();
             state.retained_storage_bytes()?;
             if source.workspace() != executor.workspace()
-                || source.lease() != executor.lease()
+                || source.request().lease() != source_request_lease
+                || (uses_native_source_view && source.lease() != executor.lease())
                 || source.repository() == executor.repository()
                 || source.instance() == executor.instance()
                 || overlaps(

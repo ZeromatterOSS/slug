@@ -21,7 +21,7 @@ pub(super) async fn request(
             observations,
         )
     };
-    let lease = context.lease();
+    let lease = context.request_lease();
     let request = match route {
         Some(HostRepositorySourceRoute::Canonical(input)) => {
             if matches!(input.view().disposition(), HostRepositorySourceInputDispositionView::Request(r) if matches!(r.kind,RepositoryMaterializationKind::GeneralWorkspace(_)))

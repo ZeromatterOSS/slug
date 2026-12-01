@@ -194,7 +194,7 @@ impl RepositoryMaterializer {
         let state = self.state.lock().map_err(|_| refusal())?;
         let active = matching_validated_active(&state, token)?;
         let general = active.general.as_ref().ok_or_else(refusal)?;
-        if request.lease() != general.lease() || !Arc::ptr_eq(scope, general.scope()) {
+        if request.lease() != general.request_lease() || !Arc::ptr_eq(scope, general.scope()) {
             return Err(refusal());
         }
         let domain = state.claim_domain.as_ref().ok_or_else(refusal)?;
@@ -215,8 +215,13 @@ impl RepositoryMaterializer {
             .reserve(bytes, 0, 0)
             .map_err(|_| refusal())?;
         let reservation = Arc::new(
-            RepositorySourceSnapshotReservation::new(request, claim.display.clone(), instance)
-                .map_err(|_| refusal())?,
+            RepositorySourceSnapshotReservation::for_writer(
+                request,
+                claim.display.clone(),
+                instance,
+                general.lease(),
+            )
+            .map_err(|_| refusal())?,
         );
         Ok(ReservedSourceSnapshot {
             token,
@@ -258,6 +263,7 @@ impl RepositoryMaterializer {
         let general = active.general.as_ref().ok_or_else(refusal)?;
         if !Arc::ptr_eq(scope, general.scope())
             || sealed.reservation().lease() != general.lease()
+            || sealed.reservation().request().lease() != general.request_lease()
             || !ticket.claim.belongs_to(general.resources())
             || active
                 .source_snapshots
@@ -293,27 +299,35 @@ impl RepositoryMaterializer {
         Ok(snapshot)
     }
 
-    pub(super) fn source_row_current(
+    pub(super) fn source_row_current<'a>(
         &self,
         token: RepositorySessionToken,
-        row: &SourceSnapshotRow,
-        scope: &Arc<SourceServiceScope>,
-    ) -> Result<(), RepositorySessionError> {
+        row: &'a SourceSnapshotRow,
+        scope: &'a Arc<SourceServiceScope>,
+    ) -> Result<Option<StagedSourceRead<'a>>, RepositorySessionError> {
         self.check_command_scope(token, scope)?;
+        let stage = {
+            let state = self.state.lock().map_err(|_| refusal())?;
+            let active = matching_validated_active(&state, token)?;
+            let general = active.general.as_ref().ok_or_else(refusal)?;
+            if !Arc::ptr_eq(general.scope(), scope)
+                || row.request().lease() != general.request_lease()
+                || !active
+                    .source_snapshots
+                    .iter()
+                    .any(|now| Arc::ptr_eq(&now.root, &row.root))
+            {
+                return Err(refusal());
+            }
+            (active.workspace_lease != row.root.reservation().lease()).then_some(StagedSourceRead {
+                root: &row.root,
+                scope,
+            })
+        };
         row.root
-            .check_origin(scope, &|| self.session_is_active(token))
+            .check_observation_scope(scope, &|| self.session_is_active(token), stage)
             .map_err(|error| native_root_observation_error(error, refusal))?;
-        let state = self.state.lock().map_err(|_| refusal())?;
-        let active = matching_validated_active(&state, token)?;
-        if active.workspace_lease != row.root.reservation().lease()
-            || !active
-                .source_snapshots
-                .iter()
-                .any(|now| Arc::ptr_eq(&now.root, &row.root))
-        {
-            return Err(refusal());
-        }
-        Ok(())
+        Ok(stage)
     }
 
     /// Admission only: every Source, General and legacy batch validates before IO.
@@ -382,7 +396,7 @@ impl RepositoryMaterializer {
         }
         rows.retain(|(_, batch)| !batch.is_empty());
         for (row, batch) in &rows {
-            self.source_row_current(token, row, current_scope)?;
+            let _ = self.source_row_current(token, row, current_scope)?;
             crate::runtime::path_observation::rooted::validate_rooted_demands(
                 row.root.anchor(),
                 batch,
@@ -395,6 +409,24 @@ impl RepositoryMaterializer {
             scope,
             _credit: Some(credit),
         })
+    }
+}
+
+/// An exact actor-owned Source row may lend its sealed data to the current
+/// stage. This borrow never grants the original mount or stream authority.
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct StagedSourceRead<'a> {
+    root: &'a crate::runtime::repository_physical_root::source::RepositorySourceRoot,
+    scope: &'a Arc<SourceServiceScope>,
+}
+
+impl StagedSourceRead<'_> {
+    pub(in crate::runtime) fn authorizes(
+        self,
+        root: &crate::runtime::repository_physical_root::source::RepositorySourceRoot,
+        scope: &Arc<SourceServiceScope>,
+    ) -> bool {
+        std::ptr::eq(self.root, root) && Arc::ptr_eq(self.scope, scope)
     }
 }
 
@@ -417,12 +449,10 @@ impl SourceObservationBatch {
             return Ok(previous);
         }
         let scope = self.scope.as_ref().ok_or_else(refusal)?;
-        for (row, _) in &self.rows {
-            actor.source_row_current(token, row, scope)?;
-        }
         let mut epochs = Vec::with_capacity(self.rows.len() + 1);
         epochs.push(previous);
         for (row, batch) in &self.rows {
+            let stage = actor.source_row_current(token, row, scope)?;
             epochs.push(
                 row.root
                     .observe_with_certificate(
@@ -430,6 +460,7 @@ impl SourceObservationBatch {
                         scope,
                         &|| actor.session_is_active(token),
                         certificate,
+                        stage,
                     )
                     .map_err(|error| native_root_observation_error(error, refusal))?,
             );
@@ -442,7 +473,7 @@ impl SourceObservationBatch {
         }))
         .map_err(|_| refusal())?;
         for (row, _) in &self.rows {
-            actor.source_row_current(token, row, scope)?;
+            let _ = actor.source_row_current(token, row, scope)?;
         }
         Ok(result)
     }
