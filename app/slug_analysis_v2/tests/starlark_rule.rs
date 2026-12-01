@@ -3119,6 +3119,95 @@ request(name = "request")
     ));
 }
 
+fn write_hidden_dependency_rules(workspace: &std::path::Path, repaired: bool) {
+    let direct = if repaired { "//:leaf" } else { "//:direct" };
+    let cross = if repaired { "//:leaf" } else { "//:cross_a" };
+    let defs = format!(
+        r#"def _leaf(ctx): return [DefaultInfo()]
+leaf = rule(implementation = _leaf)
+def _toolchain(ctx): return [platform_common.ToolchainInfo()]
+toolchain_impl = rule(implementation = _toolchain)
+def _subrule(ctx, **kwargs): fail("subrule implementation ran")
+direct_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "{direct}")}})
+cross_a_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "//:cross_b")}})
+cross_b_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "{cross}")}})
+def _subject(ctx): return [DefaultInfo()]
+direct_rule = rule(implementation = _subject, subrules = [direct_dep], toolchains = ["//:type"])
+cross_a_rule = rule(implementation = _subject, subrules = [cross_a_dep], toolchains = ["//:type"])
+cross_b_rule = rule(implementation = _subject, subrules = [cross_b_dep], toolchains = ["//:type"])
+"#,
+    );
+    fs::write(workspace.join("defs.bzl"), defs).unwrap();
+}
+
+#[tokio::test]
+async fn hidden_dependency_cycles_terminate_and_repair_in_both_key_families() {
+    for observed in [false, true] {
+        for target in ["@@//:direct", "@@//:cross_a"] {
+            let workspace = scratch();
+            fs::write(
+                workspace.join("MODULE.bazel"),
+                "module(name = 'root')\nregister_execution_platforms('//:platform')\nregister_toolchains('//:tc')\n",
+            )
+            .unwrap();
+            fs::write(
+                workspace.join("BUILD.bazel"),
+                r#"load(":defs.bzl", "cross_a_rule", "cross_b_rule", "direct_rule", "leaf", "toolchain_impl")
+platform(name = "platform")
+toolchain_type(name = "type")
+toolchain_impl(name = "impl")
+toolchain(name = "tc", toolchain_type = ":type", toolchain = ":impl")
+leaf(name = "leaf")
+direct_rule(name = "direct")
+cross_a_rule(name = "cross_a")
+cross_b_rule(name = "cross_b")
+"#,
+            )
+            .unwrap();
+            let dice = Dice::builder().build(DetectCycles::Enabled);
+            for repaired in [false, true, false] {
+                write_hidden_dependency_rules(&workspace, repaired);
+                let tracker = Arc::new(RootActivationTracker::default());
+                let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    if observed {
+                        observed_root_target_request_with_inputs(
+                            &dice,
+                            &workspace,
+                            target,
+                            test_configuration(),
+                            tracker,
+                            root_epoch(&workspace),
+                            &[],
+                        )
+                        .await
+                    } else {
+                        root_target_request(&dice, &workspace, target, tracker).await
+                    }
+                })
+                .await
+                .expect("configured hidden-dependency analysis must terminate");
+                if repaired {
+                    let result = result.unwrap();
+                    assert_eq!(
+                        selected_toolchain(&result)
+                            .implementation()
+                            .label()
+                            .to_string(),
+                        "@@//:impl"
+                    );
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(
+                        error.contains("configured alias cycle"),
+                        "{target}: {error}"
+                    );
+                }
+            }
+            fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn nested_selected_toolchain_cycle_fails_deterministically_and_recovers() {
     let workspace = scratch();

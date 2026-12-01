@@ -139,7 +139,7 @@ fn assert_enabled_refusal(error: &str) {
 #[tokio::test]
 async fn coverage_instrumented_disabled_target_and_exec_restore_configuration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let default = request(&dice, &tracker, route, "A", configuration(None))
             .await
@@ -211,7 +211,7 @@ async fn coverage_instrumented_disabled_target_and_exec_restore_configuration() 
 #[tokio::test]
 async fn coverage_instrumented_disabled_restores_source_in_one_dice() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let configuration = coverage_configuration(false, None);
         let first = request(&dice, &tracker, route, "A", configuration.clone())
@@ -235,7 +235,7 @@ async fn coverage_instrumented_disabled_restores_source_in_one_dice() {
 #[tokio::test]
 async fn coverage_instrumented_validates_target_types_and_binding_before_configuration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         for enabled in [false, true] {
             for mode in [

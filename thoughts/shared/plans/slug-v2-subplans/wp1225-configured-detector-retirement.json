@@ -74,7 +74,59 @@
       680,
       "9682492f8693d206da930454a0af8aa319bd913c9b6c066b7b8e06ea5532553b"
     ],
-    "failure": "Both stop before the cycle check. The local bazel_tools override is rejected as the wrong builtin route kind."
+    "failure": "Both stop before the cycle check. The local bazel_tools override is rejected as the wrong builtin route kind.",
+    "restored": {
+      "base": "b208b122f066af921c4fd4421599ffdeca709e41",
+      "change": "Share builtin registry metadata. Run direct and cross hidden cycles with the registered-source fixture and confirm the toolchain on repair.",
+      "checks": {
+        "root_analysis": {
+          "tests": 12,
+          "opt_level": "3",
+          "exit": 0,
+          "stdout": [
+            978,
+            "bce57276caa4267a9bd4f57929a76ab312ea0854dcfe3d42c3ee22a8a02f5435"
+          ],
+          "stderr": [
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        },
+        "starlark_rule": {
+          "tests": 2,
+          "opt_level": "3",
+          "exit": 0,
+          "stdout": [
+            275,
+            "30715cfb0468c410d6a3981104ba0d78f69ef83019d3856dde1cc09d0b15d0b4"
+          ],
+          "stderr": [
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        },
+        "subrule": {
+          "tests": 25,
+          "opt_level": "3",
+          "exit": 0,
+          "stdout": [
+            2334,
+            "26b1439c8fdfc414fcf71f29698ecea5fe0ad3b1068b4200063be69e8461f420"
+          ],
+          "stderr": [
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        }
+      },
+      "elapsed_s": {
+        "compile": 15.34,
+        "root_analysis": 0.18,
+        "starlark_rule": 0.43,
+        "subrule": 1.32
+      },
+      "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/builtin-subrule.hYA9Uk"
+    }
   },
   "installed_o3": {
     "profiles": {

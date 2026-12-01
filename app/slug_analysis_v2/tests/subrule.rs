@@ -4,7 +4,6 @@ use std::sync::Mutex;
 use dice::ActivationData;
 use dice::ActivationKind;
 use dice::ActivationTracker;
-use dice::DetectCycles;
 use dice::Dice;
 use dice::DynKey;
 use dice::RichActivation;
@@ -21,6 +20,8 @@ use slug_bzlmod_v2::BzlmodCommandPolicyKey;
 use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
 use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::OverrideAttributeValue;
+use slug_bzlmod_v2::RegistryRequestGeneration;
+use slug_bzlmod_v2::RegistryUrls;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
@@ -32,6 +33,7 @@ use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpochKey;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RootPackagePolicyInputs;
+use slug_bzlmod_v2::inject_registry_request_inputs;
 use slug_bzlmod_v2::inject_root_module_request_inputs;
 use slug_bzlmod_v2::inject_root_package_policy_inputs;
 use slug_configuration_v2::CommandConfigurationOccurrence;
@@ -62,6 +64,11 @@ use slug_workspace_v2::WorkspaceRawSnapshotKey;
 use slug_workspace_v2::WorkspaceSnapshot;
 use slug_workspace_v2::WorkspaceSnapshotKey;
 use starlark_map::small_map::SmallMap;
+
+#[path = "fixtures/builtin_registry.rs"]
+mod builtin_registry;
+use builtin_registry::FIXTURE_REGISTRY;
+use builtin_registry::fixture_dice;
 
 #[path = "subrule/coverage_common.rs"]
 mod coverage_common;
@@ -136,12 +143,6 @@ impl Epoch {
         for path in ["MODULE.bazel.lock", "REPO.bazel", ".bazelignore"] {
             epoch.missing(&format!("/workspace/{path}"));
         }
-        epoch.directory("/workspace/.slug_builtin");
-        epoch.directory("/workspace/.slug_builtin/bazel_tools");
-        epoch.file(
-            "/workspace/.slug_builtin/bazel_tools/MODULE.bazel",
-            "module(name = 'bazel_tools')\n",
-        );
         epoch.package(".slug_test_host", "platform(name = 'host')\n");
         epoch
     }
@@ -370,45 +371,13 @@ async fn analyze_result_with_materializations(
     updater
         .changed_to(vec![(PathObservationEpochKey, epoch)])
         .unwrap();
-    let mut attributes = SmallMap::new();
-    attributes.insert(
-        "path".into(),
-        OverrideAttributeValue::String("/workspace/.slug_builtin/bazel_tools".into()),
-    );
-    let request = Arc::new(RepositoryMaterializationRequest {
-        id: RepositoryMaterializationRequestId {
-            workspace: workspace(),
-            canonical_repo: CanonicalRepoName::new("bazel_tools+").unwrap(),
-        },
-        repo_spec: RepoSpec {
-            rule_id: RepoRuleId {
-                bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/build_defs/repo:local.bzl")
-                    .unwrap(),
-                rule_name: "local_repository".into(),
-            },
-            attributes: Arc::new(attributes),
-        },
-        kind: RepositoryMaterializationKind::Local {
-            logical_root: NormalizedAbsolutePath::new("/workspace/.slug_builtin/bazel_tools")
-                .unwrap(),
-        },
-    });
     updater
         .changed_to(vec![(
             RepositoryMaterializationResultEpochKey {
                 workspace: workspace(),
             },
-            RepositoryMaterializationResultEpoch::new(
-                workspace(),
-                std::iter::once(RepositoryMaterializationEpochEntry {
-                    request,
-                    result: RepositoryMaterializationResult::Success(
-                        RepositoryMaterializationSuccess::Local,
-                    ),
-                })
-                .chain(additional_materializations),
-            )
-            .unwrap(),
+            RepositoryMaterializationResultEpoch::new(workspace(), additional_materializations)
+                .unwrap(),
         )])
         .unwrap();
     inject_root_package_policy_inputs(
@@ -423,16 +392,17 @@ async fn analyze_result_with_materializations(
         .unwrap(),
     )
     .unwrap();
+    inject_registry_request_inputs(
+        &mut updater,
+        workspace().as_path(),
+        RegistryUrls::new([FIXTURE_REGISTRY]),
+        RegistryRequestGeneration(1),
+    )
+    .unwrap();
     inject_root_module_request_inputs(
         &mut updater,
         workspace().as_path(),
-        BzlmodCommandPolicyKey::from_flags_with_module_overrides(
-            None,
-            false,
-            workspace().as_path(),
-            ["bazel_tools=/workspace/.slug_builtin/bazel_tools"],
-        )
-        .unwrap(),
+        BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
         BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
         LockfileMode::Update,
     )
@@ -1039,46 +1009,6 @@ fn high_count_invocation_epoch(count: usize) -> Epoch {
     epoch
 }
 
-fn cycle_epoch(repaired: bool) -> Epoch {
-    let direct = if repaired {
-        "//subject:leaf"
-    } else {
-        "//subject:direct"
-    };
-    let cross = if repaired {
-        "//subject:leaf"
-    } else {
-        "//subject:cross_a"
-    };
-    let defs = format!(
-        r#"def _leaf(ctx): return [DefaultInfo()]
-leaf = rule(implementation = _leaf)
-def _toolchain(ctx): return [platform_common.ToolchainInfo()]
-toolchain_impl = rule(implementation = _toolchain)
-def _subrule(ctx, **kwargs): fail("subrule implementation ran")
-direct_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "{direct}")}})
-cross_a_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "//subject:cross_b")}})
-cross_b_dep = subrule(implementation = _subrule, attrs = {{"_dep": attr.label(default = "{cross}")}})
-def _subject(ctx): return [DefaultInfo()]
-direct_rule = rule(implementation = _subject, subrules = [direct_dep], toolchains = ["//subject:type"])
-cross_a_rule = rule(implementation = _subject, subrules = [cross_a_dep], toolchains = ["//subject:type"])
-cross_b_rule = rule(implementation = _subject, subrules = [cross_b_dep], toolchains = ["//subject:type"])
-"#,
-    );
-    let mut epoch = Epoch::fixture();
-    epoch.file(
-        "/workspace/MODULE.bazel",
-        "module(name = 'root')\nregister_execution_platforms('//subject:platform')\nregister_toolchains('//subject:tc')\n",
-    );
-    epoch.package("rules", "");
-    epoch.file("/workspace/rules/cycle.bzl", &defs);
-    epoch.package(
-        "subject",
-        "load('//rules:cycle.bzl', 'cross_a_rule', 'cross_b_rule', 'direct_rule', 'leaf', 'toolchain_impl')\nplatform(name='platform')\ntoolchain_type(name='type')\ntoolchain_impl(name='impl')\ntoolchain(name='tc', toolchain_type=':type', toolchain=':impl')\nleaf(name='leaf')\ndirect_rule(name='direct')\ncross_a_rule(name='cross_a')\ncross_b_rule(name='cross_b')\n",
-    );
-    epoch
-}
-
 fn invocation_revision_epoch(fail: bool) -> Epoch {
     let terminal = if fail {
         "fail(\"revision B\")"
@@ -1111,7 +1041,7 @@ subject = rule(implementation = _subject, subrules = [call])
 async fn configured_subrule_dependencies_materialize_and_invoke() {
     let epoch = semantic_epoch();
     let tracker = Arc::new(Tracker::default());
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = fixture_dice();
     let result = analyze_result(
         &dice,
         epoch.build(),
@@ -1231,7 +1161,7 @@ async fn configured_subrule_dependencies_materialize_and_invoke() {
 #[tokio::test]
 async fn nested_authorization_overrides_and_context_lifetimes_are_enforced() {
     let nested = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:nested",
         configuration(None),
@@ -1242,7 +1172,7 @@ async fn nested_authorization_overrides_and_context_lifetimes_are_enforced() {
     assert!(nested.is_ok(), "{nested:?}");
 
     let fragment = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment",
         configuration(None),
@@ -1286,7 +1216,7 @@ async fn nested_authorization_overrides_and_context_lifetimes_are_enforced() {
         ("missing_action", "has no attribute `expand_template`"),
     ] {
         let error = analyze(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             semantic_epoch().build(),
             &format!("@@//subject:{target}"),
             configuration(None),
@@ -1303,7 +1233,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
         for target in ["fragment_methods", "allowed_helper"] {
             let result = analyze_result(
-                &Dice::builder().build(DetectCycles::Enabled),
+                &fixture_dice(),
                 semantic_epoch().build(),
                 &format!("@@//subject:{target}"),
                 configuration(None),
@@ -1325,7 +1255,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
         ("denied_helper", "cannot use private API"),
     ] {
         let error = analyze(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             semantic_epoch().build(),
             &format!("@@//subject:{target}"),
             configuration(None),
@@ -1337,7 +1267,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     }
 
     let target_opt = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment_opt_terminal",
         compilation_configuration("opt", "fastbuild"),
@@ -1348,7 +1278,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     assert!(target_opt.is_ok(), "{target_opt:?}");
 
     let target_dbg = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment_opt_terminal",
         compilation_configuration("dbg", "opt"),
@@ -1359,7 +1289,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     assert!(target_dbg.is_ok(), "{target_dbg:?}");
 
     let exec_default = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment_exec_parent",
         compilation_configuration("fastbuild", "opt"),
@@ -1370,7 +1300,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     assert!(exec_default.is_ok(), "{exec_default:?}");
 
     let target_dbg_exec_opt = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment_exec_parent",
         compilation_configuration("dbg", "opt"),
@@ -1381,7 +1311,7 @@ async fn configured_fragment_facades_project_methods_and_fail_closed() {
     assert!(target_dbg_exec_opt.is_ok(), "{target_dbg_exec_opt:?}");
 
     let exec_fastbuild = analyze_result(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:fragment_exec_parent",
         compilation_configuration("opt", "fastbuild"),
@@ -1409,7 +1339,7 @@ async fn configured_apple_fragment_projects_default_fields_and_fails_closed() {
             ),
         ] {
             let result = analyze_result(
-                &Dice::builder().build(DetectCycles::Enabled),
+                &fixture_dice(),
                 semantic_epoch().build(),
                 "@@//apple:defaults",
                 configuration,
@@ -1433,7 +1363,7 @@ async fn configured_apple_fragment_projects_default_fields_and_fails_closed() {
         ),
     ] {
         let error = analyze(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             semantic_epoch().build(),
             &format!("@@//apple:{target}"),
             configuration(None),
@@ -1448,7 +1378,7 @@ async fn configured_apple_fragment_projects_default_fields_and_fails_closed() {
 #[tokio::test]
 async fn coverage_field_and_public_facades_restore_false_true_false_in_one_dice() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let disabled = analyze_result(
             &dice,
@@ -1521,7 +1451,7 @@ async fn coverage_field_and_public_facades_restore_false_true_false_in_one_dice(
 #[tokio::test]
 async fn custom_malloc_field_and_public_cpp_facades_restore_none_label_none() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let absent = analyze_result(
             &dice,
@@ -1572,7 +1502,7 @@ async fn custom_malloc_field_and_public_cpp_facades_restore_none_label_none() {
     }
 
     let denied = analyze(
-        &Dice::builder().build(DetectCycles::Enabled),
+        &fixture_dice(),
         semantic_epoch().build(),
         "@@//subject:custom_malloc_private",
         custom_malloc_configuration(Some("//deps:profile")),
@@ -1585,7 +1515,7 @@ async fn custom_malloc_field_and_public_cpp_facades_restore_none_label_none() {
 
 #[tokio::test]
 async fn coverage_field_omission_and_shared_dependency_validation_fail_closed() {
-    let restoration_dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let restoration_dice = fixture_dice();
     let first = analyze_result(
         &restoration_dice,
         semantic_epoch().build(),
@@ -1623,7 +1553,7 @@ async fn coverage_field_omission_and_shared_dependency_validation_fail_closed() 
 
     for target in ["coverage_bad_provider"] {
         let disabled = analyze_result(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             semantic_epoch().build(),
             &format!("@@//subject:{target}"),
             coverage_configuration(false, None),
@@ -1672,7 +1602,7 @@ async fn coverage_field_omission_and_shared_dependency_validation_fail_closed() 
         ),
     ] {
         let error = analyze(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             semantic_epoch().build(),
             &format!("@@//subject:{target}"),
             configuration,
@@ -1688,7 +1618,7 @@ async fn coverage_field_omission_and_shared_dependency_validation_fail_closed() 
 async fn high_count_nonrecursive_subrule_calls_share_one_dispatch_payload() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
         let result = analyze_result(
-            &Dice::builder().build(DetectCycles::Enabled),
+            &fixture_dice(),
             high_count_invocation_epoch(256).build(),
             "@@//subject:many",
             configuration(None),
@@ -1714,7 +1644,7 @@ async fn configured_subrule_validation_rejects_each_child_and_exempts_direct_fil
         ("bad_file", "does not match its admitted file types"),
     ] {
         let tracker = Arc::new(Tracker::default());
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let error = analyze(
             &dice,
             semantic_epoch().build(),
@@ -1736,7 +1666,7 @@ async fn configured_subrule_validation_rejects_each_child_and_exempts_direct_fil
         }
     }
 
-    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let dice = fixture_dice();
     let error = analyze(
         &dice,
         semantic_epoch().build(),
@@ -1759,7 +1689,7 @@ async fn configured_subrule_validation_rejects_each_child_and_exempts_direct_fil
 #[tokio::test]
 async fn ordinary_configuration_fields_use_the_same_dependency_owner() {
     let tracker = Arc::new(Tracker::default());
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = fixture_dice();
     let result = analyze_result(
         &dice,
         semantic_epoch().build(),
@@ -1794,7 +1724,7 @@ async fn java_configuration_fields_fail_before_dependency_toolchain_or_implement
         "launcher",
     ];
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let mut errors = Vec::new();
         for name in names {
             let tracker = Arc::new(Tracker::default());
@@ -1841,7 +1771,7 @@ async fn java_configuration_fields_fail_before_dependency_toolchain_or_implement
 #[tokio::test]
 async fn proto_compiler_field_fails_before_dependency_toolchain_or_implementation() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let error = analyze(
             &dice,
@@ -1874,7 +1804,7 @@ async fn interleaved_target_and_exec_rows_preserve_failure_order() {
         ("exec_first", "is not executable", "provider alternative"),
         ("target_first", "provider alternative", "is not executable"),
     ] {
-        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let dice = fixture_dice();
         let error = analyze(
             &dice,
             semantic_epoch().build(),
@@ -1890,57 +1820,9 @@ async fn interleaved_target_and_exec_rows_preserve_failure_order() {
 }
 
 #[tokio::test]
-async fn hidden_dependency_cycles_terminate_and_repair_in_both_key_families() {
-    for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        for target in ["direct", "cross_a"] {
-            let dice = Dice::builder().build(DetectCycles::Enabled);
-            let cyclic = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                analyze(
-                    &dice,
-                    cycle_epoch(false).build(),
-                    &format!("@@//subject:{target}"),
-                    configuration(None),
-                    Arc::new(Tracker::default()),
-                    route,
-                ),
-            )
-            .await
-            .expect("configured hidden-dependency cycle must terminate");
-            assert!(cyclic.contains("configured alias cycle"), "{cyclic}");
-
-            let repaired = analyze_result(
-                &dice,
-                cycle_epoch(true).build(),
-                &format!("@@//subject:{target}"),
-                configuration(None),
-                Arc::new(Tracker::default()),
-                route,
-            )
-            .await;
-            assert!(repaired.is_ok(), "{repaired:?}");
-
-            let cyclic_again = analyze(
-                &dice,
-                cycle_epoch(false).build(),
-                &format!("@@//subject:{target}"),
-                configuration(None),
-                Arc::new(Tracker::default()),
-                route,
-            )
-            .await;
-            assert!(
-                cyclic_again.contains("configured alias cycle"),
-                "{cyclic_again}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn invocation_state_and_actions_restore_across_same_dice_a_b_a() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let dice = fixture_dice();
         let first = analyze_result(
             &dice,
             invocation_revision_epoch(false).build(),

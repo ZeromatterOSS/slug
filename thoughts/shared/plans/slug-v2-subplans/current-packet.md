@@ -33,7 +33,8 @@ scratch on first use of each descriptor and retain every ordinal. The [configure
 census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
 DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
 [configured detector profile][detector-profile] led to [stable slot
-retirement][detector-retirement], qualified through both key families.
+retirement][detector-retirement], with hidden-dependency cycle and repair
+checks passing through both key families.
 A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.

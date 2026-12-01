@@ -70,7 +70,7 @@ fn assert_projection(
 #[tokio::test]
 async fn root_subrule_grte_top_projects_labels_and_restores_target_exec_configuration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let request = |configuration| {
             analyze_result(
@@ -123,7 +123,7 @@ async fn root_subrule_grte_top_projects_labels_and_restores_target_exec_configur
 #[tokio::test]
 async fn root_subrule_grte_top_restores_source_in_one_dice_without_libc_lookup() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let configuration = grte_configuration("//libc");
         let first = analyze_result(

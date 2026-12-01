@@ -1,5 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crate_edition")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -59,7 +59,11 @@ rust_test(
 
 rust_test(
     name = "root_analysis_test",
-    srcs = ["tests/root_analysis.rs"],
+    srcs = [
+        "tests/builtin_module_pins.rs",
+        "tests/fixtures/builtin_registry.rs",
+        "tests/root_analysis.rs",
+    ],
     edition = crate_edition(),
     size = "small",
     visibility = ["//visibility:private"],
@@ -67,6 +71,7 @@ rust_test(
         ":slug_analysis_v2",
         "//app/slug_build_api_v2",
         "//app/slug_bzlmod_v2",
+        "//app/slug_configuration_v2",
         "//app/slug_events_v2",
         "//app/slug_identity_v2",
         "//app/slug_loading_v2",
@@ -75,6 +80,7 @@ rust_test(
         "//gazebo/dupe",
         "//starlark-rust/starlark_map",
     ],
+    proc_macro_deps = crate_deps(["async-trait"]),
 )
 
 rust_test(
