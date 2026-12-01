@@ -1,0 +1,48 @@
+{
+  "base": "54d6f7977",
+  "class": "Slug-native read-only import of pinned SHA-256 repository cache inputs",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "source_anchor": "Bazel 8220c6198837 DownloadManager and DownloadCache.findCacheValue",
+  "installed_qualification_sha256": "683f572ca1c530b2797f3bcbc9c29de3a102e34d5725bd7ff202d79d2f592566",
+  "tests": {
+    "ordinary": 92,
+    "installed": 20
+  },
+  "proof": [
+    "An explicitly selected cache provides content_addressable/sha256/<pin>/file. The capture owner checks the entire payload against the declared pin. The read-only cache lookup happens once before ordered basename candidates and remote transport. Source attempts and byte charges use the existing capture path.",
+    "Two distinct pins with the same URL basename resolve from the cache. Corrupt content advances to the normal ordered fallback. The cache file itself remains unchanged.",
+    "The authentic O3 configured diagnostic uses the typed cache input and advances beyond the prior NetworkDisabled refusal. The original work deadline now fires during graph computation with 40 source attempts and 1861261962 written bytes."
+  ],
+  "scope": "Verified read-only capture lookup. Public CLI request routing and full configured correctness remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "explicit-offline-archive-cache.02glwF/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "explicit-offline-archive-cache.02glwF/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "explicit-offline-archive-cache.02glwF/passed.json": [
+      149,
+      "7dbc583f96b1c4bd000284ba2a5d85f97ce134fce1d630b384047891b42a26a4"
+    ],
+    "explicit-offline-archive-cache.02glwF/transport.stdout": [
+      3245,
+      "f397d567ce3ace350474d269d4c8e28315c6a209635ec35cff57bba66dc7e9c2"
+    ],
+    "pinned/explicit-offline-archive-cache.json": [
+      750,
+      "df39046088e7ac992fcb7e4dfd26162a2bb2296038fa701cc68c07c7c8308f5c"
+    ],
+    "pinned/explicit-offline-archive-cache.stdout": [
+      809,
+      "abc3a1c7b741c2ab253abaa384e7d670ca7d33966f92ef02d7361939c3e9fe81"
+    ],
+    "pinned/explicit-offline-archive-cache.stderr": [
+      909,
+      "9e328abbceede0ff36c7aec7106571ab6d0a123276f728128e59a8e2420e0b61"
+    ]
+  }
+}

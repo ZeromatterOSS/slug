@@ -339,20 +339,16 @@ pub(super) fn capture_selected_bcr_with_distdirs(
     scope: Option<&Arc<SourceServiceScope>>,
     archive_distdirs: &super::ArchiveDistdirPolicy,
 ) -> Result<tempfile::NamedTempFile, ArchiveMaterializationError> {
-    for original in &plan.urls {
-        if let Some(capture) = archive_distdirs
-            .try_capture(
-                original,
-                plan.integrity,
-                CAPTURE_LIMIT,
-                "archive",
-                active,
-                scope,
-            )
-            .map_err(ArchiveMaterializationError::transport)?
-        {
-            return Ok(capture);
-        }
+    if let Some(capture) = archive_distdirs.try_capture_into(
+        &plan.urls,
+        None,
+        CAPTURE_LIMIT,
+        "archive",
+        active,
+        scope,
+        &ArchiveDestination::named(plan.integrity),
+    )? {
+        return Ok(capture);
     }
 
     if let Some(scope) = scope {
@@ -397,20 +393,16 @@ pub(super) fn capture_selected_generated_archive_with_distdirs(
     scope: Option<&Arc<SourceServiceScope>>,
     archive_distdirs: &super::ArchiveDistdirPolicy,
 ) -> Result<tempfile::NamedTempFile, ArchiveMaterializationError> {
-    for original in urls {
-        if let Some(capture) = archive_distdirs
-            .try_capture(
-                original,
-                sha256,
-                CAPTURE_LIMIT,
-                "generated archive",
-                active,
-                scope,
-            )
-            .map_err(ArchiveMaterializationError::transport)?
-        {
-            return Ok(capture);
-        }
+    if let Some(capture) = archive_distdirs.try_capture_into(
+        urls,
+        None,
+        CAPTURE_LIMIT,
+        "generated archive",
+        active,
+        scope,
+        &ArchiveDestination::named(sha256),
+    )? {
+        return Ok(capture);
     }
 
     if let Some(scope) = scope {
@@ -448,20 +440,16 @@ pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializ
     distdirs: &super::ArchiveDistdirPolicy,
     destination: &ArchiveDestination<'_, W, T, E>,
 ) -> Result<T, E> {
-    if destination.checksum.expected().is_some() {
-        for original in urls {
-            if let Some(capture) = distdirs.try_capture_into(
-                original.as_ref(),
-                None,
-                CAPTURE_LIMIT,
-                subject,
-                active,
-                Some(scope),
-                destination,
-            )? {
-                return Ok(capture);
-            }
-        }
+    if let Some(capture) = distdirs.try_capture_into(
+        urls,
+        None,
+        CAPTURE_LIMIT,
+        subject,
+        active,
+        Some(scope),
+        destination,
+    )? {
+        return Ok(capture);
     }
     scoped::capture_urls_into(
         urls,
@@ -639,7 +627,7 @@ pub(super) fn capture_selected_extension_file(
     if let Some((distdirs, output)) = local
         && let Some(capture) = distdirs
             .try_capture_into(
-                url,
+                &[url],
                 Some(output),
                 SELECTED_EXTENSION_CAPTURE_LIMIT,
                 "selected extension artifact",

@@ -191,9 +191,10 @@ the paired mount authority and keep the full framed read of untouched bodies.
 All twelve toolchain Archives now complete. [Command-owned replay][command-owned-replay]
 uses the existing verified capture cache and retires its registration with the
 command. The pinned O3 self-query reaches the first Archive of
-`anyhow-1.0.104`. Its 48,819-byte pinned blob already verifies in the local
-content-addressed cache. Qualify explicit checksum-addressed offline input
-for the downloaded closure whose URL basenames collide.
+`anyhow-1.0.104`. The [read-only cache route][offline-archive-cache] checks
+pinned blobs by SHA-256 under the selected Bazel cache. The configured probe
+advances to its graph deadline. Route the cache input through public commands
+and identify the remaining configured work.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -228,6 +229,7 @@ for the downloaded closure whose URL basenames collide.
 [layered-history]: wp1225-layered-archive-history-2026-11-30.json
 [layered-write-receipts]: wp1225-layered-write-receipts-2026-11-30.json
 [command-owned-replay]: wp1225-command-owned-archive-replay-2026-11-30.json
+[offline-archive-cache]: wp1225-offline-archive-cache-2026-11-30.json
 
 ## Compatibility and semantic owner
 

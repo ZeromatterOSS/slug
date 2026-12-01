@@ -12,10 +12,11 @@ use super::dice::source_service::SourceServiceScope;
 use super::repository_archive_http::ArchiveDestination;
 use super::repository_io::ArchiveMaterializationError;
 
-/// Ordered read-only download directories for one command.
+/// Read-only local archive sources for one command.
 #[derive(Debug, Clone, Default, Eq, PartialEq, Dupe, Allocative)]
 pub struct ArchiveDistdirPolicy {
     paths: Option<Arc<[NormalizedAbsolutePath]>>,
+    repository_cache: Option<NormalizedAbsolutePath>,
 }
 
 impl ArchiveDistdirPolicy {
@@ -32,30 +33,32 @@ impl ArchiveDistdirPolicy {
         }
         let paths = raw
             .iter()
-            .map(|value| {
-                if value.is_empty() || value.contains('\0') {
-                    return Err("--distdir requires a nonempty path without NUL".into());
-                }
-                let input = Path::new(value);
-                let path = if input.is_absolute() {
-                    input.to_owned()
-                } else {
-                    workspace.join(input)
-                };
-                NormalizedAbsolutePath::new(path)
-                    .map_err(|error| format!("invalid --distdir: {error}"))
-            })
+            .map(|value| local_path(workspace, value, "--distdir"))
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             paths: Some(paths.into()),
+            repository_cache: None,
         })
+    }
+
+    /// Add a read-only import of pinned SHA-256 blobs in a Bazel cache layout.
+    pub fn with_repository_cache(mut self, workspace: &Path, path: &str) -> Result<Self, String> {
+        if !cfg!(target_os = "linux") {
+            return Err("repository cache capture is supported only on Linux".into());
+        }
+        if !workspace.is_absolute() {
+            return Err("repository cache workspace must be absolute".into());
+        }
+        self.repository_cache = Some(local_path(workspace, path, "--repository_cache")?);
+        Ok(self)
     }
 
     pub fn paths(&self) -> &[NormalizedAbsolutePath] {
         self.paths.as_deref().unwrap_or(&[])
     }
 
-    pub(super) fn try_capture(
+    #[cfg(all(test, target_os = "linux"))]
+    fn try_capture(
         &self,
         original: &str,
         integrity: [u8; 32],
@@ -65,7 +68,7 @@ impl ArchiveDistdirPolicy {
         scope: Option<&Arc<SourceServiceScope>>,
     ) -> Result<Option<tempfile::NamedTempFile>, String> {
         self.try_capture_into(
-            original,
+            &[original],
             None,
             limit,
             subject,
@@ -78,7 +81,7 @@ impl ArchiveDistdirPolicy {
 
     pub(super) fn try_capture_into<W: std::io::Write, T, E: From<ArchiveMaterializationError>>(
         &self,
-        original: &str,
+        urls: &[impl AsRef<str>],
         output: Option<&HostRepositoryRelativePath>,
         limit: u64,
         subject: &str,
@@ -86,15 +89,15 @@ impl ArchiveDistdirPolicy {
         scope: Option<&Arc<SourceServiceScope>>,
         destination: &ArchiveDestination<'_, W, T, E>,
     ) -> Result<Option<T>, E> {
-        if destination.checksum.expected().is_none() {
+        let Some(checksum) = destination.checksum.expected() else {
             return Ok(None);
-        }
-        if self.paths().is_empty() {
+        };
+        if self.paths().is_empty() && self.repository_cache.is_none() {
             return Ok(None);
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (original, output, limit, subject, active, scope);
+            let _ = (urls, output, limit, subject, active, scope, checksum);
             Err(ArchiveMaterializationError::transport(
                 "--distdir archive capture is supported only on Linux",
             )
@@ -104,12 +107,6 @@ impl ArchiveDistdirPolicy {
         {
             use super::repository_archive_file::FileCaptureError;
             use super::repository_archive_file::capture_path_with_checksum;
-            if !original
-                .get(..8)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-            {
-                return Ok(None);
-            }
             let live = || {
                 super::repository_io::source_service::check(scope)
                     .map_err(ArchiveMaterializationError::transport)?;
@@ -121,47 +118,7 @@ impl ArchiveDistdirPolicy {
                     ))
                 }
             };
-            live()?;
-            // Address storage/accounting matches scoped archive capture. No new
-            // diagnostic scope is installed by an ordinary production command.
-            if let Some(scope) = scope {
-                if original.len() > 8192 {
-                    return Err(ArchiveMaterializationError::transport(
-                        scope
-                            .poison_buffer_limit_at(
-                                SourceBufferSite::ArchiveUrlLength,
-                                original.len(),
-                                8192,
-                                super::dice::source_service::SourceBufferUnit::Bytes,
-                            )
-                            .to_string(),
-                    )
-                    .into());
-                }
-            }
-            let _address_credit = scope
-                .map(|scope| scope.reserve_buffer_at(64 * 1024, SourceBufferSite::ArchiveAddress))
-                .transpose()
-                .map_err(|error| ArchiveMaterializationError::transport(error.to_string()))?;
-            let name = match basename(original) {
-                Ok(Some(name)) => std::ffi::OsStr::new(name),
-                Ok(None) => return Ok(None),
-                // The extension transport already admits other URL spellings.
-                // Let it handle those without using them to form local paths.
-                Err(_) if output.is_some() => return Ok(None),
-                Err(error) => return Err(ArchiveMaterializationError::transport(error).into()),
-            };
-            let output = output
-                .and_then(|path| path.as_path().file_name())
-                .filter(|output| *output != name);
-            // Bazel searches each directory in request order, trying the URL
-            // basename before the basename of an explicit download output.
-            let candidates = self.paths().iter().flat_map(|dir| {
-                std::iter::once(name)
-                    .chain(output)
-                    .map(move |candidate| (dir, candidate))
-            });
-            for (dir, candidate) in candidates {
+            let capture_candidate = |candidate: &Path| -> Result<Option<T>, E> {
                 live()?;
                 if let Some(scope) = scope {
                     super::repository_archive_http::charge_distdir_capture(scope)
@@ -173,7 +130,7 @@ impl ArchiveDistdirPolicy {
                     ))
                 })?;
                 let capture = match capture_path_with_checksum(
-                    &dir.as_path().join(candidate),
+                    candidate,
                     capture,
                     destination.checksum,
                     limit,
@@ -184,7 +141,7 @@ impl ArchiveDistdirPolicy {
                     Ok(capture) => capture,
                     Err(FileCaptureError::Miss(_)) => {
                         live()?;
-                        continue;
+                        return Ok(None);
                     }
                     Err(FileCaptureError::Fatal(message)) => {
                         return Err(ArchiveMaterializationError::transport(message).into());
@@ -199,10 +156,86 @@ impl ArchiveDistdirPolicy {
                     return Ok(Some(capture));
                 }
                 live()?;
+                Ok(None)
+            };
+            let mut cache = self.repository_cache.as_ref();
+            for url in urls {
+                let original = url.as_ref();
+                if !original
+                    .get(..8)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+                {
+                    continue;
+                }
+                live()?;
+                // Address storage/accounting matches scoped archive capture. No new
+                // diagnostic scope is installed by an ordinary production command.
+                if let Some(scope) = scope {
+                    if original.len() > 8192 {
+                        return Err(ArchiveMaterializationError::transport(
+                            scope
+                                .poison_buffer_limit_at(
+                                    SourceBufferSite::ArchiveUrlLength,
+                                    original.len(),
+                                    8192,
+                                    super::dice::source_service::SourceBufferUnit::Bytes,
+                                )
+                                .to_string(),
+                        )
+                        .into());
+                    }
+                }
+                let _address_credit = scope
+                    .map(|scope| {
+                        scope.reserve_buffer_at(64 * 1024, SourceBufferSite::ArchiveAddress)
+                    })
+                    .transpose()
+                    .map_err(|error| ArchiveMaterializationError::transport(error.to_string()))?;
+                let name = match basename(original) {
+                    Ok(Some(name)) => std::ffi::OsStr::new(name),
+                    Ok(None) => continue,
+                    // The extension transport already admits other URL spellings.
+                    // Let it handle those without using them to form local paths.
+                    Err(_) if output.is_some() => continue,
+                    Err(error) => return Err(ArchiveMaterializationError::transport(error).into()),
+                };
+                let output = output
+                    .and_then(|path| path.as_path().file_name())
+                    .filter(|output| *output != name);
+                // Bazel searches each directory in request order, trying the URL
+                // basename before the basename of an explicit download output.
+                let named = self.paths().iter().flat_map(|dir| {
+                    std::iter::once(name)
+                        .chain(output)
+                        .map(move |candidate| dir.as_path().join(candidate))
+                });
+                let cached = cache.take().map(|root| {
+                    root.as_path()
+                        .join("content_addressable/sha256")
+                        .join(hex::encode(checksum))
+                        .join("file")
+                });
+                for candidate in cached.into_iter().chain(named) {
+                    if let Some(capture) = capture_candidate(&candidate)? {
+                        return Ok(Some(capture));
+                    }
+                }
             }
             Ok(None)
         }
     }
+}
+
+fn local_path(
+    workspace: &Path,
+    value: &str,
+    option: &str,
+) -> Result<NormalizedAbsolutePath, String> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(format!("{option} requires a nonempty path without NUL"));
+    }
+    let path = workspace.join(value);
+    NormalizedAbsolutePath::new(path).map_err(|error| format!("invalid {option}: {error}"))
 }
 
 fn basename(original: &str) -> Result<Option<&str>, String> {
@@ -266,6 +299,86 @@ mod tests {
             limits,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn repository_cache_selects_pins_across_shared_url_basenames() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = ArchiveDistdirPolicy::from_request(root.path(), &["named".into()])
+            .unwrap()
+            .with_repository_cache(root.path(), "cache")
+            .unwrap();
+        fs::create_dir(root.path().join("named")).unwrap();
+        fs::write(root.path().join("named/download"), b"wrong named candidate").unwrap();
+        let own = scope(SourceServiceLimits::default());
+        for (url, contents) in [
+            (
+                "https://example.invalid/first/download",
+                b"first".as_slice(),
+            ),
+            (
+                "https://example.invalid/second/download",
+                b"second".as_slice(),
+            ),
+        ] {
+            let digest: [u8; 32] = Sha256::digest(contents).into();
+            let entry = root
+                .path()
+                .join("cache/content_addressable/sha256")
+                .join(hex::encode(digest));
+            fs::create_dir_all(&entry).unwrap();
+            fs::write(entry.join("file"), contents).unwrap();
+            let captured = policy
+                .try_capture(url, digest, 24, "archive", &|| true, Some(&own))
+                .unwrap()
+                .unwrap();
+            assert_eq!(fs::read(captured.path()).unwrap(), contents);
+            assert_eq!(fs::read(entry.join("file")).unwrap(), contents);
+        }
+        assert_eq!(own.snapshot().source_attempts, 2);
+        assert_eq!(own.snapshot().transferred_bytes, 11);
+        assert_eq!(own.snapshot().written_bytes, 11);
+    }
+
+    #[test]
+    fn corrupt_repository_cache_falls_through_once_across_mirrors() {
+        let root = tempfile::tempdir().unwrap();
+        let expected = b"verified";
+        let digest: [u8; 32] = Sha256::digest(expected).into();
+        let cache = root
+            .path()
+            .join("content_addressable/sha256")
+            .join(hex::encode(digest));
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("file"), b"corrupt").unwrap();
+        fs::create_dir(root.path().join("named")).unwrap();
+        fs::write(root.path().join("named/good"), expected).unwrap();
+        let policy = ArchiveDistdirPolicy::from_request(root.path(), &["named".into()])
+            .unwrap()
+            .with_repository_cache(root.path(), ".")
+            .unwrap();
+        let urls = [
+            "https://first.invalid/missing",
+            "https://second.invalid/good",
+        ];
+        let own = scope(SourceServiceLimits::default());
+        let destination = ArchiveDestination::named(digest);
+        let captured = policy
+            .try_capture_into(
+                &urls,
+                None,
+                24,
+                "archive",
+                &|| true,
+                Some(&own),
+                &destination,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(captured.path()).unwrap(), expected);
+        assert_eq!(fs::read(cache.join("file")).unwrap(), b"corrupt");
+        assert_eq!(own.snapshot().source_attempts, 3);
+        assert_eq!(own.snapshot().transferred_bytes, 15);
     }
 
     #[test]

@@ -55,8 +55,9 @@ still reaches the deadline, and the wakeup candidate has an intermittent
 refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 The layered Archive route passes locked Query and Generate under General.
-The configured self-query now reaches an offline Archive acquisition refusal.
-[Command-owned replay](./slug-v2-subplans/wp1225-command-owned-archive-replay-2026-11-30.json).
+Verified local cache input clears the first offline Archive refusal. The
+configured self-query now reaches the graph deadline.
+[Offline cache lookup](./slug-v2-subplans/wp1225-offline-archive-cache-2026-11-30.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
