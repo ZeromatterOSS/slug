@@ -296,9 +296,12 @@ reaches `ForeignReservation` in the `rules_cc` configuration repository.
 [Staged Source symlinks][staged-source-symlinks] bind the exact sealed Source
 to the request across writer handoffs. Native links and routed reads recheck
 that data in the current scope. The pinned rerun completes both `rules_cc`
-links and reaches the first Execute manifest's writer check. Renew read-only
-Source mount authority for the current writer from the exact retained data.
-Full graph parity gates comparative timing.
+links and reaches the first Execute manifest's writer check. A host probe
+rolled a detached read-only token through two successor namespaces using the
+same backing. Keep that token in bounded request custody across writer
+retirement. Require the exact actor row and current Execute manifest before
+the successor's helper attaches it and returns a fresh local token. Release
+custody at request teardown. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

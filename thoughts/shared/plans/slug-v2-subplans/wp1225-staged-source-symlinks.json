@@ -70,5 +70,22 @@
       "SourceService(WorkDeadline) before rules_cc",
       "selected setup stage 21 EPERM"
     ]
+  },
+  "mount_feasibility": {
+    "class": "Slug-native host kernel prerequisite",
+    "kernel": "7.2.7-ogc1.1.fc44.x86_64",
+    "exit_status": 0,
+    "proof": "A reaped producer leaves a sealed rooted FD and a distinct detached read-only token. Two fresh sibling user and mount namespaces each read the rooted FD and receive EINVAL when cloning it. Each attaches the incoming token, verifies backing identity and mount flags, reads the original bytes, receives EROFS on write, and returns a new detached token.",
+    "raw_root": "/run/host/var/tmp/slug-source-mount-proof.FC97il",
+    "raw": {
+      "rollover.py": [
+        4314,
+        "cbef34625c64071fd913bbc41cb0172bc798fa570746b507003910d847936ac7"
+      ],
+      "rollover.log": [
+        213,
+        "8b4ed09d5f4af3d4a8d8d140982c5fb47822ed6e7d67c60eab4efc31e3450a48"
+      ]
+    }
   }
 }
