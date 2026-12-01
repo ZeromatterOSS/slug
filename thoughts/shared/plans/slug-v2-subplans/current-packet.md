@@ -31,8 +31,9 @@ toolchain refusal under the 64 MiB cap. The [descriptor memo][descriptor-memo]
 grows for distinct allocations. [Reference tables][reference-tables] admit
 scratch on first use of each descriptor and retain every ordinal. The [configured
 census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
-DICE workers. [Focused
-lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cutoff]
+DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
+[configured detector profile][detector-profile] locates repeated node
+retirement work. A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
 [Launch deadline][launch-deadline] records a typed Source refusal when less
@@ -208,6 +209,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
 [launch-deadline]: wp1225-native-launch-deadline.json
+[detector-profile]: wp1225-configured-detector-profile.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

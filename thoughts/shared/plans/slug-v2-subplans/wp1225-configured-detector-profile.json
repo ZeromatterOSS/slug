@@ -1,0 +1,88 @@
+{
+  "base": "96ac2172c3730465b38a683efc1f752ca825f46c",
+  "prior": "wp1225-native-launch-deadline.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Pinned Git sorted_vector_map query with original 27-second work and 3-second cleanup. Native Archive progress stays serial. Sixteen DICE workers and forced frame pointers are diagnostic.",
+  "o3": {
+    "toolchain": "nightly-2025-09-14",
+    "opt_level": "3",
+    "core_fixture_sha256": "5ab9aa5ff3b251e0e1424551c12d2b773e66556e902f6154b5ac7c364e2cc72c",
+    "installed_helper_sha256": "b8d3f52f4de52986433590081f53d26a4e0e83e9ecc18971f25e7bf24ba8a01f",
+    "workspace_wrapper": [
+      491,
+      "1f7086a91ca841e4ed7a6976dd6f8ac1f142c8a619cb23eb20c5c748f3945ff5"
+    ]
+  },
+  "sampling": {
+    "method": "79 Hz userspace CPU clock with frame-pointer stacks. Attach to threads present at configured graph entry. Child inheritance disabled. Configured window excludes 250 ms at each boundary.",
+    "threads": 19,
+    "configured_samples": 1689,
+    "application_frames_zero_or_one": 285,
+    "columns": [
+      "all_samples_for_operation",
+      "configured_detector_on_stack",
+      "detector_handle_on_stack"
+    ],
+    "chains": {
+      "allocate": [
+        121,
+        60,
+        58
+      ],
+      "copy": [
+        171,
+        61,
+        59
+      ],
+      "path_hash": [
+        85,
+        77,
+        77
+      ],
+      "grow": [
+        34,
+        33,
+        33
+      ],
+      "node_clone": [
+        34,
+        34,
+        34
+      ]
+    },
+    "recording": [
+      333716,
+      "cb92335a11e573fd82b9e7dbf7e3ef142a61409a1fbc3112a094c390e09a87da"
+    ],
+    "reduction": [
+      3806,
+      "7d9c148ad74835aae33c2ababc5f065703636e67d15c5b712d82b2f7c5ed9f9a"
+    ],
+    "chain_reduction": [
+      475,
+      "f853e56d99e9eaa3a0d9601d2ac0a43a9b60979a97775a4e49de8a3359cf17a6"
+    ]
+  },
+  "command": {
+    "configured_window_us": [
+      12777533,
+      27305365
+    ],
+    "terminal_stage": "graph",
+    "terminal": "SourceService(WorkDeadline)",
+    "adopted_crates": 50,
+    "provider_rows": 0,
+    "stdout": [
+      809,
+      "877da03cfd7d3ef2ad2d879524a3209946f24698ced60730321b35ffc648b691"
+    ],
+    "stderr": [
+      8594,
+      "ae1d2f62174dbed75f268d4d9b3fc2eb4172462489224495e76403a6b5c513b8"
+    ]
+  },
+  "source_finding": "Configured DetectorState prunes on every finish. It scans all active edges, rebuilds retained node IDs and copies and rehashes surviving CycleNode keys while remapping edges and dirty roots.",
+  "next_gate": "Retire individual nodes and outgoing edges while preserving referenced placeholders, queued replacement and exact cycle witnesses. Compare lifecycle and full pinned provider parity on the original scope.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-frame-profile.qHCWM7"
+}

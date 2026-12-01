@@ -456,6 +456,12 @@ scope. Both O3 configured runs report the typed refusal during the trusted
 operation stage. One millisecond and earlier cancellation pass the boundary
 checks.
 
+[Configured detector stacks][detector-profile] place 77 of 85 path-hash and
+33 of 34 table-growth samples in its event handler. Each finish scans active
+edges and remaps surviving nodes, keys and dirty roots. Retire individual
+nodes while preserving referenced placeholders, queued replacements and
+cycle witnesses. The sampled original still hits the work deadline.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -542,6 +548,7 @@ checks.
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
 [launch-deadline]: wp1225-native-launch-deadline.json
+[detector-profile]: wp1225-configured-detector-profile.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
