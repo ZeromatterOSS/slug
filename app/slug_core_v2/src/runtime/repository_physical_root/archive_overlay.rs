@@ -35,6 +35,38 @@ pub(in crate::runtime::repository_physical_root) struct ArchiveMounts {
 }
 
 impl ArchiveMounts {
+    pub(in crate::runtime::repository_physical_root) fn check_archive_write_binding(
+        &self,
+        root: &RepositoryPhysicalRootBuilder,
+        domain: &NativeMountDomain,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        root.check_origin(scope, active)?;
+        domain
+            .check_root(&root.reservation, &root.resources, scope, active)
+            .map_err(PhysicalRootError::mount)?;
+        let view = self.view.as_ref().ok_or(PhysicalRootError::Mode)?;
+        for mount in [view, &self.upper.mount] {
+            domain
+                .check_clone(mount, scope, active)
+                .map_err(PhysicalRootError::mount)?;
+        }
+        if root.mode != RepositoryWorkspaceMode::Archive
+            || view.attached != root.identity
+            || !same_backing(view.detached, root.identity)
+            || self.writable_identity(&view.token)? != view.detached
+            || !root
+                .backing
+                .source_claim()
+                .is_some_and(|claim| claim.matches_reservation(&root.reservation))
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        root.backing.matches(&root.resources, root.mode)?;
+        root.check_writable_backing()
+    }
+
     pub(in crate::runtime::repository_physical_root) fn upper_quota(&self) -> (u64, u64) {
         self.upper_quota
     }

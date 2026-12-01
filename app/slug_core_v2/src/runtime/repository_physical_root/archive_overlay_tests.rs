@@ -621,9 +621,27 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             &|| true,
         )
         .unwrap();
-    let command = command
-        .apply(write, &runtime, &distdirs, &scope, &|| true)
-        .unwrap();
+    let untouched_raw_bytes: u64 = write
+        .predecessor()
+        .entries()
+        .iter()
+        .filter_map(|row| match row.node() {
+            RepositoryWorkspaceNode::File(body)
+                if row.path() != entry && body.raw_arc().is_some() =>
+            {
+                Some(body.len() as u64)
+            }
+            _ => None,
+        })
+        .sum();
+    let command = {
+        let comparisons = crate::runtime::repository_workspace_comparison_work_for_test::begin();
+        let command = command
+            .apply(write, &runtime, &distdirs, &scope, &|| true)
+            .unwrap();
+        assert_eq!(comparisons.snapshot().comparison_bytes, untouched_raw_bytes);
+        command
+    };
     let transcript = command
         .epoch()
         .transcripts()

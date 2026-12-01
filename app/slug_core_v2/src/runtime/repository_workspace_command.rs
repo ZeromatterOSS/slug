@@ -1330,8 +1330,7 @@ impl RepositoryWorkspaceCommand {
             && accepted
                 .as_ref()
                 .is_some_and(|source| source.has_archive_emissions());
-        let origin = if let Some(mount) = &initial.initial
-            && initial.lease.is_none()
+        let origin = if initial.lease.is_none()
             && builder.mode == RepositoryWorkspaceMode::Archive
             && request.index() == progress.transcript().records().len()
             && Arc::ptr_eq(request.predecessor(), prior)
@@ -1340,8 +1339,24 @@ impl RepositoryWorkspaceCommand {
                     matches!(entry.node(), RepositoryWorkspaceNode::File(body)
                     if !body.is_empty() && body.raw_arc().is_none())
                 }))
-            && mount.check_binding(builder, scope, active).is_ok()
-        {
+            && match &builder.mount {
+                RepositoryMount::Tmpfs => initial
+                    .initial
+                    .as_ref()
+                    .is_some_and(|mount| mount.check_binding(builder, scope, active).is_ok()),
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                RepositoryMount::ArchiveOverlay(mount) => {
+                    initial.initial.is_none()
+                        && self.mount_domain.as_deref().is_some_and(|domain| {
+                            mount
+                                .check_archive_write_binding(builder, domain, scope, active)
+                                .is_ok()
+                        })
+                }
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                RepositoryMount::SealingArchiveOverlay { .. }
+                | RepositoryMount::SealedArchiveOverlay(_) => false,
+            } {
             Some(ArchiveWriteOrigin {
                 root: builder.identity,
                 backing: builder.backing.clone(),

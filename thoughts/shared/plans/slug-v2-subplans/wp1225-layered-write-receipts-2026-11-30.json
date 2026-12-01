@@ -1,0 +1,59 @@
+{
+  "base": "70fb867cb",
+  "class": "Slug-native trusted write receipts on the authenticated layered Archive root",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "46a99d9d199dcac715008ca164d10f7b162c7f7a6b1c8c107e384cef6bcbe14a",
+  "tests": {
+    "ordinary": 83,
+    "installed": 20,
+    "installed_layered_pair": 2
+  },
+  "proof": [
+    "Before enabling write receipts, a diagnostic verified four repeated XZ inputs against decoded replay and still reached the work deadline.",
+    "The existing write proof now admits the Archive overlay after checking the command scope, paired mount identities, writable quotas and exact reservation claim. An untouched packed Rustc member keeps its lease after a framed read to EOF. The installed test limits payload comparisons to untouched raw bodies and retains the private replacement and peer checks.",
+    "The pinned configured rerun passes locked Query and Generate. Its deadline now returns at command scope. The unfinished frontier still needs attribution."
+  ],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-write-receipts.34zXmz/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "layered-write-receipts.34zXmz/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-write-receipts.34zXmz/passed.json": [
+      149,
+      "335cd9a17a6976b2d9d6d0a470c8564bbf2aaf12390fbc96008619d9b5eb2ee7"
+    ],
+    "layered-write-receipts.34zXmz/command-tiny.stdout": [
+      409,
+      "ab8fd06b26ac019d540b5f137484fcc54897bea79ca19c7249794437fde13126"
+    ],
+    "layered-write-receipts.34zXmz/command-pinned-rustc.stdout": [
+      412,
+      "0ff9104ad137299b5a4fd0150c3bf73261f413d220c0d1162779b612b7a6310e"
+    ],
+    "pinned/layered-replay-control.json": [
+      750,
+      "341e1251483fbfa2b5a25c07c0d41509ea7e6527b8d01b8915eaaa7bd68d27e2"
+    ],
+    "pinned/layered-replay-control.stderr": [
+      1365,
+      "819256707ad0e297701fb8c0f68608378325d75e4c06a7579a8fe0dc84824d70"
+    ],
+    "pinned/layered-write-receipts.json": [
+      750,
+      "d45f51b95058a9440458f45ec51c9db71374fba127e39060c4637aec4afb94fe"
+    ],
+    "pinned/layered-write-receipts.stdout": [
+      809,
+      "37e731b0dc338068f665256f78b6a6325b33f1337391c9f43cec4b8968be70b0"
+    ],
+    "pinned/layered-write-receipts.stderr": [
+      393,
+      "7efe071cd4dd5bf72f718840211ef988c77df9d8ac8ab54b39108d765b01ea44"
+    ]
+  }
+}

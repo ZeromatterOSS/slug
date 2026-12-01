@@ -184,9 +184,11 @@ its actual sealed backing kind and exact plan identity before opening the
 tool. The pinned O3 route passes locked Query and Generate. [Shared Archive
 history][layered-history] ties the lower to its first published producer. A peer
 compares fresh rooted bytes against that credited state before sharing leases.
-The configured self-query peaks at 475,590,569 retained bytes and reaches the
-work deadline in Archive record 5 of the second Rust toolchain. Eleven Archive
-effects complete. Check command-owned verified decode reuse next.
+Without trusted write receipts the configured probe reached Archive record 5
+of the second Rust toolchain at the deadline. A verified replay trial hit four
+inputs and still timed out. [Layered write receipts][layered-write-receipts] use
+the paired mount authority and keep the full framed read of untouched bodies.
+The configured probe now returns the deadline at command scope.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -219,6 +221,7 @@ effects complete. Check command-owned verified decode reuse next.
 [layered-image]: wp1225-layered-image-authority-2026-11-30.json
 [layered-descendant]: wp1225-layered-descendant-executable-2026-11-30.json
 [layered-history]: wp1225-layered-archive-history-2026-11-30.json
+[layered-write-receipts]: wp1225-layered-write-receipts-2026-11-30.json
 
 ## Compatibility and semantic owner
 
