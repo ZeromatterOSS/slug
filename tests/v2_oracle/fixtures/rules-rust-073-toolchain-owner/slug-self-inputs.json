@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "fixture": "rules-rust-073-toolchain-owner",
+  "variant": "slug-self",
+  "tool_archive": {
+    "destination": "distdir/rust/2025-09-14/rustfmt-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "source_url": "https://static.rust-lang.org/dist/2025-09-14/rustfmt-nightly-x86_64-unknown-linux-gnu.tar.xz",
+    "sha256": "d9206e55ee07ae3ba9de7190142a8e422a72f300726fa8e094a6300c7128aa82",
+    "size": 2257160,
+    "kind": "tool_archive",
+    "provenance": "Slug MODULE.bazel pin verified against the Bazel download cache in solib-demand.json"
+  }
+}

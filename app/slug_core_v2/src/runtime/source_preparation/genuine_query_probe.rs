@@ -44,13 +44,16 @@ fn pinned_first_checkpoint(attach_native: bool) {
         &[Path::new("/etc/malloc.conf")],
     );
     let registry = std::env::var("SLUG_GENUINE_QUERY_REGISTRY").unwrap();
-    let distdir = std::env::var("SLUG_GENUINE_QUERY_DISTDIR").unwrap();
+    let distdirs = std::env::var_os("SLUG_GENUINE_QUERY_DISTDIR").unwrap();
+    let distdirs: Vec<_> = std::env::split_paths(&distdirs)
+        .map(|path| path.into_os_string().into_string().unwrap())
+        .collect();
     assert!(registry.starts_with("file://"));
     let normalized = runtime.repository_materializer.workspace().dupe();
     let mut request = NativeDemandRequestInputBundle::normalized_initial();
     request.registry_urls = RegistryUrls::from_request(&workspace, &[registry]).unwrap();
     request.archive_distdirs =
-        crate::runtime::ArchiveDistdirPolicy::from_request(&workspace, &[distdir]).unwrap();
+        crate::runtime::ArchiveDistdirPolicy::from_request(&workspace, &distdirs).unwrap();
     request.lockfile_mode = LockfileMode::Off;
     request.repository_environment = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
         RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),

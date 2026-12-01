@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from dataclasses import replace
+from pathlib import Path
 
 from tools.v2_oracle import rust_toolchain_fixture as fixture
 
@@ -39,3 +41,33 @@ def test_pinned_sha_variant_adds_only_five_tool_pins_and_tinyjson() -> None:
     lines = authored.splitlines(keepends=True)
     del lines[pins.lineno - 1 : pins.end_lineno]
     assert b"".join(lines) == original_source
+
+
+def test_self_query_stages_different_pins_for_the_same_basename(tmp_path: Path) -> None:
+    pinned, original, workspace = fixture._load_inventory(variant="pinned-sha")
+    owner, objects, self_workspace = fixture._load_inventory(variant="slug-self")
+    assert self_workspace == workspace
+    assert objects[:-1] == original
+    supplemental = objects[-1]
+    assert owner["aggregate_cache_bytes"] == pinned["aggregate_cache_bytes"] + supplemental.size
+    assert owner["tool_checksums"] == pinned["tool_checksums"]
+    name = Path(supplemental.destination).name
+    selected, = (item for item in original if Path(item.destination).name == name)
+    assert selected.sha256 != supplemental.sha256
+
+    # Use tiny contents to exercise the actual verification and hardlink
+    # paths. The real manifest and its order are checked above.
+    items = []
+    for data, item in ((b"host", selected), (b"target", supplemental)):
+        path = tmp_path / item.destination
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        items.append(replace(item, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+    archives = tuple(items)
+    groups = fixture._flat_archive_groups(archives)
+    assert list(groups) == ["flat-distdir", "flat-distdir-1"]
+    storage = fixture._flat_archive_links(tmp_path, archives, groups)
+    for group, item in zip(groups, archives, strict=True):
+        assert (tmp_path / group / name).samefile(tmp_path / item.destination)
+    assert storage["flat_paths"] == 2
+    assert storage["unique_inode_bytes"] == len(b"hosttarget")

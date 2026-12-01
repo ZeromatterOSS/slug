@@ -1,0 +1,63 @@
+{
+  "base": "8887621c4",
+  "scope": "Offline Slug self-query fixture and diagnostic command-wide logical body accounting. General enabled only in the fixture.",
+  "fixture": {
+    "tests_passed": 36,
+    "archive_storage": "Both pinned same-name rustfmt archives are ordinary verified hardlinks in ordered distdirs.",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "supplement_sha256": "1df2008d7d2752ae4f3727063fe86e72d0aeadaa76300389760161f9a1a24c40",
+    "rustfmt_sha256_in_distdir_order": [
+      "bb48a8124f84818dab540701952e4cf5506045000baa975b6046d54aeac87d5d",
+      "d9206e55ee07ae3ba9de7190142a8e422a72f300726fa8e094a6300c7128aa82"
+    ]
+  },
+  "diagnostic": {
+    "profile": "Locked offline nightly-2025-09-14 release O3, local wakeup candidate",
+    "image_sha256": "749546e3bf0194a1abc7daabe07cc2f4bb8a9d9e40bae853e51cc2aa2dbb76a7",
+    "without_supplement": "Nightly tools Archive record 3 refused NetworkDisabled.",
+    "with_supplement": "Six nightly Archive records published, then the original command returned SourceService(WorkDeadline).",
+    "work_limit_seconds": 27,
+    "rows": [
+      {
+        "state_versions": 401,
+        "sum_logical_bytes": 1082116382,
+        "unique_allocation_logical_bytes": 631739377
+      },
+      {
+        "state_versions": 404,
+        "sum_logical_bytes": 1265180818,
+        "unique_allocation_logical_bytes": 641304839
+      },
+      {
+        "state_versions": 406,
+        "sum_logical_bytes": 1265185318,
+        "unique_allocation_logical_bytes": 641309339
+      }
+    ],
+    "logical_limit_bytes": 1073741824,
+    "accounting": "Temporary allocation-identity census counted the exact shared bodies once and preserved the full native storage forecasts. Removed after the diagnostic."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "unique-archive-complete-distdir.n8Wcyb/fixture-tests.log": [
+      726,
+      "def182851c97723582b25b1efebbb9e4c69fc672bec4ef775fe9e2c01041a726"
+    ],
+    "pinned/configured-unique-archive-history.stdout": [
+      809,
+      "6dadd359f539b1414d6f2876abf50652e57210c09fe305dafc9521bda9fc3a7e"
+    ],
+    "pinned/configured-unique-archive-history.stderr": [
+      783,
+      "aed0c90294d974728f8f1d57c910c7c24d0147c2da3cfbe9614ba01a5cc1fa5d"
+    ],
+    "pinned/configured-unique-history-staged-distdir.stdout": [
+      809,
+      "90c2586dd678566efac41a8d25d62d4387054262cc07758e2168769c4c64d939"
+    ],
+    "pinned/configured-unique-history-staged-distdir.stderr": [
+      1275,
+      "2cbd0c84ef45152888ab21c10e8b4b3af47410b43511be54f4ec4b20ab8a98d3"
+    ]
+  }
+}

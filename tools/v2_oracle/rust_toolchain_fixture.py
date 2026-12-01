@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage verified inputs for the original or pinned-SHA Rust owner fixture.
+"""Stage verified inputs for the Rust owner fixture and Slug self-query.
 
 This tool authors test inputs only. It performs no network access, archive
 extraction, repository substitution, Slug invocation or semantic result injection.
@@ -28,6 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_ROOT = REPO_ROOT / "tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner"
 INVENTORY = FIXTURE_ROOT / "native-inputs.json"
 PINNED_SHA_INVENTORY = FIXTURE_ROOT / "pinned-sha-inputs.json"
+SLUG_SELF_INVENTORY = FIXTURE_ROOT / "slug-self-inputs.json"
 RUST_DIST_PREFIX = "https://static.rust-lang.org/dist/"
 CHUNK_BYTES = 64 << 10
 MAX_INVENTORY_BYTES = 64 << 10
@@ -62,7 +63,7 @@ def _read_inventory(path: Path) -> tuple[dict, str]:
 def _load_inventory(
     *, variant: str = "original",
 ) -> tuple[dict, tuple[configured.Object, ...], tuple[configured.Object, ...]]:
-    if variant not in ("original", "pinned-sha"):
+    if variant not in ("original", "pinned-sha", "slug-self"):
         raise configured.FixtureError("unknown Rust fixture variant")
     raw, inventory_digest = _read_inventory(INVENTORY)
     rows = raw.get("objects")
@@ -72,17 +73,25 @@ def _load_inventory(
     if not isinstance(workspace, list) or not 1 <= len(workspace) <= MAX_WORKSPACE_ROWS:
         raise configured.FixtureError("Rust workspace inventory count refused")
     original_count = len(rows)
-    if variant == "pinned-sha":
+    if variant != "original":
         variant_inventory, variant_digest = _read_inventory(PINNED_SHA_INVENTORY)
         archive = variant_inventory["archive"]
-        if (variant_inventory.get("variant") != variant or not isinstance(archive, dict)
-                or archive.get("kind") != "archive" or original_count == MAX_CACHE_ROWS):
+        if (variant_inventory.get("variant") != "pinned-sha" or not isinstance(archive, dict)
+                or archive.get("kind") != "archive"):
             raise configured.FixtureError("unsupported pinned-SHA Rust input inventory")
         rows = [*rows, archive]
+    if variant == "slug-self":
+        self_inventory, self_digest = _read_inventory(SLUG_SELF_INVENTORY)
+        tool = self_inventory.get("tool_archive")
+        if (self_inventory.get("variant") != variant or not isinstance(tool, dict)
+                or tool.get("kind") != "tool_archive"):
+            raise configured.FixtureError("unsupported Slug self-query input inventory")
+        rows.append(tool)
+    if len(rows) > MAX_CACHE_ROWS:
+        raise configured.FixtureError("Rust cache inventory count refused")
 
     objects: list[configured.Object] = []
     destinations: set[str] = set()
-    archive_names: set[str] = set()
     for row in rows:
         destination = configured._relative(row["destination"], "destination")
         digest = _digest(row["sha256"])
@@ -100,16 +109,15 @@ def _load_inventory(
             expected = "mirror/" + parsed.netloc + parsed.path
         elif kind == "tool_archive":
             expected = "distdir/rust/" + Path(parsed.path).name
+            if url.startswith(RUST_DIST_PREFIX):
+                dated = "distdir/rust/" + url.removeprefix(RUST_DIST_PREFIX)
+                if destination == dated:
+                    expected = dated
         else:
             raise configured.FixtureError("unknown Rust input kind")
         if destination != expected or destination in destinations:
             raise configured.FixtureError("Rust inventory destination association refused")
         destinations.add(destination)
-        if kind in {"archive", "tool_archive"}:
-            basename = Path(destination).name
-            if basename in archive_names:
-                raise configured.FixtureError("ambiguous archive basename in Rust inventory")
-            archive_names.add(basename)
         objects.append(configured.Object(
             source=f"{digest}/file", destination=destination, sha256=digest,
             size=size, source_url=url, kind=kind,
@@ -130,9 +138,9 @@ def _load_inventory(
             or sum(item.size for item in files) != _integer(raw["aggregate_workspace_bytes"], "workspace aggregate")):
         raise configured.FixtureError("Rust inventory aggregate differs from its declared bound")
     raw["inventory_sha256"] = inventory_digest
-    if variant == "pinned-sha":
+    if variant != "original":
         raw["objects"] = rows
-        raw["aggregate_cache_bytes"] += objects[-1].size
+        raw["aggregate_cache_bytes"] += sum(item.size for item in objects[original_count:])
         raw["variant_inventory_sha256"] = variant_digest
         checksums = _tool_checksums(variant_inventory["tool_paths"], objects[:original_count])
         for row in rows:
@@ -142,6 +150,8 @@ def _load_inventory(
                     "with bytes verified against the digest-addressed cache"
                 )
         raw["tool_checksums"] = checksums
+    if variant == "slug-self":
+        raw["self_inventory_sha256"] = self_digest
     return raw, tuple(objects), tuple(files)
 
 
@@ -200,34 +210,53 @@ def _copy(source_root: Path, item: configured.Object, destination: Path) -> None
 def _archive_objects(base_manifest: dict, objects: tuple[configured.Object, ...]) -> tuple[configured.Object, ...]:
     archives = [configured.Object(**row) for row in base_manifest["objects"] if row["kind"] == "archive"]
     archives.extend(item for item in objects if item.kind in {"archive", "tool_archive"})
-    basenames: dict[str, tuple[str, int]] = {}
     for item in archives:
         configured._relative(item.destination, "archive destination")
-        name = Path(item.destination).name
-        association = (item.sha256, item.size)
-        if name in basenames and basenames[name] != association:
-            raise configured.FixtureError(f"conflicting flat archive basename: {name}")
-        basenames[name] = association
     return tuple(archives)
 
 
-def _flat_archive_links(destination: Path, archives: tuple[configured.Object, ...]) -> dict:
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY
-    root_fd = os.open(destination, flags)
-    flat_fd = -1
-    representatives: dict[str, configured.Object] = {}
+def _flat_archive_groups(
+    archives: tuple[configured.Object, ...],
+) -> dict[str, dict[str, configured.Object]]:
+    # Each distdir exposes only one digest per basename. Keep first occurrence
+    # order so a verified same-name alternative can use the normal search.
+    groups: list[dict[str, configured.Object]] = [{}]
+    for item in archives:
+        name = Path(item.destination).name
+        for group in groups:
+            existing = group.get(name)
+            if existing is None:
+                group[name] = item
+                break
+            if existing.sha256 == item.sha256:
+                if existing.size != item.size:
+                    raise configured.FixtureError(f"conflicting archive size: {name}")
+                break
+        else:
+            groups.append({name: item})
+    return {
+        "flat-distdir" if index == 0 else f"flat-distdir-{index}": group
+        for index, group in enumerate(groups)
+    }
+
+
+def _link_flat_archive_group(
+    destination: Path,
+    root_fd: int,
+    flat_name: str,
+    representatives: dict[str, configured.Object],
+    flags: int,
+) -> None:
+    root_identity = configured._identity(os.fstat(root_fd), directory=True)
+    if root_identity != configured._identity(destination.lstat(), directory=True):
+        raise configured.FixtureError("staging root identity changed")
+    os.mkdir(flat_name, dir_fd=root_fd)
+    named_flat = os.stat(flat_name, dir_fd=root_fd, follow_symlinks=False)
+    flat_fd = os.open(flat_name, flags, dir_fd=root_fd)
     try:
-        root_identity = configured._identity(os.fstat(root_fd), directory=True)
-        if root_identity != configured._identity(destination.lstat(), directory=True):
-            raise configured.FixtureError("staging root identity changed")
-        os.mkdir("flat-distdir", dir_fd=root_fd)
-        named_flat = os.stat("flat-distdir", dir_fd=root_fd, follow_symlinks=False)
-        flat_fd = os.open("flat-distdir", flags, dir_fd=root_fd)
         flat_identity = configured._identity(os.fstat(flat_fd), directory=True)
         if flat_identity != configured._identity(named_flat, directory=True):
             raise configured.FixtureError("flat directory identity changed")
-        for item in archives:
-            representatives.setdefault(Path(item.destination).name, item)
         for name, item in sorted(representatives.items()):
             source_item = replace(item, source=item.destination)
             source_path = destination / item.destination
@@ -249,12 +278,12 @@ def _flat_archive_links(destination: Path, archives: tuple[configured.Object, ..
                         or configured._identity(os.fstat(root_fd), directory=True) != root_identity
                         or configured._identity(destination.lstat(), directory=True) != root_identity
                         or configured._identity(os.fstat(flat_fd), directory=True) != flat_identity
-                        or configured._identity(os.stat("flat-distdir", dir_fd=root_fd,
+                        or configured._identity(os.stat(flat_name, dir_fd=root_fd,
                                                        follow_symlinks=False), directory=True) != flat_identity):
                     raise configured.FixtureError(f"flat archive pre-link identity changed: {name}")
                 os.link(source_path.name, name, src_dir_fd=source_parent,
                         dst_dir_fd=flat_fd, follow_symlinks=False)
-                flat_item = replace(item, source="flat-distdir/" + name)
+                flat_item = replace(item, source=f"{flat_name}/{name}")
                 with configured._held_archive(destination, source_item) as (source, current):
                     with configured._held_archive(destination, flat_item) as (linked, linked_current):
                         if (current.identity[:-1] != before.identity[:-1]
@@ -269,20 +298,32 @@ def _flat_archive_links(destination: Path, archives: tuple[configured.Object, ..
             finally:
                 os.close(source_parent)
     finally:
-        if flat_fd != -1:
-            os.close(flat_fd)
+        os.close(flat_fd)
+
+
+def _flat_archive_links(
+    destination: Path,
+    archives: tuple[configured.Object, ...],
+    groups: dict[str, dict[str, configured.Object]],
+) -> dict:
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY
+    root_fd = os.open(destination, flags)
+    try:
+        for name, representatives in groups.items():
+            _link_flat_archive_group(destination, root_fd, name, representatives, flags)
+    finally:
         os.close(root_fd)
     # Inventory bytes count consumed inputs. Report archive inode storage and
     # logical pathname bytes separately: links add names, never another payload.
     unique: dict[tuple[int, int], int] = {}
     logical_bytes = 0
-    for relative in [item.destination for item in archives] + [
-            "flat-distdir/" + name for name in representatives]:
+    linked_paths = [f"{group}/{name}" for group, items in groups.items() for name in items]
+    for relative in [item.destination for item in archives] + linked_paths:
         metadata = (destination / relative).lstat()
         unique[(metadata.st_dev, metadata.st_ino)] = metadata.st_size
         logical_bytes += metadata.st_size
     return {
-        "source_paths": len(archives), "flat_paths": len(representatives),
+        "source_paths": len(archives), "flat_paths": len(linked_paths),
         "unique_inode_bytes": sum(unique.values()), "logical_path_bytes": logical_bytes,
         "additional_payload_copies": 0,
         "classification": "File-length accounting, not kernel metadata allocation or RSS",
@@ -303,9 +344,10 @@ def assemble(cache_root: Path, destination: Path, *, variant: str = "original") 
         base_manifest = tomllib.load(stream)
     # Validate the WHOLE base+extension set before creating any destination.
     archives = _archive_objects(base_manifest, objects)
+    groups = _flat_archive_groups(archives)
     original_module = None
     module = None
-    if variant == "pinned-sha":
+    if variant != "original":
         original_module = next((item for item in workspace if item.destination == "workspace/MODULE.bazel"), None)
         if original_module is None:
             raise configured.FixtureError("original Rust MODULE missing from the inventory")
@@ -331,7 +373,7 @@ def assemble(cache_root: Path, destination: Path, *, variant: str = "original") 
             _copy(cache_root, item, destination / item.destination)
         base_inventory = destination / "inventory.json"
         base_inventory.rename(destination / "configured-inventory.json")
-        archive_storage = _flat_archive_links(destination, archives)
+        archive_storage = _flat_archive_links(destination, archives, groups)
         result = {
             "fixture": FIXTURE_ROOT.name,
             "inventory_sha256": raw["inventory_sha256"],
@@ -343,7 +385,7 @@ def assemble(cache_root: Path, destination: Path, *, variant: str = "original") 
                  "bytes": item.size, "sha256": item.sha256}
                 for item in workspace
             ],
-            "distdirs": [str(destination / "flat-distdir")],
+            "distdirs": [str(destination / name) for name in groups],
             "archive_storage": archive_storage,
             "cache_object_count": len(objects),
             "objects": raw["objects"],
@@ -360,6 +402,8 @@ def assemble(cache_root: Path, destination: Path, *, variant: str = "original") 
                 original_module={"bytes": original_module.size, "sha256": original_module.sha256},
                 classification="Authored pinned-SHA workspace; verified original repository source archives.",
             )
+        if variant == "slug-self":
+            result["self_inventory_sha256"] = raw["self_inventory_sha256"]
         (destination / "inventory.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         return result
     except BaseException:
@@ -374,7 +418,7 @@ def main() -> int:
                         help="Bazel content_addressable/sha256 directory (not extracted repository cache)")
     parser.add_argument("--output", type=Path, required=True,
                         help="fresh destination; never an existing workspace")
-    parser.add_argument("--variant", choices=("original", "pinned-sha"), default="original")
+    parser.add_argument("--variant", choices=("original", "pinned-sha", "slug-self"), default="original")
     args = parser.parse_args()
     try:
         print(json.dumps(assemble(args.cache_root, args.output, variant=args.variant), sort_keys=True))

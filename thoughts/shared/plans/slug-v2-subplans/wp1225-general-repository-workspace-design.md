@@ -84,6 +84,13 @@ self-query now refuses when nightly Archive record 2 reaches 1,082,116,382
 logical body bytes against the 1 GiB command limit. Work to resolve that
 semantic admission conflict precedes broader performance checks.
 
+[History and distdir evidence][self-distdir] counts 631,739,377 unique logical
+bytes at that refusal using a temporary allocation-identity census. The offline
+Slug self-query fixture stages both observed rustfmt pins in ordered distdirs.
+With those inputs and diagnostic alias accounting, all six nightly Archive
+records publish before the command reaches its 27-second work deadline. The
+production admission contract still needs a bounded, equality-stable design.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
@@ -91,6 +98,7 @@ semantic admission conflict precedes broader performance checks.
 [runtime-payload]: wp1225-selected-native-tool-payload-2026-11-30.json
 [epoch-credit]: wp1225-native-epoch-transition-2026-11-30.json
 [archive-body-sharing]: wp1225-pinned-archive-body-sharing-2026-11-30.json
+[self-distdir]: wp1225-self-query-archive-distdirs-2026-11-30.json
 
 ## Compatibility and semantic owner
 
