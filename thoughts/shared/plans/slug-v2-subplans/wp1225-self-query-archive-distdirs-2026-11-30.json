@@ -58,6 +58,29 @@
     "pinned/configured-unique-history-staged-distdir.stderr": [
       1275,
       "2cbd0c84ef45152888ab21c10e8b4b3af47410b43511be54f4ec4b20ab8a98d3"
+    ],
+    "pinned/configured-unique-history-decoded-replay.stdout": [
+      809,
+      "e01f53e5d2eb008737a69545f1ef567700d05be76a464aeaf7e9931e57a0abbd"
+    ],
+    "pinned/configured-unique-history-decoded-replay.stderr": [
+      3714,
+      "29431258d55b93f7db10f2a61e45bd5a0143334be11e08480088c49e40fb33df"
     ]
+  },
+  "decoded_replay_diagnostic": {
+    "scope": "Same staged fixture and temporary history accounting, with the existing verified decoded replay policy enabled.",
+    "nightly_archive_hits": [
+      0,
+      1,
+      2,
+      4,
+      5
+    ],
+    "frontier": "SourceService(Limit(WrittenBytes)) during later digest-only Source capture",
+    "written_bytes": 2147457560,
+    "written_limit_bytes": 2147483648,
+    "decoded_bytes": 1672592308,
+    "elapsed_ms": 25177
   }
 }

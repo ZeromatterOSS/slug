@@ -89,7 +89,10 @@ bytes at that refusal using a temporary allocation-identity census. The offline
 Slug self-query fixture stages both observed rustfmt pins in ordered distdirs.
 With those inputs and diagnostic alias accounting, all six nightly Archive
 records publish before the command reaches its 27-second work deadline. The
-production admission contract still needs a bounded, equality-stable design.
+same diagnostic with verified decoded replay reaches digest-only Source capture
+with 2,147,457,560 bytes charged against the 2 GiB write cap. Attribute which
+capture and prior writes occupy that allowance. Settle a bounded, equality-stable
+history admission design using the resulting full-command evidence.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
