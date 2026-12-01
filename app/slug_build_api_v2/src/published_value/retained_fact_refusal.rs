@@ -2,7 +2,8 @@
 use super::*;
 
 /// Admission-origin facts, not unique physical storage or producer history.
-/// C is a subset of shared_facts; the final total is I + O + ALL S + L.
+/// C is a subset of shared_facts. The final total counts a shared source
+/// mapping backing once across imported and local source bodies.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PublicationRetainedFactRefusal {
     imported_facts: usize,
@@ -14,6 +15,7 @@ pub struct PublicationRetainedFactRefusal {
     local_other_facts: usize,
     producer_work: usize,
     certified_shared_facts: usize,
+    shared_mapping_rows: usize,
     checked_total_facts: Option<usize>,
     limit_facts: usize,
 }
@@ -63,6 +65,7 @@ impl PublishedValueArenaBuilder {
         &self,
         local: retained_facts::LocalRetainedFacts,
         work: usize,
+        shared_mapping_rows: usize,
         checked_total: Option<usize>,
     ) -> PublishedValueError {
         PublishedValueError::RetainedFactBudget(Box::new(PublicationRetainedFactRefusal {
@@ -75,6 +78,7 @@ impl PublishedValueArenaBuilder {
             local_other_facts: local.other(),
             producer_work: work,
             certified_shared_facts: self.certified_shared_visits,
+            shared_mapping_rows,
             checked_total_facts: checked_total,
             limit_facts: RETAINED_FACT_LIMIT,
         }))

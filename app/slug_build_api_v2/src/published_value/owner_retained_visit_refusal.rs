@@ -12,8 +12,8 @@ pub use census::PublicationOwnerDomainCensus;
 pub use census::PublicationRowKind;
 
 /// Admitted accounting units and encounter history, not unique physical storage.
-/// Strict C is zero. Complete retained visits are D + O + ALLS + I + R;
-/// the independent legacy audit history remains V + I = W + O + I.
+/// Strict C is zero. Complete retained visits count shared source mapping
+/// backings once. The independent legacy audit history retains full imports.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PublicationOwnerRetainedVisitRefusal {
     domain: FunctionOwnerDomain,
@@ -27,6 +27,7 @@ pub struct PublicationOwnerRetainedVisitRefusal {
     certified_shared_visits: usize,
     producer_work: Option<usize>,
     declaration_reference_visits: usize,
+    shared_mapping_rows: usize,
     complete_visits: usize,
     limit_visits: usize,
     closure_census: Option<PublicationClosureCensus>,
@@ -85,6 +86,7 @@ impl PublishedValueArenaBuilder {
         input_validity_visits: usize,
         intrinsic_visits: usize,
         declaration_reference_visits: usize,
+        shared_mapping_rows: usize,
         complete_visits: usize,
     ) -> PublishedValueError {
         PublishedValueError::OwnerRetainedVisitBudget(Box::new(
@@ -100,6 +102,7 @@ impl PublishedValueArenaBuilder {
                 certified_shared_visits: self.certified_shared_visits,
                 producer_work: self.checked_producer_work(),
                 declaration_reference_visits,
+                shared_mapping_rows,
                 complete_visits,
                 limit_visits: RETAINED_FACT_LIMIT,
                 closure_census: self

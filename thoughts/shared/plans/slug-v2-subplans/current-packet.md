@@ -45,9 +45,10 @@ than one whole wire millisecond remains.
 single frozen owner. [Image capture][sealed-image-copy] reuses the digest
 of an exact sealed Archive member while copying all bytes. The pinned Git
 `CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
-The latest O3 replays adopt 54 of 76 required crates by the default worker
-deadline. With 16 diagnostic workers, all 76 arrive and `serde_core`
-publication refuses 139,550 retained visits at the unchanged 131,072 limit.
+An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
+retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
+clears that refusal on the focused query. Both latest full replays hit the
+graph deadline.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -218,6 +219,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [detector-profile]: wp1225-configured-detector-profile.json
 [detector-retirement]: wp1225-configured-detector-retirement.json
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
+[source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

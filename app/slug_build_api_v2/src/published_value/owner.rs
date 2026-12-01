@@ -131,6 +131,7 @@ impl FunctionEvaluationOwner {
                 b.visits,
                 intrinsic.visits,
                 completion.declaration_references,
+                completion.shared_mapping_rows,
                 complete.visits,
             ));
         }

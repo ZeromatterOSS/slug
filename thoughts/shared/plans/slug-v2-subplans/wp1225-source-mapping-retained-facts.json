@@ -1,0 +1,179 @@
+{
+  "base": "dde30b8a7",
+  "prior": "wp1225-host-glob-observation-prefix.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native retained accounting with original native resource caps, serial Archive and 27-second work plus 3-second cleanup. All builds use nightly-2025-09-14 O3. The focused query selects the same Bazel-pinned serde_core repository as a diagnostic.",
+  "accounting": "Count mapping backings by exact Arc allocation among the retained source authorities. Pay each logical source record and keep complete raw constructor and import forecasts. Prepay the temporary table and each lookup. The final owner and seal budgets use the same composition rule.",
+  "mapping_census_columns": [
+    "identities",
+    "mapping_rows_per_identity",
+    "distinct_within_authority",
+    "distinct_across_authorities",
+    "full_source_facts"
+  ],
+  "focused": {
+    "baseline": {
+      "workers": 16,
+      "exit": 101,
+      "elapsed_ms": 22444,
+      "graph_us": [
+        13559721,
+        22277002
+      ],
+      "raw": {
+        "configured.stdout": [
+          809,
+          "10aa769fa844712611fd8d871ad4cb6af5aeb325e93c9ace0fce2340730cdfc7"
+        ],
+        "configured.stderr": [
+          13155,
+          "94bf66ef247087aec055f206eb10acf984c7074728521a75d762ff26952b2272"
+        ]
+      },
+      "owner_input_visit_prefixes": [
+        7,
+        3929,
+        3932,
+        8670,
+        11055,
+        15348,
+        15349
+      ],
+      "refusal_and_limit": [
+        139807,
+        131072
+      ],
+      "mapping_census": [
+        1102,
+        18247,
+        10291,
+        2531,
+        19421
+      ]
+    },
+    "candidate": {
+      "workers": 16,
+      "exit": 0,
+      "elapsed_ms": 22575,
+      "graph_us": [
+        13623466,
+        22311697
+      ],
+      "raw": {
+        "configured.stdout": [
+          693,
+          "4e3624e2a767ed2ec195e0eae3d87dd36fc4f2b6073bb78840435ed13ac68f54"
+        ],
+        "configured.stderr": [
+          10187,
+          "ab9e853578325d95c8321965e2d3310d2c792b248b507fccee2c5b7b782eb4b3"
+        ]
+      },
+      "owner_input_visit_prefixes": [
+        7,
+        3929,
+        3932,
+        8670,
+        11055,
+        15348,
+        15349
+      ],
+      "accepted": true
+    }
+  },
+  "original": {
+    "1": {
+      "workers": 1,
+      "exit": 101,
+      "elapsed_ms": 27373,
+      "graph_us": [
+        13131090,
+        27265475
+      ],
+      "raw": {
+        "configured.stdout": [
+          809,
+          "429f2d2ff78758702cd6957610ac05c9b6fa27f09e0081f1607a7ca970f956d1"
+        ],
+        "configured.stderr": [
+          10831,
+          "2caf7b20f683a9b3911111fa3ae7851c515c58674edf2b20855857caa005de97"
+        ]
+      },
+      "crate_adoptions": 47,
+      "terminal": "SourceService(WorkDeadline)"
+    },
+    "16": {
+      "workers": 16,
+      "exit": 101,
+      "elapsed_ms": 27404,
+      "graph_us": [
+        13560521,
+        27275457
+      ],
+      "raw": {
+        "configured.stdout": [
+          809,
+          "f01a8fccf29f0e3b76c4ed9adf0a6bed3a0bc3cca74535ccc9e4a9e65e6459f3"
+        ],
+        "configured.stderr": [
+          8781,
+          "c5eff63d022fd1f178227a847d82869a69a891505a0463643f1ba30adfe26466"
+        ]
+      },
+      "crate_adoptions": 48,
+      "terminal": "SourceService(WorkDeadline)"
+    }
+  },
+  "checks": {
+    "slug_build_api_v2": {
+      "count": 175,
+      "exit": 0,
+      "elapsed_ms": 55,
+      "stdout": [
+        311,
+        "5b76722477300a3df41e32a4833e50ad4a449692c4f50f023d199de5271d3b95"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "count": 4,
+      "exit": 0,
+      "elapsed_ms": 8550,
+      "stdout": [
+        120,
+        "38ed5e56174c6fa9c54f98ec9b17ec5ef862a7473ab8a81b1a7eadf704279ee1"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "installed": {
+    "checks": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies",
+      "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup"
+    ],
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_analysis_v2": "3",
+      "slug_core_v2": "3",
+      "slug_loading_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "sha256": "80616387d815ffb15fbc973984cefad5d37ad6f9abe8d464ceaefa5cfec56d91"
+  },
+  "compile": {
+    "tests": "14.87s",
+    "cli_seconds": 23
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-owner-facts.lGBRbD"
+}

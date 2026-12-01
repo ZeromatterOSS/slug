@@ -12,6 +12,7 @@ pub(in crate::published_value) const FINISH_WORK: usize = 6;
 pub(in crate::published_value) struct OwnerCompletion {
     pub(in crate::published_value) shape: PublicationShape,
     pub(in crate::published_value) declaration_references: usize,
+    pub(in crate::published_value) shared_mapping_rows: usize,
 }
 
 /// Two map iterators, the borrowed roots, result, and fixed scalar/control slots.
@@ -106,12 +107,18 @@ impl PublishedValueArenaBuilder {
             PublishedValueError::Limit("owner declaration references")
         })?;
         // Keep legacy arithmetic/strict checks and all admitted non-visit fields.
+        let (shared_mapping_rows, scratch_bytes) = self.measure_shared_source_mappings()?;
         let mut shape = self.complete_shape()?;
+        shape.bytes = shape
+            .bytes
+            .checked_sub(scratch_bytes)
+            .ok_or(PublishedValueError::Invalid("owner source mapping scratch"))?;
         shape.visits = original_intrinsic_visits
             .checked_add(self.owner_payload.visits)
             .and_then(|n| n.checked_add(self.shared_payload.visits))
             .and_then(|n| n.checked_add(self.import_visits))
             .and_then(|n| n.checked_add(references))
+            .and_then(|n| n.checked_sub(shared_mapping_rows))
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::Limit("owner complete visits")
@@ -119,6 +126,7 @@ impl PublishedValueArenaBuilder {
         Ok(OwnerCompletion {
             shape,
             declaration_references: references,
+            shared_mapping_rows,
         })
     }
 }

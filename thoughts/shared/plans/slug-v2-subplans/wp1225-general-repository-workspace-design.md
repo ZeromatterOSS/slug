@@ -471,6 +471,11 @@ The O3 candidate records zero of 1,753. XZ decoding still leads Query
 preparation. The 16-worker diagnostic replays adopt all 76 crates and reach
 the `serde_core` retained-visit refusal before the original deadline.
 
+[Shared source mapping accounting][source-mapping-facts] clears focused
+`serde_core` at the same 131,072 retained-visit limit. Its 18,247 mapping row
+occurrences use 2,531 distinct backing rows. Both full replays reach the
+graph deadline before the provider.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -560,6 +565,7 @@ the `serde_core` retained-visit refusal before the original deadline.
 [detector-profile]: wp1225-configured-detector-profile.json
 [detector-retirement]: wp1225-configured-detector-retirement.json
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
+[source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

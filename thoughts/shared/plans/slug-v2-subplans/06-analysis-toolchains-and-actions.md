@@ -144,8 +144,9 @@ depth and memo checks remain paid, with raw-first work never refunded or promote
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C)<=65536, 0<=C<=S<=65536 and cached R=I+O+C<=131072.
-Local V, intrinsic V-O-S and complete V+I retain full counts; final canonical
-I+O+S+local-facts stays within131072. Seal loans only W and restores V with O+C;
+Local V, intrinsic V-O-S and complete V+I retain full counts. Final canonical
+I+O+S+local-facts counts shared source mapping backings across distinct
+authorities once before checking 131072. Seal loans only W and restores V with O+C;
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
 Host min(host-remaining, native-remaining) clipping stay unchanged.
@@ -214,8 +215,10 @@ recursion is unchanged. Actual3500 VM GC/freeze and producer-drop/import/consume
 GC/freeze/drop preserve aliases and3501 refusal. Broader owner-DAG release and
 whole-command lifecycle gates remain distinct.
 Source authority caches its constructor-verified complete fact count. Seal pays
-a scalar read and retains that full count; complete Data equality and import
-limits remain unchanged. Forecasts include the private envelope and nested Arcs.
+a scalar read and retains that full local count. Final owner and seal
+composition share exact mapping backings across retained source authorities,
+with a prepaid temporary table and lookup work. Complete Data equality, source
+references, import forecasts and the retained limit stay intact.
 Stored reference counts use checked immutable lengths and a paid scalar read,
 preserving complete retained/import counts and every payload/slot validation.
 Ordinary value encounters use a borrow-scoped one-use admission, including an
