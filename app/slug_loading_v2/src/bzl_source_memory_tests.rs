@@ -2,18 +2,14 @@ use dice::DetectCycles;
 use dice::Dice;
 
 use super::*;
+use super::host_package_load_tests::host_fixture_dice;
+use super::host_package_load_tests::transaction as host_fixture_transaction;
 use crate::keys::WorkspaceSnapshot;
 use crate::keys::WorkspaceSnapshotKey;
 
 #[tokio::test]
 async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
     use dice::UserComputationData;
-    use slug_bzlmod_v2::BzlmodCommandPolicyKey;
-    use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
-    use slug_bzlmod_v2::LockfileMode;
-    use slug_bzlmod_v2::RootPackagePolicyInputs;
-    use slug_bzlmod_v2::inject_root_module_request_inputs;
-    use slug_bzlmod_v2::inject_root_package_policy_inputs;
     use slug_workspace_v2::PathLstat;
     use slug_workspace_v2::PathNodeKind;
     use slug_workspace_v2::PathObservationDemand;
@@ -24,7 +20,6 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
     use slug_workspace_v2::PathOperationResult;
     use slug_workspace_v2::path_observation_shards;
     use starlark::eval::FileLoader;
-    use starlark_map::sorted_map::SortedMap;
 
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
     let source: Arc<[u8]> = Arc::from(
@@ -64,7 +59,11 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
             ))),
         ));
     }
-    for path in ["/workspace/REPO.bazel", "/workspace/.bazelignore"] {
+    for path in [
+        "/workspace/REPO.bazel",
+        "/workspace/.bazelignore",
+        "/workspace/MODULE.bazel.lock",
+    ] {
         rows.push((
             demand(path, PathObservationOperation::Lstat),
             PathObservationResult::Lstat(PathOperationResult::Missing),
@@ -74,7 +73,7 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         ("/workspace/BUILD.bazel", Arc::<[u8]>::from(&b""[..])),
         (
             "/workspace/MODULE.bazel",
-            Arc::from(&b"module(name='bazel_tools')\n"[..]),
+            Arc::from(&b"module(name='consumer')\n"[..]),
         ),
         ("/workspace/parent.bzl", source),
         ("/workspace/leaf.bzl", Arc::from(leaf_source.as_bytes())),
@@ -108,89 +107,51 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         &b"fail('child fixture failure')\n"[..],
     )));
     let epoch = PathObservationEpoch::new(rows).unwrap();
-    let dice = Dice::builder().build(DetectCycles::Enabled);
-    let mut updater = dice.updater_with_data(UserComputationData {
-        cycle_detector: Some(crate::bzl_load_cycle_detector()),
-        ..Default::default()
-    });
-    updater.changed_to(path_observation_shards(&epoch)).unwrap();
-    updater
-        .changed_to(vec![(PathObservationEpochKey, epoch)])
-        .unwrap();
-    let seed_module_scope = |updater: &mut dice::DiceTransactionUpdater| {
-        updater
-            .changed_to(vec![(
-                WorkspaceSnapshotKey {
-                    workspace: workspace.as_path().to_owned(),
-                },
-                Arc::new(WorkspaceSnapshot {
-                    files: Arc::new(SortedMap::from_iter([(
-                        workspace.as_path().join("MODULE.bazel"),
-                        WorkspaceFileValue::Present(Arc::new(
-                            "module(name='bazel_tools')\n".into(),
-                        )),
-                    )])),
-                }),
-            )])
-            .unwrap();
-        inject_root_module_request_inputs(
-            updater,
-            workspace.as_path(),
-            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
-            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
-            LockfileMode::Off,
-        )
-        .unwrap();
-    };
-    seed_module_scope(&mut updater);
-    inject_root_package_policy_inputs(
-        &mut updater,
-        RootPackagePolicyInputs::new(
-            workspace.clone(),
-            [workspace.clone()],
-            std::iter::empty::<&str>(),
-            None,
-            Some("warning"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let mut transaction = updater.commit().await;
+    let dice = host_fixture_dice();
+    let mut transaction = host_fixture_transaction(&dice, epoch, false, None).await;
     let label = resolve_host_load_label(&PackagePath::root(), ":parent.bzl").unwrap();
     let outcome = transaction
         .compute(&HostBzlModuleEvalKey::new(workspace.dupe(), label.clone()))
         .await
         .unwrap();
-    let SourcePreparationOutcome::Complete(outcome) = outcome else {
-        panic!("complete Host fixture returned Need")
+    let outcome = match outcome {
+        SourcePreparationOutcome::Complete(outcome) => outcome,
+        SourcePreparationOutcome::Need(need) => panic!(
+            "complete Host fixture needs paths {:?}, root bootstrap {}",
+            need.path_observations()
+                .map(|paths| &paths.demands()[..paths.demands().len().min(4)]),
+            need.root_module_bootstrap_request().is_some(),
+        ),
     };
     let held = outcome.as_ref().as_ref().unwrap().clone();
     assert_eq!(
         held.loads,
         [":leaf.bzl", "//:leaf.bzl", ":leaf.bzl", ":other.bzl"]
     );
-    assert_eq!(held.manifest.direct_children.len(), 2);
-    assert_eq!(held.retained_bzl_modules.len(), 2);
     assert_eq!(
-        held.retained_bzl_modules[0].identity.label.to_string(),
-        "@@//:leaf.bzl"
+        held.manifest
+            .direct_children
+            .iter()
+            .map(|entry| entry.label.to_string())
+            .collect::<Vec<_>>(),
+        ["@@//:leaf.bzl", "@@//:other.bzl"]
     );
-    assert_eq!(
-        held.retained_bzl_modules[1].identity.label.to_string(),
-        "@@//:other.bzl"
-    );
+    let local_modules = held
+        .retained_bzl_modules
+        .iter()
+        .filter(|entry| entry.identity.label.package().repo().is_root())
+        .collect::<Vec<_>>();
+    let [leaf, other] = local_modules.as_slice() else {
+        panic!("expected two retained workspace modules");
+    };
+    assert_eq!(leaf.identity.label.to_string(), "@@//:leaf.bzl");
+    assert_eq!(other.identity.label.to_string(), "@@//:other.bzl");
     // Distinct genuinely evaluated child heaps discriminate first-match order.
-    for (first, second, expected) in [(0, 1, "leaf"), (1, 0, "other")] {
+    for (first, second, expected) in [(leaf, other, "leaf"), (other, leaf, "other")] {
         let loader = LocalBzlLoader {
             modules: vec![
-                (
-                    ":duplicate.bzl",
-                    held.retained_bzl_modules[first].module.dupe(),
-                ),
-                (
-                    ":duplicate.bzl",
-                    held.retained_bzl_modules[second].module.dupe(),
-                ),
+                (":duplicate.bzl", first.module.dupe()),
+                (":duplicate.bzl", second.module.dupe()),
             ],
         };
         assert_eq!(
@@ -253,7 +214,14 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         );
         let closure = flattened_module_lifetime_closure([projected]);
         drop(scratch);
-        assert_eq!(closure.len(), 2);
+        assert_eq!(
+            closure
+                .iter()
+                .filter(|entry| entry.identity.label.package().repo().is_root())
+                .map(|entry| entry.identity.label.to_string())
+                .collect::<Vec<_>>(),
+            ["@@//:leaf.bzl", "@@//:other.bzl"]
+        );
         assert_eq!(
             closure[0].module.get("NAME").unwrap().value().unpack_str(),
             Some("leaf")

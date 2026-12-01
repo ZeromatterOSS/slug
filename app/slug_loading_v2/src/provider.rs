@@ -2611,7 +2611,10 @@ mod tests {
         }
         let error = evaluate_module("X = config_common.FeatureFlagInfo('ok').is_valid_value(1)")
             .unwrap_err();
-        assert!(error.contains("string"), "{error}");
+        assert!(
+            error.contains("Type of parameter `value` doesn't match, expected `str`, actual `int"),
+            "{error}"
+        );
         let error = evaluate_module("X = PackageSpecificationInfo()").unwrap_err();
         assert!(error.contains("not supported"), "{error}");
     }

@@ -13036,12 +13036,19 @@ mod module_extension_definition_loading_tests {
             .find("fn resolve_external_bzl_load_label")
             .unwrap()..];
         assert!(resolver.contains("selected_bzl_load_route(label.repo())"));
-        let children = &production[production
-            .find("async fn compute_external_bzl_children")
+        let driver = &production[production
+            .find("async fn compute_external_bzl_module(")
             .unwrap()..];
-        let parse = children.find("parse_with_string_encoding").unwrap();
-        let promote = children.find("compute_external_bzl_effective").unwrap();
+        let parse = driver.find(".compute(&ExternalBzlSyntaxKey {").unwrap();
+        let promote = driver.find("compute_external_bzl_effective_route(").unwrap();
         assert!(parse < promote);
+        let children_start = production
+            .find("async fn compute_external_bzl_children")
+            .unwrap();
+        let children_end = production
+            .find("fn successful_external_bzl_module")
+            .unwrap();
+        let children = &production[children_start..children_end];
         assert!(children.contains("resolved.label.canonical_label(&resolved.route)"));
         assert!(children.contains("compute_external_bzl_child("));
         assert!(children.contains("key.context"));

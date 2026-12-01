@@ -546,12 +546,12 @@ mod tests {
 
     #[test]
     fn every_live_composition_site_calls_the_shared_checker() {
-        // One definition plus the five sites enumerated in the accepted owner packet.
-        assert_eq!(
-            include_str!("bzl_module.rs")
-                .matches("validate_direct_bzl_load_visibilities(")
-                .count(),
-            6
-        );
+        let source = include_str!("bzl_module.rs");
+        let package_calls = source.matches("validate_direct_bzl_load_visibilities(");
+        let module_calls = source.matches("validate_module_bzl_load_visibilities(");
+        // The module checker has two driver callers and one call from the
+        // package adapter. The three package paths go through that adapter.
+        assert_eq!(package_calls.count(), 3);
+        assert_eq!(module_calls.count(), 3);
     }
 }

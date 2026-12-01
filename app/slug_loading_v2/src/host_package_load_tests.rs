@@ -218,7 +218,7 @@ impl RegistryIo for SelectedRegistryIo {
 
 /// Real registry MODULE sources complete the implicit bundled dependency graph.
 /// Explicit selected-dependency answers above keep precedence over that graph.
-fn host_fixture_dice() -> Arc<Dice> {
+pub(super) fn host_fixture_dice() -> Arc<Dice> {
     let mut builder = Dice::builder();
     install_registry_io(&mut builder, Arc::new(SelectedRegistryIo));
     builder.build(DetectCycles::Enabled)
@@ -424,7 +424,7 @@ struct TrackedBatch {
 }
 
 #[derive(Default)]
-struct EventTracker {
+pub(super) struct EventTracker {
     batches: Mutex<Vec<TrackedBatch>>,
     package_dependencies: Mutex<Vec<Vec<String>>>,
     route_dependencies: Mutex<Vec<Vec<String>>>,
@@ -543,7 +543,7 @@ impl ActivationTracker for EventTracker {
     }
 }
 
-async fn transaction(
+pub(super) async fn transaction(
     dice: &Arc<Dice>,
     epoch: PathObservationEpoch,
     capture_events: bool,
@@ -32328,38 +32328,54 @@ fn rustfmt_test_rule_validates_admitted_dependency_schemas() {
 }
 
 #[tokio::test]
-async fn repository_package_rejects_provider_or_aspect_dependency_before_recording() {
+async fn repository_package_retains_aspect_provider_constraints_and_transition() {
     let files: &[(&str, &[u8])] = &[
         (
             "BUILD.bazel",
-            b"load(':defs.bzl', 'probe')\nprobe(name = 'blocked')\n",
+            b"load(':defs.bzl', 'probe')\nprobe(name = 'retained', visibility = ['//visibility:public'])\n",
         ),
         (
             "defs.bzl",
             b"P=provider(fields={})\nQ=provider(fields={})\ndef aspect_impl(target, ctx): return []\nA=aspect(implementation=aspect_impl)\ndef transition_impl(settings, attr): return {}\nT=transition(implementation=transition_impl, inputs=[], outputs=['//:setting'])\ndef impl(ctx): return []\nprobe=rule(implementation=impl, attrs={'targets': attr.label_list(default=[':dep'], providers=[[P], [Q]], aspects=[A], cfg=T)})\n",
         ),
     ];
-    let dice = host_fixture_dice();
-    let mut transaction = transaction(
-        &dice,
-        EpochBuilder::external_sources(files, 405).build(),
-        false,
-        None,
-    )
-    .await;
-    let route = external_route(&mut transaction).await;
-    let outcome = transaction
-        .compute(&RepositoryPackageLoadKey::new(
-            route,
-            PackagePath::parse("").unwrap(),
-        ))
-        .await
-        .unwrap();
-    let error = repository_package_error(&outcome);
-    assert!(
-        error.contains("target invocation for aspect-bearing attribute 'targets' is not supported"),
-        "{error}"
-    );
+    let outcome = load_repository_package_fixture(files, 405).await;
+    let [target] = repository_package_terminal(&outcome).targets.as_slice() else {
+        panic!("expected one loaded target");
+    };
+    let PackageTargetKind::StarlarkRule(rule) = &target.kind else {
+        panic!("expected a Starlark rule");
+    };
+    let [aspect] = rule.attached_aspects() else {
+        panic!("expected one retained aspect");
+    };
+    assert_eq!(aspect.defining_label().to_string(), "@@dep+//:defs.bzl");
+    assert_eq!(aspect.exported_name(), "A");
+
+    let schema = &rule.schema()[aspect.schema_index() as usize];
+    assert_eq!(schema.declaration_name(), "targets");
+    let [first, second] = schema.required_providers().as_ref() else {
+        panic!("expected two alternative provider sets");
+    };
+    let ([first], [second]) = (first.as_ref(), second.as_ref()) else {
+        panic!("expected one provider in each set");
+    };
+    assert_eq!(provider_identity_text(first), "@@dep+//:defs.bzl%P");
+    assert_eq!(provider_identity_text(second), "@@dep+//:defs.bzl%Q");
+    let transition = schema.transition().expect("retained attribute transition");
+    let [output] = transition.outputs() else {
+        panic!("expected one output from the transition");
+    };
+    assert_eq!(output.canonical().to_string(), "@@dep+//:setting");
+    let value = &rule.values()[aspect.schema_index() as usize];
+    assert_eq!(value.provenance, AttributeProvenance::Default);
+    let CoercedAttributeValue::LabelList(labels) = value.value.as_ref() else {
+        panic!("expected the default label list for the attached aspect");
+    };
+    let [dependency] = labels.as_ref() else {
+        panic!("expected one label in the aspect-bearing attribute");
+    };
+    assert_eq!(dependency.to_string(), "@@dep+//:dep");
 }
 
 #[tokio::test]

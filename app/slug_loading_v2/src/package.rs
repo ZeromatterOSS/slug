@@ -11318,7 +11318,8 @@ mod module_extension_definition_tests {
                 std::mem::size_of::<RuleDefinition<'static>>(),
                 std::mem::size_of::<FrozenRuleDefinition>(),
             ),
-            (24, 32, 16, 16, 376, 344)
+            // Both rule layouts include the CertifiedSourceTable publication input.
+            (24, 32, 16, 16, 392, 360)
         );
         let source = concat!(
             "def impl(ctx): fail('implementation stayed lazy')\n",
