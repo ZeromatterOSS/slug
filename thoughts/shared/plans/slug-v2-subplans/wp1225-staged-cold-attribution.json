@@ -1,0 +1,76 @@
+{
+  "base": "c2b3f8dcf4a11607d4a9b4bddae4da4095e1bb5d",
+  "class": "Pinned correctness-deadline phase attribution",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "setup": "Same source and lock as the staged pinned trial. Fresh workspace copies, fixed 27-second deadline and native limits. Change only the completed-root threshold for writer handoff. Native spans and closed DICE intervals measure partial runs.",
+  "observed": {
+    "1": {
+      "generator_ready_ms": 19026,
+      "root_compute_intervals": 274,
+      "root_compute_wall_ns": 6382848597,
+      "root_compute_process_cpu_ns": 6379696150,
+      "injection_wall_ns": 62676227,
+      "completed_writer_handoffs": 11,
+      "writer_handoff_wall_ns": 18821618,
+      "adopted_general_roots": 10,
+      "adoption_wall_ns": 344783,
+      "archive_aborted_wall_ns": 0
+    },
+    "16": {
+      "generator_ready_ms": 19190,
+      "root_compute_intervals": 711,
+      "root_compute_wall_ns": 3139692514,
+      "root_compute_process_cpu_ns": 3163122721,
+      "injection_wall_ns": 150023389,
+      "completed_writer_handoffs": 3,
+      "writer_handoff_wall_ns": 18347395,
+      "adopted_general_roots": 51,
+      "adoption_wall_ns": 2170799,
+      "archive_aborted_wall_ns": 1941286350
+    }
+  },
+  "boundary": "Both variants hit the deadline. Writer transitions and adoption take little wall time compared with root recomputation. Scope granularity changes invalidation work and completed roots. These runs are not timings of a successful graph.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "cold-staged-attribution.GQQJZq/instrument.py": [
+      4768,
+      "4f6247f6ce912a289d2101cd6de1ae60b8e0116ba3b9111ff2903340c413a35e"
+    ],
+    "cold-staged-attribution.GQQJZq/pinned-run.py": [
+      3016,
+      "13fe3ac99f41eea016e717fd0a44b7ff6538aba0583badcfd0aae54fb7629ce3"
+    ],
+    "cold-staged-attribution.GQQJZq/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "cold-staged-attribution.GQQJZq/run-phases": [
+      879,
+      "9dc7d1580006a76c209d3e379f488ab97eb4ee6cb5e8540b203283936439b385"
+    ],
+    "cold-staged-attribution.GQQJZq/stage1/phase-target-1.stdout": [
+      809,
+      "3e32e40f678b3cf43065d08a96c35947b0b36e06ad0945f7abd4b6939d1888fa"
+    ],
+    "cold-staged-attribution.GQQJZq/stage1/phase-target-1.stderr": [
+      2905,
+      "dec6bfb396787d48076bd8a95b89f3fbf80c61f65da7d1d8e426184de4963e84"
+    ],
+    "cold-staged-attribution.GQQJZq/stage1/phase-target-1.json": [
+      750,
+      "714af921cb554054f69f40cd0c609b3ff5133f5453aca04328c80f915c5952ed"
+    ],
+    "cold-staged-attribution.GQQJZq/stage16/phase-target-16.stdout": [
+      809,
+      "04bd9cd5bfb37c4737a53a31d596ca5b616aba4682ef9fee09e6e73780992209"
+    ],
+    "cold-staged-attribution.GQQJZq/stage16/phase-target-16.stderr": [
+      2453,
+      "fae51c635560dc55155d7aa3320e3ff69d18cfff5df0505bbc96cb4a3b369399"
+    ],
+    "cold-staged-attribution.GQQJZq/stage16/phase-target-16.json": [
+      750,
+      "7871acdca63dbc8378640c2aadb33bf858e341ba5459b93e8c5a2172cc6743ec"
+    ]
+  }
+}

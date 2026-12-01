@@ -270,7 +270,10 @@ configured graph can advance through writer scopes with the exact records.
 
 The [staged pinned trial][staged-pinned-cquery] completes Query and Generate
 and crosses eleven writer handoffs. The configured graph hits the work
-deadline within the native ceilings. Full graph parity still gates timing.
+deadline within the native ceilings. [Phase attribution][staged-cold-attribution]
+records 6.38 s of root compute and 14 adoptions with a one-root threshold, and
+3.14 s and 55 adoptions with a sixteen-root threshold. Handoffs take about
+19 ms in either run. Full graph parity still gates timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -321,6 +324,7 @@ deadline within the native ceilings. Full graph parity still gates timing.
 [staged-request-work]: wp1225-staged-request-work.json
 [staged-selected-replay]: wp1225-staged-selected-replay.json
 [staged-pinned-cquery]: wp1225-staged-pinned-cquery.json
+[staged-cold-attribution]: wp1225-staged-cold-attribution.json
 
 ## Compatibility and semantic owner
 
