@@ -77,8 +77,7 @@ pub(super) fn seal(
         3,
         0,
     )?;
-    let (identity, flags) =
-        backing_identity_and_flags_for_quota(&builder.file, builder.native_quota())?;
+    let (identity, flags) = builder.sealable_backing()?;
     if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
     }
@@ -98,8 +97,7 @@ pub(super) fn seal(
             sources.classify(&builder.reservation, entry.path(), target)?;
         }
     }
-    let (identity, flags) =
-        backing_identity_and_flags_for_quota(&builder.file, builder.native_quota())?;
+    let (identity, flags) = builder.sealable_backing()?;
     if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
     }
@@ -122,6 +120,14 @@ pub(super) fn seal(
     };
     Ok(Arc::new(RepositoryPhysicalRoot {
         file: builder.file,
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        archive_overlay: match builder.mount {
+            RepositoryMount::Tmpfs => None,
+            RepositoryMount::SealedArchiveOverlay(backing) => Some(backing),
+            RepositoryMount::ArchiveOverlay(_) | RepositoryMount::SealingArchiveOverlay { .. } => {
+                return Err(PhysicalRootError::Mode);
+            }
+        },
         state: state.clone(),
         reservation: builder.reservation,
         identity: builder.identity,

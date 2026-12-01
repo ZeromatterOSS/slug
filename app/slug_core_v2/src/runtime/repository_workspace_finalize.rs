@@ -8,6 +8,7 @@ use super::super::super::mount_lease::launch::FinalizeLaunch;
 use super::super::super::mount_lease::readonly::FinalizedRepositoryView;
 use super::super::super::mount_lease::readonly::ReadOnlyMountClone;
 use super::super::super::mount_lease::readonly_quota::PendingReadOnlyCompaction;
+use super::super::super::mount_lease::selected_runtime_volume::archive_overlay::seal_bound_archive;
 use super::super::super::process_owner;
 use super::super::super::process_owner::ReapedCapture;
 use super::*;
@@ -122,7 +123,28 @@ impl RepositoryWorkspaceCommand {
         PhysicalRootError,
     > {
         let launcher = self.launcher().clone();
-        let admission = self.admit_view_finalization(request, scope, active)?;
+        let mut admission = self.admit_view_finalization(request, scope, active)?;
+        if matches!(
+            admission.builder().mount,
+            RepositoryMount::ArchiveOverlay(_)
+        ) {
+            let domain = admission.domain().clone();
+            let retirement = admission.retirement_observer();
+            let pending = seal_bound_archive(
+                &mut admission.command.roots[admission.slot]
+                    .progress
+                    .as_mut()
+                    .ok_or(PhysicalRootError::Reservation)?
+                    .builder,
+                &domain,
+                retirement,
+                &launcher,
+                scope,
+                active,
+            )
+            .await?;
+            return admission.complete_seal(pending, active, |_, _| Ok(()));
+        }
         let launch = FinalizeLaunch::new(admission, active)?;
         let finalized = process_owner::run(launch, launcher.platform()?, active).await?;
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -215,9 +237,6 @@ impl NativeViewFinalization {
         {
             return Err(PhysicalRootError::Snapshot);
         }
-        let scope = self.scope().clone();
-        let domain = self.domain().clone();
-        let retirement = self.command.retirement_observer();
         match (self.builder().mode, compaction.as_ref()) {
             (RepositoryWorkspaceMode::Archive, Some(proof)) => proof.stage_after_reap(
                 &mut self.command.roots[self.slot]
@@ -230,18 +249,42 @@ impl NativeViewFinalization {
             (RepositoryWorkspaceMode::Process, None) => (),
             _ => return Err(PhysicalRootError::Mode),
         }
-        let (command, sealed) =
-            self.command
-                .seal_for_materialization(self.request, &scope, &|| true)?;
         // No debit is reduced until actual bound reap, complete native seal
         // and exact readonly successor/parent-FD re-attestation all succeeded.
-        if let Some(proof) = compaction {
-            proof.commit(sealed.root(), &pending, &capture)?;
-        }
-        let view = FinalizedRepositoryView::bind(&sealed, pending, domain, &scope, &|| true)
+        self.complete_seal(pending, &|| true, |sealed, pending| {
+            if let Some(proof) = compaction {
+                proof.commit(sealed.root(), pending, &capture)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn complete_seal(
+        self,
+        pending: ReadOnlyMountClone,
+        active: &dyn Fn() -> bool,
+        commit_backing: impl FnOnce(
+            &SealedWorkspaceMaterialization,
+            &ReadOnlyMountClone,
+        ) -> Result<(), PhysicalRootError>,
+    ) -> Result<
+        (
+            RepositoryWorkspaceCommand,
+            SealedWorkspaceMaterialization,
+            FinalizedRepositoryView,
+        ),
+        PhysicalRootError,
+    > {
+        let scope = self.scope().clone();
+        let domain = self.domain().clone();
+        let retirement = self.retirement_observer();
+        let (command, sealed) =
+            self.command
+                .seal_for_materialization(self.request, &scope, active)?;
+        commit_backing(&sealed, &pending)?;
+        let view = FinalizedRepositoryView::bind(&sealed, pending, domain, &scope, active)
             .map_err(PhysicalRootError::mount)?
             .with_retirement_observer(retirement);
-        drop(capture);
         Ok((command, sealed, view))
     }
 }

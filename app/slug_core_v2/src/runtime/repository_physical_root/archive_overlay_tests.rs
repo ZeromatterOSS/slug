@@ -160,8 +160,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     drop(domain);
     let after_projection = scope.snapshot();
     assert_eq!(first.reservation, *request.reservation());
-    assert_eq!(first.outcome.sha256, digest);
-    let decoded = first.outcome.decoded_bytes;
+    assert_eq!(first.outcome.unwrap().sha256, digest);
+    let decoded = first.outcome.unwrap().decoded_bytes;
     let compressed = file.metadata().unwrap().len();
     assert_eq!(
         after_projection.source_attempts,
@@ -247,8 +247,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         .unwrap();
     let peer = peer.unwrap();
     assert_eq!(peer.reservation, *next.reservation());
-    assert_eq!(peer.outcome.sha256, digest);
-    assert_eq!(peer.outcome.decoded_bytes, decoded);
+    assert_eq!(peer.outcome.unwrap().sha256, digest);
+    assert_eq!(peer.outcome.unwrap().decoded_bytes, decoded);
     let after_current = scope.snapshot();
     assert_eq!(
         after_current.source_attempts,
@@ -378,6 +378,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
 fn installed_archive_projection_publishes_complete_command_successors() {
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationGeneration;
     use slug_bzlmod_v2::RepositoryMaterializationKind;
     use slug_bzlmod_v2::RepositoryMaterializationRequest;
     use slug_bzlmod_v2::RepositoryMaterializationRequestId;
@@ -603,6 +604,35 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(transcript.records().len(), 2);
     assert_eq!(transcript.current().entry(entry).unwrap().mode(), 0o640);
     record(&command, peer.reservation());
+    let terminal = Arc::new(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: first.reservation().workspace().clone(),
+            canonical_repo: first.reservation().repository().clone(),
+        },
+        repo_spec: spec.as_ref().clone(),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(2).unwrap()),
+    });
+    let (command, sealed) = runtime
+        .block_on(command.finalize_workspace(terminal.clone(), &scope, &|| true))
+        .unwrap();
+    assert_eq!(sealed.request().as_ref(), terminal.as_ref());
+    assert_eq!(sealed.root().reservation(), first.reservation());
+    let mut reader = sealed.root().open_member(entry, &scope, &|| true).unwrap();
+    materializer
+        .adopt_workspace(
+            token,
+            &first,
+            RepositoryMaterializationGeneration(1),
+            sealed,
+            &scope,
+        )
+        .unwrap();
+    assert!(
+        materializer
+            .selected_epoch(token, std::slice::from_ref(&terminal))
+            .is_ok()
+    );
+    drop(terminal);
 
     let before_refusal = scope.snapshot();
     let foreign = RepositoryWorkspaceTranscript::new(rejected.reservation().clone(), 0o700)
@@ -621,9 +651,15 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     drop((seed, first, peer, rejected));
     materializer.discard(token).unwrap();
     drop((retirement, materializer));
+    assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+    assert_eq!(resources.snapshot().native_fds, 3);
+    let mut content = Vec::new();
+    reader.read_to_end(&mut content).unwrap();
+    assert_eq!(content, b"private");
+    drop(reader);
     let after = resources.snapshot();
     assert_eq!(after.backing_bytes, baseline.backing_bytes);
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
-    println!("ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0");
+    println!("ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private");
 }

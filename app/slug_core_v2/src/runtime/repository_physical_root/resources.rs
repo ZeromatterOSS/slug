@@ -276,6 +276,15 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    /// Separate descriptor lifetime from a backing that will have data-only
+    /// owners. This moves the existing debit without reserving another FD.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn take_descriptor_credit(&mut self) -> Result<Self, PhysicalRootError> {
+        let mut descriptors = self.slots.resources.reserve_optional(0, 0, 0)?;
+        descriptors.slots.fds = std::mem::take(&mut self.slots.fds);
+        Ok(descriptors)
+    }
+
     pub(super) fn refund_backing_above(&mut self, occupied: u64) -> Result<(), PhysicalRootError> {
         if occupied >= self.slots.backing {
             return Ok(());
@@ -366,7 +375,7 @@ impl RepositoryRootBacking {
         resources: &Arc<RepositoryRootResources>,
         lower: Arc<ResourceCredit>,
     ) -> Result<Arc<Self>, PhysicalRootError> {
-        if !Arc::ptr_eq(resources, &lower.slots.resources) {
+        if !Arc::ptr_eq(resources, &lower.slots.resources) || lower.slots.fds != 0 {
             return Err(PhysicalRootError::Backing);
         }
         Self::new_inner(resources, RepositoryWorkspaceMode::Archive, Some(lower))

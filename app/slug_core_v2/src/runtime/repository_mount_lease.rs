@@ -105,7 +105,7 @@ fn cloexec(file: &File) -> Result<(), MountLeaseError> {
     }
     Ok(())
 }
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum MountRootKind {
     Tmpfs,
     SelectedOverlay,

@@ -1,8 +1,10 @@
 //! Actual registry-selected normal Execute. Every source comes from the real
 //! compiled CLI/claimed-root producer, never a synthetic process result.
+use std::io::Write;
 use std::time::Duration;
 use std::time::Instant;
 
+use sha2::Digest;
 use slug_bzlmod_v2::HostRepositoryLabelPathValue;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument;
@@ -21,6 +23,7 @@ use crate::runtime::repository_physical_root::PhysicalRootError;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+use crate::runtime::repository_physical_root::SourceLinkSet;
 
 const ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS: u64 = 64 * 1024 * 1024;
@@ -37,6 +40,7 @@ struct Fixture {
     bank: Arc<RepositoryRootResources>,
     retained_baseline: usize,
     runtime: tokio::runtime::Runtime,
+    source_quota: u64,
     _workspace: tempfile::TempDir,
 }
 fn spec() -> Arc<RepoSpec> {
@@ -71,8 +75,38 @@ fn materialization(
         ),
     })
 }
+
+fn overlay_archive(directory: &Path) -> RepositoryWorkspaceOperation {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    let body = b"alpha";
+    header.set_size(body.len() as u64);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, "data", &body[..]).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar.into_inner().unwrap()).unwrap();
+    let bytes = gzip.finish().unwrap();
+    let input = directory.join("fixture.tar.gz");
+    std::fs::write(&input, &bytes).unwrap();
+    let url = url::Url::from_file_path(input).unwrap();
+    RepositoryWorkspaceOperation::Archive(
+        slug_bzlmod_v2::GeneratedRepositoryArchiveEffect::new(
+            Arc::from([url.as_str().into()]),
+            Some(sha2::Sha256::digest(&bytes).into()),
+            "".into(),
+            slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarGz,
+            "".into(),
+            "".into(),
+        )
+        .unwrap(),
+    )
+}
+
 impl Fixture {
     fn new(large: bool) -> Self {
+        Self::new_with_overlay(large, false)
+    }
+    fn new_with_overlay(large: bool, overlay: bool) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(26);
@@ -125,19 +159,48 @@ impl Fixture {
             let ticket = actor
                 .reserve_workspace(token, key, spec.clone(), &scope)
                 .unwrap();
-            command = runtime
-                .block_on(command.initialize_claimed_root(
-                    ticket.reservation().clone(),
-                    ticket.claim().clone(),
-                    bank.clone(),
-                    scope.clone(),
-                    &|| true,
-                ))
-                .unwrap();
+            if overlay && ordinal == 1 {
+                command = command
+                    .reserve_claimed_root(
+                        ticket.reservation().clone(),
+                        ticket.claim().clone(),
+                        &scope,
+                        &|| true,
+                    )
+                    .unwrap();
+                let request = command
+                    .epoch()
+                    .request_at(ticket.reservation(), 0, overlay_archive(workspace.path()))
+                    .unwrap();
+                let links = SourceLinkSet::new(&[], &bank, &scope, &|| true).unwrap();
+                command = command
+                    .apply_projected_first_archive(
+                        request,
+                        links,
+                        &runtime,
+                        &crate::runtime::ArchiveDistdirPolicy::default(),
+                        &scope,
+                        &|| true,
+                    )
+                    .unwrap();
+            } else {
+                command = runtime
+                    .block_on(command.initialize_claimed_root(
+                        ticket.reservation().clone(),
+                        ticket.claim().clone(),
+                        bank.clone(),
+                        scope.clone(),
+                        &|| true,
+                    ))
+                    .unwrap();
+            }
             for (path, body, mode) in [
                 ("data", b"alpha".as_slice(), 0o666),
                 ("tool", b"#!/bin/sh\nprintf tool".as_slice(), 0o755),
             ] {
+                if overlay && ordinal == 1 && path == "data" {
+                    continue;
+                }
                 let request = command
                     .request(
                         ticket.reservation(),
@@ -203,6 +266,9 @@ impl Fixture {
                 .unwrap();
             sources.push(request);
         }
+        if overlay {
+            sources.swap(0, 1);
+        }
         let results = actor.selected_epoch(token, &sources).unwrap();
         let key = Arc::new(
             slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey::new(
@@ -234,6 +300,13 @@ impl Fixture {
             bank,
             retained_baseline,
             runtime,
+            source_quota: if overlay {
+                ARCHIVE
+            } else if large {
+                SEALED_MEDIUM_ARCHIVE
+            } else {
+                SEALED_TINY_ARCHIVE
+            },
             _workspace: workspace,
         }
     }
@@ -260,10 +333,11 @@ impl Fixture {
         let RepositoryMaterializationKind::GeneralWorkspace(source) = &self.sources[0].kind else {
             unreachable!()
         };
+        let quota = self.source_quota.to_string();
         RepositoryWorkspaceOperation::Execute(RepositoryWorkspaceExecute::new(
             ["/usr/bin/python3","-c",r#"import errno,os,pathlib,subprocess,sys
 a=pathlib.Path(sys.argv[1])
-assert os.statvfs(a).f_blocks*os.statvfs(a).f_frsize == (268435456 if (a/'large').exists() else 8388608)
+assert os.statvfs(a).f_blocks*os.statvfs(a).f_frsize == int(sys.argv[2])
 assert os.statvfs('.').f_blocks*os.statvfs('.').f_frsize == 67108864
 try: os.open(a/'data',os.O_WRONLY|os.O_APPEND)
 except OSError as e: assert e.errno == errno.EROFS
@@ -271,7 +345,7 @@ else: raise AssertionError('source writable')
 with open('repeated','ab') as f: f.write(b'x')
 sys.stdout.buffer.write((a/'data').read_bytes()+b'|'+subprocess.check_output([a/'tool'])+b'|'+pathlib.Path('repeated').read_bytes())
 sys.exit(7)
-"#,source.reservation().display_root().as_path().to_str().unwrap()].iter().map(|v|RepositoryWorkspaceArgument::String((*v).into())).collect::<Vec<_>>().into(),
+"#,source.reservation().display_root().as_path().to_str().unwrap(),quota.as_str()].iter().map(|v|RepositoryWorkspaceArgument::String((*v).into())).collect::<Vec<_>>().into(),
             RepositoryEnvironmentSnapshot::empty(),SmallMap::new(),600,true,
             HostRepositoryLabelPathValue::new(self.executor.reservation().display_root().clone(),PathObservationNamespace::Materialization(self.executor.reservation().instance())).unwrap(),manifest,
         ).unwrap())
@@ -296,6 +370,35 @@ sys.exit(7)
                 ))
                 .unwrap(),
         );
+    }
+}
+
+#[test]
+#[ignore = "actual installed helper, layered source and registry-selected Execute"]
+fn native_selected_execute_renews_the_adopted_layered_read_view() {
+    let mut fixture = Fixture::new_with_overlay(false, true);
+    let operation = fixture.operation(false);
+    fixture.execute(operation.clone());
+    fixture.execute(operation);
+    let command = fixture.command.as_ref().unwrap();
+    let records = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|transcript| transcript.reservation() == fixture.executor.reservation())
+        .unwrap()
+        .records();
+    assert_eq!(records.len(), 2);
+    for (record, stdout) in records
+        .iter()
+        .zip([b"alpha|tool|x".as_slice(), b"alpha|tool|xx".as_slice()])
+    {
+        let slug_bzlmod_v2::RepositoryWorkspaceResult::Execute(result) = record.result() else {
+            panic!("expected actual Execute record");
+        };
+        assert_eq!(result.return_code(), 7);
+        assert_eq!(result.stdout(), stdout);
     }
 }
 
@@ -474,6 +577,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         command,
         _workspace,
         token: _,
+        source_quota: _,
     } = fixture;
     drop(actor);
     drop((

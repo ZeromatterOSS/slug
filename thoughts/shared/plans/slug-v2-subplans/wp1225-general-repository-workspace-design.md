@@ -167,8 +167,10 @@ complete checksum of its current source. The [mount owner][archive-mount-owner]
 binds each view to its reservation, preserves the digest and decoded length,
 and holds both backing charges through seal. The [Archive transaction][archive-command]
 binds a claimed overlay and samples its complete successor before publishing
-the first record. Exact replay performs no acquisition. Qualify layered terminal
-adoption and Process64, then select the route and rerun the configured self-query.
+the first record. Exact replay performs no acquisition. The [terminal proof][layered-terminal]
+seals the original view and upper, adopts the full history, and renews the
+read-only view across two Executes. Qualify the writable Process64 transition
+and backing fit before selecting the route and rerunning the configured self-query.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -193,6 +195,7 @@ adoption and Process64, then select the route and rerun the configured self-quer
 [archive-lower]: wp1225-verified-archive-lower-2026-11-30.json
 [archive-mount-owner]: wp1225-archive-mount-owner-2026-11-30.json
 [archive-command]: wp1225-archive-command-successor-2026-11-30.json
+[layered-terminal]: wp1225-layered-terminal-2026-11-30.json
 
 ## Compatibility and semantic owner
 

@@ -12,10 +12,11 @@ pub(in crate::runtime::repository_physical_root) struct ArchiveOverlay {
     upper: Root,
     reservation: Arc<RepositoryWorkspaceReservation>,
     scope: Arc<SourceServiceScope>,
-    outcome: archive::ArchiveProjectionOutcome,
+    outcome: Option<archive::ArchiveProjectionOutcome>,
     retirement: RepositoryWorkspaceRetirementObserver,
     backing: Arc<RepositoryRootBacking>,
     mount_credit: Arc<ResourceCredit>,
+    _alias: Option<ResourceCredit>,
     _retirement: RepositoryWorkspaceRetirementGuard,
 }
 
@@ -39,6 +40,30 @@ impl ArchiveMounts {
             return Err(PhysicalRootError::RootIdentity);
         }
         Ok(identity)
+    }
+}
+
+/// Data readers retain the sealed upper and the exact view/upper pairing.
+/// Detached attachment tokens and namespace authority stay with setup.
+#[derive(Debug)]
+pub(in crate::runtime::repository_physical_root) struct SealedArchiveBacking {
+    upper: File,
+    identity: RootIdentity,
+    _credit: Arc<ResourceCredit>,
+}
+
+impl SealedArchiveBacking {
+    pub(in crate::runtime::repository_physical_root) fn checked_view(
+        &self,
+        view: &File,
+    ) -> Result<(RootIdentity, u64), PhysicalRootError> {
+        let (identity, upper) = check_archive_overlay_backing(view, &self.upper, true)
+            .map_err(PhysicalRootError::mount)?;
+        if upper != self.identity {
+            return Err(PhysicalRootError::RootIdentity);
+        }
+        let flags = readonly::check_readonly(view).map_err(PhysicalRootError::mount)?;
+        Ok((identity, flags))
     }
 }
 
@@ -76,7 +101,7 @@ impl SealedArchiveLower {
             request, resources, runtime, distdirs, scope, active,
         )?;
         let mut projection = None;
-        let base = runtime.block_on(seal_layer(
+        let mut base = runtime.block_on(seal_layer(
             domain.borrow_namespace(),
             scope,
             resources,
@@ -91,13 +116,16 @@ impl SealedArchiveLower {
         domain
             .check_clone(&base.root.mount, scope, active)
             .map_err(PhysicalRootError::mount)?;
+        let descriptors = Arc::get_mut(&mut base.credit)
+            .ok_or(PhysicalRootError::Resource)?
+            .take_descriptor_credit()?;
         let lower = Self {
             projection: projection.ok_or(PhysicalRootError::Snapshot)?,
             mount: SealedLower {
                 root: base.root,
                 scope: base.scope,
                 _credit: base.credit,
-                _root_credit: None,
+                _root_credit: Some(descriptors),
                 _retirement: base.retirement,
             },
             retirement,
@@ -171,7 +199,7 @@ impl ArchiveOverlay {
             RepositoryWorkspaceMode::Archive,
             resources,
             self.backing,
-            RepositoryWritableMount::ArchiveOverlay(Box::new(ArchiveMounts {
+            RepositoryMount::ArchiveOverlay(Box::new(ArchiveMounts {
                 view: self.view.mount,
                 upper: self.upper,
                 _credit: self.mount_credit,
@@ -180,10 +208,19 @@ impl ArchiveOverlay {
             active,
         )?;
         builder.retirement = Some(self._retirement);
-        Ok((builder, self.outcome))
+        Ok((builder, self.outcome.ok_or(PhysicalRootError::Mode)?))
     }
 
+    #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) async fn seal(
+        self,
+        launcher: &RepositoryWorkspaceLauncher,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<SealedArchiveOverlay, PhysicalRootError> {
+        self.reap_seal(launcher, active).await
+    }
+
+    async fn reap_seal(
         self,
         launcher: &RepositoryWorkspaceLauncher,
         active: &(dyn Fn() -> bool + Sync),
@@ -193,6 +230,71 @@ impl ArchiveOverlay {
         let (view, _) = process_owner::run(launch, launcher.platform()?, active).await?;
         Ok(SealedArchiveOverlay(view))
     }
+}
+
+pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
+    builder: &mut RepositoryPhysicalRootBuilder,
+    domain: &NativeMountDomain,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    scope: &Arc<SourceServiceScope>,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<readonly::ReadOnlyMountClone, PhysicalRootError> {
+    builder.check_origin(scope, active)?;
+    builder.check_writable_backing()?;
+    domain
+        .check_root(&builder.reservation, &builder.resources, scope, active)
+        .map_err(PhysicalRootError::mount)?;
+    let RepositoryMount::ArchiveOverlay(pair) = &builder.mount else {
+        return Err(PhysicalRootError::Mode);
+    };
+    let sealing = RepositoryMount::SealingArchiveOverlay {
+        _credit: pair._credit.clone(),
+    };
+    let RepositoryMount::ArchiveOverlay(pair) = std::mem::replace(&mut builder.mount, sealing)
+    else {
+        return Err(PhysicalRootError::Mode);
+    };
+    for mount in [&pair.view, &pair.upper.mount] {
+        domain
+            .check_clone(mount, scope, active)
+            .map_err(PhysicalRootError::mount)?;
+    }
+    // Keep the original data FD and mount ID in the builder. The worker owns
+    // the duplicate's charge through reap even when the await is cancelled.
+    let alias = builder.resources.reserve(0, 1, 0)?;
+    let prior = ArchiveOverlay {
+        view: Root {
+            file: builder.file.try_clone()?,
+            mount: pair.view,
+        },
+        upper: pair.upper,
+        reservation: builder.reservation.clone(),
+        scope: scope.clone(),
+        outcome: None,
+        retirement: retirement.clone(),
+        backing: builder.backing.clone(),
+        mount_credit: pair._credit,
+        _alias: Some(alias),
+        _retirement: retirement.worker_guard(),
+    };
+    let SealedArchiveOverlay(sealed) = prior.reap_seal(launcher, active).await?;
+    drop(sealed.view.file);
+    drop(sealed._alias);
+    let backing = SealedArchiveBacking {
+        upper: sealed.upper.file,
+        identity: sealed.upper.mount.attached,
+        _credit: sealed.mount_credit,
+    };
+    if backing.checked_view(&builder.file)?.0 != builder.identity {
+        return Err(PhysicalRootError::RootIdentity);
+    }
+    let mut mount = sealed.view.mount;
+    mount.backing = Some(builder.backing.clone());
+    let pending = readonly::ReadOnlyMountClone::from_received_archive_overlay(mount)
+        .map_err(PhysicalRootError::mount)?;
+    builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(backing));
+    Ok(pending)
 }
 
 enum Transition {
@@ -468,16 +570,16 @@ impl ProcessLaunch for ArchiveSetup {
         {
             return Err(PhysicalRootError::Snapshot);
         }
-        let (lower, outcome) = match self.transition {
+        let (lower, outcome, alias) = match self.transition {
             Transition::Compose {
                 lower,
                 renewed: true,
             } => {
                 let outcome = lower.projection.outcome();
-                (Some(lower), outcome)
+                (Some(lower), Some(outcome), None)
             }
             Transition::Compose { renewed: false, .. } => return Err(PhysicalRootError::Mode),
-            Transition::Seal(prior) => (None, prior.outcome),
+            Transition::Seal(prior) => (None, prior.outcome, prior._alias),
         };
         let guard = self.retirement.worker_guard();
         Ok((
@@ -490,6 +592,7 @@ impl ProcessLaunch for ArchiveSetup {
                 retirement: self.retirement,
                 backing: self.backing,
                 mount_credit: self.mount_credit,
+                _alias: alias,
                 _retirement: guard,
             },
             lower,

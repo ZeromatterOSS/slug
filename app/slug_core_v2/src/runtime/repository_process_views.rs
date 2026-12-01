@@ -14,11 +14,23 @@ const NODEV: u64 = 4;
 #[derive(Debug)]
 pub(in crate::runtime::repository_physical_root) struct ReadOnlyMountClone {
     pub(super) clone: AttachedMountClone,
+    kind: MountRootKind,
 }
 impl ReadOnlyMountClone {
     pub(super) fn from_received_clone(clone: AttachedMountClone) -> Result<Self, MountLeaseError> {
-        let owner = Self { clone };
-        if identity(&owner.clone.token)? != owner.clone.detached {
+        Self::with_kind(clone, MountRootKind::Tmpfs)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn from_received_archive_overlay(
+        clone: AttachedMountClone,
+    ) -> Result<Self, MountLeaseError> {
+        Self::with_kind(clone, MountRootKind::ArchiveOverlay)
+    }
+
+    fn with_kind(clone: AttachedMountClone, kind: MountRootKind) -> Result<Self, MountLeaseError> {
+        let owner = Self { clone, kind };
+        if mount_identity(&owner.clone.token, kind)? != owner.clone.detached {
             return Err(MountLeaseError::AttachedRoot);
         }
         check_readonly(&owner.clone.token)?;
@@ -27,6 +39,21 @@ impl ReadOnlyMountClone {
     /// Only trusted helper/glue may strip the marker for bounded transport.
     pub(super) fn into_clone(self) -> AttachedMountClone {
         self.clone
+    }
+}
+
+/// The helper reads the filesystem type of an authenticated readonly token.
+/// Attachment still checks the exact device, inode and mount from its plan.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) fn received_mount_kind(file: &File) -> Result<MountRootKind, MountLeaseError> {
+    check_readonly(file)?;
+    let kind = nix::sys::statfs::fstatfs(file)
+        .map_err(io::Error::from)?
+        .filesystem_type();
+    match kind {
+        nix::sys::statfs::TMPFS_MAGIC => Ok(MountRootKind::Tmpfs),
+        nix::sys::statfs::OVERLAYFS_SUPER_MAGIC => Ok(MountRootKind::ArchiveOverlay),
+        _ => Err(MountLeaseError::AttachedRoot),
     }
 }
 
@@ -75,9 +102,27 @@ pub(super) fn clone_readonly_from_attached_root(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<ReadOnlyMountClone, MountLeaseError> {
+    clone_readonly_mount(
+        root,
+        display,
+        resources,
+        scope,
+        active,
+        MountRootKind::Tmpfs,
+    )
+}
+
+pub(super) fn clone_readonly_mount(
+    root: &File,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    kind: MountRootKind,
+) -> Result<ReadOnlyMountClone, MountLeaseError> {
     check(scope, active)?;
     let before = mount_flags(root)?;
-    let clone = clone_from_attached_root(root, display, resources, scope, active)?;
+    let clone = clone_attached_mount(root, display, resources, scope, active, false, kind)?;
     #[repr(C)]
     struct Attr {
         set: u64,
@@ -109,7 +154,7 @@ pub(super) fn clone_readonly_from_attached_root(
         return Err(MountLeaseError::AttachedRoot);
     }
     check(scope, active)?;
-    ReadOnlyMountClone::from_received_clone(clone)
+    ReadOnlyMountClone::with_kind(clone, kind)
 }
 
 /// A closed full-seal receipt binds the token only after the actual finalizing
@@ -150,9 +195,30 @@ impl ViewDataRoot {
             Self::Source(root) => root.frozen_archive_quota,
         }
     }
-    fn native_quota(&self) -> (u64, u64) {
-        self.frozen_quota()
-            .map_or_else(|| quota(self.mode()), |class| class.quota())
+    fn validate_mount_backing(&self, mount: &ReadOnlyMountClone) -> Result<(), MountLeaseError> {
+        match self {
+            Self::Workspace(root) =>
+            {
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                if root.archive_overlay.is_some() {
+                    if !matches!(mount.kind, MountRootKind::ArchiveOverlay)
+                        || root.backing_for_view(&mount.clone.token)?.0 != mount.clone.detached
+                    {
+                        return Err(MountLeaseError::AttachedRoot);
+                    }
+                    return Ok(());
+                }
+            }
+            Self::Source(_) => (),
+        }
+        if !matches!(mount.kind, MountRootKind::Tmpfs) {
+            return Err(MountLeaseError::AttachedRoot);
+        }
+        let expected = self
+            .frozen_quota()
+            .map_or_else(|| quota(self.mode()), |class| class.quota());
+        super::quota::facts_for_quota(&mount.clone.token, expected)?;
+        Ok(())
     }
     fn display(&self) -> &slug_workspace_v2::NormalizedAbsolutePath {
         match self {
@@ -279,12 +345,13 @@ impl FinalizedRepositoryView {
                 .backing
                 .as_ref()
                 .is_some_and(|backing| Arc::ptr_eq(backing, self.root.backing()))
-            || identity(&self.mount.clone.token)? != self.mount.clone.detached
+            || mount_identity(&self.mount.clone.token, self.mount.kind)?
+                != self.mount.clone.detached
         {
             return Err(MountLeaseError::AttachedRoot);
         }
         self.root.validate_backing()?;
-        super::quota::facts_for_quota(&self.mount.clone.token, self.root.native_quota())?;
+        self.root.validate_mount_backing(&self.mount)?;
         self.root.backing().matches_data(
             self.root.resources(),
             self.root.mode(),
@@ -544,8 +611,9 @@ impl ReadOnlyViewInFlight {
         self.poisoned = true;
         let view = self.view.as_ref().ok_or(MountLeaseError::Consumed)?;
         view.validate(scope, active)?;
-        let attached_id = identity(&attached)?;
-        let detached = identity(&token)?;
+        let kind = view.mount.kind;
+        let attached_id = mount_identity(&attached, kind)?;
+        let detached = mount_identity(&token, kind)?;
         let flags = check_readonly(&token)?;
         check_readonly(&attached)?;
         if words
@@ -580,7 +648,7 @@ impl ReadOnlyViewInFlight {
             credit: clone_credit,
         };
         let mut next = FinalizedRepositoryView {
-            mount: ReadOnlyMountClone::from_received_clone(successor)?,
+            mount: ReadOnlyMountClone::with_kind(successor, kind)?,
             root: view.root.clone(),
             domain: view.domain.clone(),
             _credit: credit,

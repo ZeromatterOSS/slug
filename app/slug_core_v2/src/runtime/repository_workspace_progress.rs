@@ -70,7 +70,7 @@ impl RepositoryWorkspaceProgress {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
-        if !matches!(builder.mount, RepositoryWritableMount::Tmpfs) {
+        if !matches!(builder.mount, RepositoryMount::Tmpfs) {
             return Err(PhysicalRootError::Mode);
         }
         Self::initial(builder, body_ledger, None, scope, active)
@@ -87,7 +87,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         let effect = archive::first_pinned_archive(&request)?;
-        if !matches!(builder.mount, RepositoryWritableMount::ArchiveOverlay(_))
+        if !matches!(builder.mount, RepositoryMount::ArchiveOverlay(_))
             || effect.expected_sha256() != Some(outcome.sha256)
         {
             return Err(PhysicalRootError::Reservation);

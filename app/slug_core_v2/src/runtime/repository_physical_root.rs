@@ -58,6 +58,8 @@ pub(super) use mount_lease::selected_runtime_volume::SelectedWorkspace;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use mount_lease::selected_runtime_volume::archive_overlay::ArchiveMounts;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveBacking;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "repository_process_owner.rs"]
 mod process_owner;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -250,10 +252,16 @@ struct RootIdentity {
 }
 
 #[derive(Debug)]
-enum RepositoryWritableMount {
+enum RepositoryMount {
     Tmpfs,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     ArchiveOverlay(Box<ArchiveMounts>),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    SealingArchiveOverlay {
+        _credit: Arc<ResourceCredit>,
+    },
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    SealedArchiveOverlay(Box<SealedArchiveBacking>),
 }
 
 /// Mutable native progress owner. Intentionally no Clone, raw FD or arbitrary
@@ -261,7 +269,7 @@ enum RepositoryWritableMount {
 #[derive(Debug)]
 pub(in crate::runtime) struct RepositoryPhysicalRootBuilder {
     file: File,
-    mount: RepositoryWritableMount,
+    mount: RepositoryMount,
     reservation: Arc<RepositoryWorkspaceReservation>,
     identity: RootIdentity,
     mode: RepositoryWorkspaceMode,
@@ -280,6 +288,8 @@ pub(in crate::runtime) struct RepositoryPhysicalRootBuilder {
 #[derive(Debug)]
 pub(in crate::runtime) struct RepositoryPhysicalRoot {
     file: File,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    archive_overlay: Option<Box<SealedArchiveBacking>>,
     state: Arc<RepositoryWorkspaceState>,
     reservation: Arc<RepositoryWorkspaceReservation>,
     identity: RootIdentity,
@@ -302,15 +312,17 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
 impl RepositoryPhysicalRootBuilder {
     fn writable_backing_identity(&self) -> Result<RootIdentity, PhysicalRootError> {
         match &self.mount {
-            RepositoryWritableMount::Tmpfs => backing_identity(&self.file, self.mode),
+            RepositoryMount::Tmpfs => backing_identity(&self.file, self.mode),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryWritableMount::ArchiveOverlay(pair)
+            RepositoryMount::ArchiveOverlay(pair)
                 if self.mode == RepositoryWorkspaceMode::Archive =>
             {
                 pair.writable_identity(&self.file)
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryWritableMount::ArchiveOverlay(_) => Err(PhysicalRootError::Mode),
+            RepositoryMount::ArchiveOverlay(_)
+            | RepositoryMount::SealingArchiveOverlay { .. }
+            | RepositoryMount::SealedArchiveOverlay(_) => Err(PhysicalRootError::Mode),
         }
     }
 
@@ -324,6 +336,23 @@ impl RepositoryPhysicalRootBuilder {
     fn native_quota(&self) -> (u64, u64) {
         self.frozen_archive_quota
             .map_or_else(|| quota(self.mode), |class| class.quota())
+    }
+    fn sealable_backing(&self) -> Result<(RootIdentity, u64), PhysicalRootError> {
+        match &self.mount {
+            RepositoryMount::Tmpfs => {
+                backing_identity_and_flags_for_quota(&self.file, self.native_quota())
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryMount::SealedArchiveOverlay(pair)
+                if self.mode == RepositoryWorkspaceMode::Archive =>
+            {
+                pair.checked_view(&self.file)
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryMount::ArchiveOverlay(_)
+            | RepositoryMount::SealingArchiveOverlay { .. }
+            | RepositoryMount::SealedArchiveOverlay(_) => Err(PhysicalRootError::Mode),
+        }
     }
     pub(super) fn check_origin(
         &self,
@@ -384,7 +413,7 @@ impl RepositoryPhysicalRootBuilder {
             mode,
             resources,
             backing,
-            RepositoryWritableMount::Tmpfs,
+            RepositoryMount::Tmpfs,
             scope,
             active,
         )
@@ -396,13 +425,13 @@ impl RepositoryPhysicalRootBuilder {
         mode: RepositoryWorkspaceMode,
         resources: Arc<RepositoryRootResources>,
         backing: Arc<RepositoryRootBacking>,
-        mount: RepositoryWritableMount,
+        mount: RepositoryMount,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         struct Incoming {
             file: File,
-            mount: RepositoryWritableMount,
+            mount: RepositoryMount,
             backing: Arc<RepositoryRootBacking>,
         }
         let incoming = Incoming {
@@ -430,7 +459,7 @@ impl RepositoryPhysicalRootBuilder {
                     .map_err(|_| PhysicalRootError::Resource)?,
             )?,
         )?;
-        let fd = usize::from(matches!(incoming.mount, RepositoryWritableMount::Tmpfs));
+        let fd = usize::from(matches!(incoming.mount, RepositoryMount::Tmpfs));
         let credit = resources.reserve(retained, fd, 0)?;
         // Arm handle-before-credit destruction immediately after admission, so
         // every later refusal closes the root before returning its FD credit.
@@ -598,14 +627,20 @@ impl RepositoryPhysicalRoot {
         self.validated_backing_flags().map(|_| ())
     }
     fn validated_backing_flags(&self) -> Result<u64, PhysicalRootError> {
-        let (identity, flags) =
-            backing_identity_and_flags_for_quota(&self.file, self.native_quota())?;
+        let (identity, flags) = self.backing_for_view(&self.file)?;
         if identity != self.identity {
             return Err(PhysicalRootError::RootIdentity);
         }
         self.backing
             .matches_data(&self.resources, self.mode, self.frozen_archive_quota)?;
         Ok(flags)
+    }
+    fn backing_for_view(&self, view: &File) -> Result<(RootIdentity, u64), PhysicalRootError> {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(archive) = &self.archive_overlay {
+            return archive.checked_view(view);
+        }
+        backing_identity_and_flags_for_quota(view, self.native_quota())
     }
 }
 

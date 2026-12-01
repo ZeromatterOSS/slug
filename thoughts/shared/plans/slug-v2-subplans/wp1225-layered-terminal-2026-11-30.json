@@ -1,0 +1,75 @@
+{
+  "base": "0fabcb153",
+  "class": "Slug-native layered Archive terminal adoption and readonly process input",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "fcc109302a1bb2baa6960f97316bcf0ce13fa452a969ada3750f42516988702f",
+  "tests": {
+    "ordinary": {
+      "wire": 10,
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 9,
+    "mount_pair": 2,
+    "command_adoption": 2
+  },
+  "command_test_seconds": {
+    "command-tiny": 0.09,
+    "command-pinned-rustc": 3.83
+  },
+  "proof": [
+    "The installed helper seals both backings. Full history and file verification use the original view identity before normal registry adoption.",
+    "After unpublishing the command and registry, a reader holds three descriptors and both backing charges. Closing it restores the bank to baseline.",
+    "The cache owns the lower descriptor debit separately from the shared backing. Data owners retain only the latter.",
+    "Two normal Executes see the sealed layer and upper file at the same display path, reject writes, and read and execute the expected content through renewed readonly leases."
+  ],
+  "scope": "Layered terminal and readonly input qualification. The writable Process64 transition, backing fit, live Archive dispatch and configured self-query are open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-terminal.bU3SBB/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "layered-terminal.bU3SBB/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-terminal.bU3SBB/preflight.stdout": [
+      57,
+      "f3740c0fa026570e2197b7fdf2e5b4d625b6594449b74686c46194cf35aca1e0"
+    ],
+    "layered-terminal.bU3SBB/passed.json": [
+      107,
+      "250b1625c9e404e852960e969336d0e348b7c8a63892fdec02ce388885cb21f9"
+    ],
+    "layered-terminal.bU3SBB/command-tiny.stdout": [
+      369,
+      "fbff88c773e110c143195e4484950c41d6d119bea7f7f96b3aa2d7b12078e689"
+    ],
+    "layered-terminal.bU3SBB/command-pinned-rustc.stdout": [
+      369,
+      "7967dcfa069533fdf29bddeebdabb85f7fa949e6d5a126f06b0a001707f88bb7"
+    ],
+    "layered-terminal.bU3SBB/native-layered-views.stdout": [
+      234,
+      "3a90bdc5280d8d0ad96b6898cbe150d7aa496b5b83af1567610ee357658aa339"
+    ],
+    "layered-terminal.bU3SBB/native-tmpfs-views.stdout": [
+      252,
+      "78d7e9373838ee308d1e6bf79d08ddd7949a32487203995cba947b662da90a8a"
+    ],
+    "layered-terminal.bU3SBB/native-same-root-renewal.stdout": [
+      290,
+      "b1d5a71c218795453916d056d16efd335e121e7d97e64eac2e71bc58f21b3ad0"
+    ],
+    "layered-terminal.bU3SBB/tiny.stdout": [
+      368,
+      "6f2360e2462c05525462e61d5bd9e187aa01863ecf5c043d0a99176359a4b000"
+    ],
+    "layered-terminal.bU3SBB/pinned-rustc.stdout": [
+      383,
+      "e17a75c0849ed7d99bf689c2b66ad2ccfe8c0283922e29e639e650ec6a6d2010"
+    ]
+  }
+}

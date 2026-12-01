@@ -474,14 +474,14 @@ fn transfer_views(
         words[0] = slot as u64;
         let mut files = receive_words(plan, Kind::ViewIncoming, 1, words, deadline)?;
         let token = files.pop().ok_or_else(|| invalid(16))?;
-        let incoming = identity(&token).map_err(|e| native(16, e))?;
+        let kind = readonly::received_mount_kind(&token).map_err(|e| native(16, e))?;
+        let incoming = mount_identity(&token, kind).map_err(|e| native(16, e))?;
         if incoming.device != row.device
             || incoming.inode != row.inode
             || incoming.mount != row.mount
         {
             return Err(invalid(16));
         }
-        readonly::check_readonly(&token).map_err(|e| native(16, e))?;
         let _owner_credit = resources.reserve(8192, 2, 0).map_err(|_| invalid(16))?;
         let owner = current_owner(resources).map_err(|e| native(16, e))?;
         let source_display = Path::new(row.display.to_str().map_err(|_| invalid(16))?);
@@ -520,16 +520,17 @@ fn transfer_views(
             resources,
             scope,
             &|| true,
-            MountRootKind::Tmpfs,
+            kind,
         )
         .map_err(|e| native(16, e))?;
         let flags = readonly::check_readonly(&attached.file).map_err(|e| native(16, e))?;
-        let successor = readonly::clone_readonly_from_attached_root(
+        let successor = readonly::clone_readonly_mount(
             &attached.file,
             &display,
             resources,
             scope,
             &|| true,
+            kind,
         )
         .map_err(|e| native(16, e))?
         .into_clone();

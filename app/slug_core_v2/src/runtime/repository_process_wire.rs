@@ -298,8 +298,10 @@ impl RunPlan {
                 .checked_add(display_components(path)?)
                 .filter(|n| *n <= MAX_SCAFFOLD_COMPONENTS)
                 .ok_or_else(invalid)?;
+            // The receiver attests the filesystem and exact root tuple. An
+            // overlay root need not use the tmpfs root inode number.
             if row.instance == 0
-                || row.inode != 1
+                || row.inode == 0
                 || row.mount == 0
                 || beneath(path, display)
                 || beneath(display, path)

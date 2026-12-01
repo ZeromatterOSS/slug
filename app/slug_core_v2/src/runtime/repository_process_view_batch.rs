@@ -336,11 +336,11 @@ impl NativeViewBatch {
             // Recheck the recursively cloned result, which has new mount IDs.
             let member =
                 File::from(openat2(runtime, &*entry.display, how).map_err(io::Error::from)?);
-            let id = identity(&member).map_err(PhysicalRootError::mount)?;
+            let kind = readonly::received_mount_kind(&member).map_err(PhysicalRootError::mount)?;
+            let id = mount_identity(&member, kind).map_err(PhysicalRootError::mount)?;
             if (id.device, id.inode) != (entry.device, entry.inode) || id.mount == entry.mount {
                 return Err(PhysicalRootError::Backing);
             }
-            readonly::check_readonly(&member).map_err(PhysicalRootError::mount)?;
             entries.push(MountedToolView {
                 display: entry.display.clone(),
                 root: member,
