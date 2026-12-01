@@ -37,7 +37,7 @@ impl SelectedExecuteLaunch {
             &root
                 .covered_request_owner()
                 .ok_or(PhysicalRootError::Mode)?,
-            views.request_cover(),
+            views.request_cover().ok_or(PhysicalRootError::Mode)?,
         ) || root.root_identity() != Some(views.executor())
             || !Arc::ptr_eq(root.scope(), views.scope())
             || !Arc::ptr_eq(root.resources(), views.resources())

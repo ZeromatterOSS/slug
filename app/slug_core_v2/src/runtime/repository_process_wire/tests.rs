@@ -171,6 +171,22 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
         p.views.clear();
         if mode == RunMode::AttachSelectedWorkspace {
             assert!(p.encode().is_ok());
+            p.views.push(ViewEntry {
+                display: CString::new("/__slug_repositories__/v1/tool").unwrap(),
+                instance: 5,
+                device: 7,
+                inode: 1,
+                mount: 9,
+            });
+            let encoded = p.encode().unwrap();
+            assert_eq!(
+                RunPlan::decode(&encoded).unwrap().encode().unwrap(),
+                encoded
+            );
+            p.mode = RunMode::FinalizeSelectedRuntime;
+            assert!(p.encode().is_err());
+            p.mode = RunMode::AttachSelectedWorkspace;
+            p.views.clear();
             let leaf = CString::new(format!("{SELECTED_SCRATCH_ROOT}/bin/generator")).unwrap();
             p.selected_overlays.push(leaf.clone());
             p.selected_overlays.push(leaf);

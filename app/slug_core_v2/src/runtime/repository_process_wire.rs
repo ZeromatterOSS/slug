@@ -232,7 +232,9 @@ impl RunPlan {
             || (self.mode.has_payload() && self.argv.is_empty())
             || (!self.mode.has_payload() && self.cwd != self.display)
             || self.views.len() > MAX_VIEWS
-            || ((!self.mode.has_payload() || selected_exec) && !self.views.is_empty())
+            || (!(self.mode == RunMode::AttachSelectedWorkspace
+                || (self.mode.has_payload() && !selected_exec))
+                && !self.views.is_empty())
             || (selected_exec && self.index != 0)
         {
             return Err(invalid());

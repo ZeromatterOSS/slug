@@ -11,6 +11,110 @@ use crate::runtime::repository_root_io::RootIoLimits;
 use crate::runtime::repository_root_io::WriteMode;
 
 impl PreparedGuestNamespaceViewLease {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn certifies_native_tool_tree(
+        &self,
+        root: &crate::runtime::repository_physical_root::RepositoryPhysicalRoot,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<bool, PhysicalRootError> {
+        use sha2::Digest as _;
+        use slug_bzlmod_v2::RepositoryWorkspaceNode;
+        use slug_workspace_v2::InputImageEntryKind;
+
+        if !self.is_valid() || !self.authorizes_command_scope(scope) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        root.check_origin(scope, active)?;
+        let path = root.anchor().root();
+        let Some((role, image)) = self
+            .facts()
+            .profile()
+            .tool_sources()
+            .sources()
+            .enumerate()
+            .filter_map(|(role, source)| Some((role, source.label_metadata()?.image())))
+            .find(|(_, image)| {
+                image.namespace() == root.anchor().namespace()
+                    && image.anchor_root() == path
+                    && image.source_root() == path
+            })
+        else {
+            return Ok(false);
+        };
+        let tree = root.state();
+        if !tree.source_bindings().is_empty() || tree.entries().len() != image.entries().len() {
+            return Ok(false);
+        }
+        let mut count = 0;
+        for node in self
+            .facts()
+            .nodes()
+            .iter()
+            .filter(|node| Path::new(node.path()).starts_with(path.as_path()))
+        {
+            if !active() {
+                return Err(PhysicalRootError::Inactive);
+            }
+            let GuestNamespaceBinding::ToolImage { role: owner, entry } = node.binding() else {
+                return Ok(false);
+            };
+            let Some(certified) = image.entries().get(entry).filter(|_| owner == role) else {
+                return Ok(false);
+            };
+            let path = Path::new(node.path());
+            let relative = path.strip_prefix(image.source_root().as_path()).unwrap();
+            let Some(native) = relative.to_str().and_then(|name| tree.entry(name)) else {
+                return Ok(false);
+            };
+            if !node.read_only()
+                || path != certified.path().as_path()
+                || node.mode() != certified.mode()
+                || node.mode() & 0o7777 != u32::from(native.mode())
+            {
+                return Ok(false);
+            }
+            let same = match (node.kind(), certified.kind(), native.node()) {
+                (
+                    GuestNamespaceNodeKind::Directory,
+                    InputImageEntryKind::Directory,
+                    RepositoryWorkspaceNode::Directory,
+                ) => true,
+                (
+                    GuestNamespaceNodeKind::RegularFile(guest),
+                    InputImageEntryKind::RegularFile(expected),
+                    RepositoryWorkspaceNode::File(body),
+                ) if guest == expected && expected.size_bytes() == body.len() as u64 => {
+                    let mut hash = sha2::Sha256::new();
+                    body.try_for_each_chunk(&mut |bytes| {
+                        if !active() {
+                            return Err(PhysicalRootError::Inactive);
+                        }
+                        hash.update(bytes);
+                        Ok(())
+                    })?;
+                    let digest: [u8; 32] = hash.finalize().into();
+                    expected.sha256() == &digest
+                }
+                (
+                    GuestNamespaceNodeKind::Symlink,
+                    InputImageEntryKind::Symlink,
+                    RepositoryWorkspaceNode::Link(target),
+                ) => {
+                    self.facts().link_target(node) == Some(target.as_str())
+                        && certified.link_target() == Some(Path::new(target.as_str()))
+                }
+                _ => false,
+            };
+            if !same {
+                return Ok(false);
+            }
+            count += 1;
+        }
+        root.check_origin(scope, active)?;
+        Ok(count == image.entries().len() && count != 0)
+    }
+
     pub(in crate::runtime) fn extends_runtime(
         &self,
         lower: &ObservedGuestNamespaceFacts,
@@ -49,6 +153,7 @@ impl PreparedGuestNamespaceViewLease {
         directory: &File,
         scope: &SourceServiceScope,
         lower: Option<&ObservedGuestNamespaceFacts>,
+        native_roots: &[&Path],
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         let limits = self.facts().policy().limits();
@@ -92,6 +197,13 @@ impl PreparedGuestNamespaceViewLease {
                 continue;
             }
             let path = relative(node)?;
+            if native_roots.iter().any(|root| {
+                Path::new(node.path())
+                    .strip_prefix(root)
+                    .is_ok_and(|suffix| !suffix.as_os_str().is_empty())
+            }) {
+                continue;
+            }
             if lower.is_some() && node.kind() != GuestNamespaceNodeKind::Directory {
                 root.ensure_directory(path.parent().ok_or(PhysicalRootError::Snapshot)?, 0o755)?;
             }
@@ -138,6 +250,13 @@ impl PreparedGuestNamespaceViewLease {
                 return Err(PhysicalRootError::Snapshot);
             }
             if node.kind() == GuestNamespaceNodeKind::Directory {
+                if native_roots.iter().any(|root| {
+                    Path::new(node.path())
+                        .strip_prefix(root)
+                        .is_ok_and(|suffix| !suffix.as_os_str().is_empty())
+                }) {
+                    continue;
+                }
                 let file = match root.open_directory(relative(node)?) {
                     Ok(file) => file,
                     Err(error) if lower.is_some() && error.kind() == io::ErrorKind::NotFound => {

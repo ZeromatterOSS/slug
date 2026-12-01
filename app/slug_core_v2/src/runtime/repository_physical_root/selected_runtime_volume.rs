@@ -21,6 +21,9 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
+use super::batch::NativeViewBatch;
+use super::batch::RestoredProcessViews;
+use super::domain::NativeMountDomain;
 use super::launch::attest_successor;
 use super::launch::attest_successor_mount;
 use super::selected_scratch_volume::ScratchTree;
@@ -67,6 +70,7 @@ struct Volume {
     retirement: RepositoryWorkspaceRetirementGuard,
     capture: Option<ReapedCapture>,
     post_scratch: Option<ScratchTree>,
+    restored_views: Option<RestoredProcessViews>,
 }
 
 struct SealedLower {
@@ -134,6 +138,7 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
         &scratch,
         view,
         base,
+        &[],
         scope,
         resources,
         retirement.clone(),
@@ -142,7 +147,7 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
     )
     .await?;
     let mut result = attach(
-        mode, scratch, runtime, scope, resources, retirement, launcher, active,
+        mode, scratch, runtime, None, scope, resources, retirement, launcher, active,
     )
     .await?
     .into_process_observation(scope, active)?;
@@ -162,7 +167,15 @@ pub(in crate::runtime::repository_physical_root) async fn install(
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<SelectedRuntimeVolume, PhysicalRootError> {
     install_with_base(
-        scratch, view, None, scope, resources, retirement, launcher, active,
+        scratch,
+        view,
+        None,
+        &[],
+        scope,
+        resources,
+        retirement,
+        launcher,
+        active,
     )
     .await
 }
@@ -171,6 +184,7 @@ async fn install_with_base(
     scratch: &SelectedScratchVolume,
     view: PreparedGuestNamespaceViewLease,
     base: Option<RuntimeBase>,
+    native_roots: &[&Path],
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -211,9 +225,13 @@ async fn install_with_base(
         launcher,
         active,
         |file| {
-            view.seed_runtime(file, scope, base.as_ref().map(|base| &base.facts), &|| {
-                check(scope, active).is_ok()
-            })
+            view.seed_runtime(
+                file,
+                scope,
+                base.as_ref().map(|base| &base.facts),
+                native_roots,
+                &|| check(scope, active).is_ok(),
+            )
         },
     )
     .await?;
@@ -264,6 +282,7 @@ async fn seal_layer(
         scratch: None,
         lower: None,
         received_base: false,
+        views: None,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -287,6 +306,7 @@ async fn seal_layer(
         scratch: None,
         lower: None,
         received_base: false,
+        views: None,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -329,6 +349,7 @@ async fn compose_layers(
         scratch: None,
         lower: Some(base),
         received_base: false,
+        views: None,
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -465,6 +486,12 @@ fn require_selected_scope(
 }
 
 impl SelectedWorkspace {
+    pub(in crate::runtime::repository_physical_root) fn take_restored_views(
+        &mut self,
+    ) -> Option<RestoredProcessViews> {
+        self.volume.restored_views.take()
+    }
+
     pub(in crate::runtime::repository_physical_root) fn into_process_observation(
         mut self,
         scope: &Arc<SourceServiceScope>,
@@ -519,6 +546,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     mode: RunMode,
     scratch: SelectedScratchVolume,
     runtime: SelectedRuntimeVolume,
+    view_inputs: Option<SelectedViewInputs>,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -554,6 +582,22 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     {
         return Err(PhysicalRootError::Reservation);
     }
+    let views = view_inputs
+        .map(|input| {
+            input
+                .domain
+                .check_clone(&runtime.volume.root.mount, scope, active)
+                .map_err(PhysicalRootError::mount)?;
+            NativeViewBatch::selected(
+                input.pairs,
+                mode,
+                runtime.volume.root.mount.attached,
+                input.domain,
+                scope.clone(),
+                resources.clone(),
+            )
+        })
+        .transpose()?;
     let program = tools
         .sources()
         .find(|source| source.operand().role == SelectedToolRole::Generator)
@@ -625,6 +669,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         scratch: Some(scratch),
         lower: runtime.volume.lower,
         received_base: false,
+        views,
         overlays,
         interpreters: Some(InterpreterChecks {
             paths,
@@ -646,6 +691,86 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         _scope: scope.clone(),
         lower_facts,
     })
+}
+
+pub(in crate::runtime::repository_physical_root) struct SelectedViewInputs {
+    pub(in crate::runtime::repository_physical_root) pairs:
+        Vec<(readonly::FinalizedRepositoryView, Arc<NativeReadViewData>)>,
+    pub(in crate::runtime::repository_physical_root) domain: Arc<NativeMountDomain>,
+}
+
+pub(in crate::runtime::repository_physical_root) async fn attach_native_tool_trees(
+    view: PreparedGuestNamespaceViewLease,
+    inputs: SelectedViewInputs,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<SelectedWorkspace, PhysicalRootError> {
+    let namespace_credit = resources.reserve(0, 1, 0)?;
+    let namespace = inputs
+        .domain
+        .duplicate_namespace()
+        .map_err(PhysicalRootError::mount)?;
+    let prefix = view.facts().profile().tool_sources().prefix().dupe();
+    let scratch = super::selected_scratch_volume::initialize(
+        prefix,
+        Some(&namespace),
+        scope,
+        resources,
+        retirement.clone(),
+        launcher,
+        active,
+    )
+    .await?;
+    drop(namespace);
+    drop(namespace_credit);
+    let seed_credit = resources.reserve(
+        inputs
+            .pairs
+            .len()
+            .checked_mul(std::mem::size_of::<&Path>())
+            .ok_or(PhysicalRootError::Resource)?,
+        0,
+        0,
+    )?;
+    let mut paths = Vec::new();
+    paths
+        .try_reserve_exact(inputs.pairs.len())
+        .map_err(|_| PhysicalRootError::Resource)?;
+    if paths.capacity() > inputs.pairs.len() {
+        return Err(PhysicalRootError::Resource);
+    }
+    for (controller, _) in &inputs.pairs {
+        paths.push(controller.display().as_path());
+    }
+    let runtime = install_with_base(
+        &scratch,
+        view,
+        None,
+        &paths,
+        scope,
+        resources,
+        retirement.clone(),
+        launcher,
+        active,
+    )
+    .await?;
+    drop(paths);
+    drop(seed_credit);
+    attach(
+        RunMode::AttachSelectedWorkspace,
+        scratch,
+        runtime,
+        Some(inputs),
+        scope,
+        resources,
+        retirement,
+        launcher,
+        active,
+    )
+    .await
 }
 
 fn check_label_executable(
@@ -677,6 +802,7 @@ struct Setup {
     scratch: Option<SelectedScratchVolume>,
     lower: Option<SealedLower>,
     received_base: bool,
+    views: Option<NativeViewBatch>,
     overlays: Vec<CString>,
     interpreters: Option<InterpreterChecks>,
     _plan_paths_credit: Option<resources::ResourceCredit>,
@@ -718,6 +844,42 @@ impl ProcessLaunch for Setup {
 
     fn mode(&self) -> RunMode {
         self.mode
+    }
+
+    fn views(&self) -> &[wire::ViewEntry] {
+        self.views.as_ref().map_or(&[], NativeViewBatch::entries)
+    }
+
+    fn bind_attempt(&mut self, nonce: &[u8; 16]) -> Result<(), PhysicalRootError> {
+        if let Some(views) = &mut self.views {
+            views.bind_attempt(nonce)?;
+        }
+        Ok(())
+    }
+
+    fn transfer_view(
+        &mut self,
+        slot: usize,
+        socket: BorrowedFd<'_>,
+        _nonce: &[u8; 16],
+    ) -> Result<(), PhysicalRootError> {
+        self.views
+            .as_mut()
+            .ok_or(PhysicalRootError::Mode)?
+            .transfer(slot, socket)
+    }
+
+    fn verify_view_successor(
+        &mut self,
+        slot: usize,
+        attached: File,
+        token: File,
+        words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        self.views
+            .as_mut()
+            .ok_or(PhysicalRootError::Mode)?
+            .stage(slot, attached, token, words)
     }
 
     fn workspace(&self) -> &NormalizedAbsolutePath {
@@ -939,6 +1101,9 @@ impl ProcessLaunch for Setup {
                 return Err(PhysicalRootError::Backing);
             }
         }
+        if let Some(views) = &self.views {
+            views.verify_selected_runtime(&mount.token)?;
+        }
         self.candidate = Some(Root { file, mount });
         Ok(())
     }
@@ -989,7 +1154,7 @@ impl ProcessLaunch for Setup {
     }
 
     fn finish_reaped(
-        self,
+        mut self,
         capture: ReapedCapture,
         active: &dyn Fn() -> bool,
     ) -> Result<Volume, PhysicalRootError> {
@@ -1030,6 +1195,11 @@ impl ProcessLaunch for Setup {
         } else {
             None
         };
+        let restored_views = self
+            .views
+            .as_mut()
+            .map(|views| views.complete(&capture))
+            .transpose()?;
         Ok(Volume {
             root: self.candidate.ok_or(PhysicalRootError::RootIdentity)?,
             scratch: self.scratch,
@@ -1039,6 +1209,7 @@ impl ProcessLaunch for Setup {
             retirement: self.guard,
             capture: self.mode.has_payload().then_some(capture),
             post_scratch,
+            restored_views,
         })
     }
 }

@@ -10,6 +10,7 @@ use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
+use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
 use slug_loading_v2::SelectedGuestNamespaceFactsKey;
@@ -24,8 +25,18 @@ use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
 fn actual_slug_crates_executes_locked_query() {
+    pinned_first_checkpoint(false);
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_selected_tool_views_renew_without_copying_the_tree() {
+    pinned_first_checkpoint(true);
+}
+
+fn pinned_first_checkpoint(attach_native: bool) {
     let workspace = std::env::current_dir().unwrap();
-    let runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
+    let mut runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
     let policy = execute_probe::cargo_policy(
         &runtime,
         true,
@@ -72,6 +83,14 @@ fn actual_slug_crates_executes_locked_query() {
         RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
     )
     .unwrap();
+    if attach_native {
+        runtime
+            .enable_general_repository_workspaces_for_test(
+                resources.clone(),
+                RepositoryWorkspaceRetentionLimits::new(128, 16 << 20, 1 << 30).unwrap(),
+            )
+            .unwrap();
+    }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(27);
     let scope = source_service::SourceServiceScope::new_command(
@@ -121,9 +140,57 @@ fn actual_slug_crates_executes_locked_query() {
             genuine_root::inputs_tool_policy().unwrap(),
         ),
     ));
-    let active = runtime
+    let mut active = runtime
         .prepare_selected_extension_first_active(request, query, key, &scope)
         .expect("prepare the unchanged pinned extension's first process");
+    if attach_native {
+        let facts = active.view().facts();
+        let tools = facts.profile().tool_sources();
+        let native_bytes = tools
+            .sources()
+            .find(|source| source.operand().role == SelectedToolRole::Rustc)
+            .unwrap()
+            .label_metadata()
+            .unwrap()
+            .image()
+            .total_file_bytes();
+        let runtime_bytes: u64 = facts
+            .nodes()
+            .iter()
+            .filter(|node| node.read_only())
+            .filter_map(|node| {
+                use slug_loading_v2::GuestNamespaceNodeKind;
+                match node.kind() {
+                    GuestNamespaceNodeKind::RegularFile(digest) => Some(digest.size_bytes()),
+                    _ => None,
+                }
+            })
+            .sum();
+        let scratch_bytes: u64 = tools
+            .prefix()
+            .prefix()
+            .seed_files()
+            .map(|(_, body, _)| body.bytes().len() as u64)
+            .sum();
+        let expected = runtime_bytes.checked_sub(native_bytes).unwrap() + scratch_bytes;
+        assert!(native_bytes > expected);
+        // A second assembly has to obtain the renewed view from the same
+        // original command. Only runtime leaves outside the tool tree may
+        // debit WrittenBytes during either launch.
+        for iteration in 1..=2 {
+            let before = scope.snapshot().written_bytes;
+            let attached = active
+                .attach_native_tool_trees()
+                .unwrap()
+                .expect("frozen native tool view");
+            let written = scope.snapshot().written_bytes - before;
+            assert_eq!(written, expected);
+            println!("PINNED_NATIVE_TOOL_VIEW assembly={iteration} written_bytes={written}");
+            drop(attached);
+        }
+        active.discard().unwrap();
+        return;
+    }
     let view = active.view().dupe();
     let facts = view.facts();
     let observed = facts.profile().tool_sources().prefix();

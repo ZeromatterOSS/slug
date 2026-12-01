@@ -836,7 +836,13 @@ fn drive<L: ProcessLaunch>(
                             life.sent_authority()?;
                             owner.transfer(child.control.as_fd(), &frame.nonce)?;
                         }
-                        phase = Phase::Successor;
+                        phase = if owner.mode().selected_workspace() && !owner.views().is_empty() {
+                            owner.transfer_view(0, child.control.as_fd(), &frame.nonce)?;
+                            view_transfer_gate(&platform, &stop, owner.scope())?;
+                            Phase::Views(0)
+                        } else {
+                            Phase::Successor
+                        };
                     }
                     Kind::Quota
                         if phase == Phase::Successor
@@ -873,7 +879,7 @@ fn drive<L: ProcessLaunch>(
                             frame.words,
                             quota.take(),
                         )?;
-                        if owner.views().is_empty() {
+                        if owner.views().is_empty() || owner.mode().selected_workspace() {
                             wire::send(
                                 child.control.as_fd(),
                                 &Frame::new(Kind::Ack, frame.nonce, frame.index),
@@ -905,7 +911,11 @@ fn drive<L: ProcessLaunch>(
                             .map_err(|_| failure("invalid view successor rights"))?;
                         owner.verify_view_successor(slot, attached, token, frame.words)?;
                         let next = slot + 1;
-                        if next == owner.views().len() {
+                        if next == owner.views().len() && owner.mode().selected_workspace() {
+                            // The root must be recursively cloned with every
+                            // admitted view attached before ACK can be sent.
+                            phase = Phase::Successor;
+                        } else if next == owner.views().len() {
                             wire::send(
                                 child.control.as_fd(),
                                 &Frame::new(Kind::Ack, frame.nonce, frame.index),

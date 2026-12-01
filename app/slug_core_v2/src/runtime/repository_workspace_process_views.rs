@@ -8,6 +8,7 @@ use super::super::super::mount_lease::launch::ExecuteLaunch;
 use super::super::super::mount_lease::launch::SelectedExecuteDecision;
 use super::super::super::mount_lease::launch::SelectedExecuteLaunch;
 use super::super::super::mount_lease::readonly::FinalizedRepositoryView;
+use super::super::super::mount_lease::selected_runtime_volume;
 use super::*;
 use crate::runtime::repository_io::process_views::SelectedProcessSources;
 
@@ -21,6 +22,81 @@ enum ProcessViewSlot {
     Source(usize),
 }
 impl RepositoryWorkspaceCommand {
+    #[allow(dead_code)] // Selected module-extension activation remains private.
+    pub(in crate::runtime) async fn attach_native_tool_trees(
+        mut self,
+        prepared: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Self, Option<selected_runtime_volume::SelectedWorkspace>), PhysicalRootError> {
+        self.check_scope(&self.scope, active)?;
+        let Some(domain) = self.mount_domain().cloned() else {
+            return Ok((self, None));
+        };
+        let count = prepared.facts().profile().tool_sources().sources().len();
+        let pair_bytes = std::mem::size_of::<(FinalizedRepositoryView, Arc<NativeReadViewData>)>();
+        let _prepare = self.resources.reserve(
+            add(
+                count
+                    .checked_mul(pair_bytes + std::mem::size_of::<usize>())
+                    .ok_or(PhysicalRootError::Resource)?,
+                slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes(),
+            )?,
+            0,
+            0,
+        )?;
+        let mut selected = Vec::new();
+        selected
+            .try_reserve_exact(count)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if selected.capacity() > count {
+            return Err(PhysicalRootError::Resource);
+        }
+        for (index, slot) in self.roots.iter().enumerate() {
+            let Some(retained) = &slot.process_view else {
+                continue;
+            };
+            let root = retained.data.root().ok_or(PhysicalRootError::Reservation)?;
+            if prepared.certifies_native_tool_tree(root, &self.scope, active)? {
+                if selected.len() == count {
+                    return Err(PhysicalRootError::Reservation);
+                }
+                selected.push(index);
+            }
+        }
+        if selected.is_empty() {
+            return Ok((self, None));
+        }
+        let mut pairs = Vec::new();
+        pairs
+            .try_reserve_exact(selected.len())
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if pairs.capacity() > selected.len() {
+            return Err(PhysicalRootError::Resource);
+        }
+        for index in selected {
+            let retained = self
+                .take_process_view(ProcessViewSlot::Workspace(index))
+                .ok_or(PhysicalRootError::Reservation)?;
+            pairs.push((retained.view, retained.data));
+        }
+        let mut attached = selected_runtime_volume::attach_native_tool_trees(
+            prepared,
+            selected_runtime_volume::SelectedViewInputs { pairs, domain },
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await?;
+        let views = attached
+            .take_restored_views()
+            .ok_or(PhysicalRootError::Mode)?;
+        let scope = self.scope.clone();
+        let command = self.restore_process_views(views, &scope, active)?;
+        Ok((command, Some(attached)))
+    }
+
     pub(in crate::runtime) fn source_links_for_declared(
         &self,
         snapshot: &SelectedProcessSources,

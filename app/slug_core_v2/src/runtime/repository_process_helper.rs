@@ -308,10 +308,11 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     }
     let mut selected = None;
     let successor = if plan.mode.selected_workspace() {
+        let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
+        transfer_views(plan, Some(root), &resources, &scope, deadline)?;
         if plan.mode == RunMode::ExecuteSelectedWorkspaceWithBase {
             selected_layers::send_base(plan, root, &plan.display, &resources, &scope)?;
         }
-        let incoming = receive(plan, Kind::SelectedScratchIncoming, 3, deadline)?;
         selected = Some(selected_workspace::attach(
             plan, root, incoming, &resources, &scope,
         )?);
@@ -358,7 +359,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     };
     let a = successor.attached;
     send_mount_successor(plan, Kind::Successor, root, &successor)?;
-    transfer_views(plan, &resources, &scope, deadline)?;
+    if !plan.mode.selected_workspace() {
+        transfer_views(plan, None, &resources, &scope, deadline)?;
+    }
     receive(plan, Kind::Ack, 0, deadline)?;
     setup::finish_mounts(plan)?;
     if plan.mode.selected_execution() {
@@ -445,6 +448,7 @@ fn send_mount_successor(
 /// death. No payload can run until the parent validates the whole batch.
 fn transfer_views(
     plan: &RunPlan,
+    selected_root: Option<&File>,
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     deadline: Instant,
@@ -466,21 +470,37 @@ fn transfer_views(
         readonly::check_readonly(&token).map_err(|e| native(16, e))?;
         let _owner_credit = resources.reserve(8192, 2, 0).map_err(|_| invalid(16))?;
         let owner = current_owner(resources).map_err(|e| native(16, e))?;
-        let display = Path::new(row.display.to_str().map_err(|_| invalid(16))?);
-        let relative = display
-            .strip_prefix(wire::RESERVED_PREFIX)
-            .map_err(|_| invalid(16))?;
+        let source_display = Path::new(row.display.to_str().map_err(|_| invalid(16))?);
+        let (scaffold, display, relative) = match selected_root {
+            Some(_) => {
+                let relative = source_display.strip_prefix("/").map_err(|_| invalid(16))?;
+                (
+                    None,
+                    Path::new(wire::SELECTED_RUNTIME_ROOT).join(relative),
+                    relative,
+                )
+            }
+            None => {
+                let scaffold = File::options()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                    .open(wire::RESERVED_PREFIX)
+                    .map_err(|error| failure(16, error))?;
+                let relative = source_display
+                    .strip_prefix(wire::RESERVED_PREFIX)
+                    .map_err(|_| invalid(16))?;
+                (Some(scaffold), source_display.to_owned(), relative)
+            }
+        };
+        let anchor = selected_root
+            .or(scaffold.as_ref())
+            .ok_or_else(|| invalid(16))?;
         let relative = CString::new(relative.as_os_str().as_bytes()).map_err(|_| invalid(16))?;
-        let scaffold = File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(wire::RESERVED_PREFIX)
-            .map_err(|error| failure(16, error))?;
         let attached = attach_mount(
             token,
             &owner,
             MountTarget::Beneath {
-                anchor: &scaffold,
+                anchor,
                 relative: &relative,
             },
             resources,
@@ -492,7 +512,7 @@ fn transfer_views(
         let flags = readonly::check_readonly(&attached.file).map_err(|e| native(16, e))?;
         let successor = readonly::clone_readonly_from_attached_root(
             &attached.file,
-            display,
+            &display,
             resources,
             scope,
             &|| true,

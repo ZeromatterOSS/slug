@@ -349,11 +349,22 @@ pub(in crate::runtime::repository_physical_root) struct ReadOnlyViewAttempt {
 }
 #[derive(Debug)]
 pub(super) struct ViewUseBinding {
-    request: Arc<CoveredWorkspaceRequest>,
+    purpose: ViewUse,
     root: RootIdentity,
     nonce: [u8; 16],
     _credit: resources::ResourceCredit,
 }
+
+#[derive(Debug)]
+enum ViewUse {
+    Repository(Arc<CoveredWorkspaceRequest>),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    Selected {
+        mode: wire::RunMode,
+        domain: Arc<NativeMountDomain>,
+    },
+}
+
 impl ViewUseBinding {
     pub(super) fn new(
         request: Arc<CoveredWorkspaceRequest>,
@@ -361,22 +372,85 @@ impl ViewUseBinding {
         nonce: [u8; 16],
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<Arc<Self>, MountLeaseError> {
+        Self::bind(ViewUse::Repository(request), root, nonce, resources)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn selected(
+        mode: wire::RunMode,
+        domain: Arc<NativeMountDomain>,
+        root: RootIdentity,
+        nonce: [u8; 16],
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Arc<Self>, MountLeaseError> {
+        if mode != wire::RunMode::AttachSelectedWorkspace {
+            return Err(MountLeaseError::Request);
+        }
+        Self::bind(ViewUse::Selected { mode, domain }, root, nonce, resources)
+    }
+
+    fn bind(
+        purpose: ViewUse,
+        root: RootIdentity,
+        nonce: [u8; 16],
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Arc<Self>, MountLeaseError> {
         let credit = resources.reserve(arc_bytes::<Self>()?, 0, 0)?;
         Ok(Arc::new(Self {
-            request,
+            purpose,
             root,
             nonce,
             _credit: credit,
         }))
+    }
+
+    fn check_view(
+        &self,
+        view: &FinalizedRepositoryView,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), MountLeaseError> {
+        view.validate(scope, active)?;
+        match &self.purpose {
+            ViewUse::Repository(request) => view.domain.check_root(
+                request.request().reservation(),
+                view.root.resources(),
+                scope,
+                active,
+            ),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ViewUse::Selected { domain, .. } if Arc::ptr_eq(domain, view.domain()) => Ok(()),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ViewUse::Selected { .. } => Err(MountLeaseError::Namespace),
+        }
+    }
+
+    fn index(&self) -> Result<u64, MountLeaseError> {
+        match &self.purpose {
+            ViewUse::Repository(request) => {
+                u64::try_from(request.request().index()).map_err(|_| MountLeaseError::Request)
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ViewUse::Selected { .. } => Ok(0),
+        }
     }
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn check_capture(
         &self,
         capture: &super::super::process_owner::ReapedCapture,
     ) -> Result<(), MountLeaseError> {
-        capture
-            .binding()
-            .verify_attempt(self.request.request(), self.root, &self.nonce)?;
+        match &self.purpose {
+            ViewUse::Repository(request) => {
+                capture
+                    .binding()
+                    .verify_attempt(request.request(), self.root, &self.nonce)?
+            }
+            ViewUse::Selected { mode, .. } => {
+                capture
+                    .binding()
+                    .verify_selected_attempt(self.root, *mode, &self.nonce)?
+            }
+        }
         Ok(())
     }
 }
@@ -438,19 +512,8 @@ impl ReadOnlyViewAttempt {
         }
         self.poisoned = true;
         let view = self.view.as_ref().ok_or(MountLeaseError::Consumed)?;
-        view.validate(scope, active)?;
-        view.domain.check_root(
-            binding.request.request().reservation(),
-            view.root.resources(),
-            scope,
-            active,
-        )?;
-        let mut frame = Frame::new(
-            Kind::ViewIncoming,
-            binding.nonce,
-            u64::try_from(binding.request.request().index())
-                .map_err(|_| MountLeaseError::Request)?,
-        );
+        binding.check_view(view, scope, active)?;
+        let mut frame = Frame::new(Kind::ViewIncoming, binding.nonce, binding.index()?);
         frame.words[0] = u64::try_from(slot).map_err(|_| MountLeaseError::Request)?;
         wire::send(socket, &frame, &[view.mount.clone.token.as_fd()])?;
         check(scope, active)?;
@@ -560,14 +623,9 @@ impl PendingReadOnlyView {
             return Err(MountLeaseError::Consumed);
         }
         let view = self.view.as_ref().ok_or(MountLeaseError::Consumed)?;
-        view.domain.check_root(
-            self.binding.request.request().reservation(),
-            view.root.resources(),
-            scope,
-            active,
-        )?;
+        self.binding.check_view(view, scope, active)?;
         self.check_capture(capture)?;
-        view.validate(scope, active)
+        Ok(())
     }
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime::repository_physical_root) fn check_capture_for_test(

@@ -637,6 +637,30 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
     impl NativeWorkspaceProgress {
+        #[cfg(test)]
+        pub(in crate::runtime::dice) fn attach_native_tool_trees(
+            &mut self,
+            runtime: &WorkspaceRuntime,
+            token: super::super::super::repository_io::RepositorySessionToken,
+            view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        ) -> Result<
+            Option<crate::runtime::repository_physical_root::SelectedWorkspace>,
+            NativeDemandSessionError,
+        > {
+            let command = self
+                .command
+                .take()
+                .ok_or_else(|| refusal("workspace command was consumed"))?;
+            let (command, attached) = runtime
+                .runtime
+                .block_on(command.attach_native_tool_trees(view, &|| {
+                    runtime.repository_materializer.session_is_active(token)
+                }))
+                .map_err(physical)?;
+            self.command = Some(command);
+            Ok(attached)
+        }
+
         pub(super) async fn close_process_jobs(
             &self,
         ) -> Result<RepositoryProcessJobDrain<'_>, NativeDemandSessionError> {

@@ -48,20 +48,22 @@ directory. Selected scratch and nested General read-only views use the same
 transition. Preflight rejects symlinks and existing mount crossings. Only the
 final reopened component may cross, with exact incoming-mount identity.
 
-Qualify placement from the original command's retained read-only view. Require
-every entry's spelling, kind, mode, digest or literal link and source authority
-to agree, and bind the mount to that exact sealed backing and source scope.
-Use existing lease custody and return the lease only after verified reap.
-The broker must enforce rooted resolution and alias and absence checks across
-the explicitly admitted mount boundary. Preserve fresh scratch and the
-full-copy path when exact admission fails. Test changed or missing rows,
-foreign replay, premature scope closure, undeclared sibling mounts, scratch
-invisibility and last-owner release. Then rerun stock Generate and the pinned
-General diagnostic under the original caps.
+The [pinned placement][runtime-placement] checked each tool row against the
+sealed source, seeded only its mountpoint, and attested the recursive clone.
+Both setup launches charged 44,436,943 bytes for scratch and other runtime
+files. The second used the view renewed after the first helper's verified reap.
+
+Extend the same admission and lease custody to payload launches. Enforce
+rooted resolution, alias and absence checks across each admitted mount.
+Preserve fresh scratch and full copy when exact admission fails. Test changed
+or missing rows, foreign replay, premature scope closure, undeclared sibling
+mounts, scratch invisibility and last-owner release. Then rerun stock Generate
+and the pinned General diagnostic under the original caps.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
+[runtime-placement]: wp1225-selected-native-tool-placement-2026-11-30.json
 
 ## Compatibility and semantic owner
 

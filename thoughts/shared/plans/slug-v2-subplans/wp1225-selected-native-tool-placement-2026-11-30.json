@@ -1,0 +1,26 @@
+{
+  "base": "b01be4d3ad2edb04951015d292306023dfbfb3f6",
+  "class": "Slug-native exact read-only whole-tool placement for selected workspace setup.",
+  "profile": "Stock locked offline nightly-2025-09-14 release O3",
+  "compile_seconds": [8, 29],
+  "installed_image_sha256": "dbc4dbabfcfa1db7afd38c4e82740ad1c20b93aa83e1fd3021017f97789388d2",
+  "core_test_image_sha256": "25d9a38f20f0fea64ddb7c81a118a9f48d0b551cb919609cf30cdaf08a0c5480",
+  "pinned_setup": {
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "general": "Enabled in the fixture only",
+    "elapsed_ms": 15893,
+    "same_command_assemblies": 2,
+    "sealed_tool_file_bytes_per_assembly": 819839117,
+    "charged_written_bytes_each": [44436943, 44436943],
+    "proof": "The exact total is the certified files outside the mounted tool tree plus the scratch seed. The original command reclaims each view only after verified reap."
+  },
+  "also_passed": "Selected protected payload, selected runtime layer composition, nested General view renewal, native mount preflight, and nine wire tests.",
+  "open": "Broker and payload use of installed tool mounts, authenticated replay, stock Generate, and configured self-cquery.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/selected-native-tool-placement-exact.stdout": [412, "627426fdebef8364c25f252d66c33d2bd29b96adf275f575f2168fb06b2bc5aa"],
+    "selected-tool-placement.9Y5mR1/generic-readonly.stdout": [290, "d09c5255630cd985a4b02a915fd8db9073be8a9e5e03547ee6aee222588953e6"],
+    "selected-tool-placement.9Y5mR1/selected-wire.stdout": [1192, "84b6a197ace34408ab0550d2029cc83749e1e047c14f4f99ce997aa24f721c19"],
+    "selected-tool-placement.9Y5mR1/selected-relative-protected.stdout": [268, "9bb2bb3b571cf160b80e15fcb3a66b30e305c4dfaa0db45e1bbef78a862c022d"]
+  }
+}

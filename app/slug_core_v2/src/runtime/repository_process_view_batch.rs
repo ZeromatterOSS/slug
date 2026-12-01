@@ -20,13 +20,17 @@ pub(in crate::runtime::repository_physical_root) struct NativeViewBatch {
     incoming: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
     slots: Vec<Slot>,
     entries: Vec<wire::ViewEntry>,
-    covered: Arc<CoveredWorkspaceRequest>,
+    purpose: BatchUse,
     executor: RootIdentity,
     domain: Arc<NativeMountDomain>,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     binding: Option<Arc<ViewUseBinding>>,
     _credit: Arc<resources::ResourceCredit>,
+}
+enum BatchUse {
+    Repository(Arc<CoveredWorkspaceRequest>),
+    Selected(wire::RunMode),
 }
 pub(in crate::runtime::repository_physical_root) struct RestoredProcessViews {
     pairs: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
@@ -50,6 +54,45 @@ impl NativeViewBatch {
     pub(in crate::runtime::repository_physical_root) fn new(
         pairs: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
         covered: Arc<CoveredWorkspaceRequest>,
+        executor: RootIdentity,
+        domain: Arc<NativeMountDomain>,
+        scope: Arc<SourceServiceScope>,
+        resources: Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        Self::prepare(
+            pairs,
+            BatchUse::Repository(covered),
+            executor,
+            domain,
+            scope,
+            resources,
+        )
+    }
+
+    pub(super) fn selected(
+        pairs: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
+        mode: wire::RunMode,
+        executor: RootIdentity,
+        domain: Arc<NativeMountDomain>,
+        scope: Arc<SourceServiceScope>,
+        resources: Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        if mode != wire::RunMode::AttachSelectedWorkspace || pairs.is_empty() {
+            return Err(PhysicalRootError::Mode);
+        }
+        Self::prepare(
+            pairs,
+            BatchUse::Selected(mode),
+            executor,
+            domain,
+            scope,
+            resources,
+        )
+    }
+
+    fn prepare(
+        pairs: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
+        purpose: BatchUse,
         executor: RootIdentity,
         domain: Arc<NativeMountDomain>,
         scope: Arc<SourceServiceScope>,
@@ -92,7 +135,7 @@ impl NativeViewBatch {
             incoming: pairs,
             slots: Vec::new(),
             entries: Vec::new(),
-            covered,
+            purpose,
             executor,
             domain,
             scope,
@@ -101,17 +144,32 @@ impl NativeViewBatch {
             _credit: credit,
         };
         check(&owner.scope, &|| true)?;
-        let RepositoryWorkspaceOperation::Execute(execute) = owner.covered.request().operation()
-        else {
-            return Err(PhysicalRootError::Mode);
+        let manifest = match &owner.purpose {
+            BatchUse::Repository(covered) => {
+                let RepositoryWorkspaceOperation::Execute(execute) = covered.request().operation()
+                else {
+                    return Err(PhysicalRootError::Mode);
+                };
+                let manifest = execute.read_views();
+                manifest
+                    .validate_for(covered.request().reservation())
+                    .map_err(PhysicalRootError::Protocol)?;
+                if manifest.views().len() != n {
+                    return Err(PhysicalRootError::Reservation);
+                }
+                owner
+                    .domain
+                    .check_root(
+                        covered.request().reservation(),
+                        &owner.resources,
+                        &owner.scope,
+                        &|| true,
+                    )
+                    .map_err(PhysicalRootError::mount)?;
+                Some((covered, manifest))
+            }
+            BatchUse::Selected(_) => None,
         };
-        let manifest = execute.read_views();
-        manifest
-            .validate_for(owner.covered.request().reservation())
-            .map_err(PhysicalRootError::Protocol)?;
-        if manifest.views().len() != n {
-            return Err(PhysicalRootError::Reservation);
-        }
         owner.incoming.sort_unstable_by(|a, b| {
             a.1.projection()
                 .display_root()
@@ -123,7 +181,8 @@ impl NativeViewBatch {
                 })
         });
         // The whole metadata set is checked before any native descriptor probe.
-        for ((view, data), expected) in owner.incoming.iter().zip(manifest.views()) {
+        for (index, (view, data)) in owner.incoming.iter().enumerate() {
+            let expected = data.projection();
             if !Arc::ptr_eq(view.domain(), &owner.domain)
                 || !match (
                     view.data_root(),
@@ -135,14 +194,18 @@ impl NativeViewBatch {
                     (None, None, Some(a), Some(b)) => Arc::ptr_eq(a, b),
                     _ => false,
                 }
-                || !owner
-                    .covered
-                    .dependencies()
-                    .owners()
-                    .iter()
-                    .any(|known| Arc::ptr_eq(known, data))
-                || !data.same_state_allocation(expected)
-                || data.projection().repo_spec() != expected.repo_spec()
+                || manifest.is_some_and(|(covered, manifest)| {
+                    let declared = &manifest.views()[index];
+                    !covered
+                        .dependencies()
+                        .owners()
+                        .iter()
+                        .any(|known| Arc::ptr_eq(known, data))
+                        || !data.same_state_allocation(declared)
+                        || expected.repo_spec() != declared.repo_spec()
+                        || view.display() != declared.display_root()
+                        || view.instance() != declared.instance()
+                })
                 || view.display() != expected.display_root()
                 || view.instance() != expected.instance()
                 || view.display().as_path().as_os_str().len() > 4096
@@ -150,15 +213,6 @@ impl NativeViewBatch {
                 return Err(PhysicalRootError::Reservation);
             }
         }
-        owner
-            .domain
-            .check_root(
-                owner.covered.request().reservation(),
-                &owner.resources,
-                &owner.scope,
-                &|| true,
-            )
-            .map_err(PhysicalRootError::mount)?;
         owner
             .slots
             .try_reserve_exact(n)
@@ -201,8 +255,11 @@ impl NativeViewBatch {
         }
         Ok(owner)
     }
-    pub(super) fn request_cover(&self) -> &Arc<CoveredWorkspaceRequest> {
-        &self.covered
+    pub(super) fn request_cover(&self) -> Option<&Arc<CoveredWorkspaceRequest>> {
+        match &self.purpose {
+            BatchUse::Repository(covered) => Some(covered),
+            BatchUse::Selected(_) => None,
+        }
     }
     pub(super) fn executor(&self) -> RootIdentity {
         self.executor
@@ -216,6 +273,33 @@ impl NativeViewBatch {
     pub(in crate::runtime::repository_physical_root) fn entries(&self) -> &[wire::ViewEntry] {
         &self.entries
     }
+
+    pub(super) fn verify_selected_runtime(&self, runtime: &File) -> Result<(), PhysicalRootError> {
+        use nix::fcntl::OFlag;
+        use nix::fcntl::OpenHow;
+        use nix::fcntl::ResolveFlag;
+        use nix::fcntl::openat2;
+
+        if !matches!(self.purpose, BatchUse::Selected(_)) {
+            return Err(PhysicalRootError::Mode);
+        }
+        check(&self.scope, &|| true)?;
+        let how = OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+            .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_SYMLINKS);
+        for entry in &self.entries {
+            // Trusted assembly admits the only mounts under these spellings.
+            // Recheck the recursively cloned result, which has new mount IDs.
+            let member =
+                File::from(openat2(runtime, &*entry.display, how).map_err(io::Error::from)?);
+            let id = identity(&member).map_err(PhysicalRootError::mount)?;
+            if (id.device, id.inode) != (entry.device, entry.inode) || id.mount == entry.mount {
+                return Err(PhysicalRootError::Backing);
+            }
+            readonly::check_readonly(&member).map_err(PhysicalRootError::mount)?;
+        }
+        check(&self.scope, &|| true)
+    }
     pub(in crate::runtime::repository_physical_root) fn bind_attempt(
         &mut self,
         nonce: &[u8; 16],
@@ -225,8 +309,19 @@ impl NativeViewBatch {
             return Err(PhysicalRootError::Mode);
         }
         self.binding = Some(
-            ViewUseBinding::new(self.covered.clone(), self.executor, *nonce, &self.resources)
-                .map_err(PhysicalRootError::mount)?,
+            match &self.purpose {
+                BatchUse::Repository(covered) => {
+                    ViewUseBinding::new(covered.clone(), self.executor, *nonce, &self.resources)
+                }
+                BatchUse::Selected(mode) => ViewUseBinding::selected(
+                    *mode,
+                    self.domain.clone(),
+                    self.executor,
+                    *nonce,
+                    &self.resources,
+                ),
+            }
+            .map_err(PhysicalRootError::mount)?,
         );
         Ok(())
     }

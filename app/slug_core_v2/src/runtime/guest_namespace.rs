@@ -159,6 +159,29 @@ pub(super) struct ActiveSelectedExtension<'a> {
     stage_parent: input_image::CaptureStageParent,
 }
 impl<'a> ActiveSelectedExtension<'a> {
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn attach_native_tool_trees(
+        &mut self,
+    ) -> Result<
+        Option<crate::runtime::repository_physical_root::SelectedWorkspace>,
+        NativeDemandSessionError,
+    > {
+        let command = self
+            .guard
+            .command
+            .as_mut()
+            .expect("active selected command");
+        let progress = command
+            .workspace_progress
+            .as_mut()
+            .ok_or_else(|| failure("selected tool views require the native workspace command"))?;
+        progress.attach_native_tool_trees(
+            command.runtime,
+            command.repository_session,
+            self.view.dupe(),
+        )
+    }
+
     pub(super) fn view(&self) -> &PreparedGuestNamespaceViewLease {
         &self.view
     }
