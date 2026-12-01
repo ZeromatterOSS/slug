@@ -238,6 +238,7 @@ impl SealedArchiveLower {
         let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
             request, resources, runtime, distdirs, scope, active,
         )?;
+        let replay = capture.replay_owner();
         let mut projection = None;
         let mut base = runtime.block_on(seal_layer(
             domain.borrow_namespace(),
@@ -248,7 +249,8 @@ impl SealedArchiveLower {
             launcher,
             active,
             |root| {
-                projection = Some(capture.project_first_archive(root, scope, active)?);
+                projection =
+                    Some(capture.project_first_archive(root, replay.as_deref(), scope, active)?);
                 Ok(())
             },
         ))?;
@@ -258,8 +260,10 @@ impl SealedArchiveLower {
         let descriptors = Arc::get_mut(&mut base.credit)
             .ok_or(PhysicalRootError::Resource)?
             .take_descriptor_credit()?;
+        let usage = base.archive_lower_usage.ok_or(PhysicalRootError::Backing)?;
+        check(scope, active)?;
         let lower = Self {
-            projection: projection.ok_or(PhysicalRootError::Snapshot)?,
+            projection: projection.ok_or(PhysicalRootError::Snapshot)?.finish(),
             mount: SealedLower {
                 root: base.root,
                 scope: base.scope,
@@ -267,7 +271,7 @@ impl SealedArchiveLower {
                 _root_credit: Some(descriptors),
                 _retirement: base.retirement,
             },
-            usage: base.archive_lower_usage.ok_or(PhysicalRootError::Backing)?,
+            usage,
             retirement,
         };
         runtime.block_on(lower.compose(request.reservation().clone(), launcher, active))

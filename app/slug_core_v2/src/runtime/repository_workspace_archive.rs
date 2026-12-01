@@ -235,6 +235,22 @@ pub(super) struct FirstArchiveProjection {
     _credit: resources::ResourceCredit,
 }
 
+/// The native lower setup owns this provisional recording until reap and
+/// attestation. On any refusal the writer drops without publishing its stream.
+pub(super) struct PendingArchiveProjection<'replay> {
+    projection: FirstArchiveProjection,
+    recording: Option<replay::Writer<'replay>>,
+}
+
+impl PendingArchiveProjection<'_> {
+    pub(super) fn finish(self) -> FirstArchiveProjection {
+        if let Some(writer) = self.recording {
+            writer.publish(self.projection.outcome.sha256);
+        }
+        self.projection
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ArchiveProjectionOutcome {
     pub(super) sha256: [u8; 32],
@@ -444,12 +460,13 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         }
     }
 
-    pub(super) fn project_first_archive(
+    pub(super) fn project_first_archive<'replay>(
         self,
         root: &File,
+        replay: Option<&'replay ArchiveReplay>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-    ) -> Result<FirstArchiveProjection, PhysicalRootError> {
+    ) -> Result<PendingArchiveProjection<'replay>, PhysicalRootError> {
         self.check_scope(scope, active)?;
         if self.request.reservation().workspace() != scope.workspace() {
             return Err(PhysicalRootError::Reservation);
@@ -473,21 +490,25 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         )?;
         seal::verify(&io, self.request.predecessor(), scope, active)?;
         let mut decoded_bytes = 0;
-        self.extract_at(&io, &mut decoded_bytes, scope, active, None, None)?;
-        Ok(FirstArchiveProjection {
-            input,
-            outcome: ArchiveProjectionOutcome {
-                sha256: digest,
-                decoded_bytes,
+        let (_, recording) =
+            self.extract_at(&io, &mut decoded_bytes, scope, active, None, replay)?;
+        Ok(PendingArchiveProjection {
+            projection: FirstArchiveProjection {
+                input,
+                outcome: ArchiveProjectionOutcome {
+                    sha256: digest,
+                    decoded_bytes,
+                },
+                command_lease: self.request.reservation().lease(),
+                scope: scope.clone(),
+                resources: self.resources.clone(),
+                _credit: credit,
             },
-            command_lease: self.request.reservation().lease(),
-            scope: scope.clone(),
-            resources: self.resources.clone(),
-            _credit: credit,
+            recording,
         })
     }
 
-    fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {
+    pub(super) fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {
         replay_for(&self.resources, self.archive())
     }
 

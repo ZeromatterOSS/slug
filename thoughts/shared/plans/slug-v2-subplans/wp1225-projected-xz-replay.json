@@ -1,0 +1,82 @@
+{
+  "base": "00190878b477d22f96228d4da6c1b36cb915178b",
+  "class": "Slug-native decoded transport reuse for a projected Archive",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "attribution": {
+    "rooted_seal_us": [
+      179537,
+      167498
+    ],
+    "first_rustc_pin_fresh_acquisitions": 2,
+    "first_rustc_pin_published_recordings": 0,
+    "sibling_replays": 4
+  },
+  "verification": {
+    "ordinary": 32,
+    "installed": 16,
+    "synthetic_lower": 1,
+    "pinned_rustc_lower": 1,
+    "image_sha256": "6a8476b5a9381aab3d965b6ffc9e18332ec4a03373b039bb052920f7b9288908"
+  },
+  "proof": "The pending recording drops cleanly before publication. The installed Rustc lower reaps and attests before publication. A new acquisition then hashes all 83,872,880 compressed bytes without a compressed write. Changed bytes still refuse.",
+  "boundary": "The existing replay bank, archive quotas, rooted writes, request clock, and full seal still govern each writer.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "projected-xz-replay.Jmnizd/ordinary.log": [
+      4663,
+      "c1088b6239852d1482429518c451dfe7f8c88a10b0a54faf0ecc77df8328784d"
+    ],
+    "projected-xz-replay.Jmnizd/installed.log": [
+      2541,
+      "e2d66bb65c78a5931836061229a0109d8aeeabab7760a2f58fbacc2d026baba0"
+    ],
+    "projected-xz-replay.Jmnizd/overlay-synthetic.log": [
+      368,
+      "442dce314503b5d2969a72abb9b08570188dbaa2a2ff2be1f736866a4a5645cb"
+    ],
+    "projected-xz-replay.Jmnizd/overlay-pinned.log": [
+      383,
+      "d9d5da8d669730829d280a33cff9e2269903de7d512f4a444bd929c37ee0c712"
+    ],
+    "projected-xz-replay.Jmnizd/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "projected-xz-replay.Jmnizd/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "projected-xz-replay.Jmnizd/ordinary.selection": [
+      57,
+      "1a71255bad6c2e9dfbb51ccb4ea7f84343f37bf0d379153b33051a49693154fd"
+    ],
+    "projected-xz-replay.Jmnizd/overlay.selection": [
+      157,
+      "56d41634aba1dc7e490e8180b3945e271ad1ef919f2456617c12a69fad4efe58"
+    ],
+    "staged-seal-attribution.mvXcfO/stage16/phase-target-16.stderr": [
+      6960,
+      "472ba6c3f770fed899e33abbb8de9d60adf4ba1d9d58d8302311ce1612583a15"
+    ],
+    "staged-seal-attribution.mvXcfO/stage16/phase-target-16.json": [
+      750,
+      "69f564b142d910ee1a574d15d506d10da54e311aef524951f8c7c4336aef9c57"
+    ],
+    "staged-seal-attribution.mvXcfO/seal-observer.patch": [
+      3614,
+      "6d0f11ac9addd95ebd9a783a00c15a815960077efc50d888b64502b542fa0ada"
+    ],
+    "staged-seal-attribution.mvXcfO/replay/stage16/phase-target-16.stderr": [
+      8728,
+      "2cb71fc5db7f45bd2f52dcf243a676bcafc3ed6a96a0861a1294b54a2e4f959b"
+    ],
+    "staged-seal-attribution.mvXcfO/replay/stage16/phase-target-16.json": [
+      750,
+      "28ba56427bdc99def8a3f9855af7d4714eae342063dbb120422b588d11e597f8"
+    ],
+    "staged-seal-attribution.mvXcfO/replay/replay-observer.patch": [
+      2799,
+      "61e25bed7fceb4422478101cb631532f378591754e8a801049ad8a99a56f1b90"
+    ]
+  }
+}

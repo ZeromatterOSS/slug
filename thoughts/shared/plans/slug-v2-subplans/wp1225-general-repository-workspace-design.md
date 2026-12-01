@@ -287,8 +287,11 @@ evaluation completes four Archive extractions at 402,017,033 peak retained
 bytes and hits the work deadline. [Verified decoded replay][request-archive-replay]
 follows the request through writer handoffs. Each writer verifies its current
 pinned input and charges its own work. Replay stays evictable and the request
-releases its registration at teardown. The one-root probe completes six
-extractions. An earlier sixteen-root probe hit XZ memory admission in projected
+releases its registration at teardown. [Projected XZ replay][projected-xz-replay]
+publishes its first decoded TAR after the lower mount is sealed and attested.
+The successor verifies its current pin through EOF before consuming that TAR.
+The one-root probe completes six extractions. An earlier sixteen-root probe
+hit XZ memory admission in projected
 Archive work. [Projected Archive bodies][projected-archive-bodies] now reuse the
 exact request publication after comparing the entire rooted file. The matched
 run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
@@ -361,6 +364,7 @@ gates comparative timing.
 [preparation-retirement-probe]: wp1225-preparation-retirement-probe.json
 [published-archive-bodies]: wp1225-published-archive-bodies.json
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
+[projected-xz-replay]: wp1225-projected-xz-replay.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

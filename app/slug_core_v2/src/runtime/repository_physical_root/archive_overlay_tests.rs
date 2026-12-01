@@ -130,6 +130,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     let rustc = std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from);
     let (file, digest, prefix, format, entry) =
         archive_fixture(&fixture, fixture_digest, rustc.as_deref());
+    let replay = (format == GeneratedRepositoryArchiveFormat::TarXz)
+        .then(|| resources.enable_archive_replay(2).unwrap());
     let request = archive_request(reservation.clone(), file, digest, prefix, format);
     let distdirs = ArchiveDistdirPolicy::default();
     let bootstrap =
@@ -260,6 +262,30 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     );
     assert_eq!(after_current.written_bytes, after_projection.written_bytes);
     assert_eq!(after_current.decoded_bytes, after_projection.decoded_bytes);
+    if let Some(replay) = replay {
+        // A separate acquisition can use the verified TAR after the real
+        // lower setup has reaped. The fresh pin still charges source transfer.
+        let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
+            &next,
+            &resources,
+            &runtime,
+            &distdirs,
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+        let after_capture = scope.snapshot();
+        assert_eq!(
+            after_capture.source_attempts,
+            after_current.source_attempts + 1
+        );
+        assert_eq!(
+            after_capture.transferred_bytes - after_current.transferred_bytes,
+            compressed,
+        );
+        assert_eq!(after_capture.written_bytes, after_current.written_bytes);
+        drop((capture, replay));
+    }
     let mut different_source = tempfile::NamedTempFile::new().unwrap();
     different_source
         .write_all(b"changed current source")

@@ -216,9 +216,40 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
         }
         (decoded, recorded)
     };
-    let first = scope();
-    let (decoded, recorded) = write(&acquire(&first).unwrap(), &first);
-    assert!(recorded && replay.get(&digest).is_some());
+    let projected_scope = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        SourceServiceScope::new_for_test(
+            request.reservation().workspace().clone(),
+            deadline,
+            deadline + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+        )
+        .unwrap()
+    };
+    let project = |scope: &Arc<SourceServiceScope>| {
+        let destination = tempfile::tempdir().unwrap();
+        fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let root = File::open(destination.path()).unwrap();
+        let projected = acquire(scope)
+            .unwrap()
+            .project_first_archive(&root, Some(&replay), scope, &|| true)
+            .unwrap();
+        assert_eq!(
+            fs::read(destination.path().join("dir/body")).unwrap(),
+            b"expected body"
+        );
+        assert!(replay.get(&digest).is_none());
+        projected
+    };
+    drop(project(&projected_scope()));
+    assert!(replay.get(&digest).is_none());
+    assert_eq!(bank.snapshot().backing_bytes, 0);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    let first = projected_scope();
+    let projection = project(&first).finish();
+    let decoded = projection.outcome().decoded_bytes;
+    assert_eq!(projection.outcome().sha256, digest);
+    assert!(replay.get(&digest).is_some());
     assert_eq!(
         first.snapshot().written_bytes,
         original.len() as u64 + b"expected body".len() as u64
