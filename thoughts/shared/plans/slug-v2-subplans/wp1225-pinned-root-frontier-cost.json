@@ -1,0 +1,154 @@
+{
+  "base": "6cd66bc6b8634f9caa3542901abea40be11814e1",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "profile": "Locked offline nightly-2025-09-14 release O3 with test-only counters",
+  "installed_image_sha256": "77bfce1965ba330daa9c6268fae9900473c64d1edd0b67242d71949521469a28",
+  "checks": {
+    "workspace": 141,
+    "core_slice": 124,
+    "installed": 21,
+    "loading_passes_each": 1230,
+    "loading_identical_failures_each": 13
+  },
+  "method": "Classify each returned configured RootCompute Need once after Generate. Timings cover root computation until it returns the whole frontier, including dependencies. The File counts describe dispatched first operands and selected suffixes.",
+  "root_compute_columns": [
+    "returns",
+    "wall_ns"
+  ],
+  "root_compute": {
+    "single_materialized_lstat": [
+      270,
+      365534116
+    ],
+    "single_other_materialized_path": [
+      106,
+      186252507
+    ],
+    "single_other_path": [
+      31,
+      201131355
+    ],
+    "multiple_path_only": [
+      233,
+      2330564859
+    ],
+    "materialization": [
+      74,
+      1032071643
+    ],
+    "workspace_operation": [
+      161,
+      1740336322
+    ],
+    "workspace_reservation": [
+      73,
+      2207297235
+    ],
+    "mixed_path": [
+      6,
+      12758518
+    ],
+    "other": [
+      12,
+      21434898
+    ]
+  },
+  "continuation_columns": [
+    "hints",
+    "routes_advanced",
+    "facts_added"
+  ],
+  "continuations": {
+    "metadata_only": [
+      159,
+      2,
+      2
+    ],
+    "content_permitted": [
+      213,
+      51,
+      55
+    ]
+  },
+  "file_columns": [
+    "first_File",
+    "first_body_over_64_KiB",
+    "offered_tails",
+    "selected_tails"
+  ],
+  "files": [
+    94,
+    1,
+    242,
+    242
+  ],
+  "terminal": "Original clock expired during the first mio 1.2.2 Archive. No backing or retained refusal.",
+  "decision": "Discard metadata-only continuation. It supplied two additional facts on the pinned prefix. Full graph parity remains open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/materialized-metadata-progress.NLd96S",
+  "raw": {
+    "profiles.json": [
+      506,
+      "57e2b96e9267f9cf68657c2ea4d8acc2a3795d03e7ba094431ba3c7bcb139186"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "baseline-profile.json": [
+      295,
+      "eb28ca62d3af69d8274e997307b5f9cf40e122144aa047b0422e1a0dda61c0d1"
+    ],
+    "loading-differential.json": [
+      1747,
+      "7476e22bdea8264fd1c5a94291abace8401a1765e21da89e2eef0f3f888cf117"
+    ],
+    "slug_loading_v2.log": [
+      16384,
+      "1ae7b73c8a49be1ee4b1f9f20d0cedc0ac75f83849d1ca68c2d05d79bde17466"
+    ],
+    "baseline-loading.log": [
+      16384,
+      "ae22108ecd0df49db02767474c470a74715a787e9f5136f16765b658ba1be81d"
+    ],
+    "slug_workspace_v2.log": [
+      15170,
+      "ce66bedf3606f21b26a72733c8b3cd4d18fdde492405a33e05c09a1c0b374bb9"
+    ],
+    "slug_core_v2.log": [
+      16138,
+      "51472171bf8aa264529e1c223d555bcbc2a5cb17c906066bccb4477e669203ed"
+    ],
+    "core.selection.gz": [
+      3476,
+      "97fe17dcb661eab450768eecd28a0df75b2afe35ac28a0f23631899286d37392"
+    ],
+    "installed.log": [
+      3298,
+      "c373d0ad21b9db9abff01016914b04cda5f9696505c6aa8778774d449e65a582"
+    ],
+    "instrument.py": [
+      5565,
+      "d3160b9bae2317917a04b526810803a736dc8c364884dc19676e7c942079969a"
+    ],
+    "candidate.patch.gz": [
+      6135,
+      "8184f073c9f97e6751a8c8290bc30ec427b9298e0cbab2f3ad99919fa2a8938d"
+    ],
+    "pinned/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned/stage16/phase-target-16.stdout": [
+      809,
+      "23439b96d7506748368550ab602d3d84d3f0b6aa0d82b42fe2985061cb5a7b56"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      12637,
+      "195f01638c33083a6d0e046747b9e709e6e70153929530948223e55d0130d6b6"
+    ],
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "be6fd6f460833a3d9cf2c935d0ee04a6746bc358d7b54e2e83d3ecf7be81f86f"
+    ]
+  }
+}

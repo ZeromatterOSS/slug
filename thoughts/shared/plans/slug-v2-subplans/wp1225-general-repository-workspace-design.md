@@ -344,6 +344,11 @@ deadline with 5.89 GiB peak backing and no backing refusal. The configured
 phase has 971 root-compute intervals totaling 8.27 s. Full graph parity gates
 comparative timing.
 
+The [frontier census][retry-frontier-cost] retires metadata-only continuation
+after it adds two facts. Reservation and multi-demand path frontiers account
+for 2.21 s and 2.33 s of root computation. Existing File lookahead supplies
+242 tail operands. Attribute the expensive frontiers to their DICE owners.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -407,6 +412,7 @@ comparative timing.
 [generated-tar-mode-tags]: wp1225-generated-tar-mode-tags.json
 [pinned-archive-backing-census]: wp1225-pinned-archive-backing-census.json
 [projected-archive-upper]: wp1225-projected-archive-upper.json
+[retry-frontier-cost]: wp1225-pinned-root-frontier-cost.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
