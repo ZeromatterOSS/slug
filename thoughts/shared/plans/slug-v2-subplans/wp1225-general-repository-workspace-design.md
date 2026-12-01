@@ -73,8 +73,11 @@ admits growth and overlapping allocations before construction. Unchanged
 slots share their histories. A replacement shares its prefix only when the
 reservation, initial state and record pointers match. Rebuilt history pays
 its own overlap. The original semantic retention ceilings still apply.
-Pinned replay passes the former epoch refusal and reaches a Source allocation
-refusal with the local wakeup candidate.
+Pinned replay passes that refusal with the local wakeup candidate. The next
+XZ allocation requests 28,432 charged bytes with 4,839 available. The
+installed daemon's decoded replay policy hits both repeated archives and
+still reaches a Source allocation refusal. Attribute the settled owners
+before changing archive memory admission.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

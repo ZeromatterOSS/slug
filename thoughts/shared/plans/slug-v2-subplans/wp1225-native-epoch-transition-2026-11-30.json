@@ -21,12 +21,25 @@
     "elapsed_ms": 25900,
     "frontier": "RepositoryWorkspace(SourceService(Allocation))"
   },
+  "source_allocation": {
+    "repository": "@@rules_rust++rust+rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools",
+    "archive_operation": 1,
+    "written_bytes": 1604099656,
+    "decoded_bytes": 1238711017,
+    "retained_limit_bytes": 536870912,
+    "xz_control_charged_bytes": 536866073,
+    "xz_control_next_request_bytes": 28432,
+    "daemon_replay_option": "Verified decoded replay used for both nightly Archive records 0 and 1. Configured cquery still returned SourceService(Allocation)."
+  },
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
     "epoch-memory.buiExH/core-command.stdout": [725, "6d21b0327853b47fddbe6ab315b2f22e270b206ad74ca97982ed53e69adb122a"],
     "epoch-memory.buiExH/slug_workspace_v2/checked.stdout": [655, "c01a90460a6a096a531a14827f52ff4722426948dc3f51ac5d5efbb65b4a1dca"],
     "epoch-memory.buiExH/slug_bzlmod_v2/checked.stdout": [7658, "54cc28646f430a168f7eb54a5bc3d578a27ce0e55d73b6a2bc4b47d469d47826"],
     "pinned/configured-shared-epoch-credit.stdout": [809, "6d9757315bc0acb3fed6637cb444be02371930f4a28f6a9beece6b5952250561"],
-    "pinned/configured-shared-epoch-credit.stderr": [412, "504e76d938577906468022a2db73bf50485e0d343fc1fa3aa1e6e711572cbefc"]
+    "pinned/configured-shared-epoch-credit.stderr": [412, "504e76d938577906468022a2db73bf50485e0d343fc1fa3aa1e6e711572cbefc"],
+    "pinned/configured-shared-epoch-allocation-location.stderr": [1168, "29c808b5d3cb8a1bf15cc89ac536bb5b8093ac4128c61498489c476a653294dc"],
+    "pinned/configured-shared-epoch-xz-control.stderr": [666, "e2c1ae72b225898dd0b46e4c9a9c34e83e828f4963831a29f37393cb11d36505"],
+    "pinned/configured-shared-epoch-xz-replay.stderr": [770, "553e1b0970d17151a06890fe2e3402a23f15cdab6ee045b7a2e249e3f8dd49e8"]
   }
 }
