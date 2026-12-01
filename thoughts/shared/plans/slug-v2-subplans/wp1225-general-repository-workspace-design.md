@@ -333,9 +333,12 @@ files at 0640 and 0664. The mode-only rerun reaches an all-NUL timestamp in
 the Unix epoch, as Bazel does for the pinned file. Three locked archives use
 it. The [backing census][pinned-archive-backing-census] reproduces the refusal
 at `semver` 1.0.25 under the 8 GiB cap. `cargo-util-schemas` and `pathdiff`
-each hold a 2 GiB writable upper after their first Archive record. Those
-records project from sealed lowers. Bound the pending projection separately
-from subsequent write authority. Full graph parity gates comparative timing.
+each hold a 2 GiB writable upper after a first Archive projected from a sealed
+lower. A namespace probe grew a 256 KiB upper through an attached alias while
+preserving both original mount identities and the projected bytes. Admit the
+native backing delta before granting write authority. Prove read-only seal,
+Archive writes and Process admission through the installed launcher, then rerun
+the pinned query on the original bank and clock. Full graph parity gates timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

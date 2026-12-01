@@ -28,5 +28,17 @@
     "stage16/phase-target-16.json": [750, "53585c070ba3c9210f03f77f77068b6da0d31d3102601dd80356509602d47ae1"],
     "backing-observer.patch": [1791, "4f60091650fd77d5131546a5e484ad45ba96fe1b96dc3901ee87cae433b3e47b"],
     "profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"]
+  },
+  "kernel_probe": {
+    "kernel": "7.2.7-ogc1.1.fc44.x86_64",
+    "initial_upper_bytes_inodes": [262144, 8192],
+    "expanded_upper_bytes_inodes": [2147483648, 262144],
+    "result": "A sibling mount namespace with the same user namespace attached the detached upper and remounted tmpfs. Both original descriptors retained device, inode, and mount ID. Reads of the projected bytes survived the resize. Copy-up wrote 524288 bytes and left the readonly lower intact.",
+    "scope": "Standalone kernel probe. Slug launcher and native bank transitions require integration proof.",
+    "raw_root": "/run/host/var/tmp/slug-projected-upper-remount.gL0lUO",
+    "raw": {
+      "verify.py": [3245, "138441e1cfdc1bc55c20eacc68f61a498017b9df99e7ed4837352fbb2c8a95c4"],
+      "sibling.log": [137, "118c32e174a29fb4c3d700619de8cf21ed8060f3614e7b6f273f36020378881c"]
+    }
   }
 }
