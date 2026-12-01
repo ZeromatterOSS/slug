@@ -72,6 +72,8 @@ pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) use progress::command::RetiredWorkspaceStage;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use progress::command::StagedSourceViews;
 mod image;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod initialize;

@@ -452,7 +452,14 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         retired: crate::runtime::repository_physical_root::RetiredWorkspaceStage,
-    ) -> Result<(Arc<SourceServiceScope>, u64), RepositorySessionError> {
+    ) -> Result<
+        (
+            Arc<SourceServiceScope>,
+            u64,
+            crate::runtime::repository_physical_root::StagedSourceViews,
+        ),
+        RepositorySessionError,
+    > {
         let previous = retired.scope();
         self.check_command_scope(token, previous)?;
         if self.source_scope.is_some() {
@@ -503,17 +510,11 @@ impl RepositoryMaterializer {
                     return Err(refusal());
                 }
             }
-            let current_sources = || {
-                active
+            if active.source_snapshots.len() != retired.sources().len()
+                || !active
                     .source_snapshots
                     .iter()
-                    .filter(|row| row.root.reservation().lease() == retired.lease())
-            };
-            if current_sources().count() != retired.sources().len()
-                || retired
-                    .sources()
-                    .iter()
-                    .any(|root| !current_sources().any(|row| Arc::ptr_eq(root, &row.root)))
+                    .all(|row| retired.sources().any(|data| Arc::ptr_eq(data, &row.data)))
             {
                 return Err(refusal());
             }
@@ -530,7 +531,7 @@ impl RepositoryMaterializer {
         };
         drop(slots);
         drop(credit);
-        Ok((next, lease))
+        Ok((next, lease, retired.into_sources()))
     }
 
     pub(in crate::runtime) fn reserve_workspace(

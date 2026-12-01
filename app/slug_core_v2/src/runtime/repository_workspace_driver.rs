@@ -553,7 +553,7 @@ impl NativeDemandCommand<'_> {
                 previous.command_resources().expect("owned scope bank"),
             )
             .map_err(NativeDemandSessionError::Injection)?;
-        let (next, _) = runtime
+        let (next, _, staged_sources) = runtime
             .repository_materializer
             .advance_workspace_stage(token, retired)
             .map_err(NativeDemandSessionError::Repository)?;
@@ -568,6 +568,7 @@ impl NativeDemandCommand<'_> {
             self.command_scope.as_ref(),
             Some(source_epoch),
             archive_replay,
+            Some(staged_sources),
         )?;
         Ok(true)
     }
@@ -710,6 +711,7 @@ mod native {
     use crate::runtime::repository_physical_root::RepositoryRootResources;
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
     use crate::runtime::repository_physical_root::ResourceCredit;
+    use crate::runtime::repository_physical_root::StagedSourceViews;
 
     #[derive(Clone, Copy)]
     pub(super) struct WorkspaceStaging {
@@ -857,6 +859,7 @@ mod native {
             command_scope: Option<&Arc<source_service::SourceServiceScope>>,
             source_epoch: Option<Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>>,
             command_archive_replay: Option<Arc<ArchiveReplay>>,
+            staged_sources: Option<StagedSourceViews>,
         ) -> Result<Option<Self>, NativeDemandSessionError> {
             let Some(config) = &runtime.general_workspaces else {
                 return Ok(None);
@@ -903,6 +906,11 @@ mod native {
                 &|| runtime.repository_materializer.session_is_active(token),
             )
             .map_err(physical)?;
+            let command = if let Some(sources) = staged_sources {
+                command.with_staged_source_views(sources)
+            } else {
+                command
+            };
             let retirement = command.retirement_observer();
             #[cfg(test)]
             let command = if let Some(probe) = &config.probe {

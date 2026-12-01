@@ -295,13 +295,13 @@ run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
 [Staged Source symlinks][staged-source-symlinks] bind the exact sealed Source
 to the request across writer handoffs. Native links and routed reads recheck
-that data in the current scope. The pinned rerun completes both `rules_cc`
-links and reaches the first Execute manifest's writer check. A host probe
-rolled a detached read-only token through two successor namespaces using the
-same backing. Keep that token in bounded request custody across writer
-retirement. Require the exact actor row and current Execute manifest before
-the successor's helper attaches it and returns a fresh local token. Release
-custody at request teardown. Full graph parity gates comparative timing.
+that data in the current scope. The pinned rerun reaches the first `rules_cc`
+Execute manifest. [Staged Execute][staged-source-execute] retains just the
+detached read-only token in bounded request custody across writer retirement.
+The successor checks the exact actor row and its current manifest before its
+helper attaches the token. The configured fixture verifies original bytes
+and the actual exit after handoff. Request teardown releases custody. Full
+graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -360,6 +360,7 @@ custody at request teardown. Full graph parity gates comparative timing.
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
+[staged-source-execute]: wp1225-staged-source-execute.json
 
 ## Compatibility and semantic owner
 

@@ -304,6 +304,12 @@ struct NativeSourceSlot {
     process_view: Option<selected::RetainedProcessView>,
 }
 
+#[derive(Default)]
+pub(in crate::runtime) struct StagedSourceViews {
+    slots: Vec<NativeSourceSlot>,
+    control: Option<ResourceCredit>,
+}
+
 /// Created fresh once by the native command lifecycle, never from an imported
 /// epoch. This is unfinished command state, not a second materialization registry.
 /// No Clone, root FD, generic mutation callback or child result injection exists.
@@ -313,7 +319,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     roots: Vec<NativeRootSlot>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     finalized: Vec<FinalizedWorkspaceSlot>,
-    source_slots: Vec<NativeSourceSlot>,
+    source_views: StagedSourceViews,
     mount_domain: Option<Arc<NativeMountDomain>>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     archive_lower: Option<(SealedArchiveLower, Arc<RepositoryWorkspaceReservation>)>,
@@ -340,7 +346,7 @@ pub(in crate::runtime) struct RetiredWorkspaceStage {
     scope: Arc<SourceServiceScope>,
     lease: u64,
     roots: Vec<Arc<RepositoryPhysicalRoot>>,
-    sources: Vec<Arc<super::super::source::RepositorySourceRoot>>,
+    sources: StagedSourceViews,
     _control: ResourceCredit,
 }
 
@@ -357,8 +363,19 @@ impl RetiredWorkspaceStage {
     pub(in crate::runtime) fn roots(&self) -> &[Arc<RepositoryPhysicalRoot>] {
         &self.roots
     }
-    pub(in crate::runtime) fn sources(&self) -> &[Arc<super::super::source::RepositorySourceRoot>] {
-        &self.sources
+    pub(in crate::runtime) fn sources(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &Arc<NativeReadViewData>> {
+        self.sources.slots.iter().map(|slot| {
+            &slot
+                .process_view
+                .as_ref()
+                .expect("checked staged Source")
+                .data
+        })
+    }
+    pub(in crate::runtime) fn into_sources(self) -> StagedSourceViews {
+        self.sources
     }
 }
 
@@ -447,7 +464,10 @@ impl RepositoryWorkspaceCommand {
             roots: Vec::new(),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             finalized: Vec::new(),
-            source_slots: Vec::new(),
+            source_views: StagedSourceViews {
+                slots: Vec::new(),
+                control: Some(resources.reserve(0, 0, 0)?),
+            },
             mount_domain: None,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             archive_lower: None,
@@ -478,11 +498,11 @@ impl RepositoryWorkspaceCommand {
     }
 
     /// Close the native writer before allowing the materializer to advance its
-    /// acquisition stage. Only completed, read-only data owners cross this
-    /// boundary. Their setup controllers retire with the writer.
+    /// acquisition stage. Completed data and sealed Source mount tokens cross
+    /// this boundary. Their setup controllers retire with the writer.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime) fn retire_workspace_stage(
-        self,
+        mut self,
         active: &dyn Fn() -> bool,
     ) -> Result<RetiredWorkspaceStage, PhysicalRootError> {
         self.check_scope(&self.scope, active)?;
@@ -492,9 +512,7 @@ impl RepositoryWorkspaceCommand {
         let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;
         let control = self.resources.reserve(
             add(
-                self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>()
-                    + self.source_slots.len()
-                        * std::mem::size_of::<Arc<super::super::source::RepositorySourceRoot>>(),
+                self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>(),
                 std::mem::size_of::<RetiredWorkspaceStage>(),
             )?,
             0,
@@ -510,19 +528,24 @@ impl RepositoryWorkspaceCommand {
             root.check_staged_workspace()?;
             roots.push(root.clone());
         }
-        let mut sources = Vec::with_capacity(self.source_slots.len());
-        for slot in &self.source_slots {
-            let root = slot
+        for slot in &mut self.source_views.slots {
+            let view = slot
                 .process_view
-                .as_ref()
-                .and_then(|view| view.data.source_root())
+                .as_mut()
+                .ok_or(PhysicalRootError::Reservation)?;
+            let root = view
+                .data
+                .source_root()
                 .ok_or(PhysicalRootError::Reservation)?;
             if root.reservation() != &slot.reservation {
                 return Err(PhysicalRootError::Reservation);
             }
             root.check_staged_source_data()?;
-            sources.push(root.clone());
+            view.view
+                .stage_source(&view.data, &self.scope, active)
+                .map_err(PhysicalRootError::mount)?;
         }
+        let sources = std::mem::take(&mut self.source_views);
         let scope = self.scope.clone();
         let retirement = self.retirement_observer();
         {
@@ -546,6 +569,13 @@ impl RepositoryWorkspaceCommand {
             sources,
             _control: control,
         })
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn with_staged_source_views(mut self, views: StagedSourceViews) -> Self {
+        debug_assert!(self.source_views.slots.is_empty());
+        self.source_views = views;
+        self
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -838,6 +868,7 @@ impl RepositoryWorkspaceCommand {
         SourceLinkSet::from_views(
             &self.source_dependencies,
             views,
+            self.epoch().lease().ok_or(PhysicalRootError::Reservation)?,
             &self.resources,
             scope,
             &|| true,
@@ -967,7 +998,14 @@ impl RepositoryWorkspaceCommand {
         Ok(())
     }
     fn total_root_slots(&self) -> usize {
-        let live = self.roots.len() + self.source_slots.len();
+        let writer = self.epoch().lease();
+        let current_sources = self
+            .source_views
+            .slots
+            .iter()
+            .filter(|slot| Some(slot.reservation.lease()) == writer)
+            .count();
+        let live = self.roots.len() + current_sources;
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         let live = live + self.finalized.len();
         live

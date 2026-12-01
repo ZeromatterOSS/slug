@@ -120,6 +120,7 @@ impl SourceLinkSet {
     pub(super) fn from_views(
         dependencies: &NativeReadViewDependencies,
         views: &[RepositoryWorkspaceReadView],
+        request_lease: u64,
         resources: &Arc<RepositoryRootResources>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
@@ -149,7 +150,7 @@ impl SourceLinkSet {
                 owners.push(owner.clone());
             }
         }
-        Self::new(&owners, resources, scope, active)
+        Self::with_request(&owners, resources, scope, active, Some(request_lease))
     }
     pub(super) fn dependencies(&self) -> &Arc<NativeReadViewDependencies> {
         &self.dependencies

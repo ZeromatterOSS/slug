@@ -1,0 +1,49 @@
+{
+  "base": "07c795b6ead155b8d7ecf3cfdd144437d1815628",
+  "class": "Slug-native Source mount custody and Execute admission",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "installed": 16,
+    "core": 19,
+    "bzlmod": 97,
+    "loading": 59,
+    "image_sha256": "17951e1ee61459d9537651f809c049cf8304eecb852a2846d79c6402fb327cf1"
+  },
+  "proof": "The configured fixture completes Execute under two distinct writers. The later writer reads a sealed Source through its literal link, preserves the exact bytes, and records the real nonzero exit and output. A wrong request is rejected even when the writer ID matches. Installed lifecycle and independent Source declaration refusals passed.",
+  "boundary": "Staged custody holds one detached read-only FD per Source under the current request bank. Former writer namespace handles and guards retire. Only the independently declared actor rows can enter the current Execute mount batch.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/staged-source-execute.Vj98mh",
+  "raw": {
+    "installed.log": [
+      2541,
+      "22567139da7af247024ff03912c1b864052d407a4616e9fd4db008df240a2a2c"
+    ],
+    "ordinary.log": [
+      2856,
+      "959379d5688d07ce5b03a616ee887784c3cb90f97e31ba50de2555cd937038ca"
+    ],
+    "slug_bzlmod_v2.log": [
+      12363,
+      "c7d04b8b4109efc3178645a3b7703b53279d5eb284908a3489a7858d8515c3d5"
+    ],
+    "slug_loading_v2.log": [
+      7518,
+      "67d9508b43e4a053ab2ecedb616c494c7e3772000c3610c777a8b41fc8ff6026"
+    ],
+    "installed.selection": [
+      2231,
+      "242bcac29b78912bd913ad5e7badfb3f3627b8db463916c0149f6ad64e09d1df"
+    ],
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "owner-profiles.log": [
+      55,
+      "7aac2fe2ebdddc2724b22446ca776e6eed8e1dbadfb81a33af0b5e4971d83da0"
+    ]
+  }
+}

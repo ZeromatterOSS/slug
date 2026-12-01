@@ -828,6 +828,14 @@ fn assert_configured_workspace_stage(process: bool, shared_archive: bool) {
     } else {
         ""
     };
+    let successor_process_steps = if process {
+        r#"
+    result = ctx.execute(["/usr/bin/python3", "-c", "import pathlib,sys; pathlib.Path('process-output').write_text(pathlib.Path('linked-successor').read_text()); print('completed successor process'); sys.exit(7)"], quiet=False)
+    if result.return_code != 7: fail("expected recorded successor exit")
+"#
+    } else {
+        ""
+    };
     let original = format!(
         r#"
 def _first(ctx):
@@ -841,6 +849,7 @@ def _second(ctx):
     ctx.symlink(ctx.path(Label("//data:second.txt")), "linked-successor")
     ctx.file("linked-source-bytes", ctx.read("linked-successor"))
     ctx.file("source-bytes", ctx.read(Label("//data:second.txt")))
+{successor_process_steps}
 first = repository_rule(implementation=_first)
 second = repository_rule(implementation=_second)
 def _extension(ctx):
@@ -1015,7 +1024,16 @@ ext = module_extension(implementation=_extension)
                 );
                 assert_eq!(state.source_bindings().len(), 1);
                 assert_eq!(result.return_code(), 7);
-                assert_eq!(result.stdout(), b"completed stage process\n");
+                let staged = state.entry("linked-successor").is_some();
+                let (stdout, expected_body): (&[u8], &[u8]) = if staged {
+                    (
+                        b"completed successor process\n",
+                        b"read by successor writer",
+                    )
+                } else {
+                    (b"completed stage process\n", b"read by first writer")
+                };
+                assert_eq!(result.stdout(), stdout);
                 let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) =
                     state.entry("process-output").unwrap().node()
                 else {
@@ -1023,16 +1041,17 @@ ext = module_extension(implementation=_extension)
                 };
                 let mut bytes = vec![0; body.len()];
                 assert!(body.copy_into(0, &mut bytes));
-                assert_eq!(bytes, b"read by first writer");
+                assert_eq!(bytes, expected_body);
             }
         }
     }
-    assert_eq!(process_count, usize::from(process));
+    assert_eq!(process_count, 2 * usize::from(process));
     assert_eq!(staged_link_count, 1);
     assert_eq!(
         accepted.batches_for_test().iter().flat_map(|batch| batch.events()).filter(|event| {
             matches!(event, slug_events_v2::EvaluationEvent::RepositoryExecuteOutput { stdout, .. }
-                if stdout.as_ref() == b"completed stage process\n")
+                if stdout.as_ref() == b"completed stage process\n"
+                    || stdout.as_ref() == b"completed successor process\n")
         }).count(),
         process_count,
     );

@@ -27,7 +27,8 @@ impl RepositoryWorkspaceCommand {
                 || reservation.workspace() != scope.workspace()
                 || self.total_root_slots() >= self.max_roots
                 || self
-                    .source_slots
+                    .source_views
+                    .slots
                     .iter()
                     .any(|s| s.reservation.request().repository() == reservation.repository())
                 || self
@@ -41,28 +42,14 @@ impl RepositoryWorkspaceCommand {
             {
                 return Err(PhysicalRootError::Reservation);
             }
-            let capacity = self
-                .source_slots
-                .len()
-                .checked_add(1)
-                .ok_or(PhysicalRootError::Resource)?;
-            if self.source_slots.capacity() < capacity {
-                self._control
-                    .bytes
-                    .try_grow(add(
-                        capacity
-                            .checked_mul(2 * std::mem::size_of::<NativeSourceSlot>())
-                            .ok_or(PhysicalRootError::Resource)?,
-                        64,
-                    )?)
-                    .map_err(|_| PhysicalRootError::Resource)?;
-                self.source_slots
-                    .try_reserve_exact(capacity - self.source_slots.len())
-                    .map_err(|_| PhysicalRootError::Resource)?;
-                if self.source_slots.capacity() > capacity {
-                    return Err(PhysicalRootError::Resource);
-                }
-            }
+            Self::grow_slot_table(
+                &mut self.source_views.slots,
+                self.source_views
+                    .control
+                    .as_mut()
+                    .ok_or(PhysicalRootError::Resource)?,
+                slug_bzlmod_v2::REPOSITORY_WORKSPACE_MAX_READ_VIEWS,
+            )?;
             let observer = self.retirement_observer();
             // The authentic driver's block_on polls this future on the probe
             // thread. The spans include the caller's wait for the owned worker.
@@ -121,7 +108,7 @@ impl RepositoryWorkspaceCommand {
             let dependencies = self
                 .source_dependencies
                 .merge(std::slice::from_ref(&data), &self.resources)?;
-            self.source_slots.push(NativeSourceSlot {
+            self.source_views.slots.push(NativeSourceSlot {
                 reservation,
                 process_view: Some(selected::RetainedProcessView {
                     view: finalized.view,

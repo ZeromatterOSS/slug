@@ -233,6 +233,45 @@ fn staged_symlink_uses_the_source_request_identity() {
 }
 
 #[test]
+fn staged_execute_binds_the_manifest_to_the_writer_and_source_to_the_request() {
+    let prior = reservation_with(7, 11, limits());
+    let mut reservation = prior.as_ref().clone();
+    reservation.lease = 8;
+    let executor = RepositoryWorkspaceTranscript::new(Arc::new(reservation), 0o755).unwrap();
+    let source = builtin_source_state(7, 1);
+    let manifest = |source| {
+        RepositoryWorkspaceReadViewManifest::new(
+            executor.reservation(),
+            vec![RepositoryWorkspaceReadView::from_source(source).unwrap()],
+        )
+    };
+    assert_eq!(
+        manifest(builtin_source_state(8, 1)),
+        Err(RepositoryWorkspaceError::ForeignReservation)
+    );
+    let views = manifest(source.clone()).unwrap();
+    assert_eq!(
+        views.validate_for(&prior),
+        Err(RepositoryWorkspaceError::ForeignReservation)
+    );
+    let RepositoryWorkspaceOperation::Execute(command) = execute() else {
+        panic!("execute fixture")
+    };
+    let request = executor
+        .request(RepositoryWorkspaceOperation::Execute(
+            command.with_read_views(views).unwrap(),
+        ))
+        .unwrap();
+    let demand = RepositoryWorkspaceOperationDemand::new_with_sources(
+        Arc::new(request),
+        Arc::from([]),
+        Arc::from([source.clone()]),
+    )
+    .unwrap();
+    assert_eq!(demand.declared_sources(), &[source]);
+}
+
+#[test]
 fn operation_demand_authenticates_independent_source_declarations_against_execute_manifest() {
     let t = transcript();
     let source = builtin_source_state(7, 1);

@@ -72,7 +72,7 @@ impl Probe {
     }
     fn arm(&mut self) {
         let view = self.view.take().unwrap();
-        assert!(Arc::ptr_eq(view.domain(), &self.domain));
+        assert!(view.in_domain(&self.domain));
         let id = view.attachment_identity();
         self.entries = vec![wire::ViewEntry {
             display: std::ffi::CString::new(

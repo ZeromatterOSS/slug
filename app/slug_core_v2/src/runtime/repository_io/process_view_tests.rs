@@ -626,7 +626,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert_eq!(scope.snapshot().source_attempts, 1);
     assert_eq!(scope.remaining(attempts), Ok(0));
     let retired = first.retire_workspace_stage(&active).unwrap();
-    let (second_scope, second_lease) = actor.advance_workspace_stage(token, retired).unwrap();
+    let (second_scope, second_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
     assert_eq!(scope.work_deadline(), second_scope.work_deadline());
     assert_eq!(
@@ -645,7 +645,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let (second, second_request, _, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
     let retired = second.retire_workspace_stage(&active).unwrap();
-    let (third_scope, third_lease) = actor.advance_workspace_stage(token, retired).unwrap();
+    let (third_scope, third_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(second_lease, third_lease);
     assert_eq!(second_scope.snapshot().source_attempts, 1);
     assert_eq!(third_scope.snapshot().source_attempts, 0);

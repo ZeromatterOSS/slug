@@ -18,6 +18,7 @@ pub(in crate::runtime) struct SelectedProcessSources {
     source_rows: Vec<super::source_snapshots::SourceSnapshotRow>,
     token: RepositorySessionToken,
     lease: u64,
+    request_lease: u64,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     current_sources: Option<super::source_snapshots::SelectedSourceSnapshots>,
@@ -33,6 +34,7 @@ impl SelectedProcessSources {
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         if self.lease != executor.lease()
+            || self.request_lease != executor.request_lease()
             || !Arc::ptr_eq(resources, &self.resources)
             || !Arc::ptr_eq(scope, &self.scope)
             || manifest.views().len() != self.rows.len() + self.source_rows.len()
@@ -78,14 +80,11 @@ impl SelectedProcessSources {
         Ok(())
     }
     pub(in crate::runtime) fn matches_data(&self, data: &Arc<NativeReadViewData>) -> bool {
-        if let Some(source) = data.source_root() {
-            return self.source_rows.iter().any(|row| {
-                Arc::ptr_eq(&row.root, source)
-                    && data
-                        .projection()
-                        .source_state()
-                        .is_some_and(|state| row.root.state().same_allocation(state))
-            });
+        if data.source_root().is_some() {
+            return self
+                .source_rows
+                .iter()
+                .any(|row| Arc::ptr_eq(&row.data, data));
         }
         self.rows.iter().any(|row| {
             match (&row.root, data.root(), data.projection().workspace_state()) {
@@ -129,6 +128,7 @@ impl SelectedProcessSources {
             .as_ref()
             .ok_or(PhysicalRootError::Reservation)?;
         if general.lease() != self.lease
+            || general.request_lease() != self.request_lease
             || !Arc::ptr_eq(general.resources(), &self.resources)
             || !Arc::ptr_eq(general.scope(), &self.scope)
         {
@@ -149,11 +149,11 @@ impl SelectedProcessSources {
             }
         }
         for row in &self.source_rows {
-            if row.root.reservation().lease() != self.lease
+            if row.root.reservation().request().lease() != self.request_lease
                 || !active
                     .source_snapshots
                     .iter()
-                    .any(|now| Arc::ptr_eq(&now.root, &row.root))
+                    .any(|now| Arc::ptr_eq(&now.data, &row.data))
             {
                 return Err(PhysicalRootError::Reservation);
             }
@@ -276,8 +276,7 @@ impl RepositoryMaterializer {
                         row.root.reservation().instance() == source.reservation().instance()
                     })
                     .ok_or(PhysicalRootError::Reservation)?;
-                row.root.check_origin(scope, &|| true)?;
-                if row.root.reservation().lease() != general.lease() {
+                if row.root.reservation().request().lease() != general.request_lease() {
                     return Err(PhysicalRootError::Reservation);
                 }
                 source_rows.push(row.clone());
@@ -288,6 +287,7 @@ impl RepositoryMaterializer {
                 source_rows,
                 token,
                 lease: general.lease(),
+                request_lease: general.request_lease(),
                 scope: scope.clone(),
                 resources: general.resources().clone(),
                 current_sources: None,
@@ -307,6 +307,8 @@ impl RepositoryMaterializer {
             }
         }
         for (row, declared) in snapshot.source_rows.iter().zip(declared_sources) {
+            self.source_row_current(token, row, scope)
+                .map_err(|_| PhysicalRootError::Reservation)?;
             if !comparison.source_state_equal(row.root.state(), declared)? {
                 return Err(PhysicalRootError::Reservation);
             }

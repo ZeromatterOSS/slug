@@ -296,11 +296,17 @@ impl RepositoryWorkspaceReadViewManifest {
         }
         let mut walk = WorkspaceSpecStorageWalk::default();
         for (index, view) in views.iter().enumerate() {
+            let foreign_lease = match view {
+                RepositoryWorkspaceReadView::Source { state } => {
+                    state.reservation().request().lease() != executor.request_lease()
+                }
+                RepositoryWorkspaceReadView::Workspace { state, .. } => {
+                    state.reservation().lease != executor.lease
+                        || state.reservation().limits != executor.limits
+                }
+            };
             if view.workspace() != &executor.workspace
-                || view.lease() != executor.lease
-                || view
-                    .workspace_state()
-                    .is_some_and(|s| s.reservation().limits != executor.limits)
+                || foreign_lease
                 || view.instance() == executor.instance
                 || view.repository() == &executor.repository
                 || overlaps(

@@ -147,7 +147,8 @@ impl RepositoryWorkspaceCommand {
     ) -> Result<ProcessViewSlot, PhysicalRootError> {
         if let Some(state) = projection.source_state() {
             return self
-                .source_slots
+                .source_views
+                .slots
                 .iter()
                 .position(|slot| &slot.reservation == state.reservation())
                 .map(ProcessViewSlot::Source)
@@ -165,19 +166,19 @@ impl RepositoryWorkspaceCommand {
     fn process_view_at(&self, slot: ProcessViewSlot) -> Option<&RetainedProcessView> {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.as_ref(),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view.as_ref(),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view.as_ref(),
         }
     }
     fn take_process_view(&mut self, slot: ProcessViewSlot) -> Option<RetainedProcessView> {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.take(),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view.take(),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view.take(),
         }
     }
     fn set_process_view(&mut self, slot: ProcessViewSlot, view: RetainedProcessView) {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view = Some(view),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view = Some(view),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view = Some(view),
         }
     }
     pub(in crate::runtime::repository_physical_root) fn install_process_view(
@@ -196,8 +197,7 @@ impl RepositoryWorkspaceCommand {
             || self.roots[slot].pending_claim.is_some()
             || view.instance() != reservation.instance()
             || view.root_identity() != sealed.root().identity
-            || !Arc::ptr_eq(
-                view.domain(),
+            || !view.in_domain(
                 self.mount_domain
                     .as_ref()
                     .ok_or(PhysicalRootError::Reservation)?,
@@ -297,6 +297,7 @@ impl RepositoryWorkspaceCommand {
             0,
         )?;
         let mut indices = Vec::with_capacity(count);
+        let mut source_data = Vec::with_capacity(count);
         let mut canonical_bytes = incoming
             .request
             .body_covered_storage_partition()
@@ -309,16 +310,13 @@ impl RepositoryWorkspaceCommand {
                 .ok_or(PhysicalRootError::Reservation)?;
             if controller.data.projection().repo_spec() != projection.repo_spec()
                 || !sources.matches_data(&controller.data)
-                || !Arc::ptr_eq(
-                    controller.view.domain(),
-                    self.mount_domain
-                        .as_ref()
-                        .ok_or(PhysicalRootError::Reservation)?,
-                )
             {
                 return Err(PhysicalRootError::Reservation);
             }
             indices.push(index);
+            if let ProcessViewSlot::Source(_) = index {
+                source_data.push(controller.data.clone());
+            }
             canonical_bytes = add(
                 canonical_bytes,
                 controller
@@ -358,18 +356,23 @@ impl RepositoryWorkspaceCommand {
             .clone()
             .with_read_views(manifest)
             .map_err(PhysicalRootError::Protocol)?;
+        let dependencies = self
+            .source_dependencies
+            .merge(&source_data, &self.resources)?;
         let covered = CoveredWorkspaceRequest::from_canonical_with_bodies(
             request,
-            self.source_dependencies.clone(),
+            dependencies.clone(),
             &self.resources,
             incoming.bodies,
             scope,
             active,
         )?;
+        self.source_dependencies = dependencies;
         if let RepositoryWorkspaceOperation::Execute(execute) = covered.operation() {
             let sources = SourceLinkSet::from_views(
                 covered.dependencies(),
                 execute.read_views().views(),
+                covered.request().reservation().request_lease(),
                 &self.resources,
                 scope,
                 active,
@@ -400,8 +403,8 @@ impl RepositoryWorkspaceCommand {
         {
             return Ok(SelectedExecuteDecision::Replay(self));
         }
-        // Full admission and construction credits precede the infallible local
-        // checkout. The command is exclusive, so there is no token mutex/race.
+        // The command exclusively owns the tokens. A staged Source binds
+        // here, after validating the exact actor data and Execute manifest.
         let executor = progress.builder.identity;
         let domain = self
             .mount_domain
@@ -411,10 +414,15 @@ impl RepositoryWorkspaceCommand {
         let resources = self.resources.clone();
         let scope = scope.clone();
         let mut pairs = Vec::with_capacity(count);
+        let observer = self.retirement_observer();
         for index in indices {
-            let retained = self
+            let mut retained = self
                 .take_process_view(index)
                 .expect("validated exclusive controller");
+            retained
+                .view
+                .bind_to_writer(&domain, &observer, &scope, active)
+                .map_err(PhysicalRootError::mount)?;
             pairs.push((retained.view, retained.data));
         }
         let batch = NativeViewBatch::new(
@@ -458,8 +466,7 @@ impl RepositoryWorkspaceCommand {
             if self.process_view_at(slot).is_some()
                 || view.instance() != data.projection().instance()
                 || view.root_identity() != data.identity()
-                || !Arc::ptr_eq(
-                    view.domain(),
+                || !view.in_domain(
                     self.mount_domain
                         .as_ref()
                         .ok_or(PhysicalRootError::Reservation)?,

@@ -6979,6 +6979,7 @@ impl WorkspaceRuntime {
             command_scope.as_ref(),
             None,
             None,
+            None,
         ) {
             Ok(progress) => progress,
             Err(error) => {
