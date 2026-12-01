@@ -11,238 +11,8 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
 use super::*;
-use crate::runtime::ArchiveDistdirPolicy;
+use crate::runtime::repository_physical_root::native_tests::reservation;
 use crate::runtime::repository_root_io::WriteMode;
-
-struct ArchiveOverlay {
-    view: Root,
-    upper: Root,
-    lower_backing: Arc<ResourceCredit>,
-    upper_backing: Arc<ResourceCredit>,
-    _retirement: RepositoryWorkspaceRetirementGuard,
-}
-
-struct SealedArchiveLower {
-    mount: SealedLower,
-    projection: archive::FirstArchiveProjection,
-}
-
-struct ArchiveSetup {
-    prior: Option<ArchiveOverlay>,
-    lower: Option<SealedArchiveLower>,
-    upper: Option<Root>,
-    view: Option<Root>,
-    renewed_lower: bool,
-    display: NormalizedAbsolutePath,
-    scope: Arc<SourceServiceScope>,
-    resources: Arc<RepositoryRootResources>,
-    retirement: RepositoryWorkspaceRetirementObserver,
-    lower_backing: Arc<ResourceCredit>,
-    upper_backing: Arc<ResourceCredit>,
-    _overlap: ResourceCredit,
-}
-
-impl ArchiveSetup {
-    fn namespace_mount(&self) -> &AttachedMountClone {
-        if let Some(prior) = &self.prior {
-            &prior.view.mount
-        } else {
-            &self.lower.as_ref().unwrap().mount.root.mount
-        }
-    }
-}
-
-impl ProcessLaunch for ArchiveSetup {
-    type Output = (ArchiveOverlay, Option<SealedArchiveLower>);
-
-    fn mode(&self) -> RunMode {
-        if self.prior.is_some() {
-            RunMode::SealArchiveOverlay
-        } else {
-            RunMode::ComposeArchiveOverlay
-        }
-    }
-    fn workspace(&self) -> &NormalizedAbsolutePath {
-        self.scope.workspace()
-    }
-    fn display_root(&self) -> &NormalizedAbsolutePath {
-        &self.display
-    }
-    fn request(&self) -> Option<&RepositoryWorkspaceRequest> {
-        None
-    }
-    fn covered_request_owner(&self) -> Option<Arc<CoveredWorkspaceRequest>> {
-        None
-    }
-    fn root_identity(&self) -> Option<RootIdentity> {
-        self.view.as_ref().map(|view| view.mount.attached)
-    }
-    fn scope(&self) -> &Arc<SourceServiceScope> {
-        &self.scope
-    }
-    fn resources(&self) -> &Arc<RepositoryRootResources> {
-        &self.resources
-    }
-    fn retirement_observer(&self) -> Option<RepositoryWorkspaceRetirementObserver> {
-        Some(self.retirement.clone())
-    }
-    fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {
-        Ok(Some(self.namespace_mount().owner.as_fd()))
-    }
-    fn transfer(
-        &mut self,
-        socket: BorrowedFd<'_>,
-        nonce: &[u8; 16],
-    ) -> Result<(), PhysicalRootError> {
-        let send = |kind, root: &Root| {
-            send_mount_attachment(
-                socket,
-                [&root.file, &root.mount.token, &root.mount.owner],
-                kind,
-                nonce,
-                0,
-            )
-            .map_err(PhysicalRootError::mount)
-        };
-        if let Some(prior) = &self.prior {
-            send(wire::Kind::Incoming, &prior.view)?;
-            send(wire::Kind::ArchiveUpper, &prior.upper)
-        } else {
-            send(
-                wire::Kind::ArchiveLower,
-                &self.lower.as_ref().unwrap().mount.root,
-            )
-        }
-    }
-    fn verify_archive_layer(
-        &mut self,
-        kind: wire::Kind,
-        file: File,
-        token: File,
-        owner: File,
-        words: [u64; 8],
-    ) -> Result<(), PhysicalRootError> {
-        let mount = attest_successor(&file, token, owner, words, &self.resources)?;
-        if mount.namespace != self.namespace_mount().namespace || self.view.is_some() {
-            return Err(PhysicalRootError::Backing);
-        }
-        let readonly =
-            |file: &File| readonly::check_readonly(file).map_err(PhysicalRootError::mount);
-        match kind {
-            wire::Kind::ArchiveLower
-                if self.prior.is_none() && !self.renewed_lower && self.upper.is_none() =>
-            {
-                let lower = &mut self.lower.as_mut().unwrap().mount;
-                if !same_backing(lower.root.mount.attached, mount.attached)
-                    || backing_identity_for_quota(&file, SELECTED_RUNTIME_QUOTA)? != mount.attached
-                {
-                    return Err(PhysicalRootError::Backing);
-                }
-                readonly(&lower.root.file)?;
-                readonly(&file)?;
-                readonly(&mount.token)?;
-                lower.root = Root { file, mount };
-                self.renewed_lower = true;
-            }
-            wire::Kind::ArchiveUpper
-                if self.upper.is_none() && (self.renewed_lower || self.prior.is_some()) =>
-            {
-                if backing_identity_for_quota(&file, quota(RepositoryWorkspaceMode::Archive))?
-                    != mount.attached
-                {
-                    return Err(PhysicalRootError::Backing);
-                }
-                if let Some(prior) = &self.prior {
-                    if !same_backing(prior.upper.mount.attached, mount.attached) {
-                        return Err(PhysicalRootError::Backing);
-                    }
-                    readonly(&prior.upper.file)?;
-                    readonly(&file)?;
-                    readonly(&mount.token)?;
-                }
-                self.upper = Some(Root { file, mount });
-            }
-            _ => return Err(PhysicalRootError::Mode),
-        }
-        Ok(())
-    }
-    fn verify_successor(
-        &mut self,
-        file: File,
-        token: File,
-        owner: File,
-        words: [u64; 8],
-        quota: Option<[u64; 8]>,
-    ) -> Result<(), PhysicalRootError> {
-        if self.view.is_some() || quota.is_some() {
-            return Err(PhysicalRootError::Mode);
-        }
-        let upper = self.upper.as_ref().ok_or(PhysicalRootError::Mode)?;
-        let mount = attest_successor_mount(
-            &file,
-            token,
-            owner,
-            words,
-            &self.resources,
-            MountRootKind::ArchiveOverlay,
-        )?;
-        if mount.namespace != self.namespace_mount().namespace {
-            return Err(PhysicalRootError::Backing);
-        }
-        let sealed = self.prior.is_some();
-        check_archive_overlay_backing(&file, &upper.file, sealed)
-            .map_err(PhysicalRootError::mount)?;
-        if let Some(prior) = &self.prior {
-            if !same_backing(prior.view.mount.attached, mount.attached) {
-                return Err(PhysicalRootError::Backing);
-            }
-            for alias in [&prior.view.file, &mount.token] {
-                readonly::check_readonly(alias).map_err(PhysicalRootError::mount)?;
-            }
-        } else if mount.attached.device
-            == self
-                .lower
-                .as_ref()
-                .unwrap()
-                .mount
-                .root
-                .mount
-                .attached
-                .device
-        {
-            return Err(PhysicalRootError::Backing);
-        }
-        self.view = Some(Root { file, mount });
-        Ok(())
-    }
-    fn finish_reaped(
-        self,
-        capture: ReapedCapture,
-        active: &dyn Fn() -> bool,
-    ) -> Result<Self::Output, PhysicalRootError> {
-        check(&self.scope, active)?;
-        let root = self
-            .root_identity()
-            .ok_or(PhysicalRootError::RootIdentity)?;
-        capture.binding().verify_finalize(root, self.mode())?;
-        if capture.return_code() != 0
-            || !capture.stdout().is_empty()
-            || !capture.stderr().is_empty()
-        {
-            return Err(PhysicalRootError::Snapshot);
-        }
-        Ok((
-            ArchiveOverlay {
-                view: self.view.ok_or(PhysicalRootError::RootIdentity)?,
-                upper: self.upper.ok_or(PhysicalRootError::RootIdentity)?,
-                lower_backing: self.lower_backing,
-                upper_backing: self.upper_backing,
-                _retirement: self.retirement.worker_guard(),
-            },
-            self.lower,
-        ))
-    }
-}
 
 fn archive_request(
     reservation: Arc<RepositoryWorkspaceReservation>,
@@ -288,12 +58,10 @@ fn tiny_archive(body: &[u8]) -> (tempfile::NamedTempFile, [u8; 32]) {
 #[ignore = "requires the installed repository helper and unprivileged overlayfs"]
 fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     let path = "/__slug_repositories__/archive_overlay_fixture";
-    let reservation = super::super::super::native_tests::reservation(Path::new(path), 31);
+    let peer_reservation =
+        reservation(Path::new("/__slug_repositories__/archive_overlay_peer"), 32);
+    let reservation = reservation(Path::new(path), 31);
     let limits = io_limits(RepositoryWorkspaceMode::Archive, &reservation);
-    let peer_reservation = super::super::super::native_tests::reservation(
-        Path::new("/__slug_repositories__/archive_overlay_peer"),
-        32,
-    );
     let resources = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
     )
@@ -319,6 +87,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     let retirement = command.retirement_observer();
     let launcher = command.launcher();
     let baseline = resources.snapshot();
+    let baseline_owners = retirement.owner_count_for_test();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -348,101 +117,58 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     };
     let request = archive_request(reservation.clone(), file, digest, prefix, format);
     let distdirs = ArchiveDistdirPolicy::default();
-    let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
-        &request,
-        &resources,
-        &runtime,
-        &distdirs,
-        &scope,
-        &|| true,
-    )
-    .unwrap();
-    let pre_projection = scope.snapshot();
-    let mut projected = None;
-    let mut decoded = 0;
-    let lower = runtime.block_on(async {
-        let bootstrap =
-            launch::BootstrapLaunch::new(reservation, resources.clone(), scope.clone(), &|| true)
-                .unwrap();
-        let (seed, namespace) =
-            process_owner::run(bootstrap, launcher.platform().unwrap(), &|| true)
-                .await
-                .unwrap();
-        drop(seed);
-        let base = seal_layer(
-            &namespace.clone.owner,
-            &scope,
-            &resources,
-            retirement.clone(),
-            launcher,
-            &|| true,
-            |file| {
-                projected =
-                    Some(capture.project_first_archive(file, &mut decoded, &scope, &|| true)?);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
-        SealedLower {
-            root: base.root,
-            scope: base.scope,
-            _credit: base.credit,
-            _root_credit: None,
-            _retirement: base.retirement,
-        }
-    });
-    let lower = SealedArchiveLower {
-        mount: lower,
-        projection: projected.unwrap(),
-    };
-    let setup = |lower: Option<SealedArchiveLower>, prior: Option<ArchiveOverlay>| {
-        let (lower_backing, upper_backing) = if let Some(prior) = &prior {
-            (prior.lower_backing.clone(), prior.upper_backing.clone())
-        } else {
-            (
-                lower.as_ref().unwrap().mount._credit.clone(),
-                Arc::new(resources.reserve(4096, 2, ARCHIVE_BYTES).unwrap()),
-            )
-        };
-        ArchiveSetup {
-            lower,
-            prior,
-            lower_backing,
-            upper_backing,
-            upper: None,
-            view: None,
-            renewed_lower: false,
-            display: NormalizedAbsolutePath::new(path).unwrap(),
-            scope: scope.clone(),
-            resources: resources.clone(),
-            retirement: retirement.clone(),
-            _overlap: resources.reserve(4096, 2, 0).unwrap(),
-        }
-    };
-    let after_projection = scope.snapshot();
-    assert_eq!(
-        after_projection.decoded_bytes - pre_projection.decoded_bytes,
-        decoded
-    );
-    let extracted = after_projection.written_bytes - pre_projection.written_bytes;
-    assert_eq!(
-        extracted,
-        if rustc.is_some() {
-            388_931_931
-        } else {
-            fixture_body.len() as u64
-        }
-    );
-    let (first, lower) = runtime
+    let bootstrap =
+        launch::BootstrapLaunch::new(reservation, resources.clone(), scope.clone(), &|| true)
+            .unwrap();
+    let (seed, initial) = runtime
         .block_on(process_owner::run(
-            setup(Some(lower), None),
+            bootstrap,
             launcher.platform().unwrap(),
             &|| true,
         ))
         .unwrap();
-    let lower = lower.unwrap();
-    let projection = &lower.projection;
+    let domain = NativeMountDomain::from_initial(&seed, &initial, &scope, &|| true).unwrap();
+    drop((seed, initial));
+    let pre_projection = scope.snapshot();
+    let (mut lower, first) = SealedArchiveLower::initialize(
+        &request,
+        &domain,
+        &scope,
+        &resources,
+        retirement.clone(),
+        launcher,
+        &runtime,
+        &distdirs,
+        &|| true,
+    )
+    .unwrap();
+    drop(domain);
+    let after_projection = scope.snapshot();
+    assert_eq!(first.reservation, *request.reservation());
+    assert_eq!(first.outcome.sha256, digest);
+    let decoded = first.outcome.decoded_bytes;
+    let compressed = file.metadata().unwrap().len();
+    assert_eq!(
+        after_projection.source_attempts,
+        pre_projection.source_attempts + 1
+    );
+    assert_eq!(
+        after_projection.transferred_bytes - pre_projection.transferred_bytes,
+        compressed
+    );
+    assert_eq!(
+        after_projection.decoded_bytes - pre_projection.decoded_bytes,
+        decoded
+    );
+    let extracted = if rustc.is_some() {
+        388_931_931
+    } else {
+        fixture_body.len() as u64
+    };
+    assert_eq!(
+        after_projection.written_bytes - pre_projection.written_bytes,
+        compressed + extracted
+    );
     let next = archive_request(peer_reservation.clone(), file, digest, prefix, format);
     let other_format = if format == GeneratedRepositoryArchiveFormat::TarXz {
         GeneratedRepositoryArchiveFormat::TarGz
@@ -463,12 +189,13 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             selected_prefix,
             selected_format,
         );
-        assert!(
-            !projection
-                .verify_current(&mismatched, &runtime, &distdirs, &scope, &|| true)
-                .unwrap()
-        );
+        let (returned, view) = lower
+            .reuse(&mismatched, &runtime, &distdirs, &scope, launcher, &|| true)
+            .unwrap();
+        assert!(view.is_none());
+        lower = returned;
     }
+    let projection = &lower.projection;
     let foreign = Arc::new(
         RepositoryWorkspaceReservation::new(
             peer_reservation.workspace().clone(),
@@ -500,11 +227,13 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         scope.snapshot().source_attempts,
         after_projection.source_attempts
     );
-    assert!(
-        projection
-            .verify_current(&next, &runtime, &distdirs, &scope, &|| true)
-            .unwrap()
-    );
+    let (lower, peer) = lower
+        .reuse(&next, &runtime, &distdirs, &scope, launcher, &|| true)
+        .unwrap();
+    let peer = peer.unwrap();
+    assert_eq!(peer.reservation, *next.reservation());
+    assert_eq!(peer.outcome.sha256, digest);
+    assert_eq!(peer.outcome.decoded_bytes, decoded);
     let after_current = scope.snapshot();
     assert_eq!(
         after_current.source_attempts,
@@ -512,7 +241,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     );
     assert_eq!(
         after_current.transferred_bytes - after_projection.transferred_bytes,
-        file.metadata().unwrap().len()
+        compressed
     );
     assert_eq!(after_current.written_bytes, after_projection.written_bytes);
     assert_eq!(after_current.decoded_bytes, after_projection.decoded_bytes);
@@ -528,10 +257,6 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         prefix,
         format,
     );
-    assert!(matches!(
-        projection.verify_current(&drift, &runtime, &distdirs, &scope, &|| true),
-        Err(PhysicalRootError::Mutation(_))
-    ));
     let sealed_io = RootIo::new(&lower.mount.root.file, limits).unwrap();
     let metadata = sealed_io.lstat(entry).unwrap();
     assert!(metadata.st_size > 0 && metadata.st_size <= 1024 * 1024);
@@ -548,19 +273,15 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         assert_eq!(body, fixture_body);
     }
     assert_eq!(metadata.st_mode & 0o777, 0o755);
+    assert!(matches!(
+        lower.reuse(&drift, &runtime, &distdirs, &scope, launcher, &|| true),
+        Err(PhysicalRootError::Mutation(_))
+    ));
     let verified = after_current.transferred_bytes - after_projection.transferred_bytes;
     println!(
         "ARCHIVE_LOWER decoded={decoded} projected={extracted} verified={verified} warm_decoded=0 warm_writes=0"
     );
     runtime.block_on(async {
-        let (peer, lower) = process_owner::run(
-            setup(Some(lower), None),
-            launcher.platform().unwrap(),
-            &|| true,
-        )
-        .await
-        .unwrap();
-        drop(lower);
         assert_ne!(
             first.view.mount.attached.device,
             peer.view.mount.attached.device
@@ -588,13 +309,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let old_view = first.view.file.try_clone().unwrap();
         let old_upper = first.upper.file.try_clone().unwrap();
         let id = first.view.mount.attached;
-        let (sealed, _) = process_owner::run(
-            setup(None, Some(first)),
-            launcher.platform().unwrap(),
-            &|| true,
-        )
-        .await
-        .unwrap();
+        let SealedArchiveOverlay(sealed) = first.seal(launcher, &|| true).await.unwrap();
         assert!(same_backing(id, sealed.view.mount.attached));
         assert_eq!(read(&sealed.view.file), b"private");
         for file in [&old_view, &old_upper] {
@@ -624,19 +339,21 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             .unwrap()
             .open_write_regular(Path::new("held-writer"), WriteMode::CreateNew)
             .unwrap();
-        let result = process_owner::run(
-            setup(None, Some(peer)),
-            launcher.platform().unwrap(),
-            &|| true,
-        )
-        .await;
+        let result = peer.seal(launcher, &|| true).await;
         assert!(matches!(result, Err(PhysicalRootError::Io(error))
             if error.to_string() == format!("repository helper stage 24 errno {}", libc::EBUSY)));
         assert_eq!(resources.snapshot().backing_bytes, ARCHIVE_BYTES);
         drop((writer, writer_credit, backing));
     });
+    let _drained = runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), retirement.close_process_jobs()).await
+        })
+        .unwrap()
+        .unwrap();
     let final_state = resources.snapshot();
     assert_eq!(final_state.retained_bytes, baseline.retained_bytes);
     assert_eq!(final_state.native_fds, baseline.native_fds);
     assert_eq!(final_state.backing_bytes, baseline.backing_bytes);
+    assert_eq!(retirement.owner_count_for_test(), baseline_owners);
 }

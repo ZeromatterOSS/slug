@@ -1,0 +1,65 @@
+{
+  "base": "f8262d611",
+  "class": "Slug-native Archive mount authority",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "09ea9e8a86719a883f185004bd044808ecd005d04439690249a59b1b58664301",
+  "tests": {
+    "ordinary": {
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 6,
+    "installed_projection": 2
+  },
+  "compile_seconds": {
+    "core_tests": 28,
+    "cli_and_helper": 1
+  },
+  "proof": [
+    "Seeding checks the command mount domain before Source acquisition and attests the sealed lower in the same domain.",
+    "A peer checks its complete current source before composing and receives the verified SHA and logical decoded length without charging another decode or write.",
+    "Distinct reservations own isolated writable uppers. A reaped seal checks the view and upper aliases, preserving both backing debits until release.",
+    "A live raw upper writer causes EBUSY. Drain returns retained bytes, FDs, backing bytes and counted owners to baseline."
+  ],
+  "scope": "Installed helper with private Archive owners. General progress and terminal publication still use the existing path. Layered Process64 and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-mount-owner.oqRODq/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "archive-mount-owner.oqRODq/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "archive-mount-owner.oqRODq/preflight.stdout": [
+      57,
+      "c9d2f0a30c969a5f1d623aa92078ce2b2b28451eef0ca0173c9058eb80b6d2d3"
+    ],
+    "archive-mount-owner.oqRODq/passed.json": [
+      95,
+      "499efa63e2ec8313c9aa74d5211d759e13bb326e868b56c9cdbb09aea1874193"
+    ],
+    "archive-mount-owner.oqRODq/tiny.stdout": [
+      368,
+      "7f9ffc98e6fae3df2e4a7c34b57392b262624d3c6f7016b99840523161dfe3d5"
+    ],
+    "archive-mount-owner.oqRODq/pinned-rustc.stdout": [
+      383,
+      "b60a7027496e8ccd01dda6e4f43f35877b280493d6770673a3c21aaba76c6a86"
+    ],
+    "archive-mount-owner.oqRODq/native-selected-runtime.stdout": [
+      261,
+      "fb88ebd5bd686b741eb214a293dfbe7a8b4fe36bd812f7bc7c63998ea2c1e992"
+    ],
+    "archive-mount-owner.oqRODq/native-process-history.stdout": [
+      275,
+      "75848fd85e587e188cc474d0fdf9af3c06c75f141abfb79d36120213bec3d66e"
+    ],
+    "archive-mount-owner.oqRODq/workspace-capture.stdout": [
+      1989,
+      "af0d3600153141a7385f7ae97d01706c1599a95f36d52f40fd3a18f53761ed0e"
+    ]
+  }
+}

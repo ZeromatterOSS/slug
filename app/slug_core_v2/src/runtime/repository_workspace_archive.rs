@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::fs::Metadata;
 
 use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
-#[cfg(test)]
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
@@ -206,8 +205,7 @@ fn verify_pinned_input(
     check(scope, active)
 }
 
-#[cfg(test)]
-fn first_pinned_archive(
+pub(super) fn first_pinned_archive(
     request: &RepositoryWorkspaceRequest,
 ) -> Result<&GeneratedRepositoryArchiveEffect, PhysicalRootError> {
     let archive = checked_archive(request)?;
@@ -215,6 +213,7 @@ fn first_pinned_archive(
     if request.index() != 0
         || prior.mode() != RepositoryWorkspaceMode::Archive
         || prior.entries().len() != 1
+        || !prior.source_bindings().is_empty()
         || !prior.entry("").is_some_and(|root| {
             root.mode() == 0o755 && matches!(root.node(), RepositoryWorkspaceNode::Directory)
         })
@@ -227,17 +226,26 @@ fn first_pinned_archive(
 
 /// Result of writing a complete first Archive into a verified empty root.
 /// The physical owner must still seal the backing before authorizing reuse.
-#[cfg(test)]
 pub(super) struct FirstArchiveProjection {
     input: archive_emission::PinnedArchiveInput,
+    outcome: ArchiveProjectionOutcome,
     command_lease: u64,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     _credit: resources::ResourceCredit,
 }
 
-#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct ArchiveProjectionOutcome {
+    pub(super) sha256: [u8; 32],
+    pub(super) decoded_bytes: u64,
+}
+
 impl FirstArchiveProjection {
+    pub(super) fn outcome(&self) -> ArchiveProjectionOutcome {
+        self.outcome
+    }
+
     pub(super) fn verify_current(
         &self,
         request: &RepositoryWorkspaceRequest,
@@ -440,11 +448,9 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn project_first_archive(
         self,
         root: &File,
-        aggregate_decoded: &mut u64,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<FirstArchiveProjection, PhysicalRootError> {
@@ -470,9 +476,14 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             io_limits(RepositoryWorkspaceMode::Archive, self.request.reservation()),
         )?;
         seal::verify(&io, self.request.predecessor(), scope, active)?;
-        self.extract_at(&io, aggregate_decoded, scope, active, None, None)?;
+        let mut decoded_bytes = 0;
+        self.extract_at(&io, &mut decoded_bytes, scope, active, None, None)?;
         Ok(FirstArchiveProjection {
             input,
+            outcome: ArchiveProjectionOutcome {
+                sha256: digest,
+                decoded_bytes,
+            },
             command_lease: self.request.reservation().lease(),
             scope: scope.clone(),
             resources: self.resources.clone(),

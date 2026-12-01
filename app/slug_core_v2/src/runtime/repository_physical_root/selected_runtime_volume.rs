@@ -252,7 +252,7 @@ async fn install_with_base(
 }
 
 async fn seal_layer(
-    namespace: &File,
+    namespace: impl AsFd,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -875,12 +875,12 @@ pub(super) struct PinnedNamespace {
 }
 impl PinnedNamespace {
     pub(super) fn new(
-        file: &File,
+        file: impl AsFd,
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<Self, PhysicalRootError> {
         let credit = resources.reserve(std::mem::size_of::<Self>(), 1, 0)?;
         Ok(Self {
-            file: file.try_clone()?,
+            file: File::from(file.as_fd().try_clone_to_owned()?),
             _credit: credit,
         })
     }
@@ -1274,9 +1274,8 @@ impl ProcessLaunch for Setup {
     }
 }
 
-#[cfg(test)]
-#[path = "archive_overlay_tests.rs"]
-mod archive_overlay_tests;
+#[path = "archive_overlay.rs"]
+pub(in crate::runtime::repository_physical_root) mod archive_overlay;
 
 #[cfg(test)]
 mod tests {

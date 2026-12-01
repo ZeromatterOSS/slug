@@ -163,10 +163,11 @@ frontier. An authenticated empty terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.
 The [installed archive projection proof][archive-lower] seals 388,931,931
 selected bytes from the pinned first Rustc Archive. A second view pays for a
-complete checksum of its current source. Digest, format, prefix, output and
-command binding govern reuse. Wire the sealed owner through first Archive
-dispatch, verify the successor and upper quota before publishing completion,
-then qualify Process64 and the configured self-query before activation.
+complete checksum of its current source. The [mount owner][archive-mount-owner]
+binds each view to its reservation, preserves the digest and decoded length,
+and holds both backing charges through seal. Bind that pair through first
+Archive dispatch and capture the complete successor before publishing the
+record. Qualify Process64 and the configured self-query before activation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -189,6 +190,7 @@ then qualify Process64 and the configured self-query before activation.
 [layered-writes]: wp1225-layered-writes-2026-11-30.json
 [installed-archive-overlay]: wp1225-installed-archive-overlay-2026-11-30.json
 [archive-lower]: wp1225-verified-archive-lower-2026-11-30.json
+[archive-mount-owner]: wp1225-archive-mount-owner-2026-11-30.json
 
 ## Compatibility and semantic owner
 
