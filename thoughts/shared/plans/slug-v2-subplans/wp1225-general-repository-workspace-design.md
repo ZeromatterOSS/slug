@@ -395,8 +395,9 @@ The [exact target closure][configured-dependencies] has 17 Slug crates and
 `cargo_toml_env_vars`. One O3 Slug run adopts all 17 Slug crates.
 Another reaches a Starlark function-owner peak refusal during Kotlin
 registration via `@rules_java//java:defs.bzl`. Keep Bazel's registration
-expansion and the 64 MiB cap. Identify the live allocations in the refused
-owner transfer before changing admission.
+expansion and the 64 MiB cap. Isolated registration reproduces the refusal in
+`environment_publication::admit` with 118 rows and 476 environment uses.
+Audit its declaration transfer forecasts against the retained row graph.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

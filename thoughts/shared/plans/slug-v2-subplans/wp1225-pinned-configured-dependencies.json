@@ -40,7 +40,19 @@
       "extra_bytes": 0
     },
     "isolated_copy_first_attempt": "Backing refusal during initial preparation. The original workspace reached configured evaluation in both sequenced observations.",
-    "owner_attribution_followup": "Reached the work deadline after passing the observed Kotlin loading frontier. The function-owner refusal is intermittent in the pinned runs."
+    "owner_attribution_followup": "Reached the work deadline after passing the observed Kotlin loading frontier. The function-owner refusal is intermittent in the pinned runs.",
+    "isolated_module_registration": {
+      "scope": "Observed module toolchain registration driven through the native command without selected Cargo preparation. The DICE computation reproduces the typed refusal before the diagnostic wrapper's terminal association error.",
+      "owner": "@@rules_java+//java:defs.bzl",
+      "constructor_phase": "environment_publication::admit",
+      "rows": 118,
+      "environments": 476,
+      "shared": 120,
+      "retained_base": 56398928,
+      "work_base": 10460796,
+      "retained": 56489075,
+      "work": 10645834
+    }
   },
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-configured-dependencies.kKltTt",
   "raw": {
@@ -91,6 +103,14 @@
     "owner/slug.json": [
       750,
       "ceb11f98f55f0c70d332beb9379f62028630c9c032261ba5a454d0b6540cf225"
+    ],
+    "registration/slug.stderr": [
+      6550,
+      "06a7a41ed5ba69caeade08dbba0df9c065191e4acf18f1caf61e01a60e2210fc"
+    ],
+    "registration/slug.json": [
+      749,
+      "fa77eeaf6a13c6017453f3bdfd2bd977e852288255689e4c05e98a34577f5cd7"
     ]
   }
 }
