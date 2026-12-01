@@ -35,6 +35,16 @@ impl RepositoryWorkspaceCommand {
         active: &dyn Fn() -> bool,
     ) -> Result<NativeBodyCandidates, PhysicalRootError> {
         let slot = self.root_slot(request.reservation())?;
+        self.request_body_candidates_at(slot, request, scope, active)
+    }
+
+    pub(super) fn request_body_candidates_at(
+        &self,
+        slot: usize,
+        request: &RepositoryWorkspaceRequest,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<NativeBodyCandidates, PhysicalRootError> {
         let mut bodies = self.body_ledger_at(slot, scope, active)?.candidates()?;
         request.try_visit_body_allocations(&mut |body| bodies.retain(body, active).map(|_| ()))?;
         Ok(bodies)

@@ -156,13 +156,15 @@ writes. Qualify both freezes and last-owner release in the installed lifecycle.
 It skips occupied root slots and checks the target frame under the rename FD.
 The O3 proof uses the actual writer, an overlay and installed seal tests.
 
-Bootstrap currently pins the empty tmpfs before the first operation. The pinned
-rules_rust tools rule starts with rustc Archive (388,931,931 selected bytes).
-Reserve the logical path before binding the eventual root for the first Archive.
-Use a complete lower projection of digest, format, prefix and output. Verify
-the empty predecessor, current input, successor and upper quota. Bind one view
-before publication. Qualify subsequent mutations, Process64 and both seals
-through the installed helper before enabling this backing.
+Logical reservations publish empty history and paths without mounts. Bound
+effects and ready terminals take priority over one pending writable root per
+frontier. An authenticated empty terminal can bind directly. The
+[deferred binding proof][deferred-root] covers this order and malformed demands.
+The pinned rules_rust tools rule starts with rustc Archive
+(388,931,931 selected bytes). Its reusable lower needs a complete projection
+of digest, format, prefix and output. Verify the current input, successor and
+upper quota. Bind one view before publishing completion. Qualify subsequent
+mutations, Process64 and both seals through the installed helper.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -181,6 +183,7 @@ through the installed helper before enabling this backing.
 [content-history]: wp1225-content-history-2026-11-30.json
 [prefix-writes]: wp1225-prefix-write-accounting-2026-11-30.json
 [rooted-replacement]: wp1225-rooted-replacement-2026-11-30.json
+[deferred-root]: wp1225-deferred-root-2026-11-30.json
 
 ## Compatibility and semantic owner
 

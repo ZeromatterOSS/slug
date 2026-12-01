@@ -26,6 +26,7 @@ pub(super) fn platform() -> io::Result<ProcessPlatform> {
     Ok(ProcessPlatform::compiled_cli(image.into()))
 }
 impl RepositoryWorkspaceCommand {
+    #[cfg(test)]
     pub(in crate::runtime) async fn initialize_claimed_root(
         self,
         reservation: Arc<RepositoryWorkspaceReservation>,
@@ -34,10 +35,27 @@ impl RepositoryWorkspaceCommand {
         scope: Arc<SourceServiceScope>,
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self, PhysicalRootError> {
-        self.check_initialization(&reservation, &claim, &resources, &scope, active)?;
+        self.reserve_claimed_root(reservation.clone(), claim, &scope, active)?
+            .bind_claimed_root(&reservation, &resources, &scope, active)
+            .await
+    }
+
+    pub(in crate::runtime) async fn bind_claimed_root(
+        self,
+        reservation: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Self, PhysicalRootError> {
+        let Some(claim) = self.pending_claim(reservation, scope, active)?.cloned() else {
+            return Ok(self);
+        };
+        if !claim.belongs_to(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
         let producer = BootstrapLaunch::new_claimed_in_domain(
-            reservation,
-            resources,
+            reservation.clone(),
+            resources.clone(),
             scope.clone(),
             claim,
             self.mount_domain().cloned(),
@@ -48,7 +66,7 @@ impl RepositoryWorkspaceCommand {
         let producer = producer.with_process_probe(self.process_probe());
         let (builder, initial) =
             process_owner::run(producer, self.launcher().platform()?, active).await?;
-        self.reserve_root(builder, initial, &scope, active)
+        self.bind_initialized_root(builder, initial, scope, active)
     }
 }
 

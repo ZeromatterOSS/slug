@@ -1,0 +1,66 @@
+{
+  "base": "560801aaa",
+  "class": "Slug-native logical reservation and first-use General root binding",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_helper_sha256": "93766fe552bf854c53ebe10cc2b7818f7f1638ec4bdda4306ae9be3c14abd93a",
+  "ordinary_tests": {
+    "frontier": 11,
+    "command": 4
+  },
+  "installed_tests": 10,
+  "discriminators": [
+    "Logical reservations and forged first operations or terminals hold zero writable backing without a setup attempt.",
+    "Two pending operations fit a bank allowing one writable root. Bound work and terminal sealing precede the second bootstrap.",
+    "An authenticated empty terminal binds and seals its own root. Source snapshots and process cancellation retain existing custody."
+  ],
+  "configured_diagnostic": {
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "elapsed_ms": 27211,
+    "exit": 101,
+    "scope": "Local fixture enables General and verified decoded replay. Stock helper, work clock and Source limits apply.",
+    "result": "Locked Query and Generate passed. Configured self-query stopped at WorkDeadline."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "deferred-root.iSuK2k/ordered/preflight.stdout": [
+      57,
+      "eeccc490ea06d18e2bbf2ec8d86d13c40febc52f5efb0edfa48fa03edee3d438"
+    ],
+    "deferred-root.iSuK2k/ordered/frontier.stdout": [
+      1724,
+      "af1acf857785080dba9336e58b4479cc7cf8ff8073973e1540268f5b034c6901"
+    ],
+    "deferred-root.iSuK2k/ordered/command.stdout": [
+      725,
+      "d23cc93cc54c45781cabe12ce85d7f049f1f737abe7a33498ad6f6aa59e921c4"
+    ],
+    "deferred-root.iSuK2k/ordered/native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_setup.stdout": [
+      261,
+      "94f80827e5a3bb32bb4e4da786805b7c2a48fd12b5a2d419d8691231bbee4724"
+    ],
+    "deferred-root.iSuK2k/ordered/native_frontier_finishes_ready_root_before_bootstrapping_another.stdout": [
+      243,
+      "ce19c0ba665a34eba8d00d05c80959d15f2a5348d5514fbf671d54e6f882aa1f"
+    ],
+    "deferred-root.iSuK2k/ordered/native_original_starlark_uses_general_needs_normal_records_and_same_root_adoption.stdout": [
+      260,
+      "7d6abf811bd6b52333ca4ed38626d0e4f83811647bd26da37b4faf7d6a679999"
+    ],
+    "deferred-root.iSuK2k/ordered/native_original_cancellation_keeps_session_open_until_bootstrap_or_payload_retires.stdout": [
+      261,
+      "9256fb77dfccafe44895153bac8fe54af5af4241f9cf404245f45667ad50d8c8"
+    ],
+    "deferred-root.iSuK2k/ordered/passed.json": [
+      858,
+      "db9176c32266130c17ac6ce3cd1ac5232c1b7b5cbe955546396e77eacd892f11"
+    ],
+    "pinned/configured-deferred-root-ordered.stdout": [
+      809,
+      "b47a15d186cf369b58b250c9f28a3134b2c7794057ba70e01ff43ce4781e14fc"
+    ],
+    "pinned/configured-deferred-root-ordered.stderr": [
+      414,
+      "1e5947c862d2c2862babbc658021d9ddf9daf795c2f34d504c687ac9f695bd22"
+    ]
+  }
+}

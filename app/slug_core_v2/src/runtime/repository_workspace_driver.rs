@@ -817,6 +817,43 @@ mod native {
                 .find(|ticket| ticket.reservation().as_ref() == reservation)
                 .ok_or_else(|| refusal("workspace operation has no exact reservation ticket"))
         }
+        fn bind_pending_root(
+            &mut self,
+            runtime: &WorkspaceRuntime,
+            token: super::super::super::repository_io::RepositorySessionToken,
+            reservation: &RepositoryWorkspaceReservation,
+        ) -> Result<(), NativeDemandSessionError> {
+            let needed = self
+                .command
+                .as_ref()
+                .ok_or_else(|| refusal("workspace command was consumed"))?
+                .root_binding_needed(reservation)
+                .map_err(physical)?;
+            if !needed {
+                return Ok(());
+            }
+            let reservation = self.ticket(reservation)?.reservation().clone();
+            let command = self
+                .command
+                .take()
+                .ok_or_else(|| refusal("workspace command was consumed"))?;
+            #[cfg(test)]
+            runtime
+                .native_demand_sessions
+                .mark_workspace_stage("bootstrap");
+            self.command = Some(
+                runtime
+                    .runtime
+                    .block_on(command.bind_claimed_root(
+                        &reservation,
+                        &self.resources,
+                        &self.scope,
+                        &|| runtime.repository_materializer.session_is_active(token),
+                    ))
+                    .map_err(physical)?,
+            );
+            Ok(())
+        }
         fn selected(
             &self,
             demand: &slug_bzlmod_v2::RepositoryWorkspaceOperationDemand,
@@ -1046,7 +1083,34 @@ mod native {
 
             let mut advanced = false;
             let mut spare_slots = self.max_roots - needs.workspace_operations().len();
-            for demand in needs.workspace_operations().values() {
+            let mut demands = needs.workspace_operations().values();
+            let mut first_pending = None;
+            loop {
+                let demand = match demands.next() {
+                    Some(demand) => {
+                        if self
+                            .command
+                            .as_ref()
+                            .ok_or_else(|| refusal("workspace command was consumed"))?
+                            .root_binding_needed(demand.request().reservation())
+                            .map_err(physical)?
+                        {
+                            first_pending.get_or_insert(demand);
+                            continue;
+                        }
+                        demand
+                    }
+                    None if advanced => break,
+                    None => {
+                        // A fresh evaluation can now expose a terminal root
+                        // before we debit another full writable backing.
+                        let Some(demand) = first_pending.take() else {
+                            break;
+                        };
+                        self.bind_pending_root(runtime, token, demand.request().reservation())?;
+                        demand
+                    }
+                };
                 let tail_count = demand.file_tail().len().min(spare_slots);
                 spare_slots -= tail_count;
                 let operations = std::iter::once(demand.request().operation())
@@ -1250,8 +1314,8 @@ mod native {
                 return Ok(true);
             }
 
-            // Each mutable root reserves the full Archive envelope. Let the
-            // evaluator expose work for this root before allocating another.
+            // Expose the next logical path after ready work. The first effect
+            // or terminal demand chooses when its native backing is needed.
             if let Some(demand) = needs
                 .workspace_reservations()
                 .values()
@@ -1279,20 +1343,14 @@ mod native {
                     .command
                     .take()
                     .ok_or_else(|| refusal("workspace command was consumed"))?;
-                #[cfg(test)]
-                runtime
-                    .native_demand_sessions
-                    .mark_workspace_stage("bootstrap");
                 self.command = Some(
-                    runtime
-                        .runtime
-                        .block_on(command.initialize_claimed_root(
+                    command
+                        .reserve_claimed_root(
                             ticket.reservation().clone(),
                             ticket.claim().clone(),
-                            self.resources.clone(),
-                            self.scope.clone(),
-                            &|| runtime.repository_materializer.session_is_active(token),
-                        ))
+                            &self.scope,
+                            &active,
+                        )
                         .map_err(physical)?,
                 );
                 self.tickets.insert(demand.key().clone(), ticket);
@@ -1315,10 +1373,22 @@ mod native {
                 return Err(refusal("workspace terminal kind mismatch"));
             };
             let ticket = self.ticket(realization.reservation())?;
-            if ticket.repo_spec().as_ref() != &request.repo_spec {
-                return Err(refusal("workspace terminal spec differs from ticket"));
+            if ticket.repo_spec().as_ref() != &request.repo_spec
+                || &request.id.workspace != realization.reservation().workspace()
+                || &request.id.canonical_repo != realization.reservation().repository()
+            {
+                return Err(refusal(
+                    "workspace terminal identity or spec differs from ticket",
+                ));
             }
             let key = ticket.claim().key().clone();
+            let active = || runtime.repository_materializer.session_is_active(token);
+            self.command
+                .as_ref()
+                .ok_or_else(|| refusal("workspace command was consumed"))?
+                .validate_pending_terminal(realization, &self.scope, &active)
+                .map_err(physical)?;
+            self.bind_pending_root(runtime, token, realization.reservation())?;
             #[cfg(test)]
             runtime
                 .native_demand_sessions
@@ -1329,9 +1399,7 @@ mod native {
                 .ok_or_else(|| refusal("workspace command was consumed"))?;
             let (command, sealed) = runtime
                 .runtime
-                .block_on(command.finalize_workspace(request, &self.scope, &|| {
-                    runtime.repository_materializer.session_is_active(token)
-                }))
+                .block_on(command.finalize_workspace(request, &self.scope, &active))
                 .map_err(physical)?;
             self.command = Some(command);
             #[cfg(test)]

@@ -15,6 +15,7 @@ use super::super::mount_lease::RepositoryMountLease;
 use super::super::mount_lease::domain::NativeMountDomain;
 use super::super::mount_lease::quota::VerifiedProcessQuota;
 use super::*;
+use crate::runtime::repository_io::reservations::SourceRootClaim;
 
 struct RetirementState {
     counts: std::sync::Mutex<RetirementCounts>,
@@ -234,6 +235,8 @@ impl CreditedEpoch {
 }
 struct NativeRootSlot {
     reservation: Arc<RepositoryWorkspaceReservation>,
+    // A logical reservation has no file or mount lease until its first use.
+    pending_claim: Option<Arc<SourceRootClaim>>,
     progress: Option<RepositoryWorkspaceProgress>,
     initial: Option<InitialRepositoryMount>,
     lease: Option<RepositoryMountLease>,
@@ -586,12 +589,12 @@ impl RepositoryWorkspaceCommand {
         comparison: &mut ViewComparison<'_>,
     ) -> Result<(), PhysicalRootError> {
         self.check_scope(scope, active)?;
-        let slot = self.root_slot(request.reservation())?;
-        if self.roots[slot].progress.is_none() {
+        let slot = self.reservation_slot(request.reservation())?;
+        if self.roots[slot].progress.is_none() && self.roots[slot].pending_claim.is_none() {
             return Err(PhysicalRootError::Reservation);
         }
         comparison.prepare_workspace_coverage()?;
-        let mut bodies = self.request_body_candidates(request, scope, active)?;
+        let mut bodies = self.request_body_candidates_at(slot, request, scope, active)?;
         let storage = request
             .body_covered_storage_partition()
             .map_err(PhysicalRootError::Protocol)?;
@@ -728,51 +731,82 @@ impl RepositoryWorkspaceCommand {
         )?;
         check(scope, active)
     }
-    /// Refuse foreign initialization before creating a helper or backing root.
-    pub(in crate::runtime::repository_physical_root) fn check_initialization(
-        &self,
-        reservation: &RepositoryWorkspaceReservation,
-        claim: &crate::runtime::repository_io::reservations::SourceRootClaim,
-        resources: &Arc<RepositoryRootResources>,
+    /// Publish only the logical path and its empty initial state.
+    pub(in crate::runtime) fn reserve_claimed_root(
+        self,
+        reservation: Arc<RepositoryWorkspaceReservation>,
+        claim: Arc<SourceRootClaim>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-    ) -> Result<(), PhysicalRootError> {
+    ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
-        if !Arc::ptr_eq(&self.resources, resources)
-            || !claim.belongs_to(resources)
-            || !claim.matches_reservation(reservation)
-        {
+        if !claim.belongs_to(&self.resources) || !claim.matches_reservation(&reservation) {
             return Err(PhysicalRootError::Reservation);
         }
-        // Source snapshots occupy the same native root capacity but have no
-        // General transcript. Refuse before bootstrap, independently of the
-        // metadata-derived history budget checked below.
-        if self
-            .roots
-            .len()
-            .checked_add(self.source_slots.len())
-            .ok_or(PhysicalRootError::Resource)?
-            >= self.max_roots
-        {
-            return Err(PhysicalRootError::Resource);
-        }
-        // Initial root mode changes no storage forecast. Actual root metadata
-        // and the same admission are verified again when ownership returns.
-        self.check_epoch_body_coverage(scope, active)?;
-        self.epoch()
-            .reserve_body_covered_storage_partition(reservation, 0o755)
-            .map_err(PhysicalRootError::Protocol)?
-            .owned_bytes();
-        Ok(())
+        // Matches the installed InitializeArchive mount plan. Binding checks
+        // the actual initial mode and complete tree against this transcript.
+        self.register_root_slot(reservation, 0o755, Some(claim), scope, active)
     }
-    fn root_slot(
+    fn reservation_slot(
         &self,
         reservation: &RepositoryWorkspaceReservation,
     ) -> Result<usize, PhysicalRootError> {
         self.roots
             .iter()
-            .position(|slot| slot.reservation.as_ref() == reservation && slot.progress.is_some())
+            .position(|slot| slot.reservation.as_ref() == reservation)
             .ok_or(PhysicalRootError::Reservation)
+    }
+    fn root_slot(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+    ) -> Result<usize, PhysicalRootError> {
+        let slot = self.reservation_slot(reservation)?;
+        self.roots[slot]
+            .progress
+            .is_some()
+            .then_some(slot)
+            .ok_or(PhysicalRootError::Reservation)
+    }
+    pub(in crate::runtime::repository_physical_root) fn pending_claim(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<&Arc<SourceRootClaim>>, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        let slot = &self.roots[self.reservation_slot(reservation)?];
+        if slot.progress.is_none() && slot.pending_claim.is_none() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(slot.pending_claim.as_ref())
+    }
+    pub(in crate::runtime) fn root_binding_needed(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+    ) -> Result<bool, PhysicalRootError> {
+        Ok(self.roots[self.reservation_slot(reservation)?]
+            .pending_claim
+            .is_some())
+    }
+    pub(in crate::runtime) fn validate_pending_terminal(
+        &self,
+        realization: &slug_bzlmod_v2::RepositoryWorkspaceRealization,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        if self
+            .pending_claim(realization.reservation(), scope, active)?
+            .is_some()
+            && !self
+                .epoch()
+                .transcripts()
+                .is_some_and(|transcripts| transcripts.contains(realization.transcript()))
+        {
+            return Err(PhysicalRootError::Protocol(
+                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+            ));
+        }
+        Ok(())
     }
     fn compare_transcript(&self, slot: usize) -> Result<(), PhysicalRootError> {
         let native = self.roots[slot]
@@ -825,12 +859,11 @@ impl RepositoryWorkspaceCommand {
         }
         Ok(())
     }
-    /// The initialized seed owns the same prepaid backing and has never executed
-    /// a payload. It remains command-owned through deterministic mutations.
-    pub(in crate::runtime::repository_physical_root) fn reserve_root(
+    fn register_root_slot(
         mut self,
-        builder: RepositoryPhysicalRootBuilder,
-        initial: InitialRepositoryMount,
+        reservation: Arc<RepositoryWorkspaceReservation>,
+        root_mode: u16,
+        pending_claim: Option<Arc<SourceRootClaim>>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
@@ -844,8 +877,74 @@ impl RepositoryWorkspaceCommand {
         {
             return Err(PhysicalRootError::Resource);
         }
-        if !Arc::ptr_eq(&self.resources, &builder.resources) {
-            return Err(PhysicalRootError::Resource);
+        self.check_epoch_body_coverage(scope, active)?;
+        let forecast = self
+            .epoch()
+            .reserve_body_covered_epoch_transition(&reservation, root_mode)
+            .map_err(PhysicalRootError::Protocol)?;
+        let body_ledger = NativeBodyLedger::new(&self.resources, scope, &reservation, active)?;
+        self.grow_roots()?;
+        self.epoch.replace(&self.resources, forecast, |epoch| {
+            epoch.reserve(reservation.clone(), root_mode)
+        })?;
+        self.roots.push(NativeRootSlot {
+            reservation,
+            pending_claim,
+            progress: None,
+            initial: None,
+            lease: None,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            process_view: None,
+            body_ledger,
+        });
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) fn reserve_root(
+        self,
+        builder: RepositoryPhysicalRootBuilder,
+        initial: InitialRepositoryMount,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
+        let root_mode = (RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?
+            .root_stat()?
+            .st_mode
+            & 0o7777) as u16;
+        self.register_root_slot(builder.reservation.clone(), root_mode, None, scope, active)?
+            .attach_initialized_root(builder, initial, scope, active)
+    }
+
+    /// Bind the actual empty seed to the already published reservation.
+    pub(in crate::runtime::repository_physical_root) fn bind_initialized_root(
+        self,
+        builder: RepositoryPhysicalRootBuilder,
+        initial: InitialRepositoryMount,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
+        if self
+            .pending_claim(&builder.reservation, scope, active)?
+            .is_none()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        self.attach_initialized_root(builder, initial, scope, active)
+    }
+
+    fn attach_initialized_root(
+        mut self,
+        builder: RepositoryPhysicalRootBuilder,
+        initial: InitialRepositoryMount,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        let slot = self.reservation_slot(&builder.reservation)?;
+        if !Arc::ptr_eq(&self.resources, &builder.resources) || self.roots[slot].progress.is_some()
+        {
+            return Err(PhysicalRootError::Reservation);
         }
         let _scratch = self.resources.reserve(IO_SCRATCH, 0, 0)?;
         initial
@@ -864,31 +963,16 @@ impl RepositoryWorkspaceCommand {
             None => NativeMountDomain::from_initial(&builder, &initial, scope, active)
                 .map_err(PhysicalRootError::mount)?,
         };
-        let reservation = builder.reservation.clone();
-        let root_mode = (RootIo::new(&builder.file, io_limits(builder.mode, &reservation))?
-            .root_stat()?
-            .st_mode
-            & 0o7777) as u16;
-        self.check_epoch_body_coverage(scope, active)?;
-        let forecast = self
-            .epoch()
-            .reserve_body_covered_epoch_transition(&reservation, root_mode)
-            .map_err(PhysicalRootError::Protocol)?;
-        let progress = RepositoryWorkspaceProgress::new(builder, scope, active)?;
-        let body_ledger = progress.body_ledger().clone();
-        self.grow_roots()?;
-        self.epoch.replace(&self.resources, forecast, |epoch| {
-            epoch.reserve(reservation.clone(), root_mode)
-        })?;
-        self.roots.push(NativeRootSlot {
-            reservation,
-            progress: Some(progress),
-            initial: Some(initial),
-            lease: None,
-            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            process_view: None,
-            body_ledger,
-        });
+        let progress = RepositoryWorkspaceProgress::from_empty_root(
+            builder,
+            self.roots[slot].body_ledger.clone(),
+            scope,
+            active,
+        )?;
+        self.roots[slot].progress = Some(progress);
+        self.compare_transcript(slot)?;
+        self.roots[slot].pending_claim = None;
+        self.roots[slot].initial = Some(initial);
         self.mount_domain = Some(domain);
         Ok(self)
     }

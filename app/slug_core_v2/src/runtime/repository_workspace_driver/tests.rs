@@ -765,13 +765,14 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
 }
 
 #[test]
-#[ignore = "actual claimed root then malformed full frontier before any new setup; finite native supervisor required"]
+#[ignore = "claimed reservation and malformed full frontier before any helper launch"]
 fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_setup() {
     use slug_bzlmod_v2::RepositoryWorkspaceOperation;
     use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
     use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
     use slug_bzlmod_v2::RepositoryWorkspaceResult;
     use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+    use slug_bzlmod_v2::source_preparation::RepositoryMaterializationRequestId;
     let fixture = selected_tool_source::tests::Fixture::new(ORIGINAL);
     let mut runtime = scoped(fixture.workspace.path());
     let resources = bank();
@@ -823,8 +824,11 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
         .transcripts()
         .unwrap()[0]
         .clone();
-    let foreign = RepositoryWorkspaceTranscript::new(initial.reservation().clone(), 0o700)
-        .unwrap()
+    assert_eq!(resources.snapshot().native_fds, 0);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
+    let foreign_transcript =
+        RepositoryWorkspaceTranscript::new(initial.reservation().clone(), 0o700).unwrap();
+    let foreign = foreign_transcript
         .request(RepositoryWorkspaceOperation::Exists("absent".into()))
         .unwrap();
     let first = initial
@@ -864,6 +868,22 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
         assert_eq!(resources.snapshot().peak_native_fds, before.peak_native_fds);
         assert_eq!(resources.snapshot().backing_bytes, before.backing_bytes);
     }
+    let before = resources.snapshot();
+    let foreign_terminal =
+        slug_bzlmod_v2::SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+            id: RepositoryMaterializationRequestId {
+                workspace: normalized,
+                canonical_repo: initial.reservation().repository().clone(),
+            },
+            repo_spec: spec.as_ref().clone(),
+            kind: RepositoryMaterializationKind::GeneralWorkspace(
+                foreign_transcript.realize(0).unwrap(),
+            ),
+        });
+    assert!(guard.progress(&foreign_terminal).is_err());
+    assert_eq!(resources.snapshot().peak_native_fds, before.peak_native_fds);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
+
     drop(initial);
     guard.discard().unwrap();
     drop(guard);
@@ -934,49 +954,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         .unwrap();
     assert_eq!(transcripts.len(), 1);
     assert_eq!(transcripts[0].reservation().repository().as_str(), "first");
-    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
-
-    let request = transcripts[0]
-        .request(RepositoryWorkspaceOperation::File {
-            path: "out".into(),
-            body: RepositoryWorkspaceBody::from_arc(Arc::from(b"ready".as_slice())),
-            mode: 0o644,
-        })
-        .unwrap();
-    let operation = SourcePreparationNeeds::repository_workspace_operation(Arc::new(
-        RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
-    ));
-    assert!(matches!(
-        guard
-            .progress(&operation.try_union(&second).unwrap())
-            .unwrap(),
-        NativeDemandProgress::Workspaces
-    ));
-    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
-
-    let transcripts = guard
-        .command()
-        .current_workspace_epoch()
-        .transcripts()
-        .unwrap();
-    assert_eq!(transcripts.len(), 1);
-    let realization = transcripts[0].realize(1).unwrap();
-    let terminal = SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
-        id: RepositoryMaterializationRequestId {
-            workspace: normalized.clone(),
-            canonical_repo: realization.reservation().repository().clone(),
-        },
-        repo_spec: spec.as_ref().clone(),
-        kind: RepositoryMaterializationKind::GeneralWorkspace(realization),
-    });
-    assert!(matches!(
-        guard
-            .progress(&terminal.try_union(&second).unwrap())
-            .unwrap(),
-        NativeDemandProgress::Repositories
-    ));
-    let sealed = resources.snapshot().backing_bytes;
-    assert!(sealed > 0 && sealed < WRITABLE / 2);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
 
     assert!(matches!(
         guard.progress(&second).unwrap(),
@@ -989,9 +967,120 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         .unwrap();
     assert_eq!(transcripts.len(), 2);
     assert_eq!(transcripts[1].reservation().repository().as_str(), "second");
-    assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
+    let first_request = transcripts[0]
+        .request(RepositoryWorkspaceOperation::File {
+            path: "out".into(),
+            body: RepositoryWorkspaceBody::from_arc(Arc::from(b"ready".as_slice())),
+            mode: 0o644,
+        })
+        .unwrap();
+    let second_request = transcripts[1]
+        .request(RepositoryWorkspaceOperation::Exists("out".into()))
+        .unwrap();
+    let operation = |request| {
+        SourcePreparationNeeds::repository_workspace_operation(Arc::new(
+            RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
+        ))
+    };
+    let first_operation = operation(first_request);
+    let second_operation = operation(second_request);
+    assert!(matches!(
+        guard
+            .progress(&first_operation.try_union(&second_operation).unwrap())
+            .unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
 
-    drop(terminal);
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert_eq!(transcripts[0].records().len(), 1);
+    assert!(transcripts[1].records().is_empty());
+    let next_first = operation(
+        transcripts[0]
+            .request(RepositoryWorkspaceOperation::Exists("out".into()))
+            .unwrap(),
+    );
+    assert!(matches!(
+        guard
+            .progress(&second_operation.try_union(&next_first).unwrap())
+            .unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
+    let terminal = |realization: slug_bzlmod_v2::RepositoryWorkspaceRealization| {
+        SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+            id: RepositoryMaterializationRequestId {
+                workspace: normalized.clone(),
+                canonical_repo: realization.reservation().repository().clone(),
+            },
+            repo_spec: spec.as_ref().clone(),
+            kind: RepositoryMaterializationKind::GeneralWorkspace(realization),
+        })
+    };
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert!(transcripts[1].records().is_empty());
+    let first_terminal = terminal(transcripts[0].realize(2).unwrap());
+    assert!(matches!(
+        guard
+            .progress(&first_terminal.try_union(&second_operation).unwrap())
+            .unwrap(),
+        NativeDemandProgress::Repositories
+    ));
+    let sealed = resources.snapshot().backing_bytes;
+    assert!(sealed > 0 && sealed < WRITABLE / 2);
+
+    assert!(matches!(
+        guard.progress(&second_operation).unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
+    let second_terminal = terminal(transcripts[1].realize(1).unwrap());
+    assert!(matches!(
+        guard.progress(&second_terminal).unwrap(),
+        NativeDemandProgress::Repositories
+    ));
+
+    // A repository which issues no effects first binds its empty physical root
+    // on its authenticated terminal demand.
+    let sealed = resources.snapshot().backing_bytes;
+    assert!(matches!(
+        guard.progress(&reserve("third", 2)).unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    assert_eq!(resources.snapshot().backing_bytes, sealed);
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    let empty_terminal = terminal(transcripts[2].realize(0).unwrap());
+    assert!(matches!(
+        guard.progress(&empty_terminal).unwrap(),
+        NativeDemandProgress::Repositories
+    ));
+    assert!(resources.snapshot().backing_bytes > sealed);
+    assert!(resources.snapshot().backing_bytes < sealed + WRITABLE);
+
+    drop(empty_terminal);
+    drop(second_terminal);
+    drop(first_terminal);
+    drop(next_first);
+    drop(second_operation);
+    drop(first_operation);
     guard.discard().unwrap();
     drop(guard);
     drop(runtime);

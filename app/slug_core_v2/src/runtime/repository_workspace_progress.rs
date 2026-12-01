@@ -51,14 +51,27 @@ pub(super) struct RepositoryWorkspaceProgress {
     _control: resources::ResourceCredit,
 }
 impl RepositoryWorkspaceProgress {
-    /// Begins only with the actual empty Archive root. A caller cannot import
-    /// fabricated launch history or resume an unrelated physical generation.
+    #[cfg(test)]
     pub(super) fn new(
         builder: RepositoryPhysicalRootBuilder,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
+        let body_ledger =
+            NativeBodyLedger::new(&builder.resources, scope, &builder.reservation, active)?;
+        Self::from_empty_root(builder, body_ledger, scope, active)
+    }
+
+    /// Begins only with the actual empty Archive root. A caller cannot import
+    /// fabricated launch history or resume an unrelated physical generation.
+    pub(super) fn from_empty_root(
+        builder: RepositoryPhysicalRootBuilder,
+        body_ledger: Arc<NativeBodyLedger>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
         builder.check_origin(scope, active)?;
+        body_ledger.check_origin(&builder.resources, scope, &builder.reservation, active)?;
         if builder.mode != RepositoryWorkspaceMode::Archive {
             return Err(PhysicalRootError::Mode);
         }
@@ -79,8 +92,6 @@ impl RepositoryWorkspaceProgress {
             0,
             0,
         )?;
-        let body_ledger =
-            NativeBodyLedger::new(&builder.resources, scope, &builder.reservation, active)?;
         let transcript = RepositoryWorkspaceTranscript::new(builder.reservation.clone(), root_mode)
             .map_err(PhysicalRootError::Protocol)?;
         seal::verify(&io, transcript.current(), scope, active)?;
