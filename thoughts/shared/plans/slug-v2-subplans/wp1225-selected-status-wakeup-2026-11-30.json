@@ -1,0 +1,80 @@
+{
+  "base": "05a68e66e",
+  "class": "Slug-native readiness notification for the selected process supervisor",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "tests": {
+    "helper_policy_and_trace": 10,
+    "native_child_status": 1,
+    "native_owner_retirement": 2,
+    "original_pinned_hub": 1,
+    "native_child_status_repetition": 20
+  },
+  "scope": "Only PID1 uses the wakeup. The child starts with its normal mask. Original waitpid, authorization, cancellation, reap and deadline own all decisions.",
+  "fixture": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "qualification": "Original selected extension through its locked Query, Generate and published hub Query. The local test harness drives the installed image.",
+    "old_stock": {
+      "exit": 101,
+      "elapsed_ms": 27104,
+      "stage": "Generate work deadline"
+    },
+    "candidate": {
+      "exit": 0,
+      "elapsed_ms": 17195,
+      "image_sha256": "6734fc5ef496f9c293d2bc46d334dfa031e9cd05b65a3eba55f94fdfae990c8c",
+      "published_files": 222,
+      "query_labels": 219,
+      "publish_elapsed_ms": 17084
+    }
+  },
+  "open": "The rare earlier stage 21 EPERM remains unattributed. Full configured self-query and General production activation remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/selected-status-wakeup-hub.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "pinned/selected-status-wakeup-hub.stdout": [
+      710,
+      "e409215d6c8175fcf52ca79168f4ef286793860092b567f05e695a62848ab47b"
+    ],
+    "pinned/stock-layered-hub.stderr": [
+      344,
+      "b316c6397bde611fa906022cb9edc6b433a980628da5b841f858ba933bc70b93"
+    ],
+    "pinned/stock-layered-hub.stdout": [
+      664,
+      "2b4bc26b69a5a530cf72ca32c96adeb403572cb77876a1b6f686e53c9d54d919"
+    ],
+    "selected-status-wakeup.8QDcEE/helper-policy.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "selected-status-wakeup.8QDcEE/helper-policy.stdout": [
+      3424,
+      "8207368b71fc374eef61777a7ada51ca74715127d0c871a63d2a0ea2b88ca42f"
+    ],
+    "selected-status-wakeup.8QDcEE/kernel-wakeup.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "selected-status-wakeup.8QDcEE/kernel-wakeup.stdout": [
+      258,
+      "28c86d849938ed38134df237281d99900d417bf47618f2747e5ec41d55258bbf"
+    ],
+    "selected-status-wakeup.8QDcEE/owner-retirement.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "selected-status-wakeup.8QDcEE/owner-retirement.stdout": [
+      428,
+      "edaf4ce7b899b360dea200af408155f051902baef3846a7eafecbe7e1409165a"
+    ],
+    "selected-status-wakeup.8QDcEE/repeated-kernel-wakeup.stdout": [
+      70,
+      "02dd02543299e884795685d34f58e833ee31dfd74aa695371c2df785869615af"
+    ]
+  },
+  "native_test_setup": "Fresh private user/PID namespaces. Block SIGCHLD at libtest exec so its main thread cannot consume the notification intended for the tracer."
+}

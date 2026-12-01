@@ -30,9 +30,13 @@ Keep full-seal checks for both lower layers and unchanged rooted broker checks
 for the combined tree. [Installed composition][runtime-layers] verifies both
 sealed roots, read-only bytes, mount identity and resource release after reap.
 
-The [authenticated replay][runtime-replay] passed the synthetic stock fixture
-and the pinned write gate with the wakeup candidate. Stock pinned Generate
-still times out. Earlier General replay exhausted the source write cap.
+The [authenticated replay][runtime-replay] passed the synthetic fixture.
+Use a private PID1 SIGCHLD wakeup for the selected tracer. Block before fork,
+reset the payload mask, and open after listener handoff using a freed slot.
+Waitpid still owns status and reap. Coalesced or unavailable notifications
+keep the finite poll on the original clock. O3 Query, Generate and hub
+publication pass. The earlier rare stage 21 EPERM remains unattributed.
+[Waking and reaping evidence][selected-status-wakeup]
 
 The [write attribution][runtime-backing] identifies a second materialization
 of the same Rust archive under a different repository identity. Reusing the
@@ -61,9 +65,8 @@ inode. Sparse replay retains its lower only for the same tool instance set.
 Fresh scratch and complete copy remain available on a layout mismatch.
 
 Qualify changed or missing rows, foreign replay, premature scope closure,
-undeclared sibling mounts and last-owner release with actual payloads. Stock
-Generate still times out. With the local wakeup candidate, Query and Generate
-complete, and cquery's repeated nightly Rust archive reaches the 512 MiB
+undeclared sibling mounts and last-owner release with actual payloads.
+After Query and Generate, cquery's repeated nightly Rust archive reaches the 512 MiB
 retained-memory limit at 1,599,509,676 written bytes. The refusal comes from
 the complete successor epoch forecast in `RepositoryWorkspaceCommand::publish`
 while the old epoch still owns its credit.
@@ -106,6 +109,7 @@ offline input and sealed-root ownership alongside write and history admission.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
+[selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
 [runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
 [runtime-placement]: wp1225-selected-native-tool-placement-2026-11-30.json
 [runtime-payload]: wp1225-selected-native-tool-payload-2026-11-30.json

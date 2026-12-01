@@ -221,7 +221,17 @@ fn kill_all() {
     unsafe { libc::kill(-1, libc::SIGKILL) };
 }
 
-fn block_child_exit() -> Option<libc::sigset_t> {
+pub(super) fn reset_child_status_disposition() -> io::Result<()> {
+    let mut disposition = unsafe { std::mem::zeroed::<libc::sigaction>() };
+    disposition.sa_sigaction = libc::SIG_DFL;
+    unsafe { libc::sigemptyset(&mut disposition.sa_mask) };
+    if unsafe { libc::sigaction(libc::SIGCHLD, &disposition, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn block_child_status() -> Option<libc::sigset_t> {
     let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
     unsafe {
         if libc::sigemptyset(&mut mask) == 0
@@ -235,17 +245,15 @@ fn block_child_exit() -> Option<libc::sigset_t> {
     }
 }
 
-fn child_exit_wakeup(mask: &libc::sigset_t) -> Option<OwnedFd> {
+pub(super) fn child_status_wakeup(mask: &libc::sigset_t) -> Option<OwnedFd> {
     let fd = unsafe { libc::signalfd(-1, mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
     if fd < 0 {
         return None;
     }
-    let wakeup = unsafe { OwnedFd::from_raw_fd(fd) };
-    // The installed policy admits only the slot vacated by the pipe writer.
-    (fd == CHILD_WAKE_FD).then_some(wakeup)
+    Some(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn consume_child_exit_wakeup(fd: i32) -> bool {
+pub(super) fn consume_child_status_wakeup(fd: i32) -> bool {
     let mut notification = std::mem::MaybeUninit::<libc::signalfd_siginfo>::uninit();
     let bytes = std::mem::size_of::<libc::signalfd_siginfo>();
     let count = unsafe { libc::read(fd, notification.as_mut_ptr().cast(), bytes) };
@@ -277,12 +285,7 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
     if Instant::now() >= deadline {
         return Err(failure(10, io::Error::from(io::ErrorKind::TimedOut)));
     }
-    let mut disposition = unsafe { std::mem::zeroed::<libc::sigaction>() };
-    disposition.sa_sigaction = libc::SIG_DFL;
-    unsafe { libc::sigemptyset(&mut disposition.sa_mask) };
-    checked(10, unsafe {
-        libc::sigaction(libc::SIGCHLD, &disposition, std::ptr::null_mut())
-    })?;
+    reset_child_status_disposition().map_err(|error| failure(10, error))?;
     let mut pair = [-1; 2];
     checked(10, unsafe {
         libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -294,7 +297,7 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
     }
     // Block before fork so even an early exit is pending when PID1 opens the
     // wakeup. The payload resets its mask before installing its own policy.
-    let child_exit_mask = block_child_exit();
+    let child_exit_mask = block_child_status();
     let main = unsafe { libc::fork() };
     if main < 0 {
         return Err(failure(10, io::Error::last_os_error()));
@@ -310,7 +313,11 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
     }
     drop(write);
     // Open after fork in PID1 alone, reusing the prepaid pipe writer slot.
-    let child_wakeup = child_exit_mask.as_ref().and_then(child_exit_wakeup);
+    // The supervisor policy admits only the slot vacated by the pipe writer.
+    let child_wakeup = child_exit_mask
+        .as_ref()
+        .and_then(child_status_wakeup)
+        .filter(|wakeup| wakeup.as_raw_fd() == CHILD_WAKE_FD);
     let mut wake_fd = child_wakeup.as_ref().map_or(-1, AsRawFd::as_raw_fd);
     // PID1 must not keep output writers alive or leak setup handles to payload.
     unsafe {
@@ -455,7 +462,7 @@ pub(super) fn execute(plan: &RunPlan, deadline: Instant) -> Result<()> {
             failed = Some((12, libc::EPIPE));
         }
         if polls[2].revents != 0
-            && (polls[2].revents & libc::POLLIN == 0 || !consume_child_exit_wakeup(wake_fd))
+            && (polls[2].revents & libc::POLLIN == 0 || !consume_child_status_wakeup(wake_fd))
         {
             // Keep the descriptor owned and fall back to the deadline poll.
             wake_fd = -1;

@@ -115,6 +115,8 @@ pub(super) fn run(
         SockFlag::SOCK_CLOEXEC,
     )
     .map_err(|error| at(error.into()))?;
+    supervisor::reset_child_status_disposition().map_err(at)?;
+    let child_status = supervisor::block_child_status();
     let mut group = match TraceGroup::fork(deadline, proc).map_err(at)? {
         ForkedTrace::Child => {
             drop(local);
@@ -135,12 +137,18 @@ pub(super) fn run(
     group
         .bind_listener(listener(local, &handoff, deadline).map_err(at)?)
         .map_err(at)?;
+    // The blocked signal can already be pending. Reuse a released bootstrap
+    // descriptor slot in PID 1 after the fork and listener handoff.
+    let wakeup = child_status
+        .as_ref()
+        .and_then(supervisor::child_status_wakeup);
     supervise(
         group,
         executable_fd,
         &plan.argv[0],
         &mut broker,
         &scratch,
+        wakeup,
         &plan.views,
     )
     .map_err(at)
@@ -168,6 +176,7 @@ fn supervise(
     executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
+    mut wakeup: Option<OwnedFd>,
     views: &[wire::ViewEntry],
 ) -> io::Result<i32> {
     let mut exec_entry = false;
@@ -186,7 +195,7 @@ fn supervise(
                         continue;
                     }
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                wait_for_trace_status(&mut wakeup);
             }
             Poll::Ready(TraceEvent::Initial(task)) if main.is_none() => {
                 main = Some(task);
@@ -346,6 +355,27 @@ fn supervise(
             Poll::Ready(TraceEvent::Reaped) => return terminal.ok_or_else(denied),
             _ => return Err(denied()),
         }
+    }
+}
+
+fn wait_for_trace_status(wakeup: &mut Option<OwnedFd>) {
+    let Some(fd) = wakeup.as_ref().map(AsRawFd::as_raw_fd) else {
+        std::thread::sleep(Duration::from_millis(1));
+        return;
+    };
+    let mut ready = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // The signal only schedules another waitpid. It never supplies status or
+    // authority, and the regular poll still handles a coalesced wakeup.
+    let count = unsafe { libc::poll(&mut ready, 1, 1) };
+    if (count < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+        || (count > 0
+            && (ready.revents & libc::POLLIN == 0 || !supervisor::consume_child_status_wakeup(fd)))
+    {
+        *wakeup = None;
     }
 }
 

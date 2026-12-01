@@ -1,6 +1,7 @@
 use std::ffi::CStr;
 use std::ffi::c_void;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use super::*;
@@ -276,6 +277,75 @@ fn retire_fixture_privileges() {
     assert_eq!(unsafe { libc::getpid() }, 1);
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
     super::super::setup::retire_privileges().unwrap();
+}
+
+#[test]
+#[ignore = "requires a fresh native user/PID namespace and env --block-signal=CHLD before libtest"]
+fn native_selected_trace_wakeup_leaves_stop_and_reap_to_waitpid() {
+    use super::super::supervisor;
+
+    // Production PID 1 is single-threaded. Libtest also has a main thread,
+    // which must inherit the block so it cannot consume this notification.
+    let mut inherited = MaybeUninit::<libc::sigset_t>::uninit();
+    assert_eq!(
+        unsafe { libc::sigprocmask(libc::SIG_SETMASK, std::ptr::null(), inherited.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { libc::sigismember(inherited.as_ptr(), libc::SIGCHLD) },
+        1
+    );
+    retire_fixture_privileges();
+    supervisor::reset_child_status_disposition().unwrap();
+    let mask = supervisor::block_child_status().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
+        ForkedTrace::Child => {
+            if supervisor::reset_child_signals().is_ok() && stop_for_parent().is_ok() {
+                unsafe { libc::syscall(libc::SYS_exit, 17) };
+            }
+            unsafe { libc::_exit(125) }
+        }
+        ForkedTrace::Parent(group) => group,
+    };
+    let wakeup = supervisor::child_status_wakeup(&mask).unwrap();
+    let mut ready = libc::pollfd {
+        fd: wakeup.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut wait = || {
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        assert_eq!(ready.revents, libc::POLLIN);
+        assert!(supervisor::consume_child_status_wakeup(ready.fd));
+    };
+
+    wait();
+    let TraceEvent::Initial(task) = next_event(&mut group) else {
+        panic!("expected the initial trace stop");
+    };
+    assert!(group.resume(task, false).unwrap().is_ready());
+    wait();
+    let TraceEvent::SyscallEntry(entry_task) = next_event(&mut group) else {
+        panic!("expected the exit syscall entry");
+    };
+    assert_eq!(entry_task, task);
+    let entry = take_entry(&mut group, task);
+    assert_eq!(entry.call().number, libc::SYS_exit as u32);
+    entry.allow().unwrap();
+    wait();
+    let TraceEvent::Exit {
+        task: exited,
+        status,
+        ..
+    } = next_event(&mut group)
+    else {
+        panic!("expected the tracee exit");
+    };
+    assert_eq!(exited, task);
+    assert!(libc::WIFEXITED(status));
+    assert_eq!(libc::WEXITSTATUS(status), 17);
+    assert!(matches!(next_event(&mut group), TraceEvent::Reaped));
 }
 
 #[test]
