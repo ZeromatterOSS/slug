@@ -28,7 +28,8 @@ recorded body. [Locked Query and Generate][query-preparation] pass.
 [Function-owner admission][function-owner-admission] charges actual rows.
 The [bounded catalog memo][catalog-memo] addresses the intermittent registered
 toolchain refusal under the 64 MiB cap. The [descriptor memo][descriptor-memo]
-grows for distinct allocations and retains every ordinal. The [configured
+grows for distinct allocations. [Reference tables][reference-tables] admit
+scratch on first use of each descriptor and retain every ordinal. The [configured
 census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
 DICE workers. [Focused
 lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cutoff]
@@ -199,6 +200,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
 [descriptor-memo]: wp1225-function-owner-descriptor-memo.json
+[reference-tables]: wp1225-function-owner-reference-tables.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json

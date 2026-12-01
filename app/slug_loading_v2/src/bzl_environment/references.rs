@@ -304,49 +304,27 @@ impl EnvironmentReferencePlan {
         base: Budget,
         owner: PeakOwner,
     ) -> Result<Self, String> {
+        let table_work = PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work);
         let mut count = 0usize;
         for _ in envs.clone() {
-            work.charge_with_context(
-                PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                1,
-                0,
-            )?;
+            work.charge_with_context(table_work, 1, 0)?;
             count = count.checked_add(1).ok_or_else(|| {
-                crate::bzl_module::semantic_evaluation::budget::limit_with_context(
-                    PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                )
+                crate::bzl_module::semantic_evaluation::budget::limit_with_context(table_work)
             })?;
         }
-        // Prepay the constructor arrays, indexes and guards. The actual
-        // descriptor memo prepays both map headers and its key scratch here.
+        // Every occurrence needs its ordinal. Only new descriptor allocations
+        // can extend the distinct-entry tables, so prepay their headers here.
         let mut scratch = Budget::default();
+        scratch.charge_with_context(table_work, count, 0)?;
+        scratch.array_with_context::<Payload>(table_work, 0)?;
+        scratch.array_with_context::<Descriptor>(table_work, 0)?;
+        scratch.array_with_context::<usize>(table_work, count.saturating_mul(10))?;
         scratch.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count,
-            count.saturating_mul(4096),
-        )?;
-        scratch.array_with_context::<Payload>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(5),
-        )?;
-        scratch.array_with_context::<Descriptor>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(5),
-        )?;
-        scratch.array_with_context::<usize>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(10),
-        )?;
-        scratch.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
+            table_work,
             1,
             2 * size_of::<SmallMap<usize, usize>>() + size_of::<Hashed<usize>>(),
         )?;
-        work.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            scratch.records,
-            scratch.bytes,
-        )?;
+        work.charge_with_context(table_work, scratch.records, scratch.bytes)?;
         let mut local = table_budget(
             count,
             PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Local),
@@ -374,7 +352,11 @@ impl EnvironmentReferencePlan {
         // foreign-equal noncanonical descriptors: allocation keys cannot ABA.
         // Nothing pointer-based survives in the completed semantic plan.
         let mut successful_descriptors = SmallMap::<usize, usize>::new();
-        let table_work = PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work);
+        let descriptor_work = PeakContext::new(
+            owner,
+            PeakPhase::ReferenceDescriptorStorage,
+            FirstLedger::Work,
+        );
         let memo_commit =
             PeakContext::new(owner, PeakPhase::ReferenceMemoCommit, FirstLedger::Work);
         for env in envs {
@@ -403,6 +385,14 @@ impl EnvironmentReferencePlan {
             let own = env.local_budget();
             // A memo miss is exactly a first actual allocation encounter. Equal
             // foreign descriptors still pay/retain their complete own storage.
+            // Each distinct descriptor can add at most one row to each of the
+            // payload, descriptor and index tables. Keep the full allowance
+            // for their growth and final storage.
+            work.charge_with_context(
+                descriptor_work,
+                0,
+                4096 + 5 * size_of::<Payload>() + 5 * size_of::<Descriptor>(),
+            )?;
             physical.charge_with_context(
                 PeakContext::new(
                     owner,
@@ -1094,10 +1084,8 @@ mod tests {
         let once = EnvironmentReferencePlan::prepare([&a.inputs].into_iter()).unwrap();
         let inputs = std::iter::repeat_n(&a.inputs, 476);
         let plan = EnvironmentReferencePlan::prepare(inputs.clone()).unwrap();
-        // Incoming references still pay for their ordinal and the existing
-        // constructor tables, but these visits share one physical memo key.
-        let per_reference =
-            4096 + 5 * size_of::<Payload>() + 5 * size_of::<Descriptor>() + 10 * size_of::<usize>();
+        // Only the occurrence-sized arrays grow with repeated references.
+        let per_reference = 10 * size_of::<usize>();
         let work_bytes = once.construction.bytes + 475 * per_reference;
         let base = Budget {
             bytes: BYTE_LIMIT - plan.physical.bytes - work_bytes,

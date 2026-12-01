@@ -1,0 +1,252 @@
+{
+  "base": "12d222c30aa9faff5c394ed45cf1b1e53731b435",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-function-owner-descriptor-memo.json",
+  "scope": "Exact pinned Git crate. Locked nightly-2025-09-14 O3. Original 27-second work and 3-second cleanup. Native Archive progress stays serial. Sixteen DICE workers are diagnostic.",
+  "contract": "Prepay occurrence arrays and every visit. Admit payload, descriptor and comparison table scratch at the first actual descriptor allocation. Retain every ordinal, full equality, foreign allocation charges and the 64 MiB limit.",
+  "regression_control": {
+    "exit": 101,
+    "selected": 1,
+    "passed": 0,
+    "reason": "The O3 occurrence-sized constructor scratch refuses the exact peak for 476 visits to one descriptor.",
+    "stdout": [
+      1043,
+      "e6ac07b50b1a8eaf6e8568b7953fc6fdaf1f8f4fdf19b666bd5c81d39c15322f"
+    ]
+  },
+  "ordinary_o3": {
+    "slug_loading_v2": {
+      "selected": 171,
+      "passed": 171,
+      "selection_sha256": "9ae91ec03e377b55648111ace38ff4847ab380dd4d818451cb1e7d04d1a7306e",
+      "stdout": [
+        299,
+        "7f3ca6debed83a9148e8314f7139d105879bb912958d4cae0793144b9be15ae1"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "selected": 4,
+      "passed": 4,
+      "selection_sha256": "59afbf00a846c8307a4376096bcaba817058b4fa629a5b97645f4c1a4ca8b65f",
+      "stdout": [
+        120,
+        "de791ca4c55af43814fcc85324a102b0753c3c3098a04e48256312d35984dc45"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "installed_o3": {
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_loading_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "sha256": "230c8852caf1385518e3088f8460a3f2e667d14baab782764e7cab81d699dce2",
+    "checks": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies"
+    ]
+  },
+  "reference_table_columns": [
+    "reference_visits",
+    "distinct_allocations",
+    "occurrence_backing_bytes",
+    "prior_descriptor_scratch_bytes",
+    "admitted_descriptor_scratch_bytes",
+    "total_constructor_work_bytes",
+    "total_constructor_work_records"
+  ],
+  "owner_admission_columns": [
+    "rows",
+    "references",
+    "retained_bytes",
+    "construction_bytes"
+  ],
+  "isolated_registration": {
+    "exit": 0,
+    "elapsed_ms": 3557,
+    "reference_tables_476": [
+      [
+        476,
+        1,
+        38080,
+        2044896,
+        4296,
+        8312152,
+        43480
+      ]
+    ],
+    "owner_admission": [
+      [
+        118,
+        476,
+        56661621,
+        8312428
+      ]
+    ],
+    "stdout": [
+      300,
+      "d14ad38d19ef8a069c8e332dfc674720b339a64c4847bc2439845b48f742a4f8"
+    ],
+    "stderr": [
+      365,
+      "1b0120106eb91d645f26736df02dc868dcaf5ef4444853782b2667869df6ce1c"
+    ],
+    "registered_labels": 283
+  },
+  "configured": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27358,
+      "reference_tables_476": [
+        [
+          476,
+          1,
+          38080,
+          2044896,
+          4296,
+          8316244,
+          43480
+        ]
+      ],
+      "owner_admission": [
+        [
+          118,
+          476,
+          56736745,
+          8316520
+        ]
+      ],
+      "stdout": [
+        809,
+        "6ed4b4022b7f31ba8bec9ef928dda8e97bbd8755eab29c8935eebab5c9933f5c"
+      ],
+      "stderr": [
+        8929,
+        "fc1e603a3fe018f6c0cfaf5d0562664127ce5264b4152bd0ee5f57be75bd4012"
+      ],
+      "adopted_crates": 41,
+      "terminal_stage": "graph",
+      "provider_rows": 0,
+      "terminal": "SourceService(WorkDeadline)"
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27350,
+      "reference_tables_476": [
+        [
+          476,
+          1,
+          38080,
+          2044896,
+          4296,
+          8317267,
+          43480
+        ]
+      ],
+      "owner_admission": [
+        [
+          118,
+          476,
+          56755526,
+          8317543
+        ]
+      ],
+      "stdout": [
+        809,
+        "6295feccc6fb4251a1b1b8625d64c2e68e141fd7451b6214e1a310574d8ab14e"
+      ],
+      "stderr": [
+        8387,
+        "018e0e31a19c9ab0f9beae984d7f8c5fdf4216590e35bee9d067922a5b4a9bcf"
+      ],
+      "adopted_crates": 54,
+      "terminal_stage": "graph",
+      "provider_rows": 0,
+      "terminal": "SourceService(WorkDeadline)"
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/native-process-clock.OCVbYI",
+  "previous_sample": {
+    "terminal": "Analysis(AnalysisError { kind: Registration(toolchains registration row 56: CanonicalPackage: Bzl //kotlin/internal:toolchains.bzl @@rules_kotlin+//kotlin/internal:toolchains.bzl: ExternalBzl: Child @rules_java//java:defs.bzl: ExternalBzl: Evaluation: semantic preparation joint peak: semantic .bzl evaluation input resource limit (logical_records=51005 logical_bytes=56793088 scratch_records=44915 scratch_bytes=10360129 extra_bytes=0 owner=function-owner phase=native-transfer first_ledger=native-retained)) })",
+    "excess_bytes": 44353,
+    "stderr": [
+      11855,
+      "3b875632ac6c641c1bef3d642608c3b3138cfc42d78b57b8444e56aae36bc1ec"
+    ]
+  },
+  "candidate_sample": {
+    "exit": 101,
+    "elapsed_ms": 27404,
+    "reference_tables_476": [
+      [
+        476,
+        1,
+        38080,
+        2044896,
+        4296,
+        8320336,
+        43480
+      ]
+    ],
+    "owner_admission": [
+      [
+        118,
+        476,
+        56811869,
+        8320612
+      ]
+    ],
+    "stdout": [
+      809,
+      "d0d2333a341769bd3465c656621d500e34d8b1f4b5162fff5c81e082eee7fb66"
+    ],
+    "stderr": [
+      8425,
+      "53e9d827c61f94d696a38b9e5e1a6e5c28836ba8a9a480e8ef7569defc626e78"
+    ],
+    "adopted_crates": 53,
+    "terminal_stage": "graph",
+    "provider_rows": 0,
+    "terminal": "SourceService(WorkDeadline)",
+    "samples": 2405,
+    "leading_leaves": [
+      [
+        "libc.so.6 / __memmove_avx512_unaligned_erms",
+        230
+      ],
+      [
+        "<std::path::PathBuf as core::hash::Hash>::hash",
+        175
+      ],
+      [
+        "hashbrown::raw::inner::RawTable<T,A>::reserve_rehash",
+        99
+      ],
+      [
+        "libc.so.6 / __memcmp_evex_movbe",
+        91
+      ],
+      [
+        "hashbrown::table::HashTable<T,A>::find",
+        87
+      ],
+      [
+        "libc.so.6 / _int_malloc",
+        81
+      ]
+    ],
+    "method": "99 Hz userspace CPU samples with 250 ms boundary guards. The exact unsampled lanes are the gate."
+  }
+}

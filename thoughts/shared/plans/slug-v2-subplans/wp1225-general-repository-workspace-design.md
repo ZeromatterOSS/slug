@@ -443,6 +443,13 @@ at the function-owner reference payload storage forecast. The bounded
 allocation. The pinned 476-reference owner uses one distinct memo entry.
 Both configured reruns admit the owner and reach the original work deadline.
 
+[Reference table scratch][reference-tables] applies the constructor's full
+per-descriptor allowance when a distinct descriptor first reaches the tables.
+Every occurrence pays for its ordinal and lookup. Both configured reruns
+admit Kotlin registration with 2 MB of joint forecast headroom. The sampled
+run reaches the graph deadline, with copying, path hashing and table growth
+among the leading CPU samples. The pinned provider comparison remains open.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -523,6 +530,7 @@ Both configured reruns admit the owner and reach the original work deadline.
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
 [descriptor-memo]: wp1225-function-owner-descriptor-memo.json
+[reference-tables]: wp1225-function-owner-reference-tables.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json
