@@ -21,18 +21,18 @@ impl PathObservationEpoch {
                     // Allocate before taking any LEFT owner. Returned errors
                     // have already been ruled out by the complete plan pass.
                     let mut merged = SmallMap::with_capacity(capacity);
-                    let mut left = std::mem::take(map).into_iter().peekable();
-                    let mut right = other.observations.iter().peekable();
+                    let mut left = std::mem::take(map).into_iter_hashed().peekable();
+                    let mut right = other.observations.iter_hashed().peekable();
                     // Both epochs are sorted and unique. The merge emits one
                     // row per key, keeping the exact left row on equality.
                     while let (Some((left_demand, _)), Some((right_demand, _))) =
                         (left.peek(), right.peek())
                     {
-                        let row = match left_demand.cmp(right_demand) {
+                        let row = match left_demand.key().cmp(right_demand.key()) {
                             Ordering::Less => left.next().expect("peeked left row"),
                             Ordering::Greater => {
                                 let (demand, result) = right.next().expect("peeked right row");
-                                (demand.dupe(), result.dupe())
+                                (demand.cloned(), result.dupe())
                             }
                             Ordering::Equal => {
                                 right.next();
@@ -40,22 +40,22 @@ impl PathObservationEpoch {
                                     .expect("equal demand retains the complete left row")
                             }
                         };
-                        merged.insert_unique_unchecked(row.0, row.1);
+                        merged.insert_hashed_unique_unchecked(row.0, row.1);
                         #[cfg(test)]
                         assignment_inserted_for_test();
                     }
                     for (demand, result) in left {
-                        merged.insert_unique_unchecked(demand, result);
+                        merged.insert_hashed_unique_unchecked(demand, result);
                         #[cfg(test)]
                         assignment_inserted_for_test();
                     }
                     for (demand, result) in right {
-                        merged.insert_unique_unchecked(demand.dupe(), result.dupe());
+                        merged.insert_hashed_unique_unchecked(demand.cloned(), result.dupe());
                         #[cfg(test)]
                         assignment_inserted_for_test();
                     }
                     debug_assert_eq!(merged.len(), capacity);
-                    *map = SortedMap::from(merged);
+                    *map = SortedMap::from_presorted(merged);
                 } else {
                     // Shared/Weak maps retain the original clone-growth path,
                     // using this plan without a second validation/allocation.
@@ -95,10 +95,10 @@ impl PathObservationEpoch {
 
     fn union_growth(&self, other: &Self, capacity: usize) -> Self {
         let mut merged = SmallMap::with_capacity(capacity);
-        let mut left = self.observations.iter().peekable();
-        let mut right = other.observations.iter().peekable();
+        let mut left = self.observations.iter_hashed().peekable();
+        let mut right = other.observations.iter_hashed().peekable();
         while let (Some((left_demand, _)), Some((right_demand, _))) = (left.peek(), right.peek()) {
-            let row = match left_demand.cmp(right_demand) {
+            let row = match left_demand.key().cmp(right_demand.key()) {
                 Ordering::Less => left.next().expect("peeked left row"),
                 Ordering::Greater => right.next().expect("peeked right row"),
                 Ordering::Equal => {
@@ -107,16 +107,14 @@ impl PathObservationEpoch {
                         .expect("equal demand retains the complete left row")
                 }
             };
-            merged.insert_unique_unchecked(row.0.dupe(), row.1.dupe());
+            merged.insert_hashed_unique_unchecked(row.0.cloned(), row.1.dupe());
         }
         for (demand, result) in left.chain(right) {
-            merged.insert_unique_unchecked(demand.dupe(), result.dupe());
+            merged.insert_hashed_unique_unchecked(demand.cloned(), result.dupe());
         }
         debug_assert_eq!(merged.len(), capacity);
-        // SortedMap's existing sorted-key guard avoids sorting/reindexing this
-        // already ordered map. There is no intermediate concatenation Vec.
         Self {
-            observations: Arc::new(SortedMap::from(merged)),
+            observations: Arc::new(SortedMap::from_presorted(merged)),
         }
     }
 }

@@ -72,6 +72,8 @@ sealed-file comparison and workspace realization. [Packed-body digests][packed-s
 share SHA-256 on the same immutable allocation and keep full native verification.
 [Native sealing][native-workspace-digest] derives the existing v2 workspace
 digest from its verified file reads using the [matched stream][distinct-workspace-digest].
+[Path observation merges][presorted-path-union] carry stored hashes and publish
+their already ordered rows directly.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -256,6 +258,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [packed-seal-digest]: wp1225-packed-seal-digest.json
 [distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
 [native-workspace-digest]: wp1225-native-workspace-digest.json
+[presorted-path-union]: wp1225-presorted-path-union.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

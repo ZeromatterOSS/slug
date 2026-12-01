@@ -1,0 +1,109 @@
+{
+  "base": "964ec0867",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3 with the original pinned work, cleanup and native caps. Serial Archive. Sixteen DICE workers are diagnostic.",
+  "baseline": {
+    "measurement": "CPU samples use 59 Hz userspace events and exclude children. Frame-pointer runs locate call paths. Phase spans measure root injection, graph computation and native retry progress.",
+    "prepare_columns": [
+      "all_samples",
+      "lzma_decode_samples"
+    ],
+    "prepare_1": [
+      489,
+      200
+    ],
+    "prepare_16": [
+      466,
+      209
+    ],
+    "frame_1": {
+      "samples": 487,
+      "path_union_order_scan_samples": 15,
+      "terminal": "SourceService(WorkDeadline)",
+      "adopted": 47,
+      "missing_without_operation": 29,
+      "phase_wall_ns": [
+        156504406,
+        6872723698,
+        6352972692
+      ],
+      "attempts": 1057
+    },
+    "frame_16": {
+      "samples": 739,
+      "path_union_order_scan_samples": 11,
+      "terminal": "SourceService(WorkDeadline)",
+      "adopted": 54,
+      "missing_without_operation": 22,
+      "phase_wall_ns": [
+        180998401,
+        6442544188,
+        6674231294
+      ],
+      "attempts": 1100
+    },
+    "no_recorder_16": {
+      "terminal": "SourceService(WorkDeadline)",
+      "adopted": 54,
+      "missing_without_operation": 22,
+      "phase_wall_ns": [
+        181934687,
+        6781381548,
+        6524047618
+      ],
+      "attempts": 1109
+    }
+  },
+  "candidate": {
+    "contract": "The sorted merge reuses stored hashes and publishes ascending unique rows directly. Conflicts, left owner retention and unwind retirement use the existing checks.",
+    "passed": {
+      "slug_workspace_v2": 54,
+      "starlark_map": 47,
+      "Core": 37,
+      "installed": 3
+    },
+    "pinned_1": {
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "f3e64bc5aacbebddd472ff73e6d7d4a2b5ef0183778aac118deb45ba696838cd"
+        ],
+        "stderr": [
+          7031,
+          "90f73fb69afa7206b7719f39da8942cf9fac1533f812ab2cf4d648efd2859143"
+        ]
+      },
+      "adopted": 47,
+      "missing_without_operation": 28,
+      "phase_wall_ns": [
+        163454670,
+        6980637901,
+        6159682144
+      ],
+      "attempts": 1059
+    },
+    "pinned_16": {
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "1e99567ad2d006914c4da03f61346b1c3f5f73562206e52bb5139c838dbffd04"
+        ],
+        "stderr": [
+          6891,
+          "0bafbddb8f76b793332b83bf4b79c431ce1e35a652e0ce143016181e08e11153"
+        ]
+      },
+      "adopted": 50,
+      "missing_without_operation": 23,
+      "phase_wall_ns": [
+        181605719,
+        6248115806,
+        6594099000
+      ],
+      "attempts": 1083
+    }
+  }
+}

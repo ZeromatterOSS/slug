@@ -399,6 +399,11 @@ Both exact v2 digests match the stream from their existing seal reads.
 One encoder handles native and ordinary derivation, including ordered Source
 bindings. Native verification fills the state memo after the complete stream
 and final scope checks. The memo remains outside structural equality.
+[Post-seal profiles][presorted-path-union] attribute an order scan to path
+observation growth. The merge retains stored hashes and commits ascending
+unique rows directly. The default baseline spends 6.87 s computing the graph
+and 6.35 s progressing native retry demands. In the default candidate run,
+28 of the 29 missing crates have yet to offer a workspace operation.
 
 The [exact target closure][configured-dependencies] has 17 Slug crates and
 59 rules_rust helper crates. Bazel's `somepath` reaches Smallvec through
@@ -637,6 +642,7 @@ working directory and cumulative history before exact replay comparison.
 [packed-seal-digest]: wp1225-packed-seal-digest.json
 [distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
 [native-workspace-digest]: wp1225-native-workspace-digest.json
+[presorted-path-union]: wp1225-presorted-path-union.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

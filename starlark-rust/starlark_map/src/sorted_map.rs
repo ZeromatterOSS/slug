@@ -58,6 +58,16 @@ where
         }
     }
 
+    /// Wrap a map produced in strictly ascending key order. Use `From` when
+    /// the producer does not guarantee the order.
+    #[inline]
+    pub fn from_presorted(map: SmallMap<K, V>) -> Self {
+        debug_assert!(map.keys().is_sorted());
+        Self {
+            map: OrderedMap::from(map),
+        }
+    }
+
     /// Iterate over the entries.
     #[inline]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&K, &V)> {
@@ -142,6 +152,12 @@ where
     #[inline]
     pub fn iter_hashed(&self) -> small_map::IterHashed<'_, K, V> {
         self.map.iter_hashed()
+    }
+
+    /// Take the entries in key order with their stored hashes.
+    #[inline]
+    pub fn into_iter_hashed(self) -> small_map::IntoIterHashed<K, V> {
+        self.map.into_iter_hashed()
     }
 }
 

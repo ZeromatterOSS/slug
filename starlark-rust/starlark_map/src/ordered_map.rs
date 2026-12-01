@@ -180,6 +180,11 @@ impl<K, V> OrderedMap<K, V> {
     pub fn iter_hashed(&self) -> small_map::IterHashed<'_, K, V> {
         self.0.iter_hashed()
     }
+
+    #[inline]
+    pub(crate) fn into_iter_hashed(self) -> small_map::IntoIterHashed<K, V> {
+        self.0.into_iter_hashed()
+    }
 }
 
 impl<K, V> Default for OrderedMap<K, V> {
