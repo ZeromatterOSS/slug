@@ -1,4 +1,5 @@
 //! Publish command context and each exact transcript in one DICE revision.
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use anyhow::Context;
@@ -10,10 +11,18 @@ use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceEpochKey;
 use slug_bzlmod_v2::RepositoryWorkspaceError;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+use slug_bzlmod_v2::RepositoryWorkspaceTranscriptInput;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscriptInputKey;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+use crate::runtime::repository_physical_root;
 
 #[derive(Default)]
 pub(super) struct NativeWorkspaceInputLedger {
@@ -24,9 +33,127 @@ pub(super) struct NativeWorkspaceInputLedger {
 struct StagedWorkspaceInputs {
     known: SmallSet<RepositoryWorkspaceTranscriptInputKey>,
     committed_attempt: Option<RepositoryWorkspaceEpoch>,
+    archives: Option<Box<ArchiveStageInputs>>,
+}
+
+struct ArchiveStageInputs {
+    request_context: Arc<RepositoryWorkspaceContext>,
+    slots: SmallMap<RepositoryWorkspaceTranscriptInputKey, RepositoryWorkspaceTranscriptInput>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    _credit: repository_physical_root::ResourceCredit,
 }
 
 impl NativeWorkspaceInputLedger {
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn archive_stage_context(
+        &self,
+        epoch: &RepositoryWorkspaceEpoch,
+        workspace: &NormalizedAbsolutePath,
+    ) -> Result<Arc<RepositoryWorkspaceContext>, RepositoryWorkspaceError> {
+        let state = self.state.lock().expect("workspace input ledger poisoned");
+        match &state.archives {
+            Some(archives) => {
+                RepositoryWorkspaceContext::from_stage(epoch, &archives.request_context)
+            }
+            None => RepositoryWorkspaceContext::from_epoch(epoch, workspace),
+        }
+    }
+
+    /// Keep only the transcripts backed by this retiring writer's exact
+    /// adopted roots. The actor still owns the roots and native history.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn retain_archive_stage(
+        &self,
+        origin: &Arc<RepositoryWorkspaceContext>,
+        retired: &repository_physical_root::RetiredArchiveStage,
+        results: &slug_bzlmod_v2::RepositoryMaterializationResultEpoch,
+        bank: &Arc<repository_physical_root::RepositoryRootResources>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.lock().expect("workspace input ledger poisoned");
+        anyhow::ensure!(
+            origin.workspace() == results.workspace() && origin.lease() == retired.lease(),
+            "foreign archive stage"
+        );
+        if state.archives.is_none() {
+            // The actor's existing request publication bound also caps this
+            // index. Entries share body/history storage and existing keys.
+            let max = origin.limits().max_roots();
+            let bytes = max
+                .checked_mul(
+                    4 * std::mem::size_of::<(
+                        RepositoryWorkspaceTranscriptInputKey,
+                        RepositoryWorkspaceTranscriptInput,
+                    )>() + 128,
+                )
+                .and_then(|bytes| {
+                    bytes.checked_add(std::mem::size_of::<ArchiveStageInputs>() + 4096)
+                })
+                .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+            let credit = bank
+                .reserve(bytes, 0, 0)
+                .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
+            state.archives = Some(Box::new(ArchiveStageInputs {
+                request_context: origin.clone(),
+                slots: SmallMap::with_capacity(max),
+                _credit: credit,
+            }));
+        }
+        let archives = state.archives.as_mut().expect("archive stage index");
+        anyhow::ensure!(
+            archives
+                .slots
+                .len()
+                .checked_add(retired.roots().len())
+                .is_some_and(|count| count <= origin.limits().max_roots()),
+            "archive publication count exceeds policy"
+        );
+        for root in retired.roots() {
+            let reservation = root.reservation();
+            let entry = results
+                .entry_for_repository(reservation.repository())
+                .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
+            let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
+                &entry.request.kind
+            else {
+                return Err(RepositoryWorkspaceError::ForeignReservation.into());
+            };
+            anyhow::ensure!(
+                realization.reservation() == reservation
+                    && realization.final_state() == root.state(),
+                "sealed archive differs from its materialization"
+            );
+            let claim = root
+                .source_claim()
+                .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
+            let input = RepositoryWorkspaceTranscriptInput::published_archive(realization, origin)?;
+            let key = RepositoryWorkspaceTranscriptInputKey::new(claim.key().clone());
+            anyhow::ensure!(
+                archives.slots.insert(key, input).is_none(),
+                "duplicate archive publication"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn retire_archive_inputs(&self) {
+        self.state
+            .lock()
+            .expect("workspace input ledger poisoned")
+            .archives = None;
+    }
+
     pub(super) fn inject(
         &self,
         updater: &mut DiceTransactionUpdater,
@@ -59,11 +186,18 @@ impl NativeWorkspaceInputLedger {
         let StagedWorkspaceInputs {
             known,
             committed_attempt,
+            archives,
         } = &mut *state;
         let committed = committed_attempt.as_ref().filter(|_| attempt);
+        let archives = archives.as_deref().filter(|_| attempt);
+        let stage_changed = committed.is_none_or(|prior| !same_context(prior, epoch));
 
-        if committed.is_none_or(|prior| !same_context(prior, epoch)) {
-            let context = match RepositoryWorkspaceContext::from_epoch(epoch, workspace) {
+        if stage_changed {
+            let context = match if let Some(archives) = archives {
+                RepositoryWorkspaceContext::from_stage(epoch, &archives.request_context)
+            } else {
+                RepositoryWorkspaceContext::from_epoch(epoch, workspace)
+            } {
                 Ok(context) => Ok(context),
                 Err(RepositoryWorkspaceError::Revoked) => Err(RepositoryWorkspaceError::Revoked),
                 Err(error) => return Err(error.into()),
@@ -74,13 +208,25 @@ impl NativeWorkspaceInputLedger {
         }
         let transcripts = epoch.transcripts().unwrap_or_default();
         let previous = committed.map(|prior| prior.transcripts().unwrap_or_default());
-        if previous.is_none_or(|prior| !std::ptr::eq(prior, transcripts)) {
+        if stage_changed || previous.is_none_or(|prior| !std::ptr::eq(prior, transcripts)) {
             let desired = index_transcripts(transcripts)?;
             let previous = previous.map(index_transcripts).transpose()?;
             // Keep keys from discarded updaters so full publication can clear
             // every slot the command could have written.
             known.extend(desired.keys().cloned());
+            if let Some(archives) = archives {
+                anyhow::ensure!(
+                    desired.keys().all(|key| !archives.slots.contains_key(key)),
+                    "live workspace slot would replace a published archive"
+                );
+                if stage_changed {
+                    known.extend(archives.slots.keys().cloned());
+                }
+            }
             let changes = known.iter().filter_map(|key| {
+                if let Some(archive) = archives.and_then(|archives| archives.slots.get(key)) {
+                    return stage_changed.then(|| (key.clone(), Some(archive.clone())));
+                }
                 let transcript = desired.get(key).copied();
                 if previous
                     .as_ref()
@@ -88,9 +234,14 @@ impl NativeWorkspaceInputLedger {
                 {
                     return None;
                 }
-                Some((key.clone(), transcript.cloned()))
+                Some((
+                    key.clone(),
+                    transcript
+                        .cloned()
+                        .map(RepositoryWorkspaceTranscriptInput::current),
+                ))
             });
-            RepositoryWorkspaceTranscriptInputKey::stage(updater, changes)
+            RepositoryWorkspaceTranscriptInputKey::stage_inputs(updater, changes)
                 .context("injecting exact repository workspace transcripts")?;
         }
         updater

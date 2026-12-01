@@ -335,7 +335,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
 /// Proof that a completed archive writer and all its native jobs retired.
 /// The retained root list binds the exact accepted native owners, not just
 /// their names or materialization instance numbers.
-#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) struct RetiredArchiveStage {
     scope: Arc<SourceServiceScope>,
     lease: u64,
@@ -343,7 +343,7 @@ pub(in crate::runtime) struct RetiredArchiveStage {
     _control: ResourceCredit,
 }
 
-#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 impl RetiredArchiveStage {
     pub(in crate::runtime) fn scope(&self) -> &Arc<SourceServiceScope> {
         &self.scope
@@ -461,16 +461,29 @@ impl RepositoryWorkspaceCommand {
             _retirement: retirement,
         })
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn archive_stage_ready(&self, target: usize) -> bool {
+        self.finalized.len() >= target
+            && self.roots.is_empty()
+            && self.source_slots.is_empty()
+            && self.finalized.iter().all(|slot| {
+                slot.process_view
+                    .as_ref()
+                    .and_then(|view| view.data.root())
+                    .is_some_and(|root| root.is_independent_sealed_archive())
+            })
+    }
+
     /// Close the native writer before allowing the materializer to advance its
     /// acquisition stage. Only completed, independently readable archives can
     /// cross this boundary.
-    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime) fn retire_archive_stage(
         self,
         active: &dyn Fn() -> bool,
     ) -> Result<RetiredArchiveStage, PhysicalRootError> {
         self.check_scope(&self.scope, active)?;
-        if self.finalized.is_empty() || !self.roots.is_empty() || !self.source_slots.is_empty() {
+        if !self.archive_stage_ready(1) {
             return Err(PhysicalRootError::Reservation);
         }
         let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;

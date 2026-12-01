@@ -36,7 +36,7 @@ struct ArchiveFixture {
     second_sha: String,
 }
 
-pub(super) fn write_archive(path: &Path, entries: &[(&str, &[u8])]) -> String {
+pub(in crate::runtime::dice) fn write_archive(path: &Path, entries: &[(&str, &[u8])]) -> String {
     let mut tar = tar::Builder::new(Vec::new());
     for (path, content) in entries {
         let mut header = tar::Header::new_gnu();

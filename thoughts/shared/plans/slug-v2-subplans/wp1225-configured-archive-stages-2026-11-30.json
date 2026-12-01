@@ -1,0 +1,45 @@
+{
+  "base": "24c713301",
+  "class": "Slug-native configured archive stage handoff",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "Two unrelated original archive rules complete one configured deps query with distinct writer leases and exact embedded path bytes. Corrupting the second archive causes a SHA-256 mismatch and restores the accepted result and path observations.",
+  "boundary": "Qualification enables archive-only rotation. Request-wide Source and process dependencies, publication admission and the pinned cold self-query remain open.",
+  "tests": {
+    "ordinary": 92,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-stage-read",
+      "configured-archive-stages",
+      "original-general-rule",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "4b82a94060ada3815ecce4ba481a8b287ec6114dc77310b739384f49a5371d1d",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "configured-archive-stages.jCM0Ho/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "configured-archive-stages.jCM0Ho/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "configured-archive-stages.jCM0Ho/configured-archive-stages.stdout": [
+      240,
+      "de1a6f8156c5820c3a79f0baf54a3bbdbbf02ff365e2f440171348935c0e938f"
+    ],
+    "configured-archive-stages.jCM0Ho/configured-archive-stages.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "configured-archive-stages.jCM0Ho/passed-slots.json": [
+      97,
+      "cdcbd8f29eb3db04ec7d7c76bc94c1601f82664cf0c6f30ec1c5c6425a291c78"
+    ],
+    "configured-archive-stages.jCM0Ho/passed.json": [
+      149,
+      "7dbc583f96b1c4bd000284ba2a5d85f97ce134fce1d630b384047891b42a26a4"
+    ]
+  }
+}

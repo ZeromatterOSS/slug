@@ -74,6 +74,7 @@ impl WorkspaceRuntime {
         self.general_workspaces = Some(GeneralWorkspaceRuntime {
             resources,
             limits,
+            archive_stage_target: None,
             _archive_replay: None,
             launcher: RepositoryWorkspaceLauncher::TestFixture,
             #[cfg(test)]
@@ -261,7 +262,7 @@ impl NativeDemandCommand<'_> {
                     {
                         epoch.wait_retired().await;
                     }
-                    let _registry = self.close_local_registry_jobs().await?;
+                    let _registry = close_local_registry_jobs(self.runtime).await?;
                     let _dns = scope
                         .close_dns_jobs()
                         .await
@@ -302,7 +303,7 @@ impl NativeDemandCommand<'_> {
             if let Some(epoch) = registry_epoch {
                 epoch.wait_retired().await;
             }
-            let registry = self.close_local_registry_jobs().await?;
+            let registry = close_local_registry_jobs(self.runtime).await?;
             let dns = scope
                 .close_dns_jobs()
                 .await
@@ -320,24 +321,6 @@ impl NativeDemandCommand<'_> {
             }))
         })
         .await
-    }
-
-    #[cfg(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
-    async fn close_local_registry_jobs(
-        &self,
-    ) -> Result<Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>, NativeDemandSessionError>
-    {
-        let Some(jobs) = &self.runtime.local_registry_jobs else {
-            return Ok(None);
-        };
-        jobs.close()
-            .await
-            .map(Some)
-            .map_err(|error| NativeDemandSessionError::Computation(error.into()))
     }
 
     pub(super) fn repository_requests_equal(
@@ -418,6 +401,14 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
+        if demanded && self.advance_archive_stage_on_retry(needs)? {
+            return Ok(Some(NativeDemandProgress::Workspaces));
+        }
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
         if let Some(progress) = &mut self.workspace_progress {
             if !needs.repository_executes().is_empty()
                 || !needs.repository_filesystem_operations().is_empty()
@@ -454,6 +445,98 @@ impl NativeDemandCommand<'_> {
         Ok(None)
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn advance_archive_stage_on_retry(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<bool, NativeDemandSessionError> {
+        let runtime = self.runtime;
+        let Some(target) = runtime
+            .general_workspaces
+            .as_ref()
+            .and_then(|config| config.archive_stage_target)
+        else {
+            return Ok(false);
+        };
+        let workspace = runtime.repository_materializer.workspace();
+        if !self.owns_command_scope
+            || needs.workspace_reservations().is_empty()
+            || !needs.workspace_operations().is_empty()
+            || !needs.source_snapshots().is_empty()
+            || !needs.repository_materializations().is_empty()
+            || !needs.repository_filesystem_operations().is_empty()
+            || needs
+                .workspace_reservations()
+                .values()
+                .any(|demand| demand.key().workspace() != workspace)
+        {
+            return Ok(false);
+        }
+        let Some(writer) = self
+            .workspace_progress
+            .as_ref()
+            .and_then(|progress| progress.command.as_ref())
+        else {
+            return Ok(false);
+        };
+        if !writer.archive_stage_ready(target.get()) {
+            return Ok(false);
+        }
+        let origin = self
+            .workspace_input_ledger
+            .archive_stage_context(writer.epoch(), workspace)
+            .map_err(|error| NativeDemandSessionError::Injection(error.into()))?;
+        let previous = self.command_scope.clone().expect("owned command scope");
+        let registry = self.close_registry_epoch();
+        // The retry has dropped its DICE transaction. Retain both job drains
+        // until the former scope has irrevocably lost acquisition authority.
+        let (_local, _dns) =
+            runtime
+                .runtime
+                .block_on(command_source_work(Some(&previous), async {
+                    runtime.dice.wait_for_idle().await;
+                    if let Some(registry) = registry {
+                        registry.wait_retired().await;
+                    }
+                    let local = close_local_registry_jobs(runtime).await?;
+                    let dns = previous
+                        .close_dns_jobs()
+                        .await
+                        .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
+                    Ok((local, dns))
+                }))?;
+        let progress = self.workspace_progress.as_mut().expect("archive writer");
+        let writer = progress.command.take().expect("archive writer");
+        self.workspace_input_ledger.forget_attempt();
+        let token = self.repository_session;
+        let retired = writer
+            .retire_archive_stage(&|| runtime.repository_materializer.session_is_active(token))
+            .map_err(NativeDemandSessionError::RepositoryWorkspace)?;
+        self.workspace_input_ledger
+            .retain_archive_stage(
+                &origin,
+                &retired,
+                &self.repository_results,
+                previous.command_resources().expect("owned scope bank"),
+            )
+            .map_err(NativeDemandSessionError::Injection)?;
+        let (next, _) = runtime
+            .repository_materializer
+            .advance_archive_stage(token, retired)
+            .map_err(NativeDemandSessionError::Repository)?;
+        // Abort cleanup uses the same successor scope as the actor even when
+        // construction of the successor writer fails.
+        self.command_scope = Some(next);
+        drop(self.workspace_progress.take());
+        self.workspace_progress =
+            NativeWorkspaceProgress::new(runtime, token, self.command_scope.as_ref())?;
+        Ok(true)
+    }
+
     pub(super) fn finish_general_workspace(
         &mut self,
         request: Arc<RepositoryMaterializationRequest>,
@@ -483,8 +566,26 @@ impl NativeDemandCommand<'_> {
         if let Some(progress) = &mut self.workspace_progress {
             progress.retire()?;
         }
+        self.workspace_input_ledger.retire_archive_inputs();
         Ok(())
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+async fn close_local_registry_jobs(
+    runtime: &WorkspaceRuntime,
+) -> Result<Option<crate::runtime::registry_io::LocalRegistryDrain<'_>>, NativeDemandSessionError> {
+    let Some(jobs) = &runtime.local_registry_jobs else {
+        return Ok(None);
+    };
+    jobs.close()
+        .await
+        .map(Some)
+        .map_err(|error| NativeDemandSessionError::Computation(error.into()))
 }
 
 pub(super) async fn command_source_work<T>(
@@ -574,6 +675,7 @@ mod native {
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
+        pub(super) archive_stage_target: Option<std::num::NonZeroUsize>,
         pub(super) _archive_replay:
             Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
@@ -600,6 +702,7 @@ mod native {
             Ok(Self {
                 resources,
                 limits,
+                archive_stage_target: None,
                 _archive_replay: archive_replay,
                 launcher: RepositoryWorkspaceLauncher::Installed(launcher),
                 #[cfg(test)]

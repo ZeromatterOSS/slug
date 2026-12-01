@@ -765,6 +765,158 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
 }
 
 #[test]
+#[ignore = "installed native archive helper and original configured graph across acquisition scopes"]
+fn configured_original_archives_replay_across_acquisition_stages() {
+    use std::fs;
+    use std::num::NonZeroUsize;
+
+    use crate::runtime::dice::tests::general_repository_archive_tests::write_archive;
+
+    let downloads = tempfile::tempdir().unwrap();
+    let first = downloads.path().join("first.tar.xz");
+    let second = downloads.path().join("second.tar.xz");
+    let first_sha = write_archive(
+        &first,
+        &[
+            ("BUILD.bazel", b"exports_files(['payload'])\n"),
+            (
+                "inputs.bzl",
+                b"deps = ['@proof//:payload', '@other//:payload']\n",
+            ),
+            ("payload", b"first"),
+        ],
+    );
+    let second_sha = write_archive(
+        &second,
+        &[
+            ("BUILD.bazel", b"exports_files(['payload'])\n"),
+            ("payload", b"second"),
+        ],
+    );
+    let first_url = url::Url::from_file_path(first).unwrap();
+    let second_url = url::Url::from_file_path(&second).unwrap();
+    let original = format!(
+        r#"
+def _first(ctx):
+    ctx.download_and_extract("{first_url}", sha256="{first_sha}", type="tar.xz")
+    ctx.file("original-path", str(ctx.path("payload")))
+def _second(ctx):
+    ctx.download_and_extract("{second_url}", sha256="{second_sha}", type="tar.xz")
+    ctx.file("original-path", str(ctx.path("payload")))
+first = repository_rule(implementation=_first)
+second = repository_rule(implementation=_second)
+def _extension(ctx):
+    first(name="proof")
+    second(name="other")
+ext = module_extension(implementation=_extension)
+"#
+    );
+    let (workspace, policy) = original_workspace(&original, "payload");
+    let module = workspace.path().join("MODULE.bazel");
+    fs::write(
+        &module,
+        fs::read_to_string(&module)
+            .unwrap()
+            .replace("proof='proof'", "proof='proof', other='other'"),
+    )
+    .unwrap();
+    // Loading the first archive's .bzl must finish before package evaluation
+    // asks for the independently authored second repository.
+    fs::write(
+        workspace.path().join("BUILD.bazel"),
+        "load('@proof//:inputs.bzl', 'deps')\nfilegroup(name='use', srcs=deps)\n",
+    )
+    .unwrap();
+    let mut runtime =
+        WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
+            .unwrap();
+    let resources = bank();
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    runtime
+        .general_workspaces
+        .as_mut()
+        .unwrap()
+        .archive_stage_target = NonZeroUsize::new(1);
+    let cquery = || {
+        runtime.cquery_command_with_bzlmod_inputs(
+            "deps(//:use)",
+            false,
+            true,
+            policy.clone(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Update,
+            &[],
+            CommandConfigurationOverlay::new(Arc::from([])),
+        )
+    };
+    let accepted = cquery().unwrap_or_else(|error| panic!("configured archive replay: {error:#?}"));
+    let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    assert!(evaluation.analyses().count() >= 3);
+    let prior = runtime
+        .native_demand_sessions
+        .state
+        .lock()
+        .unwrap()
+        .accepted
+        .clone();
+    let mut leases = Vec::new();
+    for request in prior.selected.repository_requests() {
+        let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
+            continue;
+        };
+        let state = realization.final_state();
+        let marker = state.entry("original-path").unwrap();
+        let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) = marker.node() else {
+            panic!("expected the original marker file");
+        };
+        let mut bytes = vec![0; body.len()];
+        assert!(body.copy_into(0, &mut bytes));
+        assert_eq!(
+            bytes,
+            realization
+                .reservation()
+                .display_root()
+                .as_path()
+                .join("payload")
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        assert_eq!(
+            realization
+                .transcript()
+                .records()
+                .iter()
+                .filter(|record| matches!(
+                    record.result(),
+                    slug_bzlmod_v2::RepositoryWorkspaceResult::Archive(_)
+                ))
+                .count(),
+            1
+        );
+        leases.push(realization.reservation().lease());
+    }
+    assert_eq!(leases.len(), 2);
+    assert_ne!(
+        leases[0], leases[1],
+        "configured closure must span two writer stages"
+    );
+
+    fs::write(second, b"changed archive").unwrap();
+    let error = cquery().err().expect("changed second archive must fail");
+    assert!(
+        matches!(&error, CqueryCommandError::Infrastructure(message)
+            if message.contains("generated archive") && message.contains("SHA-256 SRI mismatch")),
+        "{error:?}"
+    );
+    let state = runtime.native_demand_sessions.state.lock().unwrap();
+    assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));
+    assert_eq!(state.accepted.repository_results, prior.repository_results);
+    assert_eq!(state.accepted.path_observations, prior.path_observations);
+}
+
+#[test]
 #[ignore = "claimed reservation and malformed full frontier before any helper launch"]
 fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_setup() {
     use slug_bzlmod_v2::RepositoryWorkspaceOperation;

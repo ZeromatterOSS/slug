@@ -390,7 +390,7 @@ impl RepositoryMaterializer {
     /// Advance write-side acquisition within the same materializer request.
     /// Nonempty stages spend the existing request-wide publication slots.
     /// Holding the same bank or naming the same workspace grants no handoff.
-    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime) fn advance_archive_stage(
         &self,
         token: RepositorySessionToken,

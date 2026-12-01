@@ -70,7 +70,7 @@ mod progress;
 pub(in crate::runtime) use progress::command::RepositoryProcessJobDrain;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
-#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) use progress::command::RetiredArchiveStage;
 mod image;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -553,11 +553,14 @@ impl RepositoryPhysicalRoot {
     pub fn anchor(&self) -> &MaterializationPathAnchor {
         &self.anchor
     }
+    pub(in crate::runtime) fn is_independent_sealed_archive(&self) -> bool {
+        self.mode == RepositoryWorkspaceMode::Archive
+            && self.frozen_archive_quota.is_some()
+            && self.state.source_bindings().is_empty()
+    }
+
     pub(in crate::runtime) fn check_staged_archive(&self) -> Result<(), PhysicalRootError> {
-        if self.mode != RepositoryWorkspaceMode::Archive
-            || self.frozen_archive_quota.is_none()
-            || !self.state.source_bindings().is_empty()
-        {
+        if !self.is_independent_sealed_archive() {
             return Err(PhysicalRootError::Reservation);
         }
         self.validate_backing()?;

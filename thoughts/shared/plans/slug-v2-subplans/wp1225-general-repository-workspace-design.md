@@ -246,23 +246,19 @@ Two layered archives reuse one writable slot and remain readable at their
 original paths. The O3 pinned query reaches 62 finalized slots before its graph
 deadline. This handoff runs within one acquisition scope.
 
-[Staged archive reads][archive-stage-reads] prove a native handoff in the
-installed O3 test. The first writer retires and its Source scope closes.
-The same materializer request uses a new lease on the original deadlines and
-bank. It reads both sealed roots at their original paths. Direct observation
-still requires the originating scope.
+[Staged archive reads][archive-stage-reads] and [request-bound replay][archive-stage-transcripts]
+keep each archive's exact reservation and bind replay to the original request.
+The successor uses a new writer lease on the original deadlines and bank.
 
-[Request-bound replay][archive-stage-transcripts] keeps the live writer lease
-and the initial request lease distinct. Scoped DICE transcript and
-materialization lookups use the same exact publication. A fresh request or a
-changed history fails the association check.
+[Configured staging][configured-archive-stages] drains registry, DNS and the
+old writer before publishing those inputs at a retry boundary. An installed O3
+qualification runs two original archive rules through one cquery across two
+leases. A second-stage checksum failure leaves the accepted graph intact.
 
-Have Core publish the sealed replay inputs at a drained configured retry
-boundary. Separate stage admission from the retained publication limit. Prove
-two original archive rules share one configured graph across scopes. Check
-edited input, foreign root, mutation, cancellation and a failed second stage
-against the accepted generation. Qualify the pinned cold self-query before
-comparing times.
+Preserve request-wide Source observations and process dependencies across
+writer retirement. The pinned cold query already holds four Source roots at
+the observed frontier. Separate stage admission from retained publication
+limits and qualify the pinned cold query before comparing times.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -305,6 +301,7 @@ comparing times.
 [finalized-workspace-slots]: wp1225-finalized-workspace-slots-2026-11-30.json
 [archive-stage-reads]: wp1225-archive-stage-reads-2026-11-30.json
 [archive-stage-transcripts]: wp1225-archive-stage-transcripts-2026-11-30.json
+[configured-archive-stages]: wp1225-configured-archive-stages-2026-11-30.json
 
 ## Compatibility and semantic owner
 
