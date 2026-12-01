@@ -385,10 +385,11 @@ Mixed batches keep whole-batch preflight and the post-I/O association check.
 recorded body. Request and predecessor checks still run. The pinned query
 reuses 1,927 bodies covering 835,763 bytes during configured evaluation and
 reaches the work deadline with the optional stage observer disabled. The
-[O3 preparation census][query-preparation] finds six distinct initial XZ
-inputs and five later replays. The unsampled gate run reaches configured
-evaluation with no provider row before the deadline. Complete the provider
-comparison on the same command clock before measuring comparative timings.
+[six initial XZ inputs and five replays][query-preparation] are covered by the
+[current O3 profiles][critical-profile]. Each initial input has one XZ block.
+Sealed comparison and realization account for most attributed SHA-256 samples.
+Count repeated packed body allocations before changing either proof. Keep the
+provider comparison on the original clock before comparative timing.
 
 The [exact target closure][configured-dependencies] has 17 Slug crates and
 59 rules_rust helper crates. Bazel's `somepath` reaches Smallvec through
@@ -623,6 +624,7 @@ working directory and cumulative history before exact replay comparison.
 [workspace-replay-admission]: wp1225-workspace-replay-admission.json
 [selected-entry-defer]: wp1225-selected-entry-defer.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
+[critical-profile]: wp1225-current-critical-profile.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

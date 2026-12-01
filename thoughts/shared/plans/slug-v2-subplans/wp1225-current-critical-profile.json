@@ -1,0 +1,159 @@
+{
+  "base": "a2ee4ab3e",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Pinned O3 correctness diagnostics. Original clock and native banks. Samples attach to threads present at each phase entry, omit the first and last 200 ms, and exclude children. Sixteen DICE workers are diagnostic.",
+  "preparation": {
+    "initial_xz_streams": 6,
+    "blocks_per_stream": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "total_decoded_bytes": 820514816,
+    "source": "Pinned XZ index metadata. Bazel 9.2 TarXzFunction uses XZInputStream. Zabel 0795445f3 uses the bounded single-stream lzma_stream_decoder."
+  },
+  "flat_columns": {
+    "prepare": [
+      "samples",
+      "xz_decode",
+      "memmove",
+      "lz4_encode"
+    ],
+    "configured": [
+      "samples",
+      "sha256",
+      "memmove",
+      "lz4_decode"
+    ]
+  },
+  "frame_columns": [
+    "samples",
+    "attributed_application"
+  ],
+  "frame_sha_columns": [
+    "sha256",
+    "seal_comparison",
+    "workspace_realization"
+  ],
+  "worker_1": {
+    "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+    "raw": [
+      [
+        809,
+        "bf760efcc283a89f026c3ca895f55b912f66ecc0938e8e1809cfa4f56397d77a"
+      ],
+      [
+        4645,
+        "bc561ce5f735b9a3e1c776a0174a580ac368b415fd39e3c49fd347f656369a03"
+      ]
+    ],
+    "prepare": [
+      508,
+      215,
+      72,
+      54
+    ],
+    "configured": [
+      492,
+      43,
+      28,
+      24
+    ]
+  },
+  "worker_16": {
+    "terminal": "SourceService(WorkDeadline)",
+    "raw": [
+      [
+        809,
+        "78cedecadc8815746f55bcbd3551dcb1c1b83df639740ceaecc35cf1956847c6"
+      ],
+      [
+        4690,
+        "2e170da82cc3340dd1afca9d5d45d78273ce66d8f82c3f7f9f597dcbd25ee721"
+      ]
+    ],
+    "prepare": [
+      495,
+      221,
+      77,
+      44
+    ],
+    "configured": [
+      588,
+      48,
+      31,
+      26
+    ]
+  },
+  "frame_pointer_worker_1": {
+    "terminal": "SourceService(WorkDeadline)",
+    "raw": [
+      [
+        809,
+        "bf9480d297de6a162e0f478a514a89fd99e709ab479fe20d4684080d9cc51b4f"
+      ],
+      [
+        4605,
+        "f81ec737d96f35c4aa2e9bcc1a80fee5823c38c3af5fba41319a8a01b4a75369"
+      ]
+    ],
+    "prepare": [
+      501,
+      212
+    ],
+    "prepare_profile": [
+      106212,
+      "8a70e119aaf049f867891193265ae0178f7001a87b83c50472dd48d8d8fcc244"
+    ],
+    "prepare_sha": [
+      48,
+      22,
+      20
+    ],
+    "configured": [
+      486,
+      424
+    ],
+    "configured_profile": [
+      130596,
+      "4b1f3157d587acc14dff47f86311bbd9ba384c0d107aeb821b141ecd1191cadf"
+    ],
+    "configured_sha": [
+      54,
+      22,
+      19
+    ],
+    "build_seconds": 229
+  },
+  "early_sample": {
+    "terminal": "RepositoryWorkspace(Io(Kind(UnexpectedEof)))",
+    "raw": [
+      [
+        809,
+        "d668c2aeaa86268a1e470aa0e1f7431066be83665cb4305f1685e1c7ee038da4"
+      ],
+      [
+        3336,
+        "ab483921666f4197e4fd22249bb7b7c5dc117a7d16f17c0dd74827de822c7128"
+      ]
+    ]
+  },
+  "unsampled_recheck": {
+    "terminal": "SourceService(WorkDeadline)",
+    "raw": [
+      [
+        809,
+        "da339ef1ba7517073ccb063c21ef49f75b46239b1ea521933d6368a995423f63"
+      ],
+      [
+        4624,
+        "9ff076280598ab90c2b8e114b61f03a303062f56198fd001f0a9ba4af7d80cb3"
+      ]
+    ]
+  },
+  "gate": "Exact CrateInfo remains open. The early EOF did not repeat on the sampled default retry or the unsampled recheck."
+}
