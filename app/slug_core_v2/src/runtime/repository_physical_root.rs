@@ -56,6 +56,8 @@ pub(in crate::runtime) use mount_lease::selected_runtime_volume::SelectedProcess
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) use mount_lease::selected_runtime_volume::SelectedWorkspace;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use mount_lease::selected_runtime_volume::archive_overlay::ArchiveMounts;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "repository_process_owner.rs"]
 mod process_owner;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -247,11 +249,19 @@ struct RootIdentity {
     mount: u64,
 }
 
+#[derive(Debug)]
+enum RepositoryWritableMount {
+    Tmpfs,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    ArchiveOverlay(Box<ArchiveMounts>),
+}
+
 /// Mutable native progress owner. Intentionally no Clone, raw FD or arbitrary
 /// IO/mutation callback. Rolling leases/remount authority are not source data.
 #[derive(Debug)]
 pub(in crate::runtime) struct RepositoryPhysicalRootBuilder {
     file: File,
+    mount: RepositoryWritableMount,
     reservation: Arc<RepositoryWorkspaceReservation>,
     identity: RootIdentity,
     mode: RepositoryWorkspaceMode,
@@ -290,6 +300,27 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
 }
 
 impl RepositoryPhysicalRootBuilder {
+    fn writable_backing_identity(&self) -> Result<RootIdentity, PhysicalRootError> {
+        match &self.mount {
+            RepositoryWritableMount::Tmpfs => backing_identity(&self.file, self.mode),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryWritableMount::ArchiveOverlay(pair)
+                if self.mode == RepositoryWorkspaceMode::Archive =>
+            {
+                pair.writable_identity(&self.file)
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryWritableMount::ArchiveOverlay(_) => Err(PhysicalRootError::Mode),
+        }
+    }
+
+    pub(super) fn check_writable_backing(&self) -> Result<(), PhysicalRootError> {
+        if self.writable_backing_identity()? != self.identity {
+            return Err(PhysicalRootError::RootIdentity);
+        }
+        Ok(())
+    }
+
     fn native_quota(&self) -> (u64, u64) {
         self.frozen_archive_quota
             .map_or_else(|| quota(self.mode), |class| class.quota())
@@ -347,12 +378,36 @@ impl RepositoryPhysicalRootBuilder {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
+        Self::from_writable_mount(
+            input,
+            reservation,
+            mode,
+            resources,
+            backing,
+            RepositoryWritableMount::Tmpfs,
+            scope,
+            active,
+        )
+    }
+
+    fn from_writable_mount(
+        input: File,
+        reservation: Arc<RepositoryWorkspaceReservation>,
+        mode: RepositoryWorkspaceMode,
+        resources: Arc<RepositoryRootResources>,
+        backing: Arc<RepositoryRootBacking>,
+        mount: RepositoryWritableMount,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
         struct Incoming {
             file: File,
+            mount: RepositoryWritableMount,
             backing: Arc<RepositoryRootBacking>,
         }
         let incoming = Incoming {
             file: input,
+            mount,
             backing,
         };
         check(scope, active)?;
@@ -375,11 +430,13 @@ impl RepositoryPhysicalRootBuilder {
                     .map_err(|_| PhysicalRootError::Resource)?,
             )?,
         )?;
-        let credit = resources.reserve(retained, 1, 0)?;
+        let fd = usize::from(matches!(incoming.mount, RepositoryWritableMount::Tmpfs));
+        let credit = resources.reserve(retained, fd, 0)?;
         // Arm handle-before-credit destruction immediately after admission, so
         // every later refusal closes the root before returning its FD credit.
         let mut owner = Self {
             file: incoming.file,
+            mount: incoming.mount,
             reservation,
             identity: RootIdentity {
                 device: 0,
@@ -395,7 +452,7 @@ impl RepositoryPhysicalRootBuilder {
             retirement: None,
         };
         let _scratch = owner.resources.reserve(IO_SCRATCH, 0, 0)?;
-        owner.identity = backing_identity(&owner.file, mode)?;
+        owner.identity = owner.writable_backing_identity()?;
         owner.backing.bind(owner.identity, &owner.reservation)?;
         check(scope, active)?;
         Ok(owner)

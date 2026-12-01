@@ -332,6 +332,8 @@ impl ResourceCredit {
 #[derive(Debug)]
 pub(super) struct RepositoryRootBacking {
     resources: Arc<RepositoryRootResources>,
+    // Layered views hold the immutable lower charge through every backing pin.
+    _archive_lower: Option<Arc<ResourceCredit>>,
     state: Mutex<BackingState>,
 }
 #[derive(Debug)]
@@ -356,9 +358,29 @@ impl RepositoryRootBacking {
         resources: &Arc<RepositoryRootResources>,
         mode: RepositoryWorkspaceMode,
     ) -> Result<Arc<Self>, PhysicalRootError> {
+        Self::new_inner(resources, mode, None)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn new_layered_archive(
+        resources: &Arc<RepositoryRootResources>,
+        lower: Arc<ResourceCredit>,
+    ) -> Result<Arc<Self>, PhysicalRootError> {
+        if !Arc::ptr_eq(resources, &lower.slots.resources) {
+            return Err(PhysicalRootError::Backing);
+        }
+        Self::new_inner(resources, RepositoryWorkspaceMode::Archive, Some(lower))
+    }
+
+    fn new_inner(
+        resources: &Arc<RepositoryRootResources>,
+        mode: RepositoryWorkspaceMode,
+        archive_lower: Option<Arc<ResourceCredit>>,
+    ) -> Result<Arc<Self>, PhysicalRootError> {
         let credit = resources.reserve(arc_bytes::<Self>()?, 0, quota(mode).0)?;
         Ok(Arc::new(Self {
             resources: resources.clone(),
+            _archive_lower: archive_lower,
             state: Mutex::new(BackingState {
                 mode,
                 frozen_archive_quota: None,

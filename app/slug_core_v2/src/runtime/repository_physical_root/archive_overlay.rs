@@ -2,6 +2,7 @@
 //! Both transitions run through the private launcher before any payload.
 use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
+use crate::runtime::repository_io::reservations::SourceRootClaim;
 
 /// Mutable view and private upper of one admitted repository. Native launch
 /// consumes the pair before either backing can be published as immutable.
@@ -13,9 +14,32 @@ pub(in crate::runtime::repository_physical_root) struct ArchiveOverlay {
     scope: Arc<SourceServiceScope>,
     outcome: archive::ArchiveProjectionOutcome,
     retirement: RepositoryWorkspaceRetirementObserver,
-    lower_backing: Arc<ResourceCredit>,
-    upper_backing: Arc<ResourceCredit>,
+    backing: Arc<RepositoryRootBacking>,
+    mount_credit: Arc<ResourceCredit>,
     _retirement: RepositoryWorkspaceRetirementGuard,
+}
+
+/// Paired proof carried by ordinary rooted progress. Both descriptors must
+/// still name the mounts attested by the composer.
+#[derive(Debug)]
+pub(in crate::runtime::repository_physical_root) struct ArchiveMounts {
+    view: AttachedMountClone,
+    upper: Root,
+    _credit: Arc<ResourceCredit>,
+}
+
+impl ArchiveMounts {
+    pub(in crate::runtime::repository_physical_root) fn writable_identity(
+        &self,
+        view: &File,
+    ) -> Result<RootIdentity, PhysicalRootError> {
+        let (identity, upper) = check_archive_overlay_backing(view, &self.upper.file, false)
+            .map_err(PhysicalRootError::mount)?;
+        if identity != self.view.attached || upper != self.upper.mount.attached {
+            return Err(PhysicalRootError::RootIdentity);
+        }
+        Ok(identity)
+    }
 }
 
 /// Detached lower authority. A peer must obtain a fresh verification of its
@@ -126,6 +150,39 @@ pub(in crate::runtime::repository_physical_root) struct SealedArchiveOverlay(Arc
 
 #[allow(dead_code)]
 impl ArchiveOverlay {
+    pub(in crate::runtime::repository_physical_root) fn bind_root(
+        self,
+        claim: Arc<SourceRootClaim>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<
+        (
+            RepositoryPhysicalRootBuilder,
+            archive::ArchiveProjectionOutcome,
+        ),
+        PhysicalRootError,
+    > {
+        check_origin(&self.scope, scope, active)?;
+        let resources = self.view.mount.resources.clone();
+        self.backing.bind_claim(&self.reservation, claim)?;
+        let mut builder = RepositoryPhysicalRootBuilder::from_writable_mount(
+            self.view.file,
+            self.reservation,
+            RepositoryWorkspaceMode::Archive,
+            resources,
+            self.backing,
+            RepositoryWritableMount::ArchiveOverlay(Box::new(ArchiveMounts {
+                view: self.view.mount,
+                upper: self.upper,
+                _credit: self.mount_credit,
+            })),
+            scope,
+            active,
+        )?;
+        builder.retirement = Some(self._retirement);
+        Ok((builder, self.outcome))
+    }
+
     pub(in crate::runtime::repository_physical_root) async fn seal(
         self,
         launcher: &RepositoryWorkspaceLauncher,
@@ -163,8 +220,8 @@ struct ArchiveSetup {
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
-    lower_backing: Arc<ResourceCredit>,
-    upper_backing: Arc<ResourceCredit>,
+    backing: Arc<RepositoryRootBacking>,
+    mount_credit: Arc<ResourceCredit>,
     _overlap: ResourceCredit,
 }
 
@@ -174,31 +231,28 @@ impl ArchiveSetup {
         reservation: Arc<RepositoryWorkspaceReservation>,
     ) -> Result<Self, PhysicalRootError> {
         let resources = transition.input().mount.resources.clone();
-        let (scope, lower_backing, upper_backing, retirement) = match &transition {
+        let (scope, backing, mount_credit, retirement) = match &transition {
             Transition::Compose { lower, .. } => (
                 lower.mount.scope.clone(),
-                lower.mount._credit.clone(),
-                Arc::new(
-                    resources.reserve(
-                        add(
-                            std::mem::size_of::<ArchiveOverlay>(),
-                            add(
-                                arc_bytes::<ResourceCredit>()?,
-                                reservation
-                                    .retained_storage_bytes()
-                                    .map_err(|_| PhysicalRootError::Resource)?,
-                            )?,
-                        )?,
-                        2,
-                        ARCHIVE_BYTES,
+                RepositoryRootBacking::new_layered_archive(
+                    &resources,
+                    lower.mount._credit.clone(),
+                )?,
+                Arc::new(resources.reserve(
+                    add(
+                        std::mem::size_of::<ArchiveOverlay>()
+                            + std::mem::size_of::<ArchiveMounts>(),
+                        arc_bytes::<ResourceCredit>()?,
                     )?,
-                ),
+                    2,
+                    0,
+                )?),
                 lower.retirement.clone(),
             ),
             Transition::Seal(prior) => (
                 prior.scope.clone(),
-                prior.lower_backing.clone(),
-                prior.upper_backing.clone(),
+                prior.backing.clone(),
+                prior.mount_credit.clone(),
                 prior.retirement.clone(),
             ),
         };
@@ -216,8 +270,8 @@ impl ArchiveSetup {
             scope,
             resources,
             retirement,
-            lower_backing,
-            upper_backing,
+            backing,
+            mount_credit,
             _overlap: overlap,
         })
     }
@@ -434,8 +488,8 @@ impl ProcessLaunch for ArchiveSetup {
                 scope: self.scope,
                 outcome,
                 retirement: self.retirement,
-                lower_backing: self.lower_backing,
-                upper_backing: self.upper_backing,
+                backing: self.backing,
+                mount_credit: self.mount_credit,
                 _retirement: guard,
             },
             lower,

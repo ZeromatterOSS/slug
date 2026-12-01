@@ -54,6 +54,39 @@ fn tiny_archive(body: &[u8]) -> (tempfile::NamedTempFile, [u8; 32]) {
     (file, sha2::Sha256::digest(&bytes).into())
 }
 
+fn archive_fixture<'a>(
+    fixture: &'a tempfile::NamedTempFile,
+    fixture_digest: [u8; 32],
+    rustc: Option<&'a Path>,
+) -> (
+    &'a Path,
+    [u8; 32],
+    &'static str,
+    GeneratedRepositoryArchiveFormat,
+    &'static Path,
+) {
+    if let Some(file) = rustc {
+        let digest =
+            hex::decode("0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7")
+                .unwrap();
+        (
+            file,
+            digest.try_into().unwrap(),
+            "rustc-nightly-x86_64-unknown-linux-gnu/rustc",
+            GeneratedRepositoryArchiveFormat::TarXz,
+            Path::new("bin/rustc"),
+        )
+    } else {
+        (
+            fixture.path(),
+            fixture_digest,
+            "package",
+            GeneratedRepositoryArchiveFormat::TarGz,
+            Path::new("data"),
+        )
+    }
+}
+
 #[test]
 #[ignore = "requires the installed repository helper and unprivileged overlayfs"]
 fn installed_archive_overlay_hands_off_and_seals_both_backings() {
@@ -95,26 +128,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     let fixture_body = [b'L'; 8192];
     let (fixture, fixture_digest) = tiny_archive(&fixture_body);
     let rustc = std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from);
-    let (file, digest, prefix, format, entry) = if let Some(file) = &rustc {
-        let digest =
-            hex::decode("0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7")
-                .unwrap();
-        (
-            file.as_path(),
-            digest.try_into().unwrap(),
-            "rustc-nightly-x86_64-unknown-linux-gnu/rustc",
-            GeneratedRepositoryArchiveFormat::TarXz,
-            Path::new("bin/rustc"),
-        )
-    } else {
-        (
-            fixture.path(),
-            fixture_digest,
-            "package",
-            GeneratedRepositoryArchiveFormat::TarGz,
-            Path::new("data"),
-        )
-    };
+    let (file, digest, prefix, format, entry) =
+        archive_fixture(&fixture, fixture_digest, rustc.as_deref());
     let request = archive_request(reservation.clone(), file, digest, prefix, format);
     let distdirs = ArchiveDistdirPolicy::default();
     let bootstrap =
@@ -333,7 +348,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
 
         // A raw upper writer is outside the view. Its existence must still
         // prevent the pair from being published as sealed.
-        let backing = peer.upper_backing.clone();
+        let backing = peer.backing.clone();
         let writer_credit = resources.reserve(0, 1, 0).unwrap();
         let writer = RootIo::new(&peer.upper.file, limits)
             .unwrap()
@@ -342,7 +357,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let result = peer.seal(launcher, &|| true).await;
         assert!(matches!(result, Err(PhysicalRootError::Io(error))
             if error.to_string() == format!("repository helper stage 24 errno {}", libc::EBUSY)));
-        assert_eq!(resources.snapshot().backing_bytes, ARCHIVE_BYTES);
+        assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
         drop((writer, writer_credit, backing));
     });
     let _drained = runtime
@@ -356,4 +371,259 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     assert_eq!(final_state.native_fds, baseline.native_fds);
     assert_eq!(final_state.backing_bytes, baseline.backing_bytes);
     assert_eq!(retirement.owner_count_for_test(), baseline_owners);
+}
+
+#[test]
+#[ignore = "requires the installed helper, a claimed repository and unprivileged overlayfs"]
+fn installed_archive_projection_publishes_complete_command_successors() {
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationKind;
+    use slug_bzlmod_v2::RepositoryMaterializationRequest;
+    use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::RepositoryWorkspaceNode;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+    use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
+    use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_identity_v2::CanonicalRepoName;
+    use starlark_map::small_map::SmallMap;
+
+    use crate::runtime::repository_io::RepositoryMaterializer;
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+    )
+    .unwrap();
+    let work = Instant::now() + Duration::from_secs(27);
+    let scope = SourceServiceScope::new_command(
+        workspace.clone(),
+        work,
+        work + Duration::from_secs(3),
+        Default::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let baseline = resources.snapshot();
+    let materializer = RepositoryMaterializer::new(workspace.clone());
+    let token = materializer
+        .begin_with_command_scope(Some(scope.clone()))
+        .unwrap();
+    materializer.preflight_native(token, []).unwrap();
+    let limits = RepositoryWorkspaceRetentionLimits::new(128, 16 << 20, ARCHIVE_BYTES).unwrap();
+    let lease = materializer
+        .begin_general_workspace(token, resources.clone(), limits, &scope)
+        .unwrap();
+    let spec = Arc::new(RepoSpec {
+        rule_id: RepoRuleId {
+            bzl_file: CanonicalLabel::parse("@@//:repo.bzl").unwrap(),
+            rule_name: "generic".into(),
+        },
+        attributes: Arc::new(SmallMap::new()),
+    });
+    let ticket = |name| {
+        let key = RepositoryWorkspaceStableKey::new(
+            workspace.clone(),
+            crate::runtime::dice::physical_root_owner_for_test(),
+            CanonicalRepoName::new(name).unwrap(),
+            0,
+        )
+        .unwrap();
+        materializer
+            .reserve_workspace(token, Arc::new(key), spec.clone(), &scope)
+            .unwrap()
+    };
+    let seed = ticket("seed_namespace");
+    let first = ticket("first_projection");
+    let peer = ticket("peer_projection");
+    let rejected = ticket("foreign_initial");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        workspace.clone(),
+        lease,
+        limits,
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let retirement = command.retirement_observer();
+    let command = runtime
+        .block_on(command.initialize_claimed_root(
+            seed.reservation().clone(),
+            seed.claim().clone(),
+            resources.clone(),
+            scope.clone(),
+            &|| true,
+        ))
+        .unwrap();
+    let seed_transcript = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|transcript| transcript.reservation() == seed.reservation())
+        .unwrap();
+    let terminal = Arc::new(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace,
+            canonical_repo: seed.reservation().repository().clone(),
+        },
+        repo_spec: spec.as_ref().clone(),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(seed_transcript.realize(0).unwrap()),
+    });
+    let (mut command, sealed, view) = runtime
+        .block_on(command.finalize_read_view(terminal, &scope, &|| true))
+        .unwrap();
+    drop((view, sealed));
+    for ticket in [&first, &peer, &rejected] {
+        command = command
+            .reserve_claimed_root(
+                ticket.reservation().clone(),
+                ticket.claim().clone(),
+                &scope,
+                &|| true,
+            )
+            .unwrap();
+    }
+    assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
+
+    let body = [b'L'; 8192];
+    let (fixture, fixture_digest) = tiny_archive(&body);
+    let rustc = std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from);
+    let (input, digest, prefix, format, entry) =
+        archive_fixture(&fixture, fixture_digest, rustc.as_deref());
+    let requests = |reservation: &Arc<RepositoryWorkspaceReservation>| {
+        archive_request(reservation.clone(), input, digest, prefix, format)
+    };
+    let sources = || SourceLinkSet::empty(&resources, &scope, &|| true).unwrap();
+    let distdirs = ArchiveDistdirPolicy::default();
+    let apply = |command: RepositoryWorkspaceCommand, request| {
+        command.apply_projected_first_archive(
+            request,
+            sources(),
+            &runtime,
+            &distdirs,
+            &scope,
+            &|| true,
+        )
+    };
+    let phase = scope.snapshot();
+    let request = requests(first.reservation());
+    let command = apply(command, request.clone()).unwrap();
+    assert!(!command.root_binding_needed(first.reservation()).unwrap());
+    assert!(command.root_binding_needed(peer.reservation()).unwrap());
+
+    let first_counters = scope.snapshot();
+    let command = command
+        .apply(request, &runtime, &distdirs, &scope, &|| true)
+        .unwrap();
+    let replay_counters = scope.snapshot();
+    assert_eq!(first_counters.source_attempts, phase.source_attempts + 1);
+    assert_eq!(
+        replay_counters.source_attempts,
+        first_counters.source_attempts
+    );
+    assert_eq!(replay_counters.decoded_bytes, first_counters.decoded_bytes);
+    assert_eq!(replay_counters.written_bytes, first_counters.written_bytes);
+    let command = apply(command, requests(peer.reservation())).unwrap();
+    let peer_counters = scope.snapshot();
+    assert_eq!(
+        peer_counters.source_attempts,
+        first_counters.source_attempts + 1
+    );
+    assert_eq!(
+        peer_counters.transferred_bytes - first_counters.transferred_bytes,
+        input.metadata().unwrap().len()
+    );
+    assert_eq!(peer_counters.decoded_bytes, first_counters.decoded_bytes);
+    assert_eq!(peer_counters.written_bytes, first_counters.written_bytes);
+
+    let entry = entry.to_str().unwrap();
+    let record = |command: &RepositoryWorkspaceCommand,
+                  reservation: &Arc<RepositoryWorkspaceReservation>| {
+        let transcript = command
+            .epoch()
+            .transcripts()
+            .unwrap()
+            .iter()
+            .find(|item| item.reservation() == reservation)
+            .unwrap();
+        assert_eq!(transcript.records().len(), 1);
+        assert_eq!(
+            transcript.records()[0].result(),
+            &RepositoryWorkspaceResult::Archive(digest)
+        );
+        let entry = transcript.current().entry(entry).unwrap();
+        assert_eq!(entry.mode(), 0o755);
+        let RepositoryWorkspaceNode::File(data) = entry.node() else {
+            panic!("missing file")
+        };
+        let mut check = Vec::new();
+        data.try_for_each_chunk(&mut |chunk| {
+            check.extend_from_slice(chunk);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        if rustc.is_some() {
+            assert!(check.starts_with(b"\x7fELF"));
+        } else {
+            assert_eq!(check, body);
+        }
+    };
+    record(&command, first.reservation());
+    record(&command, peer.reservation());
+    let write = command
+        .request(
+            first.reservation(),
+            RepositoryWorkspaceOperation::File {
+                path: entry.into(),
+                body: RepositoryWorkspaceBody::from_arc(Arc::from(&b"private"[..])),
+                mode: 0o640,
+            },
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+    let command = command
+        .apply(write, &runtime, &distdirs, &scope, &|| true)
+        .unwrap();
+    let transcript = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|item| item.reservation() == first.reservation())
+        .unwrap();
+    assert_eq!(transcript.records().len(), 2);
+    assert_eq!(transcript.current().entry(entry).unwrap().mode(), 0o640);
+    record(&command, peer.reservation());
+
+    let before_refusal = scope.snapshot();
+    let foreign = RepositoryWorkspaceTranscript::new(rejected.reservation().clone(), 0o700)
+        .unwrap()
+        .request(requests(rejected.reservation()).operation().clone())
+        .unwrap();
+    assert!(matches!(
+        apply(command, foreign),
+        Err(PhysicalRootError::Reservation)
+    ));
+    assert_eq!(
+        scope.snapshot().source_attempts,
+        before_refusal.source_attempts
+    );
+    assert!(retirement.wait_until(scope.cleanup_deadline()));
+    drop((seed, first, peer, rejected));
+    materializer.discard(token).unwrap();
+    drop((retirement, materializer));
+    let after = resources.snapshot();
+    assert_eq!(after.backing_bytes, baseline.backing_bytes);
+    assert_eq!(after.native_fds, baseline.native_fds);
+    assert_eq!(after.retained_bytes, baseline.retained_bytes);
+    println!("ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0");
 }

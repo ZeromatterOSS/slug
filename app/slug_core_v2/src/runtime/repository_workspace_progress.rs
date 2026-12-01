@@ -70,6 +70,58 @@ impl RepositoryWorkspaceProgress {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
+        if !matches!(builder.mount, RepositoryWritableMount::Tmpfs) {
+            return Err(PhysicalRootError::Mode);
+        }
+        Self::initial(builder, body_ledger, None, scope, active)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn complete_first_projection(
+        builder: RepositoryPhysicalRootBuilder,
+        body_ledger: Arc<NativeBodyLedger>,
+        request: RepositoryWorkspaceRequest,
+        outcome: archive::ArchiveProjectionOutcome,
+        sources: Arc<SourceLinkSet>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
+        let effect = archive::first_pinned_archive(&request)?;
+        if !matches!(builder.mount, RepositoryWritableMount::ArchiveOverlay(_))
+            || effect.expected_sha256() != Some(outcome.sha256)
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let mut progress = Self::initial(builder, body_ledger, Some(&request), scope, active)?;
+        let request = progress
+            .transcript()
+            .bind_next_request(request)
+            .map_err(PhysicalRootError::Protocol)?
+            .ok_or(PhysicalRootError::Reservation)?;
+        progress.admit_link_sources(sources)?;
+        progress.decoded = outcome.decoded_bytes;
+        let mut incoming = IncomingOperation {
+            request,
+            candidates: progress.body_ledger().candidates()?,
+        };
+        incoming.cover(active)?;
+        progress.complete_snapshot(
+            incoming,
+            RepositoryWorkspaceResult::Archive(outcome.sha256),
+            scope,
+            active,
+            None,
+            None,
+        )
+    }
+
+    fn initial(
+        builder: RepositoryPhysicalRootBuilder,
+        body_ledger: Arc<NativeBodyLedger>,
+        projected: Option<&RepositoryWorkspaceRequest>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
         builder.check_origin(scope, active)?;
         body_ledger.check_origin(&builder.resources, scope, &builder.reservation, active)?;
         if builder.mode != RepositoryWorkspaceMode::Archive {
@@ -79,11 +131,16 @@ impl RepositoryWorkspaceProgress {
             .resources
             .reserve(std::mem::size_of::<Self>(), 0, 0)?;
         let scratch = builder.resources.reserve(IO_SCRATCH, 3, 0)?;
-        if backing_identity(&builder.file, builder.mode)? != builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
+        builder.check_writable_backing()?;
         let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
-        let root_mode = (io.root_stat()?.st_mode & 0o7777) as u16;
+        let root_mode = match projected {
+            Some(request) => request
+                .predecessor()
+                .entry("")
+                .ok_or(PhysicalRootError::Reservation)?
+                .mode(),
+            None => (io.root_stat()?.st_mode & 0o7777) as u16,
+        };
         let bytes =
             RepositoryWorkspaceTranscript::initial_storage_bytes(&builder.reservation, root_mode)
                 .map_err(PhysicalRootError::Protocol)?;
@@ -94,10 +151,10 @@ impl RepositoryWorkspaceProgress {
         )?;
         let transcript = RepositoryWorkspaceTranscript::new(builder.reservation.clone(), root_mode)
             .map_err(PhysicalRootError::Protocol)?;
-        seal::verify(&io, transcript.current(), scope, active)?;
-        if backing_identity(&builder.file, builder.mode)? != builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
+        if projected.is_none() {
+            seal::verify(&io, transcript.current(), scope, active)?;
         }
+        builder.check_writable_backing()?;
         drop(scratch);
         Ok(Self {
             builder,
@@ -459,9 +516,7 @@ impl RepositoryWorkspaceProgress {
         let mut captured_read = None;
         let result = {
             let _scratch = self.builder.resources.reserve(IO_SCRATCH, 3, 0)?;
-            if backing_identity(&self.builder.file, self.builder.mode)? != self.builder.identity {
-                return Err(PhysicalRootError::RootIdentity);
-            }
+            self.builder.check_writable_backing()?;
             let io = RootIo::new(
                 &self.builder.file,
                 io_limits(self.builder.mode, &self.builder.reservation),

@@ -171,7 +171,7 @@ fn check_archive_overlay_backing(
     view: &File,
     upper: &File,
     sealed: bool,
-) -> Result<(), MountLeaseError> {
+) -> Result<(RootIdentity, RootIdentity), MountLeaseError> {
     use nix::sys::statvfs::fstatvfs;
 
     let overlay = mount_identity(view, MountRootKind::ArchiveOverlay)?;
@@ -194,7 +194,7 @@ fn check_archive_overlay_backing(
     {
         return Err(MountLeaseError::AttachedRoot);
     }
-    Ok(())
+    Ok((overlay, backing))
 }
 fn path_identity(path: &Path, expected: RootIdentity) -> Result<(), MountLeaseError> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())

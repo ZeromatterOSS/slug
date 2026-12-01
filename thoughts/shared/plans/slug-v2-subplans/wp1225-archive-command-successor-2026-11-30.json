@@ -1,0 +1,66 @@
+{
+  "base": "a94a85f38",
+  "class": "Slug-native first Archive progress on a claimed overlay",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "377f64ecfc00641b22f464a9d2f392e937facde03fb21ffeb34a173744ce6e8c",
+  "tests": {
+    "ordinary": {
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 6,
+    "mount_pair": 2,
+    "command_projection": 2
+  },
+  "command_test_seconds": {
+    "command-tiny": 0.09,
+    "command-pinned-rustc": 3.44
+  },
+  "proof": [
+    "First Archive starts from a pending claim and publishes one record only after complete rooted snapshot and existing history admission.",
+    "Exact replay performs no acquisition. A peer reads the complete current compressed input and emits no decoded or written bytes.",
+    "Ordinary File progress replaces one archived node while its peer retains the original body and mode.",
+    "A foreign initial mode fails before Source acquisition. All resource counts return to baseline after command retirement."
+  ],
+  "scope": "Installed helper and private command entry. Runtime dispatch, layered terminal adoption, Process64 and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-command-successor.I8K10W/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "archive-command-successor.I8K10W/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "archive-command-successor.I8K10W/preflight.stdout": [
+      57,
+      "c9d2f0a30c969a5f1d623aa92078ce2b2b28451eef0ca0173c9058eb80b6d2d3"
+    ],
+    "archive-command-successor.I8K10W/passed.json": [
+      95,
+      "499efa63e2ec8313c9aa74d5211d759e13bb326e868b56c9cdbb09aea1874193"
+    ],
+    "archive-command-successor.I8K10W/command-tiny.stdout": [
+      346,
+      "fbde289bff3e51a843980a8673f3800cd5adb952da439776aa8de9ecab47c46f"
+    ],
+    "archive-command-successor.I8K10W/command-pinned-rustc.stdout": [
+      346,
+      "fef5591812f799ea63d7d5eac623ad5b9a955cf9b7b8470a1cfffeb41afad776"
+    ],
+    "archive-command-successor.I8K10W/tiny.stdout": [
+      368,
+      "a04b50156e0e782acd34fa8f083e2353f2b6698f313436947e448e89aaf8e423"
+    ],
+    "archive-command-successor.I8K10W/pinned-rustc.stdout": [
+      383,
+      "fbebd39bd232cf5d67d8e5d3c0f4929964805b601ff7ea4405869525e5a152bb"
+    ],
+    "archive-command-successor.I8K10W/native-process-history.stdout": [
+      275,
+      "abaf20fc5c7553920e5b6fe048c5e5de552c6b845e564cebf4a599dda1f9dca5"
+    ]
+  }
+}

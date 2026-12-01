@@ -57,6 +57,7 @@ pub(in crate::runtime) struct SelectedRuntimeVolume {
     volume: Volume,
 }
 
+#[derive(Debug)]
 struct Root {
     file: File,
     mount: AttachedMountClone,

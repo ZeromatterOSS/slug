@@ -14,6 +14,8 @@ use super::super::mount_lease::InitialRepositoryMount;
 use super::super::mount_lease::RepositoryMountLease;
 use super::super::mount_lease::domain::NativeMountDomain;
 use super::super::mount_lease::quota::VerifiedProcessQuota;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use super::super::mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveLower;
 use super::*;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
 
@@ -306,6 +308,8 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     roots: Vec<NativeRootSlot>,
     source_slots: Vec<NativeSourceSlot>,
     mount_domain: Option<Arc<NativeMountDomain>>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    archive_lower: Option<SealedArchiveLower>,
     // Semantic epoch payloads retire before the source-data lifetime union.
     source_dependencies: Arc<NativeReadViewDependencies>,
     scope: Arc<SourceServiceScope>,
@@ -406,6 +410,8 @@ impl RepositoryWorkspaceCommand {
             roots: Vec::new(),
             source_slots: Vec::new(),
             mount_domain: None,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            archive_lower: None,
             epoch: CreditedEpoch { epoch, credit },
             source_dependencies: dependencies,
             scope,
@@ -1077,6 +1083,107 @@ impl RepositoryWorkspaceCommand {
             Ok(None)
         })
     }
+
+    /// Install a first Archive and its complete sampled successor together.
+    /// The pending slot owns no bootstrap mount before this operation. Terminal
+    /// and Process admission for this backing are separate gates.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[allow(dead_code)] // Qualify the command transaction before selecting it in the driver.
+    pub(in crate::runtime) fn apply_projected_first_archive(
+        mut self,
+        request: RepositoryWorkspaceRequest,
+        sources: Arc<SourceLinkSet>,
+        runtime: &tokio::runtime::Runtime,
+        distdirs: &crate::runtime::ArchiveDistdirPolicy,
+        scope: &Arc<SourceServiceScope>,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Self, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        archive::first_pinned_archive(&request)?;
+        let slot = self.reservation_slot(request.reservation())?;
+        let claim = self
+            .pending_claim(request.reservation(), scope, active)?
+            .cloned()
+            .ok_or(PhysicalRootError::Reservation)?;
+        if self.roots[slot].progress.is_some()
+            || !claim.belongs_to(&self.resources)
+            || !claim.matches_reservation(request.reservation())
+            || !sources.dependencies().covers_state(request.predecessor())
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let request_bytes = request
+            .body_covered_storage_partition()
+            .and_then(|partition| partition.total_bytes())
+            .map_err(PhysicalRootError::Protocol)?;
+        let _requests = self.resources.reserve(
+            add(
+                request_bytes,
+                std::mem::size_of::<RepositoryWorkspaceRequest>(),
+            )?
+            .checked_mul(2)
+            .ok_or(PhysicalRootError::Resource)?,
+            0,
+            0,
+        )?;
+        let expected = self
+            .epoch()
+            .request_at(request.reservation(), 0, request.operation().clone())
+            .map_err(PhysicalRootError::Protocol)?;
+        if request != expected {
+            return Err(PhysicalRootError::Protocol(
+                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+            ));
+        }
+        drop(request);
+        let domain = self
+            .mount_domain
+            .as_deref()
+            .ok_or(PhysicalRootError::Reservation)?;
+        domain
+            .check_root(expected.reservation(), &self.resources, scope, active)
+            .map_err(PhysicalRootError::mount)?;
+        self.source_dependencies = self
+            .source_dependencies
+            .merge(sources.dependencies().owners(), &self.resources)?;
+        let reused = if let Some(lower) = self.archive_lower.take() {
+            let (lower, overlay) =
+                lower.reuse(&expected, runtime, distdirs, scope, self.launcher(), active)?;
+            overlay.map(|overlay| (lower, overlay))
+        } else {
+            None
+        };
+        let (lower, overlay) = match reused {
+            Some(pair) => pair,
+            None => SealedArchiveLower::initialize(
+                &expected,
+                domain,
+                scope,
+                &self.resources,
+                self.retirement_observer(),
+                self.launcher(),
+                runtime,
+                distdirs,
+                active,
+            )?,
+        };
+        let (builder, outcome) = overlay.bind_root(claim, scope, active)?;
+        let progress = RepositoryWorkspaceProgress::complete_first_projection(
+            builder,
+            self.roots[slot].body_ledger.clone(),
+            expected,
+            outcome,
+            sources,
+            scope,
+            active,
+        )?;
+        self.roots[slot].progress = Some(progress);
+        self.publish(slot, scope, active)?;
+        self.roots[slot].pending_claim = None;
+        self.archive_lower = Some(lower);
+        Ok(self)
+    }
+
     pub(in crate::runtime) fn apply_with_sources(
         mut self,
         request: RepositoryWorkspaceRequest,

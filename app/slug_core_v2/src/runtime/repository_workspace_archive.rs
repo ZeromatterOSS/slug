@@ -396,9 +396,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             return Err(PhysicalRootError::Resource);
         }
         let _decode = self.reserve_decode()?;
-        if backing_identity(&builder.file, builder.mode)? != builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
+        builder.check_writable_backing()?;
         let receipt = if let Some(origin) = write_origin {
             if !origin.is_for_request(self.request)
                 || !origin.matches(builder, self.request.predecessor(), scope)
@@ -424,9 +422,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             }),
             archive_replay.as_deref(),
         )?;
-        if backing_identity(&builder.file, builder.mode)? != builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
+        builder.check_writable_backing()?;
         self.check_scope(scope, active)?;
         let digest = self.capture.digest();
         drop(self.capture);

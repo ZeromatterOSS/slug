@@ -376,9 +376,7 @@ fn capture_builder<'prior>(
         3,
         0,
     )?;
-    if backing_identity(&builder.file, builder.mode)? != builder.identity {
-        return Err(PhysicalRootError::RootIdentity);
-    }
+    builder.check_writable_backing()?;
     let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
     let captured = capture_at_with_sources(
         &io,
@@ -394,9 +392,7 @@ fn capture_builder<'prior>(
         write_proof,
         accepted,
     )?;
-    if backing_identity(&builder.file, builder.mode)? != builder.identity {
-        return Err(PhysicalRootError::RootIdentity);
-    }
+    builder.check_writable_backing()?;
     check(scope, active)?;
     Ok(captured)
 }
