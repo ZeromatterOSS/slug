@@ -1,0 +1,35 @@
+{
+  "base": "5718df1d9",
+  "class": "Pinned Bazel 9.2 configured closure census",
+  "bazel_revision": "8220c6198837d5c13d53fea211cf3282aa12408a",
+  "oracle_source": "293c7364e1124bee9543eafb99a45bc030c0984d",
+  "query": "filter(\"rules_rust[+][+]crate[+]slug_crates__\", deps(//app/slug_cli_v2:slug))",
+  "flags": "--consistent_labels --repository_disable_download --lockfile_mode=off Nightly Rust",
+  "cargo_bazel_lock_sha256": "4befcf0d3523d7918d7b2af2da50ca6aa2f0bf2454b4070924f4baae546d0b60",
+  "result": {
+    "configured_repositories": 315,
+    "locked_http_repositories": 314,
+    "other_repositories": [
+      "sorted_vector_map-0.2.1"
+    ],
+    "distinct_sha256": 314,
+    "url_basename": "download",
+    "verified_cache_bytes": 56305913
+  },
+  "resource_conflict": "Flat URL-basename distdirs collide. One source acquisition and retained General root per locked HTTP repository exceeds Source64 and the 128-root command ceiling even with direct checksum lookup.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "progress-before-bootstrap.6CPtfT/oracle-crate-census.json": [
+      225,
+      "ab7bf26d4ab32d1a64ad1f40429b4209860056e79710c16ffc2402e5f1e12e5d"
+    ],
+    "progress-before-bootstrap.6CPtfT/oracle-crate-census.stderr": [
+      1013,
+      "d99296bb223e71dd06c331316fefe7784f3173baea6cfccf0953b7eca65e1cb0"
+    ],
+    "progress-before-bootstrap.6CPtfT/oracle-crate-census.stdout": [
+      6193,
+      "a24a0f46e3912e31c370a284a4a03d79081752ad07fe5fad11da86f84d86a855"
+    ]
+  }
+}

@@ -98,8 +98,11 @@ The [bootstrap census][bootstrap-order] found two writable 2 GiB reservations.
 After replay eviction the next root was 889,192,448 bytes short. Preflight the
 whole frontier, finish ready materializations and advance admitted operations
 and Source requests before opening one new writable root. The pinned O3
-diagnostic advances to offline acquisition of `anyhow-1.0.104`. Stage the
-locked crate inputs and settle write and history admission before activation.
+diagnostic advances to offline acquisition of `anyhow-1.0.104`.
+[Configured closure][self-crate-closure] reaches 314 locked HTTP archives with
+one URL basename and distinct SHA-256 pins. One acquisition and retained
+General root per archive exceeds Source64 and 128 roots. Resolve verified
+offline input and sealed-root ownership alongside write and history admission.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -112,6 +115,7 @@ locked crate inputs and settle write and history admission before activation.
 [source-write-census]: wp1225-self-query-write-census-2026-11-30.json
 [selector-error]: wp1225-select-no-match-error-2026-11-30.json
 [bootstrap-order]: wp1225-self-query-bootstrap-order-2026-11-30.json
+[self-crate-closure]: wp1225-self-query-crate-closure-2026-11-30.json
 
 ## Compatibility and semantic owner
 
