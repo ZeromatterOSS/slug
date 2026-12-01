@@ -186,6 +186,7 @@ impl Fixture {
                         &crate::runtime::ArchiveDistdirPolicy::default(),
                         &scope,
                         &|| true,
+                        |_| Ok(None),
                     )
                     .unwrap();
             } else {
@@ -309,6 +310,7 @@ impl Fixture {
                     &crate::runtime::ArchiveDistdirPolicy::default(),
                     &scope,
                     &|| true,
+                    |_| Ok(None),
                 )
                 .unwrap();
         } else {

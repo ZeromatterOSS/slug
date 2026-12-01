@@ -111,6 +111,7 @@ ext = module_extension(implementation=_extension)
         })
         .collect::<Vec<_>>();
     assert_eq!(realizations.len(), 2);
+    let mut prior_body: Option<&slug_bzlmod_v2::RepositoryWorkspaceBody> = None;
     for realization in realizations {
         let first = &realization.transcript().records()[0];
         assert_eq!(
@@ -123,6 +124,13 @@ ext = module_extension(implementation=_extension)
             panic!("actual extracted regular payload");
         };
         assert!(body.equals_slice(payload));
+        if let Some(prior_body) = prior_body {
+            assert!(
+                body.ptr_eq(prior_body),
+                "the projected archive must share the verified published allocation"
+            );
+        }
+        prior_body = Some(body);
     }
     drop(state);
     drop(accepted);

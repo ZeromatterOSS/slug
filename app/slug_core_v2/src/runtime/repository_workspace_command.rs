@@ -1229,6 +1229,10 @@ impl RepositoryWorkspaceCommand {
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
         active: &(dyn Fn() -> bool + Sync),
+        accepted_source: impl FnOnce(
+            &RepositoryWorkspaceRequest,
+        )
+            -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError>,
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
         archive::first_pinned_archive(&request)?;
@@ -1303,9 +1307,22 @@ impl RepositoryWorkspaceCommand {
             }
         };
         let (builder, outcome) = overlay.bind_root(claim, scope, active)?;
+        let published;
         let ledger;
         let mut comparison = if producer == self.roots[slot].reservation {
-            None
+            let archive = archive::first_pinned_archive(&expected)?;
+            published = accepted_source(&expected)?;
+            published
+                .as_ref()
+                .map(|source| {
+                    source.compare_projected_with(
+                        expected.reservation(),
+                        archive,
+                        outcome.sha256,
+                        &mut self.accepted_body_comparison_bytes,
+                    )
+                })
+                .transpose()?
         } else {
             let state = self
                 .epoch

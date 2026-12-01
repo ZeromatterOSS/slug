@@ -545,9 +545,18 @@ impl RepositoryMaterializer {
         snapshot.current_sources = Some(current);
         snapshot.recheck(self)?;
         let active = || active() && self.session_is_active(token);
+        let accepted_source = |request: &RepositoryWorkspaceRequest| {
+            self.workspace_body_source(token, request, &snapshot.resources, scope)
+        };
         let command = if command.can_project_pending_archive(&request)? {
             command.apply_projected_first_archive(
-                request, sources, runtime, distdirs, scope, &active,
+                request,
+                sources,
+                runtime,
+                distdirs,
+                scope,
+                &active,
+                accepted_source,
             )?
         } else {
             command.apply_with_sources(
@@ -557,7 +566,7 @@ impl RepositoryMaterializer {
                 distdirs,
                 scope,
                 &active,
-                |request| self.workspace_body_source(token, request, &snapshot.resources, scope),
+                accepted_source,
             )?
         };
         snapshot.recheck(self)?;

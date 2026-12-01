@@ -1,0 +1,43 @@
+{
+  "base": "76a15c8f1782879152aa3596f5c2df5e4cc03ad5",
+  "class": "Slug-native projected Archive file body ownership",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "installed": 6,
+    "ordinary": 14,
+    "installed_image_sha256": "cbf1d67c77c2a852271f92307624ac86c19ea0a7dda13958a5d7f474c21ff31a",
+    "proof": "The genuine layered route produced distinct allocations before the change and shares the same file body afterward. It preserves the archive result, full published bytes, native release, ordinary scoped replay, and Process and Source handling."
+  },
+  "boundary": "A projected cross-repository candidate requires the exact active publication and pinned member. The entire current rooted file is compared with its expected frame and EOF before the body lease can be shared.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/projected-publication.SoTj6J",
+  "raw": {
+    "red.log": [
+      984,
+      "cf43a2b8e71fddbe6c36eeecdfe25e779783454a101f758131ce52092a13e8e1"
+    ],
+    "green.log": [
+      1002,
+      "bf069162d755d8303d144cedc6cab83a88cc62de06a60f3638abeafb7fe39d8c"
+    ],
+    "ordinary.log": [
+      4624,
+      "b3cb3e14182706710f0eed6ab80bf11bf2d9ee8db3432b70185e2d38b646a97d"
+    ],
+    "test.patch": [
+      1240,
+      "ba3456a470bdc40042833ccffcc9fa420ba5b19126dc4da9ce6cef195d2a5b1b"
+    ],
+    "storage.patch": [
+      11284,
+      "8deb0d28169cdb9bc6d83bc1ad0f31a75ef335d8b3ee1dcf8747db768bdee006"
+    ],
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ]
+  }
+}

@@ -523,6 +523,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             &distdirs,
             &scope,
             &|| true,
+            |_| Ok(None),
         )
     };
     let phase = scope.snapshot();

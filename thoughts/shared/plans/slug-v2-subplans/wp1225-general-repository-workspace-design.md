@@ -288,10 +288,10 @@ bytes and hits the work deadline. [Verified decoded replay][request-archive-repl
 follows the request through writer handoffs. Each writer verifies its current
 pinned input and charges its own work. Replay stays evictable and the request
 releases its registration at teardown. The one-root probe completes six
-extractions. The sixteen-root probe hits XZ memory admission where the projected
-first Archive uses its current lower only. Extend the exact request publication
-lookup to that path with full rooted file comparison. Full graph parity gates
-comparative timing.
+extractions. An earlier sixteen-root probe hit XZ memory admission in projected
+Archive work. [Projected Archive bodies][projected-archive-bodies] now reuse the
+exact request publication after comparing the entire rooted file. Full graph
+parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -348,6 +348,7 @@ comparative timing.
 [preparation-retirement-probe]: wp1225-preparation-retirement-probe.json
 [published-archive-bodies]: wp1225-published-archive-bodies.json
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
+[projected-archive-bodies]: wp1225-projected-archive-bodies.json
 
 ## Compatibility and semantic owner
 
