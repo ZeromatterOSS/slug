@@ -31,7 +31,36 @@
     "replacement_allocated_bytes": 4096,
     "rooted_openat2": true,
     "same_device_view": true,
-    "staged_replacement": true
+    "staged_replacement": true,
+    "detached_clone": "same device and inode, new mount id",
+    "overlay_statfs_magic": "794c7630",
+    "overlay_statvfs": {
+      "inode_cap": 64,
+      "quota_and_used_bytes": [
+        32768,
+        4096
+      ]
+    },
+    "after_overlay_remount_writes": [
+      "EROFS",
+      "EROFS",
+      "writable",
+      "writable"
+    ],
+    "after_upper_remount_writes": [
+      "EROFS",
+      "EROFS",
+      "EROFS",
+      "writable"
+    ],
+    "overlay_freeze_with_live_writer": "EBUSY",
+    "upper_freeze_with_live_writer": "EBUSY",
+    "write_probe_order": [
+      "view",
+      "adopted_clone",
+      "raw_upper",
+      "peer_view"
+    ]
   },
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
@@ -70,6 +99,10 @@
     "pinned/configured-prefix-with-trace-attribution.json": [
       750,
       "2cb9eef8199a2fbaf8f4872da6298ba99d0bce23b8676646487a5376cec9d3c0"
+    ],
+    "archive-write-counters.kbMWnp/layer-quota-and-freeze.stdout": [
+      809,
+      "0c927dfda2c8cbe8adff75c2a71a0d1acd4d7d863ea12f7773ed6db558ac6b6c"
     ]
   }
 }

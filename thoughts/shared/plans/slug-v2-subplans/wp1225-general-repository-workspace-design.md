@@ -145,8 +145,12 @@ In a private namespace, two overlays read one sealed lower through rooted
 `openat2` with separate 32 KiB uppers. Opening a 128 KiB lower file writable
 before truncation triggered ENOSPC. Staging a fresh upper file and renaming it
 over the lower succeeded with one page. A whiteout and replacement stayed
-private. Use this distinction when designing rooted reuse. Qualify same-root
-identity, exact quota and lease retirement before integrating a layered writer.
+private. A detached clone preserved device and inode with a new mount ID.
+Overlay `statvfs` reports the upper's quota and use. Authenticate the upper
+separately and retain the tmpfs type check. With an open writer, the respective
+superblock freeze returned EBUSY. Freezing the overlay sealed both view mounts
+and left direct upper writes possible. Freezing the upper also refused these
+writes. Qualify both freezes and last-owner release in the installed lifecycle.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
