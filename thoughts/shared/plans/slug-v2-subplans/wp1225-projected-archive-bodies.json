@@ -60,5 +60,28 @@
     "peak_retained_bytes": 397288382,
     "terminal_repository": "rules_cc++cc_configure_extension+local_config_cc",
     "terminal": "Effect(Invocation ordinal=1): repository workspace protocol: ForeignReservation"
+  },
+  "source_refusal_probe": {
+    "site": "Bzlmod BindingSelection while constructing a Source-backed symlink",
+    "repository": "rules_cc++cc_configure_extension+local_config_cc",
+    "executor_writer": 64,
+    "source_repository": "rules_cc+",
+    "source_writer": 2,
+    "source_request": 2,
+    "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/staged-source-link-reservation.01VIo4",
+    "raw": {
+      "trace.py": [
+        2294,
+        "850b0323047d0b94d55520ed3a4f67d8f75a87b0da6045d8cb69cbeac1120713"
+      ],
+      "stage16/phase-target-16.stderr": [
+        3517,
+        "6b2365b332b6a8d2101b3d684d2c2d7561cc51865411797a5414641c35b0e6bc"
+      ],
+      "stage16/phase-target-16.json": [
+        750,
+        "39215607a683ac2873244ae05ed2b42b0add04b6c8a5bd56b456efbab925001f"
+      ]
+    }
   }
 }

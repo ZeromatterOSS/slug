@@ -293,6 +293,8 @@ Archive work. [Projected Archive bodies][projected-archive-bodies] now reuse the
 exact request publication after comparing the entire rooted file. The matched
 run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
+The symlink binding compares the retained Source's original writer with the
+successor writer. Extend exact request-scoped Source validation to symlink data.
 Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
