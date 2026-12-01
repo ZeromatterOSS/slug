@@ -284,7 +284,9 @@ before configured evaluation. [Published Archive bodies][published-archive-bodie
 share storage within the active request across writer leases. The successor
 verifies the pin and its full rooted writes before sharing. Pinned configured
 evaluation completes four Archive extractions at 402,017,033 peak retained
-bytes and hits the work deadline. Full graph parity gates comparative timing.
+bytes and hits the work deadline. Keeping [verified decoded replay][request-archive-replay]
+through handoffs completes six extractions in a diagnostic run. Full graph
+parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -340,6 +342,7 @@ bytes and hits the work deadline. Full graph parity gates comparative timing.
 [staged-cold-retained-pressure]: wp1225-staged-cold-retained-pressure.json
 [preparation-retirement-probe]: wp1225-preparation-retirement-probe.json
 [published-archive-bodies]: wp1225-published-archive-bodies.json
+[request-archive-replay]: wp1225-request-archive-replay-probe.json
 
 ## Compatibility and semantic owner
 

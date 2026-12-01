@@ -1,0 +1,29 @@
+{
+  "class": "Request lifetime for verified decoded Archive replay",
+  "setup": "Offline O3, same pinned source and one-root threshold as the published-body run. In the diagnostic candidate, the optional replay owner survives writer handoffs.",
+  "observed": {
+    "configured_extractions": 6,
+    "configured_fresh_archive_captures": 2,
+    "configured_replayed_archive_captures": 4,
+    "configured_adoptions": 51,
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 397023331,
+    "peak_backing_bytes": 7366144000
+  },
+  "boundary": "The candidate reaches the deadline before the next publication. Full configured parity remains open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/cold-request-archive-replay.bdKViN",
+  "raw": {
+    "retain.py": [
+      2150,
+      "823ca30030f4c2f5fc42cf79aa02d8a829952986b6a23ceeffb8e0d90ebfeb0e"
+    ],
+    "stage1/phase-target-1.stderr": [
+      3578,
+      "99a098ebf4ef565280e559b0c29a3aa093deb61f5fccde74910c7473a3db2e67"
+    ],
+    "stage1/phase-target-1.json": [
+      750,
+      "ce0ad68e97d30fa6c016ca758ccc924f8220b4ae6a28d3ccba1732b30ae8d9db"
+    ]
+  }
+}
