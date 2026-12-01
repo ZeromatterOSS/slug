@@ -7,128 +7,48 @@
   "repeat": {
     "generate_ms": 18622,
     "terminal": "SourceService(WorkDeadline)",
-    "columns": [
-      "rounds",
-      "items",
-      "max_width",
-      "progress_ns"
-    ],
+    "columns": ["rounds", "items", "max_width", "progress_ns"],
     "rows": {
-      "all": [
-        965,
-        965,
-        1,
-        4621370422
-      ],
-      "path": [
-        734,
-        4877,
-        193,
-        1219158635
-      ],
-      "only_path": [
-        683,
-        3813,
-        193,
-        116528603
-      ],
-      "only_path_width_1": [
-        459,
-        459,
-        1,
-        56753533
-      ],
-      "only_path_width_2": [
-        82,
-        164,
-        2,
-        15510500
-      ],
-      "only_path_width_3_16": [
-        95,
-        595,
-        15,
-        17954749
-      ],
-      "only_path_width_17_plus": [
-        47,
-        2595,
-        193,
-        26309821
-      ],
-      "repo_stat": [
-        533,
-        1841,
-        139,
-        547880092
-      ],
-      "repo_bytes": [
-        193,
-        498,
-        30,
-        67220297
-      ],
-      "host_stat": [
-        85,
-        1370,
-        95,
-        301195498
-      ],
-      "host_traversal": [
-        54,
-        690,
-        90,
-        911981397
-      ],
-      "workspace": [
-        138,
-        138,
-        1,
-        3023654721
-      ],
-      "reservation": [
-        74,
-        82,
-        3,
-        1130750489
-      ],
-      "materialization": [
-        68,
-        68,
-        1,
-        645716063
-      ]
+      "all": [965, 965, 1, 4621370422],
+      "path": [734, 4877, 193, 1219158635],
+      "only_path": [683, 3813, 193, 116528603],
+      "only_path_width_1": [459, 459, 1, 56753533],
+      "only_path_width_2": [82, 164, 2, 15510500],
+      "only_path_width_3_16": [95, 595, 15, 17954749],
+      "only_path_width_17_plus": [47, 2595, 193, 26309821],
+      "repo_stat": [533, 1841, 139, 547880092],
+      "repo_bytes": [193, 498, 30, 67220297],
+      "host_stat": [85, 1370, 95, 301195498],
+      "host_traversal": [54, 690, 90, 911981397],
+      "workspace": [138, 138, 1, 3023654721],
+      "reservation": [74, 82, 3, 1130750489],
+      "materialization": [68, 68, 1, 645716063]
     }
   },
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
-    "pinned/offline-retry-census.stdout": [
-      570,
-      "21779a10d04183b230b211aad617c8bc90e6934276cfe6ddf73a352cc24ba97a"
-    ],
-    "pinned/offline-retry-census.stderr": [
-      457,
-      "35aa8fb335d7679eb338f348ba842ab92e33fc8d884e06d55e699e054f41913a"
-    ],
-    "pinned/offline-retry-census.json": [
-      750,
-      "47f4efe8085e39515a92e2a083309b28244b58b31cf1bc7e4a723d508df12e7d"
-    ],
-    "pinned/offline-retry-census-repeat.stdout": [
-      809,
-      "cce39efdcb61a588aaa0bc6a2a8308d08520b00e4e48b39a1d6b3db725371d10"
-    ],
-    "pinned/offline-retry-census-repeat.stderr": [
-      1564,
-      "d304d711e1b5c2aec7e7122197718bac304b1f274fe980240cd64f7707165cb0"
-    ],
-    "pinned/offline-retry-census-repeat.json": [
-      750,
-      "216fe84c41fa6b8af5dc6ccca8926ef8e2847a3fb3037fff8bfbbbd43b05ebab"
-    ],
-    "offline-retry-census.oifgTf/profiles.json": [
-      164,
-      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
-    ]
+    "pinned/offline-retry-census.stdout": [570, "21779a10d04183b230b211aad617c8bc90e6934276cfe6ddf73a352cc24ba97a"],
+    "pinned/offline-retry-census.stderr": [457, "35aa8fb335d7679eb338f348ba842ab92e33fc8d884e06d55e699e054f41913a"],
+    "pinned/offline-retry-census.json": [750, "47f4efe8085e39515a92e2a083309b28244b58b31cf1bc7e4a723d508df12e7d"],
+    "pinned/offline-retry-census-repeat.stdout": [809, "cce39efdcb61a588aaa0bc6a2a8308d08520b00e4e48b39a1d6b3db725371d10"],
+    "pinned/offline-retry-census-repeat.stderr": [1564, "d304d711e1b5c2aec7e7122197718bac304b1f274fe980240cd64f7707165cb0"],
+    "pinned/offline-retry-census-repeat.json": [750, "216fe84c41fa6b8af5dc6ccca8926ef8e2847a3fb3037fff8bfbbbd43b05ebab"],
+    "offline-retry-census.oifgTf/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "pinned/offline-route-attribution-1.json": [750, "533121396e2845551b162beeb5a1b93f21eede6e0c2ea4606c2944c8bfcdff66"],
+    "pinned/offline-route-attribution-1.stderr": [596, "08e2c7cc0bb4d3d53e387ba1dc4ea5ede65461994b9ee989517dc7f7facf3693"],
+    "offline-route-attribution.Ba9dDJ/instrument.py": [5794, "4422cb91d14fa6b47307a9eb023abaf79273432941d15b133d3ed19f54432065"],
+    "selected-stage21-attribution.EATc3l/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"]
+  },
+  "route_census": {
+    "base": "0b5da67ab",
+    "returned_frontiers": 958,
+    "lookup_peak": 54,
+    "lookup_overflow": 0,
+    "columns": ["returned_lstat_items", "path_only_singletons"],
+    "anchored_leaf": [853, 224],
+    "anchored_parent": [744, 96],
+    "unmatched": [0, 0],
+    "build_import_owner": [508, 88, 52, 134, 43],
+    "helper_refusal": "Three O3 runs with helper site markers reached the graph deadline. The earlier permission refusal remains unattributed."
   }
 }

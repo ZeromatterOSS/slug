@@ -199,9 +199,20 @@ configured run adopts three crates across 956 root compute intervals,
 including the aborted interval. The [retry census][offline-retry-census] reaches
 the same deadline after 965 progress calls. 683 are path-only and 459 of those
 carry one observation. Materialized Lstat appears in 533 calls. Path-only
-service takes 116 ms. Attribute the materialized Needs to their route or
-terminal operation before changing scheduling. An earlier run stops before
-Generate with the recurring selected helper stage 21 EPERM.
+service takes 116 ms. A second O3 run matches all 1,597 materialized Lstat
+demands to the anchored resolver. Of 320 materialized Lstat singletons,
+224 are final path facts and 96 are parents. The earlier selected helper
+stage 21 EPERM did not recur in three runs with failure-site markers.
+
+Prototype coalescing a materialized file-source request's anchored route
+and terminal read. The source owner declares the intent. Core uses the current
+root lease, guarded resolver and existing checked content reader. DICE reads
+the same individual facts and retains the original certificate and retry
+semantics. Resolve symlinks and test the node kind before the terminal read.
+Carry no new content or mutable authority in Need. Keep whole-frontier scope
+checks, Source charges, publication and existing bounds. Discriminate a missing
+file, symlink or foreign anchor, and exact replay with all facts supplied.
+One useful reduction is a saved retry on a demanded present file.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
