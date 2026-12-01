@@ -89,6 +89,52 @@
     "proof": "Zero image SHA bytes at the exact limit on first and repeated reads of an unobserved packed Rustc member. One byte below refuses. Raw File replacement verifies seven actual bytes. Foreign image directory still refuses.",
     "test_invocation": "The broader parallel suite varied across runs. Matched serial runs passed every selector on the exact control and candidate."
   },
+  "pinned_candidate": {
+    "implementation": "cb6796899883d1ca4f9f0b970fce6f079f34fae0",
+    "wall_us": [
+      [
+        139185,
+        1084916,
+        20449,
+        48810,
+        12043,
+        138484,
+        57419
+      ],
+      [
+        183024,
+        67,
+        17549,
+        54800,
+        16755,
+        200227,
+        151578
+      ]
+    ],
+    "physical_digest_bytes": [
+      [
+        8938,
+        8938,
+        0,
+        0,
+        0,
+        8938,
+        0
+      ],
+      [
+        8938,
+        0,
+        0,
+        0,
+        0,
+        8938,
+        0
+      ]
+    ],
+    "terminal": "Generated tar mode refusal in the first Archive of rules_rust++i2+rrc__pathdiff-0.1.0",
+    "pathdiff_sha256": "a3bf70094d203e07844da868b634207e71bfab254fe713171fae9a6e751ccf31",
+    "end_to_end_parity": "Pending"
+  },
   "raw": {
     "pinned-selected-capture.a33MHw/selected-capture-observer.patch": [
       2677,
@@ -169,6 +215,26 @@
     "selected-sealed-image-digest-candidate.HHiOau/projection.selection": [
       164,
       "aa124b5e1510e9049bf5d9f8f2b64b9613b46bc1aa88df2e9ccc33cdbeadb176"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "a9bddabe3eee0a3315e9f843dcca07b77f25d20f946af087abc5eab832d43449"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/pinned/stage16/phase-target-16.stderr": [
+      12142,
+      "4a231ea05af8625071cfa996013873b23f9932fd512960763e4fda80d6efc03e"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/pinned/stage16/phase-target-16.json": [
+      750,
+      "bce224a470d3adf780ee0ec51e7b85249e01f8fa5692f8af8df50c7ada563ab2"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/pinned/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/candidate-digest-observer.patch": [
+      1081,
+      "d0e13321b05e5eb9c2c483b78696cf3ec9c805490ded2982011ec1f11befcc2c"
     ]
   }
 }

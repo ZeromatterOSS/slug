@@ -324,7 +324,8 @@ against physical tool archives. The full consuming seal now retains SHA-256
 with each admitted packed file frame. Image observations still check the
 current scope, mount, name and exact opened file before and after using that
 digest. Host files and absent evidence use the full bounded reader.
-Full graph parity gates comparative timing.
+The pinned run reads 44.7 KB at those digest sites and reaches a TAR mode
+refusal in `pathdiff` 0.1.0. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
