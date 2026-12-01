@@ -1,0 +1,56 @@
+{
+  "base": "7b0fad825",
+  "class": "Configured dependency and cold source-admission floor",
+  "bazel": {
+    "command": "cquery deps(//app/slug_cli_v2:slug), nightly",
+    "mode": "9.2.0 batch, fresh output base, retained download and repo contents caches, downloads disabled",
+    "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "blob_set_sha256": "088d0a8478de333b9c75378216ed21b13aaecec78d3c405fb0b9a1e6946a7d14",
+    "cargo_bazel_lock_sha256": "4befcf0d3523d7918d7b2af2da50ca6aa2f0bf2454b4070924f4baae546d0b60",
+    "crate_repositories": 315,
+    "crate_set_sha256": "b91862f24d2f759f9f86e285d79b0a0444ece7ea75c192a8b9d84ebb102e932c",
+    "first_target_included": true,
+    "nodes": 19626,
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "unique_http_urls": 314,
+    "unique_locked_http_blobs": 314,
+    "unmatched_locked_names": [],
+    "verified_blob_bytes": 56305913
+  },
+  "slug": {
+    "profile": "Locked offline nightly-2025-09-14 release O3",
+    "before_configured_graph": {
+      "source_attempts": 7,
+      "decoded_bytes": 820700186,
+      "written_bytes": 1074603901,
+      "peak_backing_bytes": 7048400896,
+      "peak_native_fds": 296,
+      "peak_retained_bytes": 335342610
+    },
+    "after_deadline": {
+      "source_attempts": 40,
+      "decoded_bytes": 1518175516,
+      "written_bytes": 1861261962,
+      "peak_backing_bytes": 8306253824,
+      "peak_native_fds": 470,
+      "peak_retained_bytes": 408023520
+    },
+    "last_adoption": {
+      "workspace_tickets": 62,
+      "source_roots": 4,
+      "source_attempts": 40
+    },
+    "adopted_crate_names": ["anyhow-1.0.104", "libc-0.2.189", "tokio-1.53.1"]
+  },
+  "interpretation": "Each distinct locked blob needs an acquisition on the current fresh capture path. The current General driver holds tickets after adoption. The configured archive floor exceeds 64 attempts and 128 General slots before other inputs. Bazel graph projection uses cached trees and supplies cardinality evidence.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "configured-archive-floor.0MRDsp/configured-archive-floor.stdout": [604, "0f53fc87561d01419ccba3c83422f4106573fb363744a40fb2a3580f388d1e6f"],
+    "configured-archive-floor.0MRDsp/configured-archive-floor.stderr": [1201, "e2437f3584fb85f9acc9469f9d53de32484c9da14555ae9db2721138e8d7a86c"],
+    "configured-archive-floor.0MRDsp/oracle.py": [5332, "d2dcd2caa916167cea4abb112e55219d6bf9afddae151ad651960ea6c505e3c5"],
+    "pinned/slug-archive-resource-floor-1.stderr": [1716, "27ec782084c4de2a002aac7f9cd5fbd307ce9f955ab059fd3d494a082c528563"],
+    "pinned/slug-archive-resource-floor-1.json": [750, "4663e3dff1edcfa7a817f013eb07d795c0b4386744677974848f4bae373c55de"],
+    "slug-archive-resource-floor.HhjMrd/instrument.py": [3010, "24423852564506b717802959c4b87006b2c4087867f86a6527c870ad812d6917"],
+    "slug-archive-resource-floor.HhjMrd/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"]
+  }
+}

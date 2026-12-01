@@ -212,6 +212,40 @@ bound. Source links and unavailable scratch follow ordinary retries. DICE
 replays the individual facts. The O3 pinned query obtains 61 additional
 observations, including 7 file reads, and reaches the graph deadline.
 
+### Cold repository realization across bounded stages
+
+The [archive floor][configured-archive-floor] pins Bazel 9.2 configured
+reachability to the same source and Cargo lock. 315 crate repositories require
+314 distinct verified archive blobs. A fresh Slug command acquires each blob,
+and the General driver retains its tickets after adoption. The original
+single-scope self-query recipe needs REPLAN. The O3 attempt stops at the graph
+deadline with 40 attempts, 62 tickets and four Source roots at its last crate
+adoption. Peak backing is 8,306,253,824 bytes under the 8 GiB limit.
+
+Separate staging authority from completed immutable repository ownership.
+Bzlmod and Loading still determine the exact request and its recorded inputs.
+Core moves a completed generation to a bounded, read-only publication and
+retires the write-side reservation, history buffers and descriptors after
+quiescence. Later stages replay the publication against current exact inputs
+under a new scoped acquisition lease. A request-wide owner bounds cumulative
+work and total retained storage, propagates cancellation and keeps the prior
+accepted graph until final validation. Every stage keeps its source, root and
+native safety limits. The cold command stages its own inputs from a fresh
+destination.
+
+Use the [Stage 5 cache contract](05-bzlmod-and-repository-graph.md#56a-repository-semantic-owner-materializer-and-remote-reuse-contract).
+Bazel 9.2 `LocalRepoContentsCache` pairs predeclared identity with revalidated
+recorded inputs. Zabel `restoreOwnedDurableRoot` and its readable closure
+illustrate separating prepared root lifetime from scratch. Both guide
+Slug-native storage; DICE remains the semantic owner.
+
+First prove two unrelated original archive rules complete through two stages
+with a single writable root slot. Read both sealed outputs in one configured
+graph, including the original absolute path spellings. Check edited input,
+foreign root, mutation, cancellation and failed second stage against the
+accepted generation. Then qualify the pinned cold self-query before comparing
+execution times.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -249,6 +283,7 @@ observations, including 7 file reads, and reaches the graph deadline.
 [offline-cache-command]: wp1225-offline-cache-command-2026-11-30.json
 [offline-retry-census]: wp1225-offline-retry-census-2026-11-30.json
 [anchored-file-reads]: wp1225-anchored-file-reads-2026-11-30.json
+[configured-archive-floor]: wp1225-configured-archive-floor-2026-11-30.json
 
 ## Compatibility and semantic owner
 
