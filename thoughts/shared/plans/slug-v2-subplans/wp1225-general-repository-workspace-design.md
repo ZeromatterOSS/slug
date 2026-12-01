@@ -239,12 +239,18 @@ recorded inputs. Zabel `restoreOwnedDurableRoot` and its readable closure
 illustrate separating prepared root lifetime from scratch. Both guide
 Slug-native storage; DICE remains the semantic owner.
 
-First prove two unrelated original archive rules complete through two stages
-with a single writable root slot. Read both sealed outputs in one configured
-graph, including the original absolute path spellings. Check edited input,
-foreign root, mutation, cancellation and failed second stage against the
-accepted generation. Then qualify the pinned cold self-query before comparing
-execution times.
+[Finalized workspace slots][finalized-workspace-slots] separate the native
+read-view table from writable roots after the existing seal. The immutable table
+owns its body ledger, and Archive peer replay follows the producer reservation.
+Two layered archives reuse one writable slot and remain readable at their
+original paths. The O3 pinned query reaches 62 finalized slots before its graph
+deadline. This handoff runs within one acquisition scope.
+
+Next bind the sealed read owner to a later authenticated stage of the same
+request. Prove two unrelated original archive rules share one configured graph
+across acquisition scopes. Check edited input, foreign root, mutation,
+cancellation and failed second stage against the accepted generation. Then
+qualify the pinned cold self-query before comparing execution times.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -284,6 +290,7 @@ execution times.
 [offline-retry-census]: wp1225-offline-retry-census-2026-11-30.json
 [anchored-file-reads]: wp1225-anchored-file-reads-2026-11-30.json
 [configured-archive-floor]: wp1225-configured-archive-floor-2026-11-30.json
+[finalized-workspace-slots]: wp1225-finalized-workspace-slots-2026-11-30.json
 
 ## Compatibility and semantic owner
 

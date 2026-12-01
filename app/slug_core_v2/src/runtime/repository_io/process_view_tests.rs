@@ -150,6 +150,7 @@ impl Fixture {
         .unwrap();
         let mut sources = Vec::new();
         for (ordinal, name) in ["source", "unused"].into_iter().enumerate() {
+            assert_eq!(command.stage_slots_for_test(), (0, ordinal));
             let key = Arc::new(
                 slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey::new(
                     normalized.clone(),
@@ -254,11 +255,13 @@ impl Fixture {
                     )
                     .unwrap();
             }
+            assert_eq!(command.stage_slots_for_test(), (1, ordinal));
             let request = materialization(&command, ticket.reservation(), &spec);
             let (next, sealed) = runtime
                 .block_on(command.finalize_workspace(request.clone(), &scope, &|| true))
                 .unwrap();
             command = next;
+            assert_eq!(command.stage_slots_for_test(), (0, ordinal + 1));
             actor
                 .adopt_workspace(
                     token,
@@ -404,6 +407,55 @@ sys.exit(7)
                 ))
                 .unwrap(),
         );
+    }
+}
+
+#[test]
+#[ignore = "actual sealed archive roots and rooted observations; finite native supervisor required"]
+fn native_finalized_archive_slots_keep_both_original_paths_readable() {
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    let fixture = Fixture::new_with_overlay(false, true);
+    let command = fixture.command.as_ref().unwrap();
+    assert_eq!(command.stage_slots_for_test(), (1, 2));
+    let mut demands = Vec::new();
+    for request in &fixture.sources {
+        let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
+            panic!("expected a sealed workspace");
+        };
+        let reservation = realization.reservation();
+        let path =
+            NormalizedAbsolutePath::new(reservation.display_root().as_path().join("data")).unwrap();
+        demands.push(PathObservationDemand::new(
+            PathObservationNamespace::Materialization(reservation.instance()),
+            path,
+            PathObservationOperation::FileBytes,
+        ));
+        assert!(matches!(
+            command.request(
+                reservation,
+                RepositoryWorkspaceOperation::Delete("data".into()),
+                &fixture.scope,
+                &|| true,
+            ),
+            Err(PhysicalRootError::Reservation)
+        ));
+    }
+    assert_ne!(demands[0].path(), demands[1].path());
+    let observed = fixture
+        .actor
+        .observe_native(fixture.token, demands.clone())
+        .unwrap();
+    assert_eq!(observed.observations().len(), 2);
+    for demand in &demands {
+        assert!(matches!(
+            observed.get(demand).map(AsRef::as_ref),
+            Some(PathObservationResult::FileBytes(PathOperationResult::Present(body)))
+                if body.as_ref() == b"alpha"
+        ));
     }
 }
 

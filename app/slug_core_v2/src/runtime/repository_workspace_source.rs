@@ -25,18 +25,17 @@ impl RepositoryWorkspaceCommand {
             input.check_binding(&reservation, &self.resources, scope, active)?;
             if reservation.lease() != self.epoch().lease().ok_or(PhysicalRootError::Reservation)?
                 || reservation.workspace() != scope.workspace()
-                || self
-                    .roots
-                    .len()
-                    .checked_add(self.source_slots.len())
-                    .ok_or(PhysicalRootError::Resource)?
-                    >= self.max_roots
+                || self.total_root_slots() >= self.max_roots
                 || self
                     .source_slots
                     .iter()
                     .any(|s| s.reservation.request().repository() == reservation.repository())
                 || self
                     .roots
+                    .iter()
+                    .any(|s| s.reservation.repository() == reservation.repository())
+                || self
+                    .finalized
                     .iter()
                     .any(|s| s.reservation.repository() == reservation.repository())
             {

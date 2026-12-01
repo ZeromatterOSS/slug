@@ -1,0 +1,35 @@
+{
+  "base": "db23b38ed",
+  "class": "Slug-native finalized repository slot ownership",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "contract": "After helper reap and full seal, the command moves the reservation and live body ledger from a writable slot into its read-view table. Slot admission includes the finalized table. Archive peer replay identifies its producer by exact reservation.",
+  "tests": {
+    "ordinary_regressions": 92,
+    "ordinary_ownership": 7,
+    "installed_regressions": 20,
+    "installed_focused": ["original-general-rule", "two-sealed-roots"]
+  },
+  "proof": "Two layered roots use one writable slot in sequence. The sealed names remain distinct and return exact payloads through the materializer. Each rejects a write request. The original Starlark fixtures and selected Execute view renewal pass.",
+  "pinned_query": {
+    "terminal": "SourceService(WorkDeadline)",
+    "columns": ["open_writer_slots", "finalized_slots", "tickets", "source_roots", "source_attempts"],
+    "adoptions": {
+      "anyhow-1.0.104": [0, 60, 60, 4, 38],
+      "libc-0.2.189": [0, 61, 61, 4, 39],
+      "tokio-1.53.1": [0, 62, 62, 4, 40]
+    }
+  },
+  "installed_qualification_sha256": "35f8f52d25800e015780997d8df1c4b6b10058f7f128a9a4022f49376177c7de",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "finalized-workspace-slots.6PgX09/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "finalized-workspace-slots.6PgX09/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"],
+    "finalized-workspace-slots.6PgX09/two-sealed-roots.stdout": [238, "b0697d6c2df310ffd66a9d923c1f9a97c614d1f2dd54c4379b944eb291d7454f"],
+    "finalized-workspace-slots.6PgX09/original-general-rule.stdout": [260, "3f56baafacf2fa705d9e58b797970200aa1054a85cd00436f8da67d6dfd935a3"],
+    "finalized-workspace-slots.6PgX09/passed.json": [149, "7dbc583f96b1c4bd000284ba2a5d85f97ce134fce1d630b384047891b42a26a4"],
+    "finalized-workspace-slots.6PgX09/ownership.stdout": [1132, "b45be4153d3b76052b4ce28017703e909df03d80b035f22a81fdef5a91e66733"],
+    "finalized-workspace-slots-pinned.05N5lB/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "pinned/finalized-workspace-slots-pinned-1.json": [750, "19befd60a55bc699a718eb51a3104ee6f7412e7619c23c5320ef26a29bc3573a"],
+    "pinned/finalized-workspace-slots-pinned-1.stderr": [1758, "9ba5da48e6944cfe5b2403043f1aee28b8bd3138f3302f59914c4f66b52bfbf3"]
+  }
+}

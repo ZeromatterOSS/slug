@@ -71,55 +71,53 @@ impl RepositoryWorkspaceCommand {
             complete: true,
         };
 
-        // Each slot owns either mutable progress or one finalized view. Actor
-        // rows and historical read-view dependencies can alias these backings.
-        for (index, slot) in self.roots.iter().enumerate() {
-            match (&slot.progress, &slot.process_view) {
-                (Some(progress), None) => {
-                    let builder = &progress.builder;
-                    if builder
-                        .backing
-                        .matches(&self.resources, builder.mode)
-                        .is_err()
-                    {
-                        inventory.complete = false;
-                        continue;
-                    }
-                    match builder.mode {
-                        RepositoryWorkspaceMode::Archive => SlotClass::MutableArchive,
-                        RepositoryWorkspaceMode::Process => SlotClass::MutableProcess,
-                    }
-                    .record(&mut inventory, quota(builder.mode).0);
+        // Actor rows and historical dependencies can alias these backings.
+        for slot in &self.roots {
+            let Some(progress) = &slot.progress else {
+                inventory.complete = false;
+                continue;
+            };
+            let builder = &progress.builder;
+            if builder
+                .backing
+                .matches(&self.resources, builder.mode)
+                .is_err()
+            {
+                inventory.complete = false;
+                continue;
+            }
+            match builder.mode {
+                RepositoryWorkspaceMode::Archive => SlotClass::MutableArchive,
+                RepositoryWorkspaceMode::Process => SlotClass::MutableProcess,
+            }
+            .record(&mut inventory, quota(builder.mode).0);
+        }
+        for (index, slot) in self.finalized.iter().enumerate() {
+            let Some(root) = slot.process_view.as_ref().and_then(|view| view.data.root()) else {
+                inventory.complete = false;
+                continue;
+            };
+            let frozen = root.frozen_archive_quota();
+            if root
+                .backing
+                .matches_data(&self.resources, root.mode, frozen)
+                .is_err()
+            {
+                inventory.complete = false;
+                continue;
+            }
+            match (root.mode, frozen) {
+                (RepositoryWorkspaceMode::Process, None) => {
+                    SlotClass::SealedProcess.record(&mut inventory, PROCESS_BYTES);
                 }
-                (None, Some(view)) => {
-                    let Some(root) = view.data.root() else {
-                        inventory.complete = false;
-                        continue;
-                    };
-                    let frozen = root.frozen_archive_quota();
-                    if root
-                        .backing
-                        .matches_data(&self.resources, root.mode, frozen)
-                        .is_err()
-                    {
-                        inventory.complete = false;
-                        continue;
-                    }
-                    match (root.mode, frozen) {
-                        (RepositoryWorkspaceMode::Process, None) => {
-                            SlotClass::SealedProcess.record(&mut inventory, PROCESS_BYTES);
-                        }
-                        (RepositoryWorkspaceMode::Archive, Some(class)) => {
-                            record_sealed_archive(
-                                &mut inventory,
-                                ArchiveFamily::General,
-                                index,
-                                &root.file,
-                                class,
-                            );
-                        }
-                        _ => inventory.complete = false,
-                    }
+                (RepositoryWorkspaceMode::Archive, Some(class)) => {
+                    record_sealed_archive(
+                        &mut inventory,
+                        ArchiveFamily::General,
+                        index,
+                        &root.file,
+                        class,
+                    );
                 }
                 _ => inventory.complete = false,
             }

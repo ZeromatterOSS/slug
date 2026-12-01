@@ -106,7 +106,7 @@ impl RepositoryWorkspaceCommand {
         if selected.capacity() > count {
             return Err(PhysicalRootError::Resource);
         }
-        for (index, slot) in self.roots.iter().enumerate() {
+        for (index, slot) in self.finalized.iter().enumerate() {
             let Some(retained) = &slot.process_view else {
                 continue;
             };
@@ -247,7 +247,7 @@ impl RepositoryWorkspaceCommand {
         let state = projection
             .workspace_state()
             .ok_or(PhysicalRootError::Reservation)?;
-        self.roots
+        self.finalized
             .iter()
             .position(|slot| &slot.reservation == state.reservation())
             .map(ProcessViewSlot::Workspace)
@@ -255,19 +255,19 @@ impl RepositoryWorkspaceCommand {
     }
     fn process_view_at(&self, slot: ProcessViewSlot) -> Option<&RetainedProcessView> {
         match slot {
-            ProcessViewSlot::Workspace(i) => self.roots[i].process_view.as_ref(),
+            ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.as_ref(),
             ProcessViewSlot::Source(i) => self.source_slots[i].process_view.as_ref(),
         }
     }
     fn take_process_view(&mut self, slot: ProcessViewSlot) -> Option<RetainedProcessView> {
         match slot {
-            ProcessViewSlot::Workspace(i) => self.roots[i].process_view.take(),
+            ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.take(),
             ProcessViewSlot::Source(i) => self.source_slots[i].process_view.take(),
         }
     }
     fn set_process_view(&mut self, slot: ProcessViewSlot, view: RetainedProcessView) {
         match slot {
-            ProcessViewSlot::Workspace(i) => self.roots[i].process_view = Some(view),
+            ProcessViewSlot::Workspace(i) => self.finalized[i].process_view = Some(view),
             ProcessViewSlot::Source(i) => self.source_slots[i].process_view = Some(view),
         }
     }
@@ -280,15 +280,11 @@ impl RepositoryWorkspaceCommand {
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
         let reservation = sealed.root().reservation();
-        let slot = self
-            .roots
-            .iter()
-            .position(|slot| &slot.reservation == reservation)
-            .ok_or(PhysicalRootError::Reservation)?;
+        let slot = self.reservation_slot(reservation)?;
         if self.roots[slot].progress.is_some()
             || self.roots[slot].initial.is_some()
             || self.roots[slot].lease.is_some()
-            || self.roots[slot].process_view.is_some()
+            || self.roots[slot].pending_claim.is_some()
             || view.instance() != reservation.instance()
             || view.root_identity() != sealed.root().identity
             || !Arc::ptr_eq(
@@ -304,7 +300,13 @@ impl RepositoryWorkspaceCommand {
         let next = self
             .source_dependencies
             .merge(std::slice::from_ref(&data), &self.resources)?;
-        self.roots[slot].process_view = Some(RetainedProcessView { view, data });
+        Self::grow_slot_table(&mut self.finalized, &mut self._control, self.max_roots)?;
+        let root = self.roots.swap_remove(slot);
+        self.finalized.push(FinalizedWorkspaceSlot {
+            reservation: root.reservation,
+            process_view: Some(RetainedProcessView { view, data }),
+            body_ledger: root.body_ledger,
+        });
         self.source_dependencies = next;
         Ok(self)
     }

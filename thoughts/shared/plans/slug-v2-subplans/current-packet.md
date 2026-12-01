@@ -139,6 +139,7 @@ final review precedes activation.
 
 Six-archive, General glob and [O3 recheck][installed-quota] passed. [Protected
 correctness][installed-sweep] reviewed. Broader Rust and Slug closure [open][readiness].
+Count shared address spaces once.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

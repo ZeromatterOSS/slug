@@ -242,9 +242,14 @@ struct NativeRootSlot {
     progress: Option<RepositoryWorkspaceProgress>,
     initial: Option<InitialRepositoryMount>,
     lease: Option<RepositoryMountLease>,
-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    body_ledger: Arc<NativeBodyLedger>,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+struct FinalizedWorkspaceSlot {
+    reservation: Arc<RepositoryWorkspaceReservation>,
     process_view: Option<selected::RetainedProcessView>,
-    // Survives removal of mutable progress until the semantic epoch retires.
+    // Bodies referenced by the replay epoch remain credited while a view is checked out.
     body_ledger: Arc<NativeBodyLedger>,
 }
 
@@ -306,10 +311,12 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     // Drop semantic epoch aliases before root-local allocation leases.
     epoch: CreditedEpoch,
     roots: Vec<NativeRootSlot>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    finalized: Vec<FinalizedWorkspaceSlot>,
     source_slots: Vec<NativeSourceSlot>,
     mount_domain: Option<Arc<NativeMountDomain>>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    archive_lower: Option<(SealedArchiveLower, usize)>,
+    archive_lower: Option<(SealedArchiveLower, Arc<RepositoryWorkspaceReservation>)>,
     // Semantic epoch payloads retire before the source-data lifetime union.
     source_dependencies: Arc<NativeReadViewDependencies>,
     scope: Arc<SourceServiceScope>,
@@ -408,6 +415,8 @@ impl RepositoryWorkspaceCommand {
         let dependencies = NativeReadViewDependencies::empty(&resources, limits.max_roots())?;
         Ok(Self {
             roots: Vec::new(),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            finalized: Vec::new(),
             source_slots: Vec::new(),
             mount_domain: None,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -844,31 +853,41 @@ impl RepositoryWorkspaceCommand {
         }
         Ok(())
     }
-    fn grow_roots(&mut self) -> Result<(), PhysicalRootError> {
-        if self.roots.len() == self.roots.capacity() {
-            let capacity = self
-                .roots
-                .capacity()
-                .checked_mul(2)
-                .ok_or(PhysicalRootError::Resource)?
-                .max(4)
-                .min(self.max_roots);
-            if capacity <= self.roots.len() {
+    fn total_root_slots(&self) -> usize {
+        let live = self.roots.len() + self.source_slots.len();
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let live = live + self.finalized.len();
+        live
+    }
+
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn stage_slots_for_test(&self) -> (usize, usize) {
+        (self.roots.len(), self.finalized.len())
+    }
+
+    fn grow_slot_table<T>(
+        table: &mut Vec<T>,
+        credit: &mut ResourceCredit,
+        max_roots: usize,
+    ) -> Result<(), PhysicalRootError> {
+        if table.len() == table.capacity() {
+            let capacity = table.capacity().saturating_mul(2).max(4).min(max_roots);
+            if capacity <= table.len() {
                 return Err(PhysicalRootError::Resource);
             }
-            self._control
+            credit
                 .bytes
                 .try_grow(add(
                     capacity
-                        .checked_mul(std::mem::size_of::<NativeRootSlot>())
+                        .checked_mul(std::mem::size_of::<T>())
                         .ok_or(PhysicalRootError::Resource)?,
                     64,
                 )?)
                 .map_err(|_| PhysicalRootError::Resource)?;
-            self.roots
-                .try_reserve_exact(capacity - self.roots.len())
+            table
+                .try_reserve_exact(capacity - table.len())
                 .map_err(|_| PhysicalRootError::Resource)?;
-            if self.roots.capacity() > capacity {
+            if table.capacity() > capacity {
                 return Err(PhysicalRootError::Resource);
             }
         }
@@ -883,13 +902,7 @@ impl RepositoryWorkspaceCommand {
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
-        if self
-            .roots
-            .len()
-            .checked_add(self.source_slots.len())
-            .ok_or(PhysicalRootError::Resource)?
-            >= self.max_roots
-        {
+        if self.total_root_slots() >= self.max_roots {
             return Err(PhysicalRootError::Resource);
         }
         self.check_epoch_body_coverage(scope, active)?;
@@ -898,7 +911,7 @@ impl RepositoryWorkspaceCommand {
             .reserve_body_covered_epoch_transition(&reservation, root_mode)
             .map_err(PhysicalRootError::Protocol)?;
         let body_ledger = NativeBodyLedger::new(&self.resources, scope, &reservation, active)?;
-        self.grow_roots()?;
+        Self::grow_slot_table(&mut self.roots, &mut self._control, self.max_roots)?;
         self.epoch.replace(&self.resources, forecast, |epoch| {
             epoch.reserve(reservation.clone(), root_mode)
         })?;
@@ -908,8 +921,6 @@ impl RepositoryWorkspaceCommand {
             progress: None,
             initial: None,
             lease: None,
-            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            process_view: None,
             body_ledger,
         });
         Ok(self)
@@ -1154,14 +1165,14 @@ impl RepositoryWorkspaceCommand {
         self.source_dependencies = self
             .source_dependencies
             .merge(sources.dependencies().owners(), &self.resources)?;
-        let reused = if let Some((lower, producer_slot)) = self.archive_lower.take() {
+        let reused = if let Some((lower, producer)) = self.archive_lower.take() {
             let (lower, overlay) =
                 lower.reuse(&expected, runtime, distdirs, scope, self.launcher(), active)?;
-            overlay.map(|overlay| (lower, overlay, producer_slot))
+            overlay.map(|overlay| (lower, overlay, producer))
         } else {
             None
         };
-        let (lower, overlay, producer_slot) = match reused {
+        let (lower, overlay, producer) = match reused {
             Some(pair) => pair,
             None => {
                 let (lower, overlay) = SealedArchiveLower::initialize(
@@ -1175,21 +1186,21 @@ impl RepositoryWorkspaceCommand {
                     distdirs,
                     active,
                 )?;
-                (lower, overlay, slot)
+                (lower, overlay, self.roots[slot].reservation.clone())
             }
         };
         let (builder, outcome) = overlay.bind_root(claim, scope, active)?;
-        let mut comparison = if producer_slot == slot {
+        let ledger;
+        let mut comparison = if producer == self.roots[slot].reservation {
             None
         } else {
-            let producer = &self.roots[producer_slot];
             let state = self
                 .epoch
                 .epoch
                 .transcripts()
                 .and_then(|transcripts| {
                     transcripts.iter().find_map(|transcript| {
-                        if transcript.reservation() != &producer.reservation {
+                        if transcript.reservation() != &producer {
                             return None;
                         }
                         let first = transcript.records().first()?;
@@ -1199,9 +1210,12 @@ impl RepositoryWorkspaceCommand {
                     })
                 })
                 .ok_or(PhysicalRootError::Reservation)?;
+            ledger = self
+                .workspace_body_ledger(&producer, scope, active)?
+                .clone();
             Some(super::body_coverage::AcceptedBodyComparison::projected(
                 state,
-                &producer.body_ledger,
+                &ledger,
                 &mut self.accepted_body_comparison_bytes,
                 &self.resources,
                 scope,
@@ -1221,7 +1235,7 @@ impl RepositoryWorkspaceCommand {
         self.roots[slot].progress = Some(progress);
         self.publish(slot, scope, active)?;
         self.roots[slot].pending_claim = None;
-        self.archive_lower = Some((lower, producer_slot));
+        self.archive_lower = Some((lower, producer));
         Ok(self)
     }
 

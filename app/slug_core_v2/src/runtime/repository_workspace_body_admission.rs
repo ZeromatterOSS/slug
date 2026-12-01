@@ -68,21 +68,37 @@ impl RepositoryWorkspaceCommand {
         Ok(bodies)
     }
 
+    pub(super) fn workspace_body_ledger(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<&Arc<NativeBodyLedger>, PhysicalRootError> {
+        if let Ok(slot) = self.reservation_slot(reservation) {
+            return self.body_ledger_at(slot, scope, active);
+        }
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(slot) = self
+            .finalized
+            .iter()
+            .find(|slot| slot.reservation.as_ref() == reservation)
+        {
+            slot.body_ledger
+                .check_origin(&self.resources, scope, &slot.reservation, active)?;
+            return Ok(&slot.body_ledger);
+        }
+        Err(PhysicalRootError::Reservation)
+    }
+
     pub(super) fn check_transcript_body_coverage(
         &self,
         transcript: &slug_bzlmod_v2::RepositoryWorkspaceTranscript,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
-        // A sealed root no longer has mutable progress, but its transcript is
-        // still retained by the epoch. The data ledger outlives that payload;
-        // this cost-only lookup must not demand or mint mutation authority.
-        let slot = self
-            .roots
-            .iter()
-            .position(|root| root.reservation.as_ref() == transcript.reservation().as_ref())
-            .ok_or(PhysicalRootError::Reservation)?;
-        let ledger = self.body_ledger_at(slot, scope, active)?;
+        // Sealing retires mutation authority; the allocation ledger follows
+        // the immutable replay state until its epoch retires.
+        let ledger = self.workspace_body_ledger(transcript.reservation(), scope, active)?;
         transcript.try_visit_body_allocations(&mut |body| {
             ledger
                 .lookup(body, active)?
