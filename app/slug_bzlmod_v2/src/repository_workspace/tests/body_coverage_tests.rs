@@ -288,6 +288,24 @@ fn epoch_body_projections_replace_only_the_validated_slot_and_preserve_sources()
         .publish_completed(b1)
         .unwrap();
     let a2 = write(&a1, b"AA").unwrap();
+    let foreign_a1 = write(&transcript(), b"A").unwrap();
+    let foreign_a2 = write(&foreign_a1, b"AA").unwrap();
+    assert_eq!(a2, foreign_a2);
+    let (next, shared_overlap) = epoch.publish_body_covered_epoch_transition(&a2, 0).unwrap();
+    let (foreign_next, foreign_overlap) = epoch
+        .publish_body_covered_epoch_transition(&foreign_a2, 0)
+        .unwrap();
+    assert_eq!(next, foreign_next);
+    assert!(shared_overlap < foreign_overlap);
+    assert_eq!(
+        next,
+        epoch
+            .publish_completed(a2.clone())
+            .unwrap()
+            .body_covered_storage_partition()
+            .unwrap()
+            .owned_bytes()
+    );
     let transcript_headroom =
         epoch.limits().unwrap().metadata_bytes() - a2.retention().metadata_bytes();
     assert_eq!(

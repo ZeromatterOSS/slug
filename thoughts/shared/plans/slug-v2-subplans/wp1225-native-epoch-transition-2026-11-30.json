@@ -1,0 +1,32 @@
+{
+  "base": "bfcb0f771",
+  "class": "Slug-native allocation admission for workspace epoch replacement.",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "workspace_budget": 5,
+    "bzlmod_workspace": 61,
+    "core_command": 4,
+    "proof": "Same-bank credit transfer, equal foreign prefix pays independently, exact versus one byte short, and failed construction preserves the prior epoch and bank charge."
+  },
+  "pinned_diagnostic": {
+    "general": "Enabled only in the fixture",
+    "wakeup_image_sha256": "2ff757a7186112b8d7bd295dbcf93548fd71d302e403576f57dc57e9450be5b3",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "installed_compile_seconds": 30,
+    "core_compile_seconds": 48,
+    "query_written_bytes": 44436943,
+    "generate_written_bytes": 19356303,
+    "generate_scratch_entries": 903,
+    "generate_elapsed_ms": 18876,
+    "elapsed_ms": 25900,
+    "frontier": "RepositoryWorkspace(SourceService(Allocation))"
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "epoch-memory.buiExH/core-command.stdout": [725, "6d21b0327853b47fddbe6ab315b2f22e270b206ad74ca97982ed53e69adb122a"],
+    "epoch-memory.buiExH/slug_workspace_v2/checked.stdout": [655, "c01a90460a6a096a531a14827f52ff4722426948dc3f51ac5d5efbb65b4a1dca"],
+    "epoch-memory.buiExH/slug_bzlmod_v2/checked.stdout": [7658, "54cc28646f430a168f7eb54a5bc3d578a27ce0e55d73b6a2bc4b47d469d47826"],
+    "pinned/configured-shared-epoch-credit.stdout": [809, "6d9757315bc0acb3fed6637cb444be02371930f4a28f6a9beece6b5952250561"],
+    "pinned/configured-shared-epoch-credit.stderr": [412, "504e76d938577906468022a2db73bf50485e0d343fc1fa3aa1e6e711572cbefc"]
+  }
+}

@@ -95,6 +95,23 @@ pub struct ImageDescriptorReservation {
 }
 
 impl ImageDescriptorReservation {
+    /// Transfer an already admitted reservation without charging it twice.
+    /// On refusal the caller still owns both original reservations.
+    pub fn try_absorb(
+        &mut self,
+        mut other: Self,
+    ) -> Result<(), (ImageDescriptorBudgetError, Self)> {
+        if !other.same_budget(&self.budget) {
+            return Err((ImageDescriptorBudgetError::ForeignBudget, other));
+        }
+        let Some(total) = self.charged.checked_add(other.charged) else {
+            return Err((ImageDescriptorBudgetError::ChargeOverflow, other));
+        };
+        self.charged = total;
+        other.charged = 0;
+        Ok(())
+    }
+
     pub fn try_grow(&mut self, additional: usize) -> Result<(), ImageDescriptorBudgetError> {
         let charged = self
             .charged

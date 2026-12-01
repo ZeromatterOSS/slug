@@ -4,6 +4,7 @@
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use std::io;
 
+use dupe::Dupe;
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
@@ -201,7 +202,35 @@ impl Drop for RepositoryProcessJobDrain<'_> {
 
 struct CreditedEpoch {
     epoch: RepositoryWorkspaceEpoch,
-    _credit: resources::ResourceCredit,
+    credit: resources::ResourceCredit,
+}
+impl CreditedEpoch {
+    fn replace(
+        &mut self,
+        resources: &Arc<RepositoryRootResources>,
+        (successor, overlap): (usize, usize),
+        build: impl FnOnce(
+            &RepositoryWorkspaceEpoch,
+        )
+            -> Result<RepositoryWorkspaceEpoch, slug_bzlmod_v2::RepositoryWorkspaceError>,
+    ) -> Result<(), PhysicalRootError> {
+        let successor = add(successor, std::mem::size_of::<Self>())?;
+        // Retention is additive during the command. Reserve the growth and
+        // only the independently live old allocations before constructing.
+        let growth = successor
+            .checked_sub(self.credit.bytes.charged_bytes())
+            .ok_or(PhysicalRootError::Resource)?;
+        let _previous = resources.reserve(overlap, 0, 0)?;
+        let additional = resources.reserve(growth, 0, 0)?;
+        let epoch = build(&self.epoch).map_err(PhysicalRootError::Protocol)?;
+        if let Err((_, bytes)) = self.credit.bytes.try_absorb(additional.bytes) {
+            drop(epoch);
+            drop(bytes);
+            return Err(PhysicalRootError::Resource);
+        }
+        self.epoch = epoch;
+        Ok(())
+    }
 }
 struct NativeRootSlot {
     reservation: Arc<RepositoryWorkspaceReservation>,
@@ -374,10 +403,7 @@ impl RepositoryWorkspaceCommand {
             roots: Vec::new(),
             source_slots: Vec::new(),
             mount_domain: None,
-            epoch: CreditedEpoch {
-                epoch,
-                _credit: credit,
-            },
+            epoch: CreditedEpoch { epoch, credit },
             source_dependencies: dependencies,
             scope,
             resources,
@@ -846,19 +872,14 @@ impl RepositoryWorkspaceCommand {
         self.check_epoch_body_coverage(scope, active)?;
         let forecast = self
             .epoch()
-            .reserve_body_covered_storage_partition(&reservation, root_mode)
-            .map_err(PhysicalRootError::Protocol)?
-            .owned_bytes();
-        let credit =
-            self.resources
-                .reserve(add(forecast, std::mem::size_of::<CreditedEpoch>())?, 0, 0)?;
-        let epoch = self
-            .epoch()
-            .reserve(reservation.clone(), root_mode)
+            .reserve_body_covered_epoch_transition(&reservation, root_mode)
             .map_err(PhysicalRootError::Protocol)?;
         let progress = RepositoryWorkspaceProgress::new(builder, scope, active)?;
         let body_ledger = progress.body_ledger().clone();
         self.grow_roots()?;
+        self.epoch.replace(&self.resources, forecast, |epoch| {
+            epoch.reserve(reservation.clone(), root_mode)
+        })?;
         self.roots.push(NativeRootSlot {
             reservation,
             progress: Some(progress),
@@ -868,10 +889,6 @@ impl RepositoryWorkspaceCommand {
             process_view: None,
             body_ledger,
         });
-        self.epoch = CreditedEpoch {
-            epoch,
-            _credit: credit,
-        };
         self.mount_domain = Some(domain);
         Ok(self)
     }
@@ -928,24 +945,14 @@ impl RepositoryWorkspaceCommand {
         self.check_transcript_body_coverage(progress.transcript(), &self.scope, &|| true)?;
         let forecast = self
             .epoch()
-            .publish_body_covered_storage_partition(
+            .publish_body_covered_epoch_transition(
                 progress.transcript(),
                 progress.completion_scratch_bytes(),
             )
-            .map_err(PhysicalRootError::Protocol)?
-            .owned_bytes();
-        let credit =
-            self.resources
-                .reserve(add(forecast, std::mem::size_of::<CreditedEpoch>())?, 0, 0)?;
-        let epoch = self
-            .epoch()
-            .publish_completed(progress.transcript().clone())
             .map_err(PhysicalRootError::Protocol)?;
-        self.epoch = CreditedEpoch {
-            epoch,
-            _credit: credit,
-        };
-        Ok(())
+        self.epoch.replace(&self.resources, forecast, |epoch| {
+            epoch.publish_completed(progress.transcript().dupe())
+        })
     }
     /// All native errors consume the entire command. Exact replay performs no
     /// IO, acquisition, transcript adoption or counter reset.

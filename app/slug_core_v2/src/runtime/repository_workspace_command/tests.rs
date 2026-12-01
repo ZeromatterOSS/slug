@@ -16,6 +16,92 @@ use crate::runtime::repository_physical_root::tests::resources;
 use crate::runtime::repository_physical_root::tests::scope;
 
 #[test]
+fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+
+    let reservation = reservation(Path::new("/__slug_repositories__/epoch_budget"), 31);
+    let mut epoch = RepositoryWorkspaceEpoch::fresh(
+        reservation.workspace().clone(),
+        reservation.lease(),
+        reservation.limits(),
+    )
+    .unwrap()
+    .reserve(reservation, 0o755)
+    .unwrap();
+    let append = |transcript: &RepositoryWorkspaceTranscript| {
+        let request = transcript
+            .request(RepositoryWorkspaceOperation::Exists("".into()))
+            .unwrap();
+        transcript
+            .complete(
+                request,
+                RepositoryWorkspaceResult::Exists(true),
+                RepositoryWorkspaceMode::Archive,
+                transcript.current().entries().to_vec(),
+            )
+            .unwrap()
+    };
+    for _ in 0..7 {
+        epoch = epoch
+            .publish_completed(append(&epoch.transcripts().unwrap()[0]))
+            .unwrap();
+    }
+    let transcript = append(&epoch.transcripts().unwrap()[0]);
+    let prior = epoch
+        .body_covered_storage_partition()
+        .unwrap()
+        .owned_bytes()
+        + std::mem::size_of::<CreditedEpoch>();
+    let plan = epoch
+        .publish_body_covered_epoch_transition(&transcript, 0)
+        .unwrap();
+    let next = plan.0 + std::mem::size_of::<CreditedEpoch>();
+    assert!(plan.1 < prior);
+    const LIMIT: usize = 64 * 1024;
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap())
+            .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    let mut owner = CreditedEpoch {
+        epoch,
+        credit: resources.reserve(prior, 0, 0).unwrap(),
+    };
+    let exact = resources
+        .reserve(LIMIT - baseline - next - plan.1, 0, 0)
+        .unwrap();
+    let extra = resources.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        owner.replace(&resources, plan, |_| panic!("must refuse before building")),
+        Err(PhysicalRootError::Resource)
+    ));
+    assert_eq!(owner.epoch.transcripts().unwrap()[0].records().len(), 7);
+    assert_eq!(owner.credit.bytes.charged_bytes(), prior);
+    drop(extra);
+    let prior_live = resources.snapshot().retained_bytes;
+    assert!(matches!(
+        owner.replace(&resources, plan, |_| Err(
+            slug_bzlmod_v2::RepositoryWorkspaceError::ReplayConflict
+        )),
+        Err(PhysicalRootError::Protocol(
+            slug_bzlmod_v2::RepositoryWorkspaceError::ReplayConflict
+        ))
+    ));
+    assert_eq!(resources.snapshot().retained_bytes, prior_live);
+    assert_eq!(owner.epoch.transcripts().unwrap()[0].records().len(), 7);
+    owner
+        .replace(&resources, plan, |epoch| {
+            epoch.publish_completed(transcript)
+        })
+        .unwrap();
+    assert_eq!(resources.snapshot().peak_retained_bytes, LIMIT);
+    assert_eq!(owner.credit.bytes.charged_bytes(), next);
+    assert_eq!(owner.epoch.transcripts().unwrap()[0].records().len(), 8);
+    drop(owner);
+    drop(exact);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn process_job_drain_closes_admission_and_wakes_only_after_the_last_job() {
     use std::future::Future;
@@ -486,7 +572,7 @@ fn native_command_refuses_rewritten_epoch_and_actual_tree_drift_before_quota_set
                 .unwrap();
             command.epoch = CreditedEpoch {
                 epoch: alternate,
-                _credit: credit,
+                credit,
             };
         }
         let result = command.admit_first_execute(request, &scope, &|| true);

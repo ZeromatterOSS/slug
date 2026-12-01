@@ -68,11 +68,20 @@ retained-memory limit at 1,599,509,676 written bytes. The refusal comes from
 the complete successor epoch forecast in `RepositoryWorkspaceCommand::publish`
 while the old epoch still owns its credit.
 
+The [epoch transition][epoch-credit] keeps the full settled reservation and
+admits growth and overlapping allocations before construction. Unchanged
+slots share their histories. A replacement shares its prefix only when the
+reservation, initial state and record pointers match. Rebuilt history pays
+its own overlap. The original semantic retention ceilings still apply.
+Pinned replay passes the former epoch refusal and reaches a Source allocation
+refusal with the local wakeup candidate.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
 [runtime-placement]: wp1225-selected-native-tool-placement-2026-11-30.json
 [runtime-payload]: wp1225-selected-native-tool-payload-2026-11-30.json
+[epoch-credit]: wp1225-native-epoch-transition-2026-11-30.json
 
 ## Compatibility and semantic owner
 

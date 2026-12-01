@@ -248,6 +248,73 @@ impl RepositoryWorkspaceRealization {
 }
 
 impl RepositoryWorkspaceEpoch {
+    /// Returns the complete next native charge and the old metadata that
+    /// must be covered separately while both projections are live.
+    #[doc(hidden)]
+    pub fn reserve_body_covered_epoch_transition(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+        root_mode: u16,
+    ) -> Result<(usize, usize), RepositoryWorkspaceError> {
+        let successor = self.reserve_body_covered_storage_partition(reservation, root_mode)?;
+        Ok((
+            successor.owned_bytes(),
+            self.epoch_transition_overlap(None)?,
+        ))
+    }
+
+    /// Keeps semantic ceilings and source/body coverage checks independent
+    /// from native admission of the overlap.
+    #[doc(hidden)]
+    pub fn publish_body_covered_epoch_transition(
+        &self,
+        transcript: &RepositoryWorkspaceTranscript,
+        completion_scratch: usize,
+    ) -> Result<(usize, usize), RepositoryWorkspaceError> {
+        let successor =
+            self.publish_body_covered_storage_partition(transcript, completion_scratch)?;
+        let slot = self.publish_slot(transcript)?;
+        Ok((
+            successor.owned_bytes(),
+            self.epoch_transition_overlap(Some((slot, transcript)))?,
+        ))
+    }
+
+    fn epoch_transition_overlap(
+        &self,
+        replacing: Option<(usize, &RepositoryWorkspaceTranscript)>,
+    ) -> Result<usize, RepositoryWorkspaceError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or(RepositoryWorkspaceError::Revoked)?;
+        // update clones every unchanged slot into a new table. Its forecast
+        // already contains the new Vec/table transfer and all old history.
+        let previous_table = add(
+            std::mem::size_of::<Self>(),
+            array_bytes::<RepositoryWorkspaceTranscript>(active.transcripts.len())?,
+        )?;
+        let Some((slot, successor)) = replacing else {
+            return Ok(previous_table);
+        };
+        let prior = &active.transcripts[slot];
+        // Structural prefix equality permits publication. Only the actual
+        // shared allocation graph permits carrying forward its native credit.
+        let shared = Arc::ptr_eq(&prior.reservation, &successor.reservation)
+            && Arc::ptr_eq(&prior.initial, &successor.initial)
+            && prior
+                .records
+                .iter()
+                .zip(successor.records.iter())
+                .all(|(prior, next)| Arc::ptr_eq(prior, next));
+        let replaced_storage = if shared {
+            array_bytes::<Arc<RepositoryWorkspaceRecord>>(prior.records.len())?
+        } else {
+            prior.retention.metadata_bytes
+        };
+        add(previous_table, replaced_storage)
+    }
+
     fn body_payload_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         let mut payload = 0;
         if let Some(active) = &self.active {

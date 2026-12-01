@@ -3,6 +3,26 @@ use std::sync::Barrier;
 use super::*;
 
 #[test]
+fn absorption_transfers_same_bank_credit_and_preserves_foreign_ownership() {
+    let bank = ImageDescriptorBudget::new(32);
+    let foreign = ImageDescriptorBudget::new(32);
+    let mut owner = bank.try_reserve(12).unwrap();
+    owner.try_absorb(bank.try_reserve(20).unwrap()).unwrap();
+    assert_eq!(owner.charged_bytes(), 32);
+    assert_eq!(bank.used_bytes(), 32);
+    assert_eq!(bank.peak_reserved_bytes(), 32);
+    let (error, untouched) = owner
+        .try_absorb(foreign.try_reserve(17).unwrap())
+        .unwrap_err();
+    assert_eq!(error, ImageDescriptorBudgetError::ForeignBudget);
+    assert_eq!(owner.charged_bytes(), 32);
+    assert_eq!(untouched.charged_bytes(), 17);
+    drop(untouched);
+    drop(owner);
+    assert_eq!((bank.used_bytes(), foreign.used_bytes()), (0, 0));
+}
+
+#[test]
 fn reservation_highwater_records_retired_overlap_and_refuses_without_growth() {
     let budget = ImageDescriptorBudget::new(32);
     assert_eq!(budget.peak_reserved_bytes(), 0);
