@@ -1,0 +1,80 @@
+{
+  "base": "8acb2107d",
+  "class": "Slug-native bounded admission for General workspace progress",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "focused_tests": {
+    "metadata": 11,
+    "native_frontier": 2,
+    "native_original_and_source_freshness": 3
+  },
+  "native_regression": "A 3 GiB bank admits a 2 GiB writable root, applies its File, seals it on a mixed frontier, then boots the next root and releases the full bank on discard.",
+  "configured_diagnostic": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "self_inventory_sha256": "1df2008d7d2752ae4f3727063fe86e72d0aeadaa76300389760161f9a1a24c40",
+    "scope": "Both trials use local helper wakeup, archive body alias accounting, verified decoded replay and separate local-capture metering.",
+    "baseline": {
+      "elapsed_ms": 26008,
+      "image_sha256": "aad34a0e4e4093159a753c973d2ef0fe4d2d1d05ac4afcaf0427471ba1b2900b",
+      "stage": "Bootstrap producer reservation for tokio-1.53.1",
+      "bank_backing_limit": 8589934592,
+      "bank_backing_after_replay_eviction": 7331643392,
+      "new_reservation_bytes": 2147483648,
+      "bank_backing_after_command_drop": 3036676096,
+      "shortfall_bytes": 889192448
+    },
+    "candidate": {
+      "elapsed_ms": 26122,
+      "image_sha256": "e0e122f1c6c1f06e7e74fe3573e9c0d2b507634e368071e99996351ec5c495b1",
+      "stage": "Trusted Archive operation 0 for anyhow-1.0.104",
+      "error": "SourceService(NetworkDisabled)",
+      "source_attempts": 41,
+      "root_write_bytes": 1955708244,
+      "decoded_bytes": 1896931828
+    },
+    "exit_both": 101
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "progress-before-bootstrap.6CPtfT/driver-metadata.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "progress-before-bootstrap.6CPtfT/driver-metadata.stdout": [
+      6289,
+      "9d0090e839067f505a873efafe381bd46da1b5e0258d2c881dc6bc8d0ad8f0e4"
+    ],
+    "progress-before-bootstrap.6CPtfT/driver-native-frontier.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "progress-before-bootstrap.6CPtfT/driver-native-frontier.stdout": [
+      390,
+      "c414e72e22571c5c1a1f9c710d3568bfd4457c8d3ccfa19ba36cd2b1297ddadc"
+    ],
+    "progress-before-bootstrap.6CPtfT/driver-native-original.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "progress-before-bootstrap.6CPtfT/driver-native-original.stdout": [
+      555,
+      "2e78afd1b8ee0dc330cc885c8488eb25fa5ff16063b565b4869d24e5cb58d25f"
+    ],
+    "pinned/configured-bootstrap-bank.stderr": [
+      4841,
+      "85703338f857f96c40eb109ff55ab8b6f8eabe638bc750c3ec758581bfb62977"
+    ],
+    "pinned/configured-bootstrap-bank.stdout": [
+      809,
+      "96845f59651beace68d0aa75ddd042c831af57e42a53420ff748bab90778b413"
+    ],
+    "pinned/configured-progress-before-bootstrap.stderr": [
+      4100,
+      "cbd9d0341c684ac1c55c4145bf413615d410dc7631c38984d75cc8eadc8c3ae5"
+    ],
+    "pinned/configured-progress-before-bootstrap.stdout": [
+      809,
+      "1d176c5b4b7c64ca659d66807911e7837a32af206ee1b35d367a1145ff9ba4a1"
+    ]
+  }
+}

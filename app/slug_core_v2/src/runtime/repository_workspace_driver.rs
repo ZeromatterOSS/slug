@@ -433,16 +433,18 @@ impl NativeDemandCommand<'_> {
                     "general original evaluation emitted a legacy operation or realization",
                 ));
             }
-            if demanded {
-                progress.progress(
+            if demanded
+                && progress.progress(
                     self.runtime,
                     self.repository_session,
                     needs,
                     &self.inputs.request.repository_environment,
                     &self.inputs.request.archive_distdirs,
-                )?;
+                )?
+            {
                 return Ok(Some(NativeDemandProgress::Workspaces));
             }
+            return Ok(None);
         }
         if demanded {
             return Err(refusal(
@@ -937,6 +939,8 @@ mod native {
             }
             Ok(())
         }
+        // A false result leaves this authenticated frontier for the ordinary
+        // materialization phase, which can finalize a completed writable root.
         pub(super) fn progress(
             &mut self,
             runtime: &WorkspaceRuntime,
@@ -944,7 +948,7 @@ mod native {
             needs: &slug_bzlmod_v2::SourcePreparationNeeds,
             environment: &slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
             distdirs: &crate::runtime::ArchiveDistdirPolicy,
-        ) -> Result<(), NativeDemandSessionError> {
+        ) -> Result<bool, NativeDemandSessionError> {
             #[cfg(all(test, feature = "native-probe-observer"))]
             use crate::runtime::probe_observer::workspace_progress::Stage;
             #[cfg(all(test, feature = "native-probe-observer"))]
@@ -1031,131 +1035,16 @@ mod native {
             if let Some(preflight) = preflight {
                 preflight.finish();
             }
+            if needs.repository_materializations().values().any(|request| {
+                matches!(
+                    request.kind,
+                    RepositoryMaterializationKind::GeneralWorkspace(_)
+                )
+            }) {
+                return Ok(false);
+            }
+
             let mut advanced = false;
-            for demand in needs.workspace_reservations().values() {
-                if self.tickets.contains_key(demand.key()) {
-                    continue;
-                }
-                if self.tickets.len() >= self.max_roots {
-                    return Err(refusal("workspace reservation count exceeds policy"));
-                }
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let reservation = span(Stage::ReserveAndInitialize);
-                #[cfg(test)]
-                runtime
-                    .native_demand_sessions
-                    .mark_workspace_stage("reservation");
-                let ticket = runtime
-                    .repository_materializer
-                    .reserve_workspace(
-                        token,
-                        demand.key().clone(),
-                        demand.repo_spec().clone(),
-                        &self.scope,
-                    )
-                    .map_err(NativeDemandSessionError::Repository)?;
-                let command = self
-                    .command
-                    .take()
-                    .ok_or_else(|| refusal("workspace command was consumed"))?;
-                #[cfg(test)]
-                runtime
-                    .native_demand_sessions
-                    .mark_workspace_stage("bootstrap");
-                self.command = Some(
-                    runtime
-                        .runtime
-                        .block_on(command.initialize_claimed_root(
-                            ticket.reservation().clone(),
-                            ticket.claim().clone(),
-                            self.resources.clone(),
-                            self.scope.clone(),
-                            &|| runtime.repository_materializer.session_is_active(token),
-                        ))
-                        .map_err(physical)?,
-                );
-                self.tickets.insert(demand.key().clone(), ticket);
-                advanced = true;
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                if let Some(reservation) = reservation {
-                    reservation.finish();
-                }
-            }
-            for request in needs.source_snapshots().values() {
-                if self
-                    .source_epoch
-                    .find(request)
-                    .map_err(|_| refusal("source snapshot demand changed"))?
-                    .is_some()
-                {
-                    continue;
-                }
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let snapshot = span(Stage::SourceSnapshot);
-                let ticket = runtime
-                    .repository_materializer
-                    .reserve_source_snapshot(token, request.clone(), &self.scope)
-                    .map_err(NativeDemandSessionError::Repository)?;
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let capture = span(Stage::SourceInputCapture);
-                #[cfg(test)]
-                runtime
-                    .native_demand_sessions
-                    .mark_workspace_stage("source_capture");
-                let input =
-                    crate::runtime::repository_physical_root::source::SourceRootInput::capture(
-                        request.clone(),
-                        &self.resources,
-                        &runtime.runtime,
-                        distdirs,
-                        &self.scope,
-                        &active,
-                    )
-                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                if let Some(capture) = capture {
-                    capture.finish();
-                }
-                let command = self
-                    .command
-                    .take()
-                    .ok_or_else(|| refusal("workspace command was consumed"))?;
-                #[cfg(test)]
-                runtime
-                    .native_demand_sessions
-                    .mark_workspace_stage("source_bootstrap");
-                let (command, sealed) = runtime
-                    .runtime
-                    .block_on(command.initialize_source_snapshot(
-                        ticket.reservation().clone(),
-                        ticket.claim().clone(),
-                        input,
-                        &self.scope,
-                        &active,
-                    ))
-                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
-                self.command = Some(command);
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let adoption = span(Stage::SourceAdoption);
-                let state = runtime
-                    .repository_materializer
-                    .adopt_source_snapshot(token, &ticket, sealed, &self.scope)
-                    .map_err(NativeDemandSessionError::Repository)?;
-                let epoch = self
-                    .source_epoch
-                    .with_snapshot(state)
-                    .map_err(|_| refusal("source snapshot epoch publication refused"))?;
-                self.source_epoch = Arc::new(epoch);
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                if let Some(adoption) = adoption {
-                    adoption.finish();
-                }
-                advanced = true;
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                if let Some(snapshot) = snapshot {
-                    snapshot.finish();
-                }
-            }
             let mut spare_slots = self.max_roots - needs.workspace_operations().len();
             for demand in needs.workspace_operations().values() {
                 let tail_count = demand.file_tail().len().min(spare_slots);
@@ -1278,10 +1167,142 @@ mod native {
                     }
                 }
             }
-            if !advanced {
-                return Err(refusal("workspace frontier made no progress"));
+            if advanced {
+                return Ok(true);
             }
-            Ok(())
+
+            for request in needs.source_snapshots().values() {
+                if self
+                    .source_epoch
+                    .find(request)
+                    .map_err(|_| refusal("source snapshot demand changed"))?
+                    .is_some()
+                {
+                    continue;
+                }
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let snapshot = span(Stage::SourceSnapshot);
+                let ticket = runtime
+                    .repository_materializer
+                    .reserve_source_snapshot(token, request.clone(), &self.scope)
+                    .map_err(NativeDemandSessionError::Repository)?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let capture = span(Stage::SourceInputCapture);
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("source_capture");
+                let input =
+                    crate::runtime::repository_physical_root::source::SourceRootInput::capture(
+                        request.clone(),
+                        &self.resources,
+                        &runtime.runtime,
+                        distdirs,
+                        &self.scope,
+                        &active,
+                    )
+                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(capture) = capture {
+                    capture.finish();
+                }
+                let command = self
+                    .command
+                    .take()
+                    .ok_or_else(|| refusal("workspace command was consumed"))?;
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("source_bootstrap");
+                let (command, sealed) = runtime
+                    .runtime
+                    .block_on(command.initialize_source_snapshot(
+                        ticket.reservation().clone(),
+                        ticket.claim().clone(),
+                        input,
+                        &self.scope,
+                        &active,
+                    ))
+                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
+                self.command = Some(command);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let adoption = span(Stage::SourceAdoption);
+                let state = runtime
+                    .repository_materializer
+                    .adopt_source_snapshot(token, &ticket, sealed, &self.scope)
+                    .map_err(NativeDemandSessionError::Repository)?;
+                let epoch = self
+                    .source_epoch
+                    .with_snapshot(state)
+                    .map_err(|_| refusal("source snapshot epoch publication refused"))?;
+                self.source_epoch = Arc::new(epoch);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(adoption) = adoption {
+                    adoption.finish();
+                }
+                advanced = true;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(snapshot) = snapshot {
+                    snapshot.finish();
+                }
+            }
+            if advanced {
+                return Ok(true);
+            }
+
+            // Each mutable root reserves the full Archive envelope. Let the
+            // evaluator expose work for this root before allocating another.
+            if let Some(demand) = needs
+                .workspace_reservations()
+                .values()
+                .find(|demand| !self.tickets.contains_key(demand.key()))
+            {
+                if self.tickets.len() >= self.max_roots {
+                    return Err(refusal("workspace reservation count exceeds policy"));
+                }
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                let reservation = span(Stage::ReserveAndInitialize);
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("reservation");
+                let ticket = runtime
+                    .repository_materializer
+                    .reserve_workspace(
+                        token,
+                        demand.key().clone(),
+                        demand.repo_spec().clone(),
+                        &self.scope,
+                    )
+                    .map_err(NativeDemandSessionError::Repository)?;
+                let command = self
+                    .command
+                    .take()
+                    .ok_or_else(|| refusal("workspace command was consumed"))?;
+                #[cfg(test)]
+                runtime
+                    .native_demand_sessions
+                    .mark_workspace_stage("bootstrap");
+                self.command = Some(
+                    runtime
+                        .runtime
+                        .block_on(command.initialize_claimed_root(
+                            ticket.reservation().clone(),
+                            ticket.claim().clone(),
+                            self.resources.clone(),
+                            self.scope.clone(),
+                            &|| runtime.repository_materializer.session_is_active(token),
+                        ))
+                        .map_err(physical)?,
+                );
+                self.tickets.insert(demand.key().clone(), ticket);
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(reservation) = reservation {
+                    reservation.finish();
+                }
+                return Ok(true);
+            }
+            Err(refusal("workspace frontier made no progress"))
         }
         pub(super) fn finish(
             &mut self,

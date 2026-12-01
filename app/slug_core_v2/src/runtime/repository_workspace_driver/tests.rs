@@ -873,6 +873,133 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
     assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 
+#[test]
+#[ignore = "actual native root lifecycle with a bank that fits one writable root"]
+fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
+    use slug_bzlmod_v2::RepositoryWorkspaceBody;
+    use slug_bzlmod_v2::RepositoryWorkspaceOperation;
+    use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
+    use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
+    use slug_bzlmod_v2::SourcePreparationNeeds;
+    use slug_bzlmod_v2::source_preparation::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+
+    const WRITABLE: u64 = 2 * 1024 * 1024 * 1024;
+    let workspace = tempfile::tempdir().unwrap();
+    let mut runtime = scoped(workspace.path());
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, WRITABLE + WRITABLE / 2).unwrap(),
+    )
+    .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime
+            .begin_native_demand_command()
+            .unwrap()
+            .into_command(),
+    );
+    let normalized = runtime.repository_materializer.workspace();
+    let spec = Arc::new(slug_bzlmod_v2::RepoSpec {
+        rule_id: slug_bzlmod_v2::RepoRuleId {
+            bzl_file: slug_identity_v2::CanonicalLabel::parse("@@//:ext.bzl").unwrap(),
+            rule_name: "repository".into(),
+        },
+        attributes: Arc::new(SmallMap::new()),
+    });
+    let reserve = |name, ordinal| {
+        let key = RepositoryWorkspaceStableKey::new(
+            normalized.clone(),
+            physical_root_owner_for_test(),
+            slug_identity_v2::CanonicalRepoName::new(name).unwrap(),
+            ordinal,
+        )
+        .unwrap();
+        SourcePreparationNeeds::repository_workspace_reservation(Arc::new(
+            RepositoryWorkspaceReservationDemand::new(Arc::new(key), spec.clone()).unwrap(),
+        ))
+    };
+    let first = reserve("first", 0);
+    let second = reserve("second", 1);
+    assert!(matches!(
+        guard.progress(&first.try_union(&second).unwrap()).unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert_eq!(transcripts.len(), 1);
+    assert_eq!(transcripts[0].reservation().repository().as_str(), "first");
+    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
+
+    let request = transcripts[0]
+        .request(RepositoryWorkspaceOperation::File {
+            path: "out".into(),
+            body: RepositoryWorkspaceBody::from_arc(Arc::from(b"ready".as_slice())),
+            mode: 0o644,
+        })
+        .unwrap();
+    let operation = SourcePreparationNeeds::repository_workspace_operation(Arc::new(
+        RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
+    ));
+    assert!(matches!(
+        guard
+            .progress(&operation.try_union(&second).unwrap())
+            .unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    assert_eq!(resources.snapshot().backing_bytes, WRITABLE);
+
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert_eq!(transcripts.len(), 1);
+    let realization = transcripts[0].realize(1).unwrap();
+    let terminal = SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: normalized.clone(),
+            canonical_repo: realization.reservation().repository().clone(),
+        },
+        repo_spec: spec.as_ref().clone(),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(realization),
+    });
+    assert!(matches!(
+        guard
+            .progress(&terminal.try_union(&second).unwrap())
+            .unwrap(),
+        NativeDemandProgress::Repositories
+    ));
+    let sealed = resources.snapshot().backing_bytes;
+    assert!(sealed > 0 && sealed < WRITABLE / 2);
+
+    assert!(matches!(
+        guard.progress(&second).unwrap(),
+        NativeDemandProgress::Workspaces
+    ));
+    let transcripts = guard
+        .command()
+        .current_workspace_epoch()
+        .transcripts()
+        .unwrap();
+    assert_eq!(transcripts.len(), 2);
+    assert_eq!(transcripts[1].reservation().repository().as_str(), "second");
+    assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
+
+    drop(terminal);
+    guard.discard().unwrap();
+    drop(guard);
+    drop(runtime);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+    assert_eq!(resources.snapshot().native_fds, 0);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
+}
+
 const CANCELLING_ORIGINAL: &str = r#"
 def _repository(ctx):
     ctx.file("seed", "before", executable=False)

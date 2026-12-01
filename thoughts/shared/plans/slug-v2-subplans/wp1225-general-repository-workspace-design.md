@@ -88,18 +88,18 @@ semantic admission conflict precedes broader performance checks.
 bytes at that refusal using a temporary allocation-identity census. The offline
 Slug self-query fixture stages both observed rustfmt pins in ordered distdirs.
 With those inputs and diagnostic alias accounting, all six nightly Archive
-records publish before the command reaches its 27-second work deadline. The
-same diagnostic with verified decoded replay reaches digest-only Source capture
-at the 2 GiB write cap. The [write census][source-write-census] finds
-1,642,802,100 bytes of rooted Archive output and 412,808,680 local capture
-bytes. The next rules_rust Source needs 288,251,773 capture and regular-file
-bytes. The five repeated compressed inputs account for 169,263,416 bytes.
-Owner resolution writes zero bytes. A separate-capture diagnostic exposed the
-crate hub's `select(no_match_error=...)` call. The optional message now survives
-freezing, macros and concatenation. Bazel 9.2 and the O3 Slug CLI agree on matched,
-default and custom-error selection. The repeated self-query diagnostic reaches
-a native root bootstrap resource refusal. Attribute that refusal and settle
-the command's write and history admission contracts. [Selector evidence][selector-error]
+records publish within the 27-second work clock. The [write census][source-write-census]
+counts 1,642,802,100 rooted Archive bytes and 412,808,680 local capture bytes.
+The next Source needs 288,251,773 bytes. Repeated captures account for
+169,263,416 bytes and owner resolution writes zero. Separate capture metering
+in the probe exposed the crate hub's custom selector message. [Selector evidence][selector-error]
+
+The [bootstrap census][bootstrap-order] found two writable 2 GiB reservations.
+After replay eviction the next root was 889,192,448 bytes short. Preflight the
+whole frontier, finish ready materializations and advance admitted operations
+and Source requests before opening one new writable root. The pinned O3
+diagnostic advances to offline acquisition of `anyhow-1.0.104`. Stage the
+locked crate inputs and settle write and history admission before activation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -111,6 +111,7 @@ the command's write and history admission contracts. [Selector evidence][selecto
 [self-distdir]: wp1225-self-query-archive-distdirs-2026-11-30.json
 [source-write-census]: wp1225-self-query-write-census-2026-11-30.json
 [selector-error]: wp1225-select-no-match-error-2026-11-30.json
+[bootstrap-order]: wp1225-self-query-bootstrap-order-2026-11-30.json
 
 ## Compatibility and semantic owner
 
