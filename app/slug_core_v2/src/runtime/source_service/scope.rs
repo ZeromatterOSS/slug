@@ -48,6 +48,13 @@ pub(in crate::runtime) use decoder_reservation::SourceXzDecoder;
 #[path = "command_scope.rs"]
 mod command_scope;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use command_scope::SourceWorkBudget;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum SourceCounter {
     RegistryAttempts,
@@ -56,6 +63,22 @@ pub(in crate::runtime) enum SourceCounter {
     TransferBytes,
     DecodedBytes,
     WrittenBytes,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl SourceCounter {
+    const ALL: [Self; Self::WrittenBytes as usize + 1] = [
+        Self::RegistryAttempts,
+        Self::RegistryBytes,
+        Self::SourceAttempts,
+        Self::TransferBytes,
+        Self::DecodedBytes,
+        Self::WrittenBytes,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -637,24 +660,6 @@ impl SourceServiceScope {
         self.cancelled.send_replace(true);
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
-    pub(in crate::runtime) fn retire_acquisition_stage(&self) -> Result<(), SourceServiceError> {
-        {
-            let mut state = self.state();
-            self.check_locked(&mut state, false)?;
-            Self::poison_locked(
-                &mut state,
-                SourceServiceError::Cancelled,
-                SourceTimeoutOrigin::unattributed(),
-            );
-        }
-        self.cancelled.send_replace(true);
-        Ok(())
-    }
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::runtime) fn arm_copy_counts_for_test(&self) {
         self.state().copy_counts.armed = true;
@@ -864,6 +869,19 @@ impl SourceServiceScope {
             }
         }
     }
+    fn counter_limit(&self, counter: SourceCounter) -> u64 {
+        let stage_limit = self.limits.maximum(counter);
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if let Some(command) = &self.command {
+            return stage_limit.min(command.work.remaining(counter));
+        }
+        stage_limit
+    }
+
     fn charge_locked(
         &self,
         state: &mut ScopeState,
@@ -878,7 +896,7 @@ impl SourceServiceScope {
             self.cancelled.send_replace(true);
             return Err(e);
         };
-        if next > self.limits.maximum(counter) {
+        if next > self.counter_limit(counter) {
             let e = SourceServiceError::Limit(counter);
             state.first = Some(e);
             self.cancelled.send_replace(true);
@@ -992,7 +1010,7 @@ impl SourceServiceScope {
     ) -> Result<u64, SourceServiceError> {
         let mut state = self.state();
         self.check_locked(&mut state, false)?;
-        Ok(self.limits.maximum(counter) - *state.counters.slot(counter))
+        Ok(self.counter_limit(counter) - *state.counters.slot(counter))
     }
     pub(in crate::runtime) fn reserve_buffer(
         self: &Arc<Self>,

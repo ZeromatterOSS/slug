@@ -462,12 +462,17 @@ fn native_finalized_archive_slots_keep_both_original_paths_readable() {
 #[test]
 #[ignore = "actual sealed archive backing and two command-owned acquisition scopes"]
 fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
+    use std::num::NonZeroU64;
     use std::num::NonZeroUsize;
 
     use slug_workspace_v2::PathObservationDemand;
     use slug_workspace_v2::PathObservationOperation;
     use slug_workspace_v2::PathObservationResult;
     use slug_workspace_v2::PathOperationResult;
+
+    use crate::runtime::dice::source_service::SourceCounter;
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::dice::source_service::SourceWorkBudget;
 
     let workspace = tempfile::tempdir().unwrap();
     let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
@@ -476,14 +481,20 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(26);
-    let scope = SourceServiceScope::new_command(
+    let source_limits = SourceServiceLimits {
+        allow_network: false,
+        source_attempts: 1,
+        ..SourceServiceLimits::default()
+    };
+    let attempts = SourceCounter::SourceAttempts;
+    let work =
+        SourceWorkBudget::from(source_limits).with_limit(attempts, NonZeroU64::new(2).unwrap());
+    let scope = SourceServiceScope::new_command_with_work_budget(
         normalized.clone(),
         deadline,
         deadline + Duration::from_secs(1),
-        SourceServiceLimits {
-            allow_network: false,
-            ..SourceServiceLimits::default()
-        },
+        source_limits,
+        work,
         bank.clone(),
     )
     .unwrap();
@@ -610,6 +621,8 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         assert_eq!(before.backing_bytes, after.backing_bytes);
     };
     assert_full(&scope);
+    assert_eq!(scope.snapshot().source_attempts, 1);
+    assert_eq!(scope.remaining(attempts), Ok(0));
     let retired = first.retire_workspace_stage(&active).unwrap();
     let (second_scope, second_lease) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
@@ -619,6 +632,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         Err(crate::runtime::dice::source_service::SourceServiceError::Cancelled)
     );
     assert_eq!(second_scope.snapshot().source_attempts, 0);
+    assert_eq!(second_scope.remaining(attempts), Ok(1));
     assert!(matches!(
         first_root.observe(std::slice::from_ref(&first_demand), &second_scope, &active),
         Err(PhysicalRootError::SourceService(
@@ -631,6 +645,9 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let retired = second.retire_workspace_stage(&active).unwrap();
     let (third_scope, third_lease) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(second_lease, third_lease);
+    assert_eq!(second_scope.snapshot().source_attempts, 1);
+    assert_eq!(third_scope.snapshot().source_attempts, 0);
+    assert_eq!(third_scope.remaining(attempts), Ok(0));
     assert_full(&third_scope);
     let demands = [first_demand, second_demand];
     assert_ne!(first_path, second_path);
@@ -646,6 +663,10 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
                 if body.as_ref() == path.as_bytes()
         ));
     }
+    assert_eq!(
+        third_scope.charge(attempts, 1),
+        Err(SourceServiceError::Limit(attempts))
+    );
     actor.discard(token).unwrap();
     assert!(actor.observe_native(token, demands).is_err());
 }

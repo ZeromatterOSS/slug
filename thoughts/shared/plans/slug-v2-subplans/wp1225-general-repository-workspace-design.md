@@ -260,9 +260,13 @@ rollback with two slots per writer. Production retains its existing stage policy
 The upper still participates in full seal verification and closes with its
 descriptor credit. Reads recheck the original mount and frozen filesystem facts.
 
-Qualify the pinned cold query and compare the configured graphs before measuring
-elapsed time. Request-wide work admission and full-size resource fit still need
-proof.
+[Request work admission][staged-request-work] carries the six unused work
+allowances across the exact retiring scope. Each successor must satisfy both
+its per-stage limits and the remaining request limits.
+
+Qualify the pinned cold query before measuring elapsed time. The selected
+Query/Generate replay must survive the writer handoff, and the full graph must
+fit the existing deadlines and native bank.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -310,6 +314,7 @@ proof.
 [configured-staged-process]: wp1225-configured-staged-process-2026-11-30.json
 [configured-publication-admission]: wp1225-configured-publication-admission.json
 [archive-view-ownership]: wp1225-archive-view-ownership.json
+[staged-request-work]: wp1225-staged-request-work.json
 
 ## Compatibility and semantic owner
 

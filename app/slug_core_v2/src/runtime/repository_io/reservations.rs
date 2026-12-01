@@ -459,17 +459,12 @@ impl RepositoryMaterializer {
             return Err(refusal());
         }
         let resources = previous.command_resources().ok_or_else(refusal)?;
-        let next = SourceServiceScope::new_command(
-            self.workspace.clone(),
-            previous.work_deadline(),
-            previous.cleanup_deadline(),
-            previous.limits(),
-            resources.clone(),
-        )
-        .map_err(RepositorySessionError::SourceService)?;
+        let successor = previous
+            .prepare_successor_stage()
+            .map_err(RepositorySessionError::SourceService)?;
         let lease = crate::runtime::native_identity::next_workspace_lease()
             .map_err(|_| RepositorySessionError::TokenExhausted)?;
-        let (slots, credit) = {
+        let (slots, credit, next) = {
             let mut state = self
                 .state
                 .lock()
@@ -522,8 +517,8 @@ impl RepositoryMaterializer {
             {
                 return Err(refusal());
             }
-            previous
-                .retire_acquisition_stage()
+            let next = successor
+                .activate()
                 .map_err(RepositorySessionError::SourceService)?;
             let slots = std::mem::take(&mut general.slots);
             let credit = general.capacity_credit.take();
@@ -531,7 +526,7 @@ impl RepositoryMaterializer {
             general.lease = lease;
             active.command_scope = Some(next.clone());
             active.workspace_lease = lease;
-            (slots, credit)
+            (slots, credit, next)
         };
         drop(slots);
         drop(credit);

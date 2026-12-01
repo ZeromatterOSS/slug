@@ -1,0 +1,62 @@
+{
+  "base": "e9fa4fa31",
+  "class": "Slug-native cumulative source admission across staged General work",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "All six counters enforce stage and request ceilings, retain a charge made after successor preparation, and refuse a duplicate handoff. Clocks and the native bank stay bound to the request. Two installed archive acquisitions spend two attempts over two stages. A third scope reads both sealed archives and refuses one extra attempt.",
+  "boundary": "Staging remains a qualification policy. Selected Query/Generate replay across a handoff and the full pinned cold configured graph remain open.",
+  "tests": {
+    "ordinary": 112,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "layered-adopted-reader",
+      "layered-process-quota",
+      "layered-seal-pair",
+      "original-general-rule",
+      "process-cancellation",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "adfdbd563efb4e23f39527fc5e24d6ec839bb27ed8b8f74dc7c896a036cacd8d",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "request-work-budget.UhyvxK/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "request-work-budget.UhyvxK/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "request-work-budget.UhyvxK/command-work.stdout": [
+      995,
+      "45005eeb8f535c05267412e2a8c0ff716aeecc04657380c68c4579f3c030f055"
+    ],
+    "request-work-budget.UhyvxK/archive-stage-read.stdout": [
+      245,
+      "250fa0452e0eb087de1a8327c1a6794ffbb7eaee7858c9ff07e42dd4c0a8c8c9"
+    ],
+    "request-work-budget.UhyvxK/configured-archive-stages.stdout": [
+      240,
+      "6aaa0943326d711d1034e421ed45127e0857c271f504474ffe0ea7160caffcb8"
+    ],
+    "request-work-budget.UhyvxK/passed-work.json": [
+      62,
+      "d9b7d0f2993b4f9add293694032f41bbb87d0973b167014e9e08c994a082176d"
+    ],
+    "request-work-budget.UhyvxK/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ],
+    "request-work-budget.UhyvxK/passed-slots.json": [
+      312,
+      "55e121d5c3710842dd047fa52f75bbe12ff6624e535e070abcc0feaed6c77d36"
+    ]
+  }
+}

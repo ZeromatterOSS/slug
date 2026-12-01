@@ -4,8 +4,45 @@ use super::*;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
 
+/// Remaining cumulative work for a single request. A successor takes the
+/// unused amounts after its predecessor loses acquisition authority.
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct SourceWorkBudget([u64; SourceCounter::ALL.len()]);
+
+impl From<SourceServiceLimits> for SourceWorkBudget {
+    fn from(limits: SourceServiceLimits) -> Self {
+        Self(SourceCounter::ALL.map(|counter| limits.maximum(counter)))
+    }
+}
+
+impl SourceWorkBudget {
+    pub(super) fn remaining(&self, counter: SourceCounter) -> u64 {
+        self.0[counter as usize]
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn with_limit(
+        mut self,
+        counter: SourceCounter,
+        limit: std::num::NonZeroU64,
+    ) -> Self {
+        self.0[counter as usize] = limit.get();
+        self
+    }
+
+    fn debit(&mut self, counters: &mut SourceServiceCounters) -> Result<(), SourceServiceError> {
+        for (counter, remaining) in SourceCounter::ALL.into_iter().zip(&mut self.0) {
+            *remaining = remaining
+                .checked_sub(*counters.slot(counter))
+                .ok_or(SourceServiceError::Overflow(counter))?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct CommandScope {
     pub(super) resources: Arc<RepositoryRootResources>,
+    pub(super) work: SourceWorkBudget,
     // The scope payload and bank reference retire before their control credit.
     _control: ResourceCredit,
 }
@@ -16,6 +53,24 @@ impl SourceServiceScope {
         work_deadline: Instant,
         cleanup_deadline: Instant,
         limits: SourceServiceLimits,
+        resources: Arc<RepositoryRootResources>,
+    ) -> Result<Arc<Self>, SourceServiceError> {
+        Self::new_command_with_work_budget(
+            workspace,
+            work_deadline,
+            cleanup_deadline,
+            limits,
+            limits.into(),
+            resources,
+        )
+    }
+
+    pub(in crate::runtime) fn new_command_with_work_budget(
+        workspace: NormalizedAbsolutePath,
+        work_deadline: Instant,
+        cleanup_deadline: Instant,
+        limits: SourceServiceLimits,
+        work: SourceWorkBudget,
         resources: Arc<RepositoryRootResources>,
     ) -> Result<Arc<Self>, SourceServiceError> {
         Self::validate(work_deadline, cleanup_deadline, limits)?;
@@ -29,10 +84,33 @@ impl SourceServiceScope {
             .expect("new command scope is uniquely owned")
             .command = Some(CommandScope {
             resources,
+            work,
             _control: control,
         });
         Ok(scope)
     }
+    pub(in crate::runtime) fn prepare_successor_stage(
+        &self,
+    ) -> Result<PendingSourceStage<'_>, SourceServiceError> {
+        let command = self
+            .command
+            .as_ref()
+            .ok_or(SourceServiceError::ForeignScope)?;
+        self.check()?;
+        let scope = Self::new_command_with_work_budget(
+            self.workspace.clone(),
+            self.work_deadline,
+            self.cleanup_deadline,
+            self.limits,
+            command.work,
+            command.resources.clone(),
+        )?;
+        Ok(PendingSourceStage {
+            previous: self,
+            scope,
+        })
+    }
+
     pub(in crate::runtime) fn command_resources(&self) -> Option<&Arc<RepositoryRootResources>> {
         self.command.as_ref().map(|command| &command.resources)
     }
@@ -49,6 +127,37 @@ impl SourceServiceScope {
                     .map_err(|_| SourceServiceError::Allocation)
             })
             .transpose()
+    }
+}
+
+/// Prepaid successor whose scope stays private until the exact previous
+/// scope is retired and its charge counters are final.
+pub(in crate::runtime) struct PendingSourceStage<'a> {
+    previous: &'a SourceServiceScope,
+    scope: Arc<SourceServiceScope>,
+}
+
+impl PendingSourceStage<'_> {
+    pub(in crate::runtime) fn activate(
+        mut self,
+    ) -> Result<Arc<SourceServiceScope>, SourceServiceError> {
+        let successor = Arc::get_mut(&mut self.scope)
+            .expect("pending stage is uniquely owned")
+            .command
+            .as_mut()
+            .expect("pending stage has a bank");
+        {
+            let mut state = self.previous.state();
+            self.previous.check_locked(&mut state, false)?;
+            successor.work.debit(&mut state.counters)?;
+            SourceServiceScope::poison_locked(
+                &mut state,
+                SourceServiceError::Cancelled,
+                SourceTimeoutOrigin::unattributed(),
+            );
+        }
+        self.previous.cancelled.send_replace(true);
+        Ok(self.scope)
     }
 }
 

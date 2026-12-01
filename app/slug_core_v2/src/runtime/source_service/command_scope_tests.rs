@@ -130,6 +130,65 @@ fn command_scopes_have_independent_counters_and_cancellation_on_one_shared_bank(
 }
 
 #[test]
+fn staged_work_preserves_each_request_limit_and_retires_the_exact_predecessor() {
+    use std::num::NonZeroU64;
+
+    let resources = bank();
+    let baseline = resources.snapshot().retained_bytes;
+    let limits = SourceServiceLimits::default();
+    for counter in SourceCounter::ALL {
+        let stage_limit = limits.maximum(counter);
+        let request_limit = NonZeroU64::new(stage_limit + 2).unwrap();
+        let work = Instant::now() + Duration::from_secs(5);
+        let first = SourceServiceScope::new_command_with_work_budget(
+            workspace(),
+            work,
+            work + Duration::from_secs(1),
+            limits,
+            SourceWorkBudget::from(limits).with_limit(counter, request_limit),
+            resources.clone(),
+        )
+        .unwrap();
+        let pending = first.prepare_successor_stage().unwrap();
+        let duplicate = first.prepare_successor_stage().unwrap();
+        assert_eq!(first.remaining(counter), Ok(stage_limit));
+        first.charge(counter, stage_limit).unwrap();
+
+        let second = pending.activate().unwrap();
+        assert!(matches!(
+            duplicate.activate(),
+            Err(SourceServiceError::Cancelled)
+        ));
+        assert_eq!(first.charge(counter, 0), Err(SourceServiceError::Cancelled));
+        assert_eq!(second.remaining(counter), Ok(2));
+        assert_eq!(second.work_deadline(), first.work_deadline());
+        assert_eq!(second.cleanup_deadline(), first.cleanup_deadline());
+        assert_eq!(second.limits(), limits);
+        assert!(Arc::ptr_eq(second.command_resources().unwrap(), &resources));
+        assert_eq!(*second.snapshot().slot(counter), 0);
+        second.charge(counter, 2).unwrap();
+
+        let third = second
+            .prepare_successor_stage()
+            .unwrap()
+            .activate()
+            .unwrap();
+        assert_eq!(third.remaining(counter), Ok(0));
+        third.charge(counter, 0).unwrap();
+        let refusal = SourceServiceError::Limit(counter);
+        assert_eq!(third.charge(counter, 1), Err(refusal));
+        assert_eq!(third.check(), Err(refusal));
+        assert!(matches!(third.prepare_successor_stage(), Err(error) if error == refusal));
+        assert_eq!(*third.snapshot().slot(counter), 0);
+
+        let unrelated = fresh(&resources).unwrap();
+        assert_eq!(unrelated.remaining(counter), Ok(stage_limit));
+        drop((first, second, third, unrelated));
+        assert_eq!(resources.snapshot().retained_bytes, baseline);
+    }
+}
+
+#[test]
 fn command_buffer_and_decoder_credits_outlive_command_arc_and_constrain_next_factory() {
     let resources = bank();
     let baseline = resources.snapshot().retained_bytes;

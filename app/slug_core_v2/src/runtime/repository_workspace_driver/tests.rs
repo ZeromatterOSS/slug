@@ -879,6 +879,7 @@ ext = module_extension(implementation=_extension)
         .workspace_staging = Some(native::WorkspaceStaging {
         target: NonZeroUsize::new(1).unwrap(),
         publications: NonZeroUsize::new(2).unwrap(),
+        work: source_service::SourceServiceLimits::default().into(),
     });
     let cquery = || {
         runtime.cquery_command_with_bzlmod_inputs(

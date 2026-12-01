@@ -99,13 +99,26 @@ impl WorkspaceRuntime {
         ))]
         if let Some(config) = &self.general_workspaces {
             let work = std::time::Instant::now() + std::time::Duration::from_secs(27);
-            let scope = source_service::SourceServiceScope::new_command(
-                self.repository_materializer.workspace().clone(),
-                work,
-                work + std::time::Duration::from_secs(3),
-                source_service::SourceServiceLimits::default(),
-                config.resources.clone(),
-            )
+            let cleanup = work + std::time::Duration::from_secs(3);
+            let workspace = self.repository_materializer.workspace().clone();
+            let limits = source_service::SourceServiceLimits::default();
+            let scope = match config.workspace_staging {
+                Some(staging) => source_service::SourceServiceScope::new_command_with_work_budget(
+                    workspace,
+                    work,
+                    cleanup,
+                    limits,
+                    staging.work,
+                    config.resources.clone(),
+                ),
+                None => source_service::SourceServiceScope::new_command(
+                    workspace,
+                    work,
+                    cleanup,
+                    limits,
+                    config.resources.clone(),
+                ),
+            }
             .map_err(NativeDemandSessionError::SourceService)?;
             return Ok((Some(scope), true));
         }
@@ -685,6 +698,7 @@ mod native {
     pub(super) struct WorkspaceStaging {
         pub(super) target: NonZeroUsize,
         pub(super) publications: NonZeroUsize,
+        pub(super) work: source_service::SourceWorkBudget,
     }
 
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
