@@ -331,10 +331,11 @@ preserves mode and bytes for four pinned archive samples, including regular
 files at 0640 and 0664. The mode-only rerun reaches an all-NUL timestamp in
 `pathdiff`'s Cargo manifest. The generated TAR parser assigns that encoding
 the Unix epoch, as Bazel does for the pinned file. Three locked archives use
-it. The next pinned run records the `pathdiff` Archive and reaches `semver`
-1.0.25. Its first Archive requests 2 GiB with 6,897,041,408 bytes live after
-decoded replay eviction. Attribute the live backing across these pending
-archives. Full graph parity gates comparative timing.
+it. The [backing census][pinned-archive-backing-census] reproduces the refusal
+at `semver` 1.0.25 under the 8 GiB cap. `cargo-util-schemas` and `pathdiff`
+each hold a 2 GiB writable upper after their first Archive record. Those
+records project from sealed lowers. Bound the pending projection separately
+from subsequent write authority. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -397,6 +398,7 @@ archives. Full graph parity gates comparative timing.
 [small-sealed-archive-tiers]: wp1225-small-sealed-archive-tiers.json
 [selected-sealed-image-digests]: wp1225-selected-sealed-image-digests.json
 [generated-tar-mode-tags]: wp1225-generated-tar-mode-tags.json
+[pinned-archive-backing-census]: wp1225-pinned-archive-backing-census.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

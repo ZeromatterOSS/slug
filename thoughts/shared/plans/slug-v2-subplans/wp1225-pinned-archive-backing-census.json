@@ -1,0 +1,32 @@
+{
+  "implementation_base": "2ace34b6c92bdac7fc3b66ef4b36ea4d4c7a9ccf",
+  "pinned_source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "profile": "Locked offline nightly-2025-09-14 release with Cargo opt_level 3",
+  "phase": "First Archive of rules_rust++i2+rrc__semver-1.0.25",
+  "operation_budget_remaining_ms": 1432,
+  "refusal": {
+    "limit_bytes": 8589934592,
+    "live_bytes": 6897041408,
+    "requested_bytes": 2147483648
+  },
+  "post_unwind_census": {
+    "attributed_bytes": 6897008640,
+    "process_launch": [85721088, 57],
+    "selected_runtime_volume": [1099694080, 12],
+    "archive_overlay": [5370806272, 12],
+    "source_root_launch": [340787200, 4],
+    "pending_archive_uppers": [
+      {"repository": "rules_rust++i2+rrc__cargo-util-schemas-0.3.1", "bytes": 2147483648, "records": 1},
+      {"repository": "rules_rust++i2+rrc__pathdiff-0.1.0", "bytes": 2147483648, "records": 1}
+    ]
+  },
+  "result": "Resource refusal reproduced after decoded replay eviction. Pending first Archive records use sealed lowers but retain full writable upper reservations. Configured graph parity remains open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-archive-backing-census.6RuDGg",
+  "raw": {
+    "stage16/phase-target-16.stderr": [12981, "bd3416bf59ac1af966ea928035981c9905caf78376eab5085ca5b9847b3da3ac"],
+    "stage16/phase-target-16.stdout": [809, "cf02666afb7691ef24feee9cc001fe9e669189c4da1d9efe2dfac1beba96cd9c"],
+    "stage16/phase-target-16.json": [750, "53585c070ba3c9210f03f77f77068b6da0d31d3102601dd80356509602d47ae1"],
+    "backing-observer.patch": [1791, "4f60091650fd77d5131546a5e484ad45ba96fe1b96dc3901ee87cae433b3e47b"],
+    "profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"]
+  }
+}

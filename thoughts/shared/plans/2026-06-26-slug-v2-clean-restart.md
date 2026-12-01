@@ -56,8 +56,8 @@ refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 The layered Archive route passes locked Query and Generate under General.
 Verified local cache input clears the first offline Archive refusal. The
-configured self-query now reaches the graph deadline.
-[Offline cache lookup](./slug-v2-subplans/wp1225-offline-archive-cache-2026-11-30.json).
+pinned configured self-query now stops on 8 GiB backing admission at
+`semver` 1.0.25. [Backing census](./slug-v2-subplans/wp1225-pinned-archive-backing-census.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
