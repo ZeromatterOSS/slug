@@ -239,35 +239,26 @@ recorded inputs. Zabel `restoreOwnedDurableRoot` and its readable closure
 illustrate separating prepared root lifetime from scratch. Both guide
 Slug-native storage; DICE remains the semantic owner.
 
-[Finalized workspace slots][finalized-workspace-slots] separate the native
-read-view table from writable roots after the existing seal. The immutable table
-owns its body ledger, and Archive peer replay follows the producer reservation.
-Two layered archives reuse one writable slot and remain readable at their
-original paths. The O3 pinned query reaches 62 finalized slots before its graph
-deadline. This handoff runs within one acquisition scope.
+[Finalized workspace slots][finalized-workspace-slots] separate immutable
+read views from writable roots after sealing. [Staged archive reads][archive-stage-reads]
+keep exact reservations, and [request-bound replay][archive-stage-transcripts]
+authenticates replay under a new writer lease on the original deadlines and bank.
 
-[Staged archive reads][archive-stage-reads] and [request-bound replay][archive-stage-transcripts]
-keep each archive's exact reservation and bind replay to the original request.
-The successor uses a new writer lease on the original deadlines and bank.
+[Configured staging][configured-archive-stages] drains the former writer and its
+registry and DNS work before a retry. [Staged Source reads][configured-staged-source]
+keep captured data under the request lease. [Staged Process replay][configured-staged-process]
+preserves read-only backing and exact transcripts, including nonzero Execute output.
+A failed successor checksum preserves the prior accepted graph.
 
-[Configured staging][configured-archive-stages] drains registry, DNS and the
-old writer before publishing those inputs at a retry boundary. An installed O3
-qualification runs two original archive rules through one cquery across two
-leases. A second-stage checksum failure leaves the accepted graph intact.
+[Publication admission][configured-publication-admission] separates per-writer
+slots from retained General roots. The native test publishes two archives with
+one slot per stage and reads both after rejecting a third reservation before
+resource use. The installed configured fixtures retain exact Source reads and
+rollback with two slots per writer. Production retains its existing stage policy.
 
-[Staged Source reads][configured-staged-source] keep the exact captured
-snapshot under the request lease when its writer retires. The installed query
-reads two files from one Source namespace across two writers. Native mount
-admission uses the current writer lease.
-
-[Staged Process replay][configured-staged-process] checks the original backing
-read-only at its Process quota and carries its exact transcript and retained
-view data through the same handoff. An installed cquery observes the linked
-Source and process output across two writers and forwards the recorded nonzero
-Execute output once.
-
-Separate stage admission from retained publication limits. Qualify the pinned
-cold query before comparing times.
+Qualify the pinned cold query and compare the configured graphs before measuring
+elapsed time. Retained native descriptors and request-wide work admission still
+need proof at the pinned graph size.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -313,6 +304,7 @@ cold query before comparing times.
 [configured-archive-stages]: wp1225-configured-archive-stages-2026-11-30.json
 [configured-staged-source]: wp1225-configured-staged-source-2026-11-30.json
 [configured-staged-process]: wp1225-configured-staged-process-2026-11-30.json
+[configured-publication-admission]: wp1225-configured-publication-admission.json
 
 ## Compatibility and semantic owner
 

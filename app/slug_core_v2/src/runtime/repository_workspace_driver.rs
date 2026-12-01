@@ -74,7 +74,7 @@ impl WorkspaceRuntime {
         self.general_workspaces = Some(GeneralWorkspaceRuntime {
             resources,
             limits,
-            workspace_stage_target: None,
+            workspace_staging: None,
             _archive_replay: None,
             launcher: RepositoryWorkspaceLauncher::TestFixture,
             #[cfg(test)]
@@ -455,10 +455,10 @@ impl NativeDemandCommand<'_> {
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
     ) -> Result<bool, NativeDemandSessionError> {
         let runtime = self.runtime;
-        let Some(target) = runtime
+        let Some(staging) = runtime
             .general_workspaces
             .as_ref()
-            .and_then(|config| config.workspace_stage_target)
+            .and_then(|config| config.workspace_staging)
         else {
             return Ok(false);
         };
@@ -483,7 +483,7 @@ impl NativeDemandCommand<'_> {
         else {
             return Ok(false);
         };
-        if !writer.workspace_stage_ready(target.get()) {
+        if !writer.workspace_stage_ready(staging.target.get()) {
             return Ok(false);
         }
         let origin = self
@@ -522,6 +522,7 @@ impl NativeDemandCommand<'_> {
                 &origin,
                 &retired,
                 &self.repository_results,
+                staging.publications,
                 previous.command_resources().expect("owned scope bank"),
             )
             .map_err(NativeDemandSessionError::Injection)?;
@@ -663,6 +664,8 @@ pub(super) use native::NativeWorkspaceProgress;
     target_pointer_width = "64"
 ))]
 mod native {
+    use std::num::NonZeroUsize;
+
     use slug_bzlmod_v2::RepositoryWorkspaceOperation;
     use slug_bzlmod_v2::RepositoryWorkspaceReservation;
     use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
@@ -670,6 +673,7 @@ mod native {
 
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
+    use crate::runtime::repository_io::reservations::WorkspaceAdmissionLimits;
     use crate::runtime::repository_physical_root::PhysicalRootError;
     use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
@@ -677,10 +681,16 @@ mod native {
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
     use crate::runtime::repository_physical_root::ResourceCredit;
 
+    #[derive(Clone, Copy)]
+    pub(super) struct WorkspaceStaging {
+        pub(super) target: NonZeroUsize,
+        pub(super) publications: NonZeroUsize,
+    }
+
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
-        pub(super) workspace_stage_target: Option<std::num::NonZeroUsize>,
+        pub(super) workspace_staging: Option<WorkspaceStaging>,
         pub(super) _archive_replay:
             Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
@@ -707,7 +717,7 @@ mod native {
             Ok(Self {
                 resources,
                 limits,
-                workspace_stage_target: None,
+                workspace_staging: None,
                 _archive_replay: archive_replay,
                 launcher: RepositoryWorkspaceLauncher::Installed(launcher),
                 #[cfg(test)]
@@ -839,9 +849,16 @@ mod native {
                 .and_then(|n| n.checked_add(std::mem::size_of::<Self>() + 32768))
                 .ok_or_else(|| refusal("workspace ticket storage overflow"))?;
             let credit = config.resources.reserve(bytes, 0, 0).map_err(physical)?;
+            let admission = match config.workspace_staging {
+                Some(staging) => {
+                    WorkspaceAdmissionLimits::staged(config.limits, staging.publications)
+                        .map_err(NativeDemandSessionError::Repository)?
+                }
+                None => config.limits.into(),
+            };
             let lease = runtime
                 .repository_materializer
-                .begin_general_workspace(token, config.resources.clone(), config.limits, &scope)
+                .begin_general_workspace(token, config.resources.clone(), admission, &scope)
                 .map_err(NativeDemandSessionError::Repository)?;
             let command = RepositoryWorkspaceCommand::new_with_launcher(
                 runtime.repository_materializer.workspace().clone(),
@@ -1074,10 +1091,21 @@ mod native {
                             .map_err(|_| refusal("source snapshot demand changed"))?;
                         Ok(count + usize::from(existing.is_none()))
                     })?;
+            let writer_lease = self
+                .command
+                .as_ref()
+                .and_then(|writer| writer.epoch().lease());
+            let stage_sources = self
+                .source_epoch
+                .states()
+                .into_iter()
+                .flatten()
+                .filter(|state| writer_lease == Some(state.reservation().lease()))
+                .count();
             let roots = self
                 .tickets
                 .len()
-                .checked_add(self.source_epoch.states().map_or(0, |s| s.len()))
+                .checked_add(stage_sources)
                 .and_then(|n| n.checked_add(fresh_sources))
                 .and_then(|n| {
                     n.checked_add(

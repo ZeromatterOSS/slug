@@ -462,6 +462,8 @@ fn native_finalized_archive_slots_keep_both_original_paths_readable() {
 #[test]
 #[ignore = "actual sealed archive backing and two command-owned acquisition scopes"]
 fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
+    use std::num::NonZeroUsize;
+
     use slug_workspace_v2::PathObservationDemand;
     use slug_workspace_v2::PathObservationOperation;
     use slug_workspace_v2::PathObservationResult;
@@ -488,9 +490,14 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let actor = RepositoryMaterializer::new(normalized.clone());
     let token = actor.begin_with_command_scope(Some(scope.clone())).unwrap();
     actor.preflight_native(token, []).unwrap();
-    let limits = RepositoryWorkspaceRetentionLimits::new(2, 16 * 1024 * 1024, ARCHIVE).unwrap();
+    let limits = RepositoryWorkspaceRetentionLimits::new(1, 16 * 1024 * 1024, ARCHIVE).unwrap();
+    let admission = super::reservations::WorkspaceAdmissionLimits::staged(
+        limits,
+        NonZeroUsize::new(2).unwrap(),
+    )
+    .unwrap();
     let lease = actor
-        .begin_general_workspace(token, bank.clone(), limits, &scope)
+        .begin_general_workspace(token, bank.clone(), admission, &scope)
         .unwrap();
     let owner = crate::runtime::dice::physical_root_owner_for_test();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -499,8 +506,8 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         .unwrap();
     let active = || actor.session_is_active(token);
     let distdirs = crate::runtime::ArchiveDistdirPolicy::default();
-    let initialize = |name: &str, ordinal, stage_scope: &Arc<SourceServiceScope>, stage_lease| {
-        let key = Arc::new(
+    let key = |name: &str, ordinal| {
+        Arc::new(
             slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey::new(
                 normalized.clone(),
                 owner.clone(),
@@ -508,10 +515,12 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
                 ordinal,
             )
             .unwrap(),
-        );
+        )
+    };
+    let initialize = |name: &str, ordinal, stage_scope: &Arc<SourceServiceScope>, stage_lease| {
         let spec = spec();
         let ticket = actor
-            .reserve_workspace(token, key, spec.clone(), stage_scope)
+            .reserve_workspace(token, key(name, ordinal), spec.clone(), stage_scope)
             .unwrap();
         let reservation = ticket.reservation();
         let archive = RepositoryWorkspaceCommand::new(
@@ -588,6 +597,19 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 
     let (first, first_request, first_root, first_demand, first_path) =
         initialize("first", 0, &scope, lease);
+    let assert_full = |scope: &Arc<SourceServiceScope>| {
+        let before = bank.snapshot();
+        assert!(matches!(
+            actor.reserve_workspace(token, key("third", 2), spec(), scope),
+            Err(RepositorySessionError::NativeWorkspace(_))
+        ));
+        let after = bank.snapshot();
+        assert_eq!(before.retained_bytes, after.retained_bytes);
+        assert_eq!(before.peak_retained_bytes, after.peak_retained_bytes);
+        assert_eq!(before.native_fds, after.native_fds);
+        assert_eq!(before.backing_bytes, after.backing_bytes);
+    };
+    assert_full(&scope);
     let retired = first.retire_workspace_stage(&active).unwrap();
     let (second_scope, second_lease) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
@@ -606,6 +628,10 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 
     let (second, second_request, _, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
+    let retired = second.retire_workspace_stage(&active).unwrap();
+    let (third_scope, third_lease) = actor.advance_workspace_stage(token, retired).unwrap();
+    assert_ne!(second_lease, third_lease);
+    assert_full(&third_scope);
     let demands = [first_demand, second_demand];
     assert_ne!(first_path, second_path);
     let graph = actor
@@ -620,7 +646,6 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
                 if body.as_ref() == path.as_bytes()
         ));
     }
-    drop(second);
     actor.discard(token).unwrap();
     assert!(actor.observe_native(token, demands).is_err());
 }

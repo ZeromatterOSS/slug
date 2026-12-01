@@ -104,7 +104,7 @@ impl NativeSelectionDomain {
                 }
             }
         }
-        if claims.rows.len() == self.max {
+        if claims.rows.len() >= self.max_source_claims {
             return Err(refusal());
         }
         let retained = request.retained_storage_bytes().map_err(|_| refusal())?;
@@ -130,7 +130,12 @@ impl NativeSelectionDomain {
             rows,
             capacity_credit,
         } = &mut *claims;
-        reservations::reserve_capacity(rows, capacity_credit, self.resources(), self.max)?;
+        reservations::reserve_capacity(
+            rows,
+            capacity_credit,
+            self.resources(),
+            self.max_source_claims,
+        )?;
         // This prefix and General's /v1/ are structurally disjoint. Both use
         // this same selection domain and independently collision-check slots.
         let display = NormalizedAbsolutePath::new(format!(

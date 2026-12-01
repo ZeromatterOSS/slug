@@ -45,6 +45,12 @@ struct WorkspaceStageInputs {
         target_pointer_width = "64"
     ))]
     _credit: repository_physical_root::ResourceCredit,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    slots_credit: Option<repository_physical_root::ResourceCredit>,
 }
 
 impl NativeWorkspaceInputLedger {
@@ -79,6 +85,7 @@ impl NativeWorkspaceInputLedger {
         origin: &Arc<RepositoryWorkspaceContext>,
         retired: &repository_physical_root::RetiredWorkspaceStage,
         results: &slug_bzlmod_v2::RepositoryMaterializationResultEpoch,
+        max_publications: std::num::NonZeroUsize,
         bank: &Arc<repository_physical_root::RepositoryRootResources>,
     ) -> anyhow::Result<()> {
         let mut state = self.state.lock().expect("workspace input ledger poisoned");
@@ -87,27 +94,14 @@ impl NativeWorkspaceInputLedger {
             "foreign workspace stage"
         );
         if state.publications.is_none() {
-            // The actor's existing request publication bound also caps this
-            // index. Entries share body/history storage and existing keys.
-            let max = origin.limits().max_roots();
-            let bytes = max
-                .checked_mul(
-                    4 * std::mem::size_of::<(
-                        RepositoryWorkspaceTranscriptInputKey,
-                        RepositoryWorkspaceTranscriptInput,
-                    )>() + 128,
-                )
-                .and_then(|bytes| {
-                    bytes.checked_add(std::mem::size_of::<WorkspaceStageInputs>() + 4096)
-                })
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
             let credit = bank
-                .reserve(bytes, 0, 0)
+                .reserve(std::mem::size_of::<WorkspaceStageInputs>() + 4096, 0, 0)
                 .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
             state.publications = Some(Box::new(WorkspaceStageInputs {
                 request_context: origin.clone(),
-                slots: SmallMap::with_capacity(max),
+                slots: SmallMap::new(),
                 _credit: credit,
+                slots_credit: None,
             }));
         }
         let publications = state.publications.as_mut().expect("workspace stage index");
@@ -116,7 +110,7 @@ impl NativeWorkspaceInputLedger {
                 .slots
                 .len()
                 .checked_add(retired.roots().len())
-                .is_some_and(|count| count <= origin.limits().max_roots()),
+                .is_some_and(|count| count <= max_publications.get()),
             "workspace publication count exceeds policy"
         );
         for root in retired.roots() {
@@ -139,11 +133,29 @@ impl NativeWorkspaceInputLedger {
                 .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
             let input =
                 RepositoryWorkspaceTranscriptInput::published_workspace(realization, origin)?;
-            let key = RepositoryWorkspaceTranscriptInputKey::new(claim.key().clone());
+            let key = starlark_map::Hashed::new(RepositoryWorkspaceTranscriptInputKey::new(
+                claim.key().clone(),
+            ));
             anyhow::ensure!(
-                publications.slots.insert(key, input).is_none(),
+                !publications.slots.contains_key_hashed(key.as_ref()),
                 "duplicate workspace publication"
             );
+            let mut growth = None;
+            publications
+                .slots
+                .try_insert_unique_hashed_bounded(key, input, |_, bytes| {
+                    if bytes != 0 {
+                        growth = Some(
+                            bank.reserve(bytes, 0, 0)
+                                .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?,
+                        );
+                    }
+                    Ok::<_, RepositoryWorkspaceError>(())
+                })
+                .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
+            if growth.is_some() {
+                publications.slots_credit = growth;
+            }
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! Native selection/mount-domain spelling claims. The only registry is the
 //! existing materializer actor; weak rows keep their control allocation paid.
+use std::num::NonZeroUsize;
 use std::sync::Weak;
 
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
@@ -115,10 +116,44 @@ pub(in crate::runtime) struct NativeClaimInventory {
     pub domain_bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) struct WorkspaceAdmissionLimits {
+    stage: RepositoryWorkspaceRetentionLimits,
+    publications: usize,
+    general_claims: usize,
+}
+
+impl WorkspaceAdmissionLimits {
+    pub(in crate::runtime) fn staged(
+        stage: RepositoryWorkspaceRetentionLimits,
+        publications: NonZeroUsize,
+    ) -> Result<Self, RepositorySessionError> {
+        let publications = publications.get();
+        Ok(Self {
+            stage,
+            publications,
+            // Keep room for an accepted and a provisional generation. The
+            // same resource bank still covers both and any outstanding readers.
+            general_claims: publications.checked_mul(2).ok_or_else(refusal)?,
+        })
+    }
+}
+
+impl From<RepositoryWorkspaceRetentionLimits> for WorkspaceAdmissionLimits {
+    fn from(stage: RepositoryWorkspaceRetentionLimits) -> Self {
+        Self {
+            stage,
+            publications: stage.max_roots(),
+            general_claims: stage.max_roots(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::runtime) struct NativeSelectionDomain {
     resources: Arc<RepositoryRootResources>,
-    pub(super) max: usize,
+    max_general_claims: usize,
+    pub(super) max_source_claims: usize,
     claims: Mutex<Claims>,
     pub(super) source_claims: Mutex<super::source_snapshots::SourceClaims>,
     _credit: ResourceCredit,
@@ -166,14 +201,16 @@ impl NativeSelectionDomain {
     }
     fn new(
         resources: Arc<RepositoryRootResources>,
-        max: usize,
+        max_general_claims: usize,
+        max_source_claims: usize,
     ) -> Result<Arc<Self>, RepositorySessionError> {
         let credit = resources
             .reserve(arc_size::<Self>(), 0, 0)
             .map_err(|_| refusal())?;
         Ok(Arc::new(Self {
             resources,
-            max,
+            max_general_claims,
+            max_source_claims,
             claims: Mutex::new(Claims::default()),
             source_claims: Mutex::new(super::source_snapshots::SourceClaims::default()),
             _credit: credit,
@@ -205,7 +242,7 @@ impl NativeSelectionDomain {
                 }
             }
         }
-        if claims.rows.len() >= self.max {
+        if claims.rows.len() >= self.max_general_claims {
             return Err(refusal());
         }
         let retained = key.retained_storage_bytes().map_err(|_| refusal())?;
@@ -225,7 +262,12 @@ impl NativeSelectionDomain {
             rows,
             capacity_credit,
         } = &mut *claims;
-        reserve_capacity(rows, capacity_credit, &self.resources, self.max)?;
+        reserve_capacity(
+            rows,
+            capacity_credit,
+            &self.resources,
+            self.max_general_claims,
+        )?;
         let mut name = String::with_capacity(128);
         name.push_str("/__slug_repositories__/v1/");
         for byte in candidate {
@@ -293,10 +335,11 @@ struct ReservationSlot {
 pub(super) struct GeneralWorkspaceSession {
     lease: u64,
     request_lease: u64,
-    limits: RepositoryWorkspaceRetentionLimits,
+    limits: WorkspaceAdmissionLimits,
     resources: Arc<RepositoryRootResources>,
     scope: Arc<SourceServiceScope>,
     slots: Vec<ReservationSlot>,
+    published: usize,
     capacity_credit: Option<ResourceCredit>,
     entry_credit: Option<ResourceCredit>,
     root_credit: Option<ResourceCredit>,
@@ -338,10 +381,11 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         resources: Arc<RepositoryRootResources>,
-        limits: RepositoryWorkspaceRetentionLimits,
+        limits: impl Into<WorkspaceAdmissionLimits>,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<u64, RepositorySessionError> {
         self.check_command_scope(token, scope)?;
+        let limits = limits.into();
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if self.source_scope.is_none()
             && !scope
@@ -365,7 +409,10 @@ impl RepositoryMaterializer {
             return Ok(general.lease);
         }
         if let Some(domain) = &state.claim_domain {
-            if !Arc::ptr_eq(&domain.resources, &resources) || domain.max != limits.max_roots() {
+            if !Arc::ptr_eq(&domain.resources, &resources)
+                || domain.max_general_claims != limits.general_claims
+                || domain.max_source_claims != limits.stage.max_roots()
+            {
                 return Err(refusal());
             }
         }
@@ -374,7 +421,11 @@ impl RepositoryMaterializer {
             .map_err(|_| refusal())?;
         let domain = match &state.claim_domain {
             Some(domain) => domain.clone(),
-            None => NativeSelectionDomain::new(resources.clone(), limits.max_roots())?,
+            None => NativeSelectionDomain::new(
+                resources.clone(),
+                limits.general_claims,
+                limits.stage.max_roots(),
+            )?,
         };
         let lease = active.workspace_lease;
         state.claim_domain = Some(domain);
@@ -385,6 +436,7 @@ impl RepositoryMaterializer {
             resources,
             scope: scope.clone(),
             slots: Vec::new(),
+            published: 0,
             capacity_credit: None,
             entry_credit: None,
             root_credit: None,
@@ -502,17 +554,20 @@ impl RepositoryMaterializer {
             .lock()
             .expect("repository materializer mutex poisoned");
         let domain = state.claim_domain.clone().ok_or_else(refusal)?;
-        let general = matching_validated_active_mut(&mut state, token)?
-            .general
-            .as_mut()
-            .ok_or_else(refusal)?;
+        let active = matching_validated_active_mut(&mut state, token)?;
+        let general = active.general.as_mut().ok_or_else(refusal)?;
         if !Arc::ptr_eq(&general.scope, scope)
+            || general.slots.len() >= general.limits.stage.max_roots()
             || general.slots.iter().any(|slot| {
                 slot.reservation.owner() == key.owner()
                     && slot.reservation.repository() == key.repository()
                     && slot.reservation.ordinal() == key.ordinal()
             })
         {
+            return Err(refusal());
+        }
+        let pending = general.slots.iter().filter(|slot| !slot.adopted).count();
+        if plus(general.published, pending)? >= general.limits.publications {
             return Err(refusal());
         }
         let instance = crate::runtime::native_identity::next_repository_instance()
@@ -547,7 +602,7 @@ impl RepositoryMaterializer {
             &mut general.slots,
             &mut general.capacity_credit,
             &general.resources,
-            general.limits.max_roots(),
+            general.limits.stage.max_roots(),
         )?;
         let reservation = Arc::new(
             RepositoryWorkspaceReservation::new(
@@ -559,7 +614,7 @@ impl RepositoryMaterializer {
                 claim.display.clone(),
                 instance,
                 general.lease,
-                general.limits,
+                general.limits.stage,
             )
             .map_err(|_| refusal())?,
         );
@@ -629,7 +684,10 @@ impl RepositoryMaterializer {
             ));
         }
         let general = active.general.as_mut().ok_or_else(refusal)?;
-        if !Arc::ptr_eq(&general.scope, scope) || general.lease != ticket.reservation.lease() {
+        if !Arc::ptr_eq(&general.scope, scope)
+            || general.lease != ticket.reservation.lease()
+            || general.published >= general.limits.publications
+        {
             return Err(refusal());
         }
         let slot_index = general
@@ -649,17 +707,22 @@ impl RepositoryMaterializer {
         {
             return Err(refusal());
         }
+        // The materializer catalog also carries legacy materializations. Only
+        // General publications spend this request's General slots.
+        let remaining = general.limits.publications - general.published;
+        let root_capacity = plus(active.provisional_roots.len(), remaining)?;
+        let entry_capacity = plus(active.entries.len(), remaining)?;
         reserve_capacity(
             &mut active.provisional_roots,
             &mut general.root_credit,
             &general.resources,
-            general.limits.max_roots(),
+            root_capacity,
         )?;
         reserve_capacity(
             &mut active.entries,
             &mut general.entry_credit,
             &general.resources,
-            general.limits.max_roots(),
+            entry_capacity,
         )?;
         let count = active.entries.len().checked_add(1).ok_or_else(refusal)?;
         let dynamic = cloned_epoch_dynamic_storage(&active.entries)?
@@ -709,6 +772,7 @@ impl RepositoryMaterializer {
             .entries
             .push(RepositoryMaterializationEpochEntry { request, result });
         general.slots[slot_index].adopted = true;
+        general.published += 1;
         Ok(epoch)
     }
 }
@@ -771,7 +835,7 @@ mod tests {
     fn live_full_key_collision_refuses_and_dead_weak_control_stays_paid_until_prune() {
         let resources = resources();
         let baseline = resources.snapshot().retained_bytes;
-        let domain = NativeSelectionDomain::new(resources.clone(), 8).unwrap();
+        let domain = NativeSelectionDomain::new(resources.clone(), 8, 8).unwrap();
         let owner = crate::runtime::dice::physical_root_owner_for_test();
         let a = key(owner.clone(), "a");
         let b = key(owner, "b");

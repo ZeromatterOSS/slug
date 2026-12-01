@@ -862,13 +862,24 @@ ext = module_extension(implementation=_extension)
             .unwrap();
     let resources = bank();
     runtime
-        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .enable_general_repository_workspaces_for_test(
+            resources.clone(),
+            slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(
+                2,
+                limits().metadata_bytes(),
+                limits().archive_body_bytes(),
+            )
+            .unwrap(),
+        )
         .unwrap();
     runtime
         .general_workspaces
         .as_mut()
         .unwrap()
-        .workspace_stage_target = NonZeroUsize::new(1);
+        .workspace_staging = Some(native::WorkspaceStaging {
+        target: NonZeroUsize::new(1).unwrap(),
+        publications: NonZeroUsize::new(2).unwrap(),
+    });
     let cquery = || {
         runtime.cquery_command_with_bzlmod_inputs(
             "deps(//:use)",

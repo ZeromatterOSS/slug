@@ -239,7 +239,7 @@ impl RepositoryWorkspaceTranscriptInput {
 /// One structural slot. Its value retains the exact reservation, including the
 /// lease and RepoSpec, so a conflicting demand can be refused.
 #[doc(hidden)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceTranscriptInputKey(Arc<RepositoryWorkspaceStableKey>);
 
 impl RepositoryWorkspaceTranscriptInputKey {

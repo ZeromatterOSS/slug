@@ -1,0 +1,63 @@
+{
+  "base": "15ddd8457",
+  "class": "Slug-native admission for immutable General publications",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "Two sealed archives remain readable after three writer scopes with one root slot each. A second slot in the first writer and a third request publication are refused before native resource use. Installed configured Archive and Process replay keep exact Source reads and accepted state through successor checksum failure with two slots per writer.",
+  "boundary": "Staging is enabled for qualification. The pinned cold configured graph and its retained descriptor and cumulative work requirements remain open.",
+  "tests": {
+    "ordinary": 98,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "original-general-rule",
+      "process-cancellation",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "94428dfa12b920d2d255c07dfd947d3c79aaf0f31ff76b6f787b306b264d89d5",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "publication-admission.vGNrOx/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "publication-admission.vGNrOx/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "publication-admission.vGNrOx/archive-stage-read.stdout": [
+      245,
+      "d817e734a2eedc0a8e9c20ba8bacb29aa917f76d88144bc855a77f992cb01b49"
+    ],
+    "publication-admission.vGNrOx/configured-archive-stages.stdout": [
+      240,
+      "b4d8863f0f147284725ee2be9a05ce2eae6dc7a3f6038cc4fda1e9527077c2cc"
+    ],
+    "publication-admission.vGNrOx/staged-process.stdout": [
+      240,
+      "bb09b754d9e8e0f1441b61ce054985e04a24e9387085dd63c610a81c165be470"
+    ],
+    "publication-admission.vGNrOx/native-admission.stdout": [
+      523,
+      "2681d1b4333807a6a248550bb58b6877f5daf30d7e01fcf89d2e622f5c2c0fff"
+    ],
+    "publication-admission.vGNrOx/passed-admission": [
+      2,
+      "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+    ],
+    "publication-admission.vGNrOx/passed-slots.json": [
+      240,
+      "e7df4ec3e1a6ce14aa091e0134117ea7d266057ea6a4d727d2b1ccf8f48415a8"
+    ],
+    "publication-admission.vGNrOx/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ]
+  }
+}
