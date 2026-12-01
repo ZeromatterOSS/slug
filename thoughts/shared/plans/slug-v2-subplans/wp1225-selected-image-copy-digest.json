@@ -1,0 +1,216 @@
+{
+  "base": "56d6ae9463e6a5016e5890747c72e7ff628a7830",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-selected-scratch-equality.json",
+  "scope": "Exact pinned Git crate, locked nightly-2025-09-14 release opt-level 3. Original 27-second work plus 3-second cleanup, serial native Archive work. The 16-worker runtime is diagnostic.",
+  "contract": "One regular-file copy for tree and leaf images. An immutable Archive digest of the current rooted FD must match the certificate. With no sealed evidence, hash the full copied stream. Copy through EOF and keep source frame, freshness, mode, size and last-owner checks.",
+  "discriminator": {
+    "pinned_rustc_member": {
+      "exit": 101,
+      "elapsed_ms": 4253,
+      "stdout": [
+        489,
+        "27e5e81f0e3f5a16227c518a4275b81bd7488204e1698576a0e9c252863371a5"
+      ],
+      "stderr": [
+        599,
+        "c55416b091059529d6b671380da6700ade0ad4329374e9667de632cbe60d00dd"
+      ],
+      "copy_hashed_bytes": 398584
+    },
+    "control_exit_reason": "The forced streaming-hash path hashed 398584 bytes and failed the zero-copy-hash assertion.",
+    "reuse_with_fresh_image": {
+      "exit": 0,
+      "elapsed_ms": 4242,
+      "stdout": [
+        401,
+        "132be2c3edbbdbf5a41d3c6782205df664b631f9de897476c403a041f8cb3889"
+      ],
+      "stderr": [
+        215,
+        "220df18623f6cbee4d1c0657b2be74fe4c6cff74abb9b5d7d64becc0ede37e18"
+      ]
+    },
+    "synthetic_archive_with_fresh_image": {
+      "exit": 0,
+      "elapsed_ms": 158,
+      "stdout": [
+        398,
+        "a46f6272d1f6f1c5a268cf2f6f297d8523693f236dd1e5ef686fcaa11a51dca8"
+      ],
+      "stderr": [
+        34,
+        "40076ade8a843cc5861aba49ad62ad5f2080c13332cbc3cfc96f1e1585b8bcfe"
+      ]
+    },
+    "checks": "Pinned copy reads the actual private leaf and independently checks SHA-256, size and mode. The ordinary Host capture still hashes the copied body. Revocation is tested after a measured in-stream byte threshold."
+  },
+  "pinned_comparison": {
+    "method": "Two sequential runs of the same O3 fixture binary with a test-only switch. No stage observer or sampling. Counts are bytes actually passed to SHA during copies.",
+    "force_copy_sha": {
+      "query_generate_copy_sha_bytes": [
+        825805841,
+        6087144
+      ],
+      "tool_image_checks_and_copy_us": 922574,
+      "configured_start_us": 13800055,
+      "adopted_crates": 41,
+      "provider_rows": 0,
+      "terminal_stage": "graph",
+      "error": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "elapsed_ms": 27376,
+      "stdout": [
+        809,
+        "d384664e707c546443d8eda008bfb7cc6fa1d01269dd03ff3e2e267b79f76d97"
+      ],
+      "stderr": [
+        8863,
+        "f22f70821e4d88c4fcc9d37edf98909c8307ff5ccc9db8d64f65e3c211241c80"
+      ]
+    },
+    "reuse_sealed_member": {
+      "query_generate_copy_sha_bytes": [
+        5971193,
+        6087144
+      ],
+      "tool_image_checks_and_copy_us": 555589,
+      "configured_start_us": 13418197,
+      "adopted_crates": 41,
+      "provider_rows": 0,
+      "terminal_stage": "graph",
+      "error": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "elapsed_ms": 27380,
+      "stdout": [
+        809,
+        "21d15e77d9bf7d7686e1d43eb7d76c518858dad7cc86b889334c847990eb72cd"
+      ],
+      "stderr": [
+        8860,
+        "31e0300232c329b836af07bde0158737c868f8f534bc0c34cdc4742a5a00df97"
+      ]
+    }
+  },
+  "production_build": {
+    "ordinary": {
+      "selected": 28,
+      "passed": 28,
+      "exit": 0,
+      "stdout": [
+        3354,
+        "bffb9b0bae083ec6536c4af586bbed4bb65b0cc505cd6c785a2b7efc63151cac"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "installed_profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "installed_sha256": "536cde96143467698116e3aa7abbdc625f20c1c25d29581f0af01ebe7b0098bb",
+    "additional_installed": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies"
+    ],
+    "pinned": {
+      "1": {
+        "query_generate_copy_sha_bytes": [
+          5971193,
+          6087144
+        ],
+        "tool_image_checks_and_copy_us": 672755,
+        "configured_start_us": 13615044,
+        "adopted_crates": 26,
+        "provider_rows": 0,
+        "terminal_stage": "graph",
+        "error": "SourceService(WorkDeadline)",
+        "exit": 101,
+        "elapsed_ms": 27451,
+        "stdout": [
+          809,
+          "7daa7a422649e604e8f04b043a078185c55e4ac7906c34038115cf4348962e25"
+        ],
+        "stderr": [
+          9624,
+          "67ad115fad49c923698e3f1b8de9c30c59628121d8c6cbbdbd16550909f8fb1e"
+        ]
+      },
+      "16": {
+        "query_generate_copy_sha_bytes": [
+          5971193,
+          6087144
+        ],
+        "tool_image_checks_and_copy_us": 694345,
+        "configured_start_us": 13777895,
+        "adopted_crates": 39,
+        "provider_rows": 0,
+        "terminal_stage": "trusted_operation",
+        "error": "RepositoryWorkspace(Io(Custom { kind: TimedOut, error: \"repository source scope has no execution time remaining\" }))",
+        "exit": 101,
+        "elapsed_ms": 27400,
+        "stdout": [
+          809,
+          "ebaebe60964692bd92e21493605df1eeb4d127dac4f614bbe1d8c57368541baf"
+        ],
+        "stderr": [
+          9041,
+          "a757ad2858efcb463cca10d9cf7ffd234ef51d3a95627bee60eca0142097f604"
+        ]
+      }
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/sealed-copy-digest.xoJxVT",
+  "configured_sampling": {
+    "method": "99 Hz userspace CPU-clock leaves with a 250 ms guard band at each phase boundary.",
+    "samples": 248,
+    "termination": "Analysis(AnalysisError { kind: Registration(toolchains registration row 56: CanonicalPackage: Bzl //kotlin/internal:toolchains.bzl @@rules_kotlin+//kotlin/internal:toolchains.bzl: ExternalBzl: Child @rules_java//java:defs.bzl: ExternalBzl: Evaluation: semantic preparation joint peak: semantic .bzl evaluation input resource limit (logical_records=50894 logical_bytes=56661830 scratch_records=41097 scratch_bytes=10453966 extra_bytes=0 owner=function-owner phase=reference-payload-storage first_ledger=physical-forecast)) })",
+    "terminal_stage": "acceptance",
+    "provider_rows": 0,
+    "peak_forecast_over_64_mib_bytes": 6932,
+    "stderr": [
+      10140,
+      "1efae5e50d7368b90f936ce82b2f14d8fceb796407fb14528bebb6a0a618205e"
+    ],
+    "leading_leaves": [
+      [
+        "std::path::compare_components",
+        32
+      ],
+      [
+        "libc.so.6 / __memmove_avx512_unaligned_erms",
+        16
+      ],
+      [
+        "<alloc::vec::Vec<T> as alloc::vec::spec_from_iter::SpecFromIter<T,I>>::from_iter",
+        10
+      ],
+      [
+        "starlark_map::vec_map::VecMap<K,V>::is_sorted_by_key",
+        8
+      ],
+      [
+        "libc.so.6 / __memcmp_evex_movbe",
+        7
+      ],
+      [
+        "<std::path::Components as core::iter::traits::iterator::Iterator>::next",
+        7
+      ],
+      [
+        "<slug_workspace_v2::path_observation::NormalizedAbsolutePath as core::cmp::Ord>::cmp",
+        6
+      ]
+    ],
+    "raw_reduction": [
+      2334,
+      "b8ec5ccffc8fc887b2cfb5616147e69d74e04de952ced025c95c3726c8833bdb"
+    ]
+  }
+}

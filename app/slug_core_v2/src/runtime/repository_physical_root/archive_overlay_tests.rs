@@ -815,7 +815,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             .enumerate()
             .find_map(|(index, member)| match member.node() {
                 slug_bzlmod_v2::RepositoryWorkspaceNode::File(body)
-                    if body.raw_arc().is_none() && body.len() >= 64 * 1024 =>
+                    if body.raw_arc().is_none()
+                        && (64 * 1024..=8 * 1024 * 1024).contains(&body.len()) =>
                 {
                     Some((index, Path::new(member.path()), body))
                 }
@@ -840,6 +841,44 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         let (result, hashed) = observe_digest(member, bytes - 1);
         assert_eq!(hashed, 0);
         assert_eq!(result.data(), &ImageObservationData::LimitExceeded);
+
+        use crate::runtime::input_image::AuthorizedObservedInputImage;
+        use crate::runtime::input_image::WorkspaceImageResources;
+        use crate::runtime::input_image::capture_prepared_input_file;
+        use crate::runtime::input_image::observe_certificate_from;
+        use crate::runtime::input_image::prepare_input_image_stage;
+        let image_resources = WorkspaceImageResources::new(budget.clone(), bytes);
+        let stage = prepare_input_image_stage(&image_resources).unwrap();
+        let source = root.image_source(&scope, &|| true).unwrap();
+        let certificate = runtime.block_on(observe_certificate_from(
+            &source,
+            member,
+            &image_resources,
+            slug_workspace_v2::InputImagePolicy::plain(),
+            true,
+        ));
+        let work = crate::runtime::repository_root_io::read_work_for_test::begin();
+        let copied = capture_prepared_input_file(
+            AuthorizedObservedInputImage::new(source, certificate),
+            &image_resources,
+            &|| true,
+            stage,
+        )
+        .unwrap();
+        assert_eq!(work.image_copy_sha(), 0);
+        assert_eq!(work.image_digest_sha(), 0);
+        let path = copied.test_path();
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(metadata.len(), bytes);
+        assert_eq!(
+            metadata.permissions().mode() & 0o7777,
+            u32::from(root.state().entries()[index].mode())
+        );
+        assert_eq!(
+            sha2::Sha256::digest(std::fs::read(path).unwrap()).as_slice(),
+            expected.sha256()
+        );
     }
     drop(image);
     let foreign_directory = File::open(directory.path()).unwrap();

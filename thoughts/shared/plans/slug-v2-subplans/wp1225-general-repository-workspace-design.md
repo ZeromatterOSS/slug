@@ -432,6 +432,15 @@ bytes. The O3 trace attributes 1.73 seconds of summed comparison time to the
 same payloads before configured evaluation. Both traced runs hit the original
 deadline before publishing the provider.
 
+[Regular image copies][sealed-image-copy] share a rooted streaming path for
+trees and leaves. A digest from the opened sealed Archive member must match
+the certificate. Other sources hash the stream. Both copy all bytes through
+EOF, recheck the FD and name, and verify the staged size and mode. The pinned
+Query hashes 6 MB during copying. Configured evaluation still stops before
+`CrateInfo`. The sampled run also reproduces the Kotlin registration refusal
+at the function-owner reference payload storage forecast. Check the reference
+plan's allocation forecast against the distinct storage it owns.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -516,6 +525,7 @@ deadline before publishing the provider.
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
+[sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

@@ -41,6 +41,8 @@ pub(super) use file_capture::capture_prepared_input_file_retaining;
 pub(super) use file_capture::capture_prepared_input_symlink_retaining;
 #[cfg(target_os = "linux")]
 pub(super) use linux::fs::read_link_into;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use tests::observe_certificate_from;
 
 #[derive(Debug)]
 pub(super) enum InputImageCaptureError {

@@ -2,28 +2,22 @@
 
 use std::ffi::CString;
 use std::fs::File;
-use std::io::Read;
-use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use nix::fcntl::OFlag;
-use nix::fcntl::openat;
 use nix::sys::stat::Mode;
 use nix::sys::stat::fchmod;
 use nix::sys::stat::mkdirat;
 use nix::unistd::symlinkat;
-use sha2::Digest;
-use sha2::Sha256;
 use slug_workspace_v2::InputImageEntry;
 use slug_workspace_v2::InputImageEntryKind;
 use slug_workspace_v2::ObservedInputImage;
 
 use super::active_check;
 use super::fd_stat;
+use super::file_copy::copy_regular;
 use super::fs;
-use super::unchanged;
 use crate::runtime::input_image::InputImageCaptureError;
 use crate::runtime::input_image::ScopedImageSource;
 
@@ -60,83 +54,10 @@ pub(in crate::runtime::input_image) fn copy_image(
                     .map_err(std::io::Error::from)?;
             }
             InputImageEntryKind::RegularFile(expected) => {
-                let source_path = entry
-                    .path()
-                    .as_path()
-                    .strip_prefix(source.anchor.as_path())
-                    .map_err(|_| InputImageCaptureError::Unauthorized)?;
-                let before = fs::lstat(&source.root, source_path)?;
-                let mut input = fs::regular(&source.root, source_path)?;
-                let opened = fd_stat(&input)?;
-                if !unchanged(&before, &opened)
-                    || before.st_size < 0
-                    || before.st_size as u64 != expected.size_bytes()
-                    || before.st_mode & 0o7777 != entry.mode()
-                {
-                    return Err(InputImageCaptureError::StaleSource);
-                }
                 let (parent, name) = fs::parent(destination, target)?;
-                let mut output = File::from(
-                    openat(
-                        &parent,
-                        name,
-                        OFlag::O_WRONLY
-                            | OFlag::O_CREAT
-                            | OFlag::O_EXCL
-                            | OFlag::O_NOFOLLOW
-                            | OFlag::O_CLOEXEC,
-                        Mode::from_bits_truncate(0o600),
-                    )
-                    .map_err(std::io::Error::from)?,
-                );
-                let mut hash = Sha256::new();
-                let mut copied = 0u64;
-                let mut buffer = [0u8; 64 * 1024];
-                loop {
-                    active_check(active)?;
-                    let remain = expected.size_bytes().saturating_sub(copied);
-                    let length = remain.min(buffer.len() as u64).max(1) as usize;
-                    let count = fs::single_call(|| input.read(&mut buffer[..length]))?;
-                    if count == 0 {
-                        break;
-                    }
-                    copied = copied
-                        .checked_add(count as u64)
-                        .ok_or(InputImageCaptureError::LimitExceeded)?;
-                    if copied > expected.size_bytes() {
-                        return Err(InputImageCaptureError::StaleSource);
-                    }
-                    hash.update(&buffer[..count]);
-                    let mut written = 0;
-                    while written < count {
-                        active_check(active)?;
-                        let bytes = output.write(&buffer[written..count])?;
-                        if bytes == 0 {
-                            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
-                        }
-                        written += bytes;
-                    }
-                }
-                let digest: [u8; 32] = hash.finalize().into();
-                let after = fd_stat(&input)?;
-                let named = fs::lstat(&source.root, source_path)?;
-                if copied != expected.size_bytes()
-                    || &digest != expected.sha256()
-                    || !unchanged(&before, &after)
-                    || !unchanged(&after, &named)
-                {
-                    return Err(InputImageCaptureError::StaleSource);
-                }
-                nix::unistd::fsync(&output).map_err(std::io::Error::from)?;
-                // Apply exact permission bits after writing (writing may clear
-                // set-ID bits); this is private staging, not process admission.
-                fchmod(&output, Mode::from_bits_truncate(entry.mode()))
-                    .map_err(std::io::Error::from)?;
-                if fd_stat(&output)?.st_mode & 0o7777 != entry.mode() {
-                    return Err(InputImageCaptureError::StaleSource);
-                }
+                copy_regular(source, &parent, name, entry, active)?;
                 total = total
-                    .checked_add(copied)
+                    .checked_add(expected.size_bytes())
                     .ok_or(InputImageCaptureError::LimitExceeded)?;
             }
             InputImageEntryKind::Symlink => {}

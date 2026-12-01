@@ -33,9 +33,10 @@ lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cuto
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
 [Shared scratch payloads][scratch-equality] bypass repeat comparisons of a
-single frozen owner. The pinned Git `CrateInfo` comparison against the Bazel
-9.2 batch reference remains open. Complete it before timing cold startup
-and retained-daemon commands separately.
+single frozen owner. [Image capture][sealed-image-copy] reuses the digest
+of an exact sealed Archive member while copying all bytes. The pinned Git
+`CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
+Complete it before timing cold startup and retained-daemon commands separately.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -200,6 +201,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
+[sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
