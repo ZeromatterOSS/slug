@@ -1,0 +1,134 @@
+{
+  "base": "a363e161c",
+  "class": "Pinned configured command retry attribution",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "method": "Local Core probe counts returned progress frontiers after Generate. Each row counts appearances before priority selection. Its elapsed time covers the whole progress call and overlaps other rows. The aborted root returned no frontier.",
+  "first_run": "Locked Query helper stage 21 errno 1 before Generate.",
+  "repeat": {
+    "generate_ms": 18622,
+    "terminal": "SourceService(WorkDeadline)",
+    "columns": [
+      "rounds",
+      "items",
+      "max_width",
+      "progress_ns"
+    ],
+    "rows": {
+      "all": [
+        965,
+        965,
+        1,
+        4621370422
+      ],
+      "path": [
+        734,
+        4877,
+        193,
+        1219158635
+      ],
+      "only_path": [
+        683,
+        3813,
+        193,
+        116528603
+      ],
+      "only_path_width_1": [
+        459,
+        459,
+        1,
+        56753533
+      ],
+      "only_path_width_2": [
+        82,
+        164,
+        2,
+        15510500
+      ],
+      "only_path_width_3_16": [
+        95,
+        595,
+        15,
+        17954749
+      ],
+      "only_path_width_17_plus": [
+        47,
+        2595,
+        193,
+        26309821
+      ],
+      "repo_stat": [
+        533,
+        1841,
+        139,
+        547880092
+      ],
+      "repo_bytes": [
+        193,
+        498,
+        30,
+        67220297
+      ],
+      "host_stat": [
+        85,
+        1370,
+        95,
+        301195498
+      ],
+      "host_traversal": [
+        54,
+        690,
+        90,
+        911981397
+      ],
+      "workspace": [
+        138,
+        138,
+        1,
+        3023654721
+      ],
+      "reservation": [
+        74,
+        82,
+        3,
+        1130750489
+      ],
+      "materialization": [
+        68,
+        68,
+        1,
+        645716063
+      ]
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/offline-retry-census.stdout": [
+      570,
+      "21779a10d04183b230b211aad617c8bc90e6934276cfe6ddf73a352cc24ba97a"
+    ],
+    "pinned/offline-retry-census.stderr": [
+      457,
+      "35aa8fb335d7679eb338f348ba842ab92e33fc8d884e06d55e699e054f41913a"
+    ],
+    "pinned/offline-retry-census.json": [
+      750,
+      "47f4efe8085e39515a92e2a083309b28244b58b31cf1bc7e4a723d508df12e7d"
+    ],
+    "pinned/offline-retry-census-repeat.stdout": [
+      809,
+      "cce39efdcb61a588aaa0bc6a2a8308d08520b00e4e48b39a1d6b3db725371d10"
+    ],
+    "pinned/offline-retry-census-repeat.stderr": [
+      1564,
+      "d304d711e1b5c2aec7e7122197718bac304b1f274fe980240cd64f7707165cb0"
+    ],
+    "pinned/offline-retry-census-repeat.json": [
+      750,
+      "216fe84c41fa6b8af5dc6ccca8926ef8e2847a3fb3037fff8bfbbbd43b05ebab"
+    ],
+    "offline-retry-census.oifgTf/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ]
+  }
+}

@@ -196,8 +196,12 @@ pinned blobs by SHA-256 under the selected Bazel cache. The configured probe
 advances to its graph deadline. [Public commands][offline-cache-command] accept
 `--repository_cache=<directory>` as a read-only input. After Generate the
 configured run adopts three crates across 956 root compute intervals,
-including the aborted interval. Classify the retry frontiers before changing
-scheduling.
+including the aborted interval. The [retry census][offline-retry-census] reaches
+the same deadline after 965 progress calls. 683 are path-only and 459 of those
+carry one observation. Materialized Lstat appears in 533 calls. Path-only
+service takes 116 ms. Attribute the materialized Needs to their route or
+terminal operation before changing scheduling. An earlier run stops before
+Generate with the recurring selected helper stage 21 EPERM.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -234,6 +238,7 @@ scheduling.
 [command-owned-replay]: wp1225-command-owned-archive-replay-2026-11-30.json
 [offline-archive-cache]: wp1225-offline-archive-cache-2026-11-30.json
 [offline-cache-command]: wp1225-offline-cache-command-2026-11-30.json
+[offline-retry-census]: wp1225-offline-retry-census-2026-11-30.json
 
 ## Compatibility and semantic owner
 
