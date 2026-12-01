@@ -1,0 +1,21 @@
+{
+  "source": "14a492784c98740f00fd5bb30f6c5b7e4e6562bd",
+  "build": "Main checkout with nightly-2025-09-14, locked offline release, opt-level 3",
+  "build_seconds": 153,
+  "installed_image_sha256": "a5657df1916d0ed201b504ae75d5de76f2a410134d2b2b9b4df0370cfdda9e7a",
+  "runner": "tools.v2_oracle.rust_toolchain_compare",
+  "fixture": "rules-rust-073-toolchain-owner",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "reference": "Bazel 9.2.0 pinned stdout",
+  "routes": {"one-shot": 4, "retained-daemon": 4},
+  "stdout_bytes_per_case": 154,
+  "stderr_bytes_per_case": 0,
+  "stdout_sha256": {
+    "initial_repeat_and_restored_2024": "89ca0c861bc7965eb0fb72fb932f2fcf502fc92733881c861bfcb233b730e2de",
+    "edited_2021": "1308efb97353a2bfaa1a324a2ed442538fb47601870f18db04c89bfe104ec07d"
+  },
+  "exit": 0,
+  "validation_seconds": 128,
+  "raw_root": "/run/host/var/tmp/slug-wp425-public-correctness.AGOEnz/r",
+  "open": "The separate pinned Slug Git query reaches its 27-second work deadline before the full CrateInfo comparison. See wp1225-presorted-path-union.json."
+}

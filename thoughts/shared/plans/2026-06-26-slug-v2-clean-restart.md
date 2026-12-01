@@ -60,8 +60,9 @@ Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
 issued write clears the Semver refusal within the native caps. The configured
 query passes toolchain registration. The focused `serde_core` query clears
 the retained-visit refusal after shared mapping accounting. The full pinned
-query still reaches the work deadline before publishing `CrateInfo`.
-[Pinned configured gate](./slug-v2-subplans/wp1225-source-mapping-retained-facts.json).
+Git query still reaches the 27-second work deadline before publishing
+`CrateInfo`. [Latest O3 runs](./slug-v2-subplans/wp1225-presorted-path-union.json)
+and [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity
 and identify Bazel's cold-server and warm-daemon runs separately.

@@ -14,6 +14,8 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [source scratch][source-archive-phases] receipts.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
+The [O3 public Rust recheck][public-rust-correctness] matches all four
+`CrateInfo` cases on both one-shot and retained-daemon routes.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
@@ -336,6 +338,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
 [first-execute]: wp1225-prequeue-refresh-2026-11-30.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
+[public-rust-correctness]: wp1225-public-rust-correctness-refresh.json
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
 [links]: wp1225-source-links-acceptance-2026-11-08.json
 [source-quota]: wp1225-source-quota-acceptance-2026-11-08.json
