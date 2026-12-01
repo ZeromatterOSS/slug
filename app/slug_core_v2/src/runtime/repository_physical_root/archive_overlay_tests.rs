@@ -348,6 +348,20 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             lower_debit + 2 * PROJECTED_ARCHIVE_UPPER_QUOTA.0
         );
         let file = entry;
+        let before = quota::facts_for_quota(&first.upper.file, first.upper_quota).unwrap();
+        assert!(before.used_inodes <= FrozenArchiveQuota::MINIMUM.inodes());
+        assert!(
+            quota::ArchiveUpperGrowth::for_operation(
+                before,
+                &RepositoryWorkspaceOperation::File {
+                    path: file.to_str().unwrap().into(),
+                    body: RepositoryWorkspaceBody::from_arc(Arc::from(&b"private"[..])),
+                    mode: 0o640,
+                },
+            )
+            .unwrap()
+            .is_none()
+        );
         RootIo::new(&first.view.file, limits)
             .unwrap()
             .write_file(file, b"private", 0o640, WriteMode::ReplaceRegular, &|| true)
@@ -369,6 +383,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let id = first.view.mount.attached;
         let SealedArchiveOverlay(sealed) = first.seal(launcher, &|| true).await.unwrap();
         assert!(same_backing(id, sealed.view.mount.attached));
+        assert_eq!(sealed.frozen_upper, Some(FrozenArchiveQuota::MINIMUM));
         assert_eq!(read(&sealed.view.file), b"private");
         for file in [&old_view, &old_upper] {
             readonly::check_readonly(file).unwrap();

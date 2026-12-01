@@ -1,0 +1,57 @@
+{
+  "base": "797e5dd1c1cbd61e09c53ea375fc5933596f90a4",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-pinned-configured-frontier.json",
+  "profile": "Locked nightly-2025-09-14 release opt_level 3",
+  "control": {
+    "terminal": "Work deadline during first smallvec 1.13.2 upper remount",
+    "multiple_path_frontiers": 294,
+    "offered_multiple_path_rows": 4233,
+    "archive_operations_offered_including_retries": 197
+  },
+  "candidate": {
+    "published_operation": "smallvec 1.13.2 File 1 BUILD.bazel",
+    "terminal": "SourceService(WorkDeadline)",
+    "backing": null,
+    "retained": null,
+    "stage": "graph",
+    "peak_retained_bytes": 393436789,
+    "peak_native_fds": 427,
+    "peak_backing_bytes": 7930855424
+  },
+  "checks_passed": {
+    "core_ordinary": 171,
+    "installed": 24
+  },
+  "scope": "The projected upper starts at 256 KiB and the normal writable Archive inode ceiling. Byte growth, Process partition, readonly compaction and native bank limits use their existing admission.",
+  "installed_candidate_sha256": "7f535e174412e53c460bf9b37c1f7f68f0fcf0c43f746804ba93fdf9fe902a25",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/projected-archive-writable-inodes.rMzufT",
+  "raw": {
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "3a51d00e0a722b0985448736357e96753f8b3f24c0ba1f781960a4f34ce6bad1"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      4269,
+      "fb19af36fadd5e771bcdfba321b59b13f5b6cfac15e983fca19e25fb1e021b50"
+    ],
+    "checked/build.tail": [
+      6861,
+      "0d3b1b728dc0ba7492a2996ddef210d8856eba2e7b854a9a71a26e15a0bc4bfe"
+    ],
+    "checked/ordinary.log": [
+      16384,
+      "36f916f4fb11972f892892917a068dddaf65a971e3ec35217dda5307e94b3ffb"
+    ],
+    "checked/installed.log": [
+      3717,
+      "df946cad500443a351aac8bcae2f43f9a4ddcca4c97f59250d5dc61eea2d2f07"
+    ]
+  },
+  "control_trace": [
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-demand-detail.oVDKUO/pinned/stage16/phase-target-16.stderr",
+    4475,
+    "21cdf7240a0e5da5849f191ecbd72eac54642d7205b33c4db4cd0705f0f71b41"
+  ]
+}

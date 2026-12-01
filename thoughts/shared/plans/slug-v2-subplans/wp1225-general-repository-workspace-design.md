@@ -373,7 +373,11 @@ and reaches the graph work deadline without a backing or retention refusal.
 The [configured frontier census][configured-frontier] records 1,056 completed
 attempts before the deadline. Multi-path and workspace-operation frontiers
 account for the largest measured intervals. The receipt pins the Bazel 9.2
-`CrateInfo` row for the locked Git target. Full graph parity remains open.
+`CrateInfo` row for the locked Git target. [Projected upper composition][writable-inodes]
+sets the writable Archive inode ceiling once. Remounts require a larger byte
+class. Process admission and readonly compaction still use measured inode use.
+The pinned run publishes the `smallvec` File record before the graph deadline.
+Full graph parity remains open.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -447,6 +451,7 @@ account for the largest measured intervals. The receipt pins the Bazel 9.2
 [git-mirror-listing]: wp1225-pinned-git-mirror-listing.json
 [operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [configured-frontier]: wp1225-pinned-configured-frontier.json
+[writable-inodes]: wp1225-projected-archive-writable-inodes.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

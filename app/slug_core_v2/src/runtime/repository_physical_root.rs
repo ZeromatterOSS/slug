@@ -132,12 +132,11 @@ pub(in crate::runtime) async fn run_selected_process(
 const ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS_BYTES: u64 = 64 * 1024 * 1024;
 const ARCHIVE_INODES: u64 = 262_144;
-const PROJECTED_ARCHIVE_UPPER_QUOTA: (u64, u64) = (256 * 1024, 8192);
+const PROJECTED_ARCHIVE_UPPER_QUOTA: (u64, u64) = (256 * 1024, ARCHIVE_INODES);
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn archive_upper_quota((bytes, inodes): (u64, u64)) -> bool {
-    (bytes, inodes) == PROJECTED_ARCHIVE_UPPER_QUOTA
-        || (inodes == ARCHIVE_INODES && FrozenArchiveQuota::round_bytes(bytes) == bytes)
+    inodes == ARCHIVE_INODES && FrozenArchiveQuota::round_bytes(bytes) == bytes
 }
 // Three temporary descriptors are positively counted in the separate native
 // bank. Fixed credits cover actual native buffers/control, never kernel RAM.
