@@ -10,7 +10,8 @@
   },
   "proof": [
     "Tiny and pinned Rustc sealed overlays authorize their exact image descriptor and refuse a foreign directory. Existing scope, root identity, upper binding and read-only checks hold.",
-    "The genuine configured diagnostic on workspace fb7ee35d3 first refused image authority. With the shared validator it reaches the prepared locked Query with label data. The installed selected-execute helper then reports stage 21 errno 22. The exact failing operation is open."
+    "The genuine configured diagnostic on workspace fb7ee35d3 first refused image authority. With the shared validator it reaches the prepared locked Query with label data. The installed selected-execute helper then reports stage 21 errno 22. The exact failing operation is open.",
+    "The retained tool fixture assembled and renewed both views before reproducing the same helper refusal. The General-disabled control passed Query and Generate, then required General Execute for rules_cc."
   ],
   "scope": "The local test-only self-query harness remains outside this change. Full configured correctness and default activation remain open.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
@@ -58,6 +59,30 @@
     "pinned/layered-image-source.stderr": [
       458,
       "a93eb2d7600dbdaaaafcc3ad0768ccb3e28f9650017ef141f10252177ecdff6c"
+    ],
+    "pinned/layered-image-native-tool.json": [
+      750,
+      "71509a1a77c3abfd87c3cc170918f2f3db3a6771b8b92e274e2304cf1e425acc"
+    ],
+    "pinned/layered-image-native-tool.stdout": [
+      565,
+      "18cda078f2c42c5024b7e8f2aea7c6c1ebd4194add1a7c2a09f4d8383e3f0aa6"
+    ],
+    "pinned/layered-image-native-tool.stderr": [
+      456,
+      "3f55c53f92f1fd428d6aa1e3cd46ab75d266aa979d4fc668974d55ef2579dd15"
+    ],
+    "pinned/layered-image-control.json": [
+      750,
+      "822ce40432f9ef3dd7050dddb98e8352c4d21104feb165fd2c73e00753cd722e"
+    ],
+    "pinned/layered-image-control.stdout": [
+      788,
+      "27cfaf3b3c788f3e907dccb6e804bc83c981a4bfac2db09ad05218817403e3ab"
+    ],
+    "pinned/layered-image-control.stderr": [
+      610,
+      "a4d06effd96f4c84dda25da5c02c519c6894b23577894ffa0e2c70df3e3a1679"
     ]
   }
 }
