@@ -1,0 +1,27 @@
+{
+  "base": "2c2655282",
+  "prior": "wp1225-helper-control-receive.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "contract": "Final owner and arena retained visits count each certified model body once by its live Arc allocation. Certificates, wrapper and suffix facts, raw import visits, and full per-use byte, node, edge and depth admission stay paid. The sparse index and temporary lookup have prepaid storage and work.",
+  "profile": "Locked nightly-2025-09-14 release O3. Stage 16 and one DICE worker. Original native caps and cleanup across both lanes.",
+  "checks": {"BuildApi": 314, "Analysis": 215, "installed_lifecycle": 3},
+  "installed_build_seconds": 108,
+  "installed_sha256": "5f3838d00af46192436249e54e364cbbf3fd024719bea2cb4a3a92dcdb8bcd37",
+  "work_clock_27": {
+    "exit": 101,
+    "terminal": "SourceService(WorkDeadline)",
+    "elapsed_ms": 27428,
+    "adopted_of_76": 47,
+    "stderr": [7031, "900eab4fd917215fd49243dd2c4507c4a3d719f95b427a74ddee653d323ad0f1"]
+  },
+  "diagnostic_clock_54": {
+    "exit": 101,
+    "terminal": "PublishedValueError::Limit(\"import visits\")",
+    "elapsed_ms": 37362,
+    "adopted_of_76": 76,
+    "stderr": [5671, "2e0f236d233ba826eb9a99b25ec60ceb67953ed2ba6df67aecb8b07f66187298"]
+  },
+  "open": "Trace the consumer's raw import limit and reconcile it with the exact backing facts before running the full CrateInfo comparison. The longer test-only clock remains diagnostic.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/feature-model-retained.2SfFWi"
+}

@@ -76,11 +76,13 @@ impl PublishedValueArenaBuilder {
                 .ok_or(PublishedValueError::Limit("feature canonical visits"))?;
             // No ownership mutation or guard clone until the complete root and
             // configuration suffix have passed, including commit work/growth.
+            let model_visits = plan.proof.canonical.visits;
             self.commit_feature_model(plan)?;
-            Ok(NativeCertificate {
+            Ok(NativeCertificate::new(
                 visits,
-                ordinary_depth: self.maximum_depth,
-            })
+                self.maximum_depth,
+                model_visits,
+            ))
         })();
         let observed = self.maximum_depth;
         self.maximum_depth = prior_depth.max(observed);

@@ -47,6 +47,8 @@ pub struct PublishedValueArenaBuilder {
     imported_edges: usize,
     import_bytes: usize,
     import_visits: usize,
+    feature_atoms: Vec<PublishedNodeId>,
+    imported_feature_atoms: usize,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
 }
@@ -308,6 +310,9 @@ impl PublishedValueArenaBuilder {
         if let PublishedNode::Function(f) = &row {
             self.audit_owner_shape(f.symbol.owner())?;
         }
+        if matches!(&row, PublishedNode::Native(atom) if atom.has_feature_model()) {
+            self.index_feature_atom(id)?;
+        }
         self.inline_edges += edges;
         self.rows[id.index()] = Some(row);
         Ok(())
@@ -470,7 +475,7 @@ impl PublishedValueArenaBuilder {
         let prior_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let before = self.visits;
         let result = (|| {
-            // Both private certificate fields are retained wherever the wrapper is
+            // The private certificate is retained wherever the wrapper is
             // embedded; admit it before the owned move or borrowed clone.
             self.charge_bytes(std::mem::size_of::<NativeCertificate>())?;
             audit(self)
@@ -479,10 +484,11 @@ impl PublishedValueArenaBuilder {
         self.maximum_depth = prior_depth.max(ordinary_depth);
         self.owner_audit = prior;
         match result {
-            Ok(()) => Ok(NativeCertificate {
-                visits: self.visits - before,
+            Ok(()) => Ok(NativeCertificate::new(
+                self.visits - before,
                 ordinary_depth,
-            }),
+                0,
+            )),
             Err(error) => {
                 self.failed_budget = true;
                 Err(error)
@@ -573,18 +579,20 @@ impl PublishedValueArenaBuilder {
                 PublishedValueError::Limit("complete visits")
             })?;
         let (shared_mapping_rows, _) = self.measure_shared_source_mappings()?;
+        let (shared_feature_visits, _) = self.measure_shared_feature_models()?;
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
         // Canonical local facts replace producer history. Every reference stays
-        // paid. Shared source mapping backings contribute once to the closure.
+        // paid. Proved shared backings contribute once to the closure.
         let checked_total = retained_fact_refusal::checked_total(
             self.import_visits,
             self.owner_payload.visits,
             self.shared_payload.visits,
             local_facts.total,
         )
-        .and_then(|total| total.checked_sub(shared_mapping_rows));
+        .and_then(|total| total.checked_sub(shared_mapping_rows))
+        .and_then(|total| total.checked_sub(shared_feature_visits));
         complete_shape.visits = checked_total
             .filter(|visits| *visits <= RETAINED_FACT_LIMIT)
             .ok_or_else(|| {
@@ -638,6 +646,7 @@ impl PublishedValueArenaBuilder {
             imports: self.imports.into(),
             originals,
             original_slots: self.slots.into_boxed_slice(),
+            feature_atoms: self.feature_atoms,
             sources: sources.into(),
         })))
     }
@@ -654,6 +663,9 @@ mod shared_input_accounting;
 
 #[path = "source_mapping_accounting.rs"]
 mod source_mapping_accounting;
+
+#[path = "feature_model_accounting.rs"]
+mod feature_model_accounting;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

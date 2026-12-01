@@ -88,6 +88,7 @@ impl PublishedValueArenaBuilder {
         // Commit only after the complete body storage admission. A later
         // descendant failure poisons the builder; accepted charges stay paid.
         self.import_visits = next_import_visits;
+        self.imported_feature_atoms += arena.0.feature_atoms.len();
         self.import_depth = self.import_depth.max(depth.saturating_add(shape.depth));
         for owner in arena.owners() {
             self.walk_owner(owner, depth.saturating_add(1))?;

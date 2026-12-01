@@ -144,9 +144,11 @@ depth and memo checks remain paid, with raw-first work never refunded or promote
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C)<=65536, 0<=C<=S<=65536 and cached R=I+O+C<=131072.
-Local V, intrinsic V-O-S and complete V+I retain full counts. Final canonical
-I+O+S+local-facts counts shared source mapping backings across distinct
-authorities once before checking 131072. Seal loans only W and restores V with O+C;
+Raw local V, intrinsic V-O-S and aggregate V+I retain full counts. Before checking
+131072, owner completion and seal count each exact shared source mapping and
+certified C++ feature-model body once across the closure. Each wrapper and
+configuration suffix retains its full charge. Seal loans only W and restores V
+with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
 Host min(host-remaining, native-remaining) clipping stay unchanged.
@@ -189,10 +191,10 @@ strengthens their former per-element construction admission under the same cap.
 Primitive byte refusals carry one bounded failure-only numeric snapshot and the
 direct local/import/owner/shared charge context. Admission and poisoning remain
 unchanged; forecast arithmetic and other named limit errors stay distinct.
-Opaque owner parts retain their complete immutable shape and semantic contracts;
-this does not claim sealed-row canonical enumeration. Private closed feature-model
-proofs reuse successful guarded actual Arcs, preserving full canonical counts
-and per-use admitted bytes/edges/nodes/depth independently of producer work.
+Opaque owner parts retain their complete immutable shape and semantic contracts.
+Closed feature-model proofs reuse successful guarded Arc allocations. Per-use
+raw audit counts and byte, edge, node and depth admission remain complete.
+Sealed arenas index the native rows that carry an exact model-body visit count.
 Original-origin rejection precedes shortcuts; complete root/suffix and prepaid
 growth precede guard cloning. Feature-owned storage forecasts cover capacities
 and nested arrays/sets; artifact semantic audits and admitted forecasts remain

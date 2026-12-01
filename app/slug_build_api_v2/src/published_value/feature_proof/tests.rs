@@ -116,7 +116,7 @@ fn imported(
     root: PublishedNodeId,
 ) -> (PublishedValueArena, PublishedNodeId) {
     let mut b = PublishedValueArenaBuilder::new();
-    let expected = arena.shape().visits;
+    let expected = arena.0.local_shape.visits;
     let expected_bytes = arena.shape().bytes;
     let index = b.import(arena).unwrap();
     assert_eq!(
@@ -144,12 +144,17 @@ fn imported(
 }
 
 #[test]
-fn reused_model_certificates_keep_full_sealed_import_counts_and_joint_wrapper_aliases() {
+fn same_backing_shares_model_facts_and_preserves_joint_wrapper_aliases() {
     let (shared, a) = graph(false, false);
     let (separate, b) = graph(true, false);
     let (split, c) = graph(false, true);
-    assert_eq!(shared.shape().visits, separate.shape().visits);
-    assert_eq!(shared.shape().visits, split.shape().visits);
+    let PublishedNode::Native(atom) = shared.node(shared.0.feature_atoms[0]).unwrap() else {
+        panic!("indexed feature atom");
+    };
+    let (_, body_visits) = atom.feature_model_backing().unwrap();
+    assert_eq!(shared.0.local_shape.visits, separate.0.local_shape.visits);
+    assert_eq!(shared.shape().visits + body_visits, separate.shape().visits);
+    assert_eq!(shared.shape().visits + body_visits, split.shape().visits);
     assert_eq!(shared.shape().bytes, separate.shape().bytes);
     assert_eq!(shared.shape().bytes, split.shape().bytes);
     assert!(
@@ -172,7 +177,7 @@ fn reused_model_certificates_keep_full_sealed_import_counts_and_joint_wrapper_al
     );
     let (shared, a) = imported(shared, a);
     let (separate, b) = imported(separate, b);
-    assert_eq!(shared.shape().visits, separate.shape().visits);
+    assert_eq!(shared.shape().visits + body_visits, separate.shape().visits);
     assert_eq!(shared.shape().bytes, separate.shape().bytes);
     assert!(
         shared

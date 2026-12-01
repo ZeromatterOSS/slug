@@ -114,15 +114,26 @@ pub struct PublishedCcVariables {
 /// Depth is relative ordinary containment, never typed depset DAG height.
 #[derive(Debug, Clone, Copy, Allocative)]
 pub(super) struct NativeCertificate {
-    pub(super) visits: usize,
-    pub(super) ordinary_depth: usize,
+    visits: u32,
+    feature_model_visits: u32,
+    ordinary_depth: usize,
+}
+impl NativeCertificate {
+    pub(super) fn new(visits: usize, ordinary_depth: usize, feature_model_visits: usize) -> Self {
+        Self {
+            visits: u32::try_from(visits).expect("native audit visits fit the publication limit"),
+            feature_model_visits: u32::try_from(feature_model_visits)
+                .expect("feature model visits fit the publication limit"),
+            ordinary_depth,
+        }
+    }
 }
 #[derive(Debug, Clone, Allocative)]
 pub struct PurePublishedAtom(pub(super) AnalysisValue, pub(super) NativeCertificate);
 impl PurePublishedAtom {
     /// Canonical complete strict-audit contribution, independent of producer history.
     pub(super) fn retained_visits(&self) -> usize {
-        self.1.visits
+        self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
         self.1.ordinary_depth
@@ -131,13 +142,29 @@ impl PurePublishedAtom {
     pub fn value(&self) -> &AnalysisValue {
         &self.0
     }
+    pub(super) fn has_feature_model(&self) -> bool {
+        self.1.feature_model_visits != 0
+    }
+    pub(super) fn feature_model_backing(
+        &self,
+    ) -> Option<(&Arc<crate::cc_features::CcToolchainFeatureModel>, usize)> {
+        let model = match self.0.kind() {
+            crate::AnalysisValueKind::CcToolchainFeatures(features) => features.model(),
+            crate::AnalysisValueKind::CcFeatureConfiguration(configuration) => {
+                &configuration.model().model
+            }
+            _ => return None,
+        };
+        self.has_feature_model()
+            .then_some((model, self.1.feature_model_visits as usize))
+    }
 }
 #[derive(Debug, Clone, Allocative)]
 pub struct PurePublishedFilesToRun(pub(super) FilesToRunProvider, pub(super) NativeCertificate);
 impl PurePublishedFilesToRun {
     /// Canonical complete strict-audit contribution, independent of producer history.
     pub(super) fn retained_visits(&self) -> usize {
-        self.1.visits
+        self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
         self.1.ordinary_depth
@@ -236,7 +263,7 @@ pub struct PurePublishedProviderValue(
 impl PurePublishedProviderValue {
     /// Canonical complete strict-audit contribution, independent of producer history.
     pub(super) fn retained_visits(&self) -> usize {
-        self.1.visits
+        self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
         self.1.ordinary_depth

@@ -120,6 +120,7 @@ struct PublishedValueArenaData {
     #[allocative(skip)]
     originals: Arc<dyn PublishedOriginalBinding>,
     original_slots: Box<[Option<PublishedRootSlot>]>,
+    feature_atoms: Vec<PublishedNodeId>,
     sources: Arc<[CallableSourceAuthority]>,
     shape: PublicationShape,
     local_shape: PublicationShape,

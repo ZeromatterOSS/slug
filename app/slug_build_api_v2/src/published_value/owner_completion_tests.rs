@@ -77,13 +77,14 @@ fn owner(tag: u8) -> FunctionEvaluationOwner {
 #[derive(Debug)]
 struct Bindings {
     imports: Vec<PublishedValueArena>,
+    roots: usize,
 }
 impl PublishedOriginalBinding for Bindings {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
     fn root_count(&self) -> usize {
-        0
+        self.roots
     }
     fn imported_arenas(&self) -> &[PublishedValueArena] {
         &self.imports
@@ -92,6 +93,7 @@ impl PublishedOriginalBinding for Bindings {
 fn finish_builder(b: PublishedValueArenaBuilder) -> PublishedValueArena {
     let originals = Arc::new(Bindings {
         imports: b.imports().to_vec(),
+        roots: 0,
     });
     b.seal(originals).unwrap()
 }
@@ -105,6 +107,56 @@ fn arena(edges: usize) -> PublishedValueArena {
     let arena = finish_builder(b);
     assert_eq!(arena.0.local_shape.visits, edges + 2);
     arena
+}
+
+#[test]
+fn owner_and_seal_count_the_same_feature_body_once_across_arenas() {
+    use crate::AnalysisValue;
+    use crate::published_value::builder::feature_proof::basic_tests::features;
+    let make_arena = |value: AnalysisValue| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let atom = builder.native_atom(value).unwrap();
+        let (_, model_visits) = atom.feature_model_backing().unwrap();
+        let id = builder.reserve().unwrap();
+        builder.set_node(id, PublishedNode::Native(atom)).unwrap();
+        builder
+            .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let originals = Arc::new(Bindings {
+            imports: Vec::new(),
+            roots: 1,
+        });
+        (builder.seal(originals).unwrap(), model_visits)
+    };
+    let model = features("feature".into());
+    let (first, model_visits) = make_arena(AnalysisValue::cc_toolchain_features(model.clone()));
+    let configured = |model: crate::cc_features::CcToolchainFeatures| {
+        AnalysisValue::cc_feature_configuration(model.configure_features(vec![]).unwrap())
+    };
+    let shared = make_arena(configured(model)).0;
+    let separate = make_arena(configured(features("feature".into()))).0;
+    let composed_owner = |second| {
+        FunctionEvaluationOwner::new(
+            FunctionOwnerDomain::ConfiguredRule,
+            part(1, vec![], vec![first.clone(), second], vec![]),
+            empty(2),
+        )
+        .unwrap()
+    };
+    let composed_seal = |second| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.import(first.clone()).unwrap();
+        builder.import(second).unwrap();
+        finish_builder(builder)
+    };
+    assert_eq!(
+        composed_owner(shared.clone()).retained_shape().visits + model_visits,
+        composed_owner(separate.clone()).retained_shape().visits,
+    );
+    assert_eq!(
+        composed_seal(shared).shape().visits + model_visits,
+        composed_seal(separate).shape().visits,
+    );
 }
 fn raw_audit(
     a: &dyn StructuralFunctionOwnerPart,
