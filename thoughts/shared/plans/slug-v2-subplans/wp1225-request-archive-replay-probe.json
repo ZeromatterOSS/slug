@@ -24,6 +24,18 @@
     "stage1/phase-target-1.json": [
       750,
       "ce0ad68e97d30fa6c016ca758ccc924f8220b4ae6a28d3ccba1732b30ae8d9db"
+    ],
+    "grouped/stage16/phase-target-16.stderr": [
+      3328,
+      "553d97009c93bda11c17346ca255dc04d3079bb7fe8b9ff688636af90e8d4bcd"
+    ],
+    "grouped/stage16/phase-target-16.json": [
+      750,
+      "a786d2710c052adb10e4ed7cff215a640a5111d744ab1db119054ce5257ea813"
+    ],
+    "grouped/profiles.json": [
+      159,
+      "cdaf0cf38af7a39680214a8b30b41fb962e71a08949c4c6bb4806ff94e2b0c1f"
     ]
   },
   "validation": {
@@ -60,5 +72,17 @@
         "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
       ]
     }
+  },
+  "grouped_probe": {
+    "stage_target": 16,
+    "configured_adoptions": 51,
+    "completed_writer_handoffs": 3,
+    "terminal": "RepositoryWorkspace(SourceService(Allocation))",
+    "refusal": {
+      "limit_bytes": 536870912,
+      "requested_bytes": 67109520,
+      "sampled_live_bytes": 526715708
+    },
+    "source_inspection": "The projected first Archive consults its current lower producer. The ordinary writer path also consults exact request publications."
   }
 }

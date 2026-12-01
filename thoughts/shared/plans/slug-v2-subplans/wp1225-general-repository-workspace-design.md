@@ -287,8 +287,11 @@ evaluation completes four Archive extractions at 402,017,033 peak retained
 bytes and hits the work deadline. [Verified decoded replay][request-archive-replay]
 follows the request through writer handoffs. Each writer verifies its current
 pinned input and charges its own work. Replay stays evictable and the request
-releases its registration at teardown. The pinned replay probe completes six
-extractions. Full graph parity gates comparative timing.
+releases its registration at teardown. The one-root probe completes six
+extractions. The sixteen-root probe hits XZ memory admission where the projected
+first Archive uses its current lower only. Extend the exact request publication
+lookup to that path with full rooted file comparison. Full graph parity gates
+comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
