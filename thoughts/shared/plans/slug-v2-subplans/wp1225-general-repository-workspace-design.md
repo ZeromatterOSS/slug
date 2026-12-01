@@ -312,7 +312,13 @@ census][frozen-archive-capacity] attributes 2 GiB to the two sealed compiler
 lowers. The shared read-only seal admits each at 512 MiB using attested tmpfs
 usage. The pinned rerun completes the Source bootstrap, starts `anyhow`
 adoption, and reaches the next `libc` repository's filesystem work before the
-original work deadline. Full graph parity gates comparative timing.
+original work deadline. The [crate backing census][small-sealed-archive-tiers]
+models 5.04 GiB for 314 projected archives under the earlier quotas and about
+565 MiB under the new classes. The model counts archive file pages and
+minimum uppers. The pinned run starts `libc` adoption and reaches `tokio`'s
+first Archive at the work deadline. Preparing locked Query takes 14.6 seconds
+in the bounded phase trace. Split the initial command prefix and tool-source
+preparation next. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -372,6 +378,7 @@ original work deadline. Full graph parity gates comparative timing.
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
 [projected-xz-replay]: wp1225-projected-xz-replay.json
 [frozen-archive-capacity]: wp1225-frozen-archive-capacity.json
+[small-sealed-archive-tiers]: wp1225-small-sealed-archive-tiers.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
@@ -1146,8 +1153,9 @@ That accepted General-only component preserved Source quotas; the Source
 contract below extends physical finalization separately. Process finalization
 is unchanged.
 The eligibility decision uses actual quiescent tmpfs allocated block bytes and
-used inode units. Select the smallest fitting byte quota from 8, 16, 64, 256,
-512, 1,024 and 2,048 MiB, independently of the 8,192 or 262,144 inode ceiling.
+used inode units. Select the smallest fitting byte quota from 256 KiB and
+1, 4, 8, 16, 64, 256, 512, 1,024 or 2,048 MiB. Independently select the
+8,192 or 262,144 inode ceiling.
 The helper remounts the same superblock if either quota changes. Apply by
 physical owner and lifecycle facts. This is a Slug-native resource policy.
 

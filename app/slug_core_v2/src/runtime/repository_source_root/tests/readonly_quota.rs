@@ -500,8 +500,8 @@ impl Fixture {
 
 #[test]
 #[ignore = "actual CLI Source contraction at one allocated page across the smallest class"]
-fn native_source_contraction_crosses_tiny_quota_by_one_allocated_page() {
-    let tiny = FrozenArchiveQuota::TINY;
+fn native_source_contraction_crosses_minimum_quota_by_one_allocated_page() {
+    let minimum = FrozenArchiveQuota::MINIMUM;
     let workspace = tempfile::tempdir().unwrap();
     let payload = workspace.path().join("payload");
     std::fs::write(&payload, []).unwrap();
@@ -509,8 +509,8 @@ fn native_source_contraction_crosses_tiny_quota_by_one_allocated_page() {
     let base_allocated = facts(empty.builder.as_ref().unwrap().file.as_raw_fd()).allocated;
     empty.cleanup(Fault::None);
     for (allocated, expected) in [
-        (tiny.bytes(), tiny),
-        (tiny.bytes() + 4096, FrozenArchiveQuota::SMALL),
+        (minimum.bytes(), minimum),
+        (minimum.bytes() + 4096, FrozenArchiveQuota::ONE_MIB),
     ] {
         // Preserve tree shape and calibrate the dense file using actual
         // kernel charges for the same metadata.
@@ -535,7 +535,7 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("payload"), b"source bytes").unwrap();
     let mut fixture = Fixture::new(workspace.path());
-    let expected = FrozenArchiveQuota::TINY;
+    let expected = FrozenArchiveQuota::MINIMUM;
     let (output, verified, fd, identity) = fixture.finalize(expected, Fault::None);
     let output = output.unwrap();
     assert!(verified.load(Ordering::Acquire));
@@ -611,7 +611,7 @@ fn native_source_global_freeze_refuses_a_live_original_writer() {
     let writer_credit = fixture.resources.reserve(0, 1, 0).unwrap();
     let writer = open_source_writer(builder.file.as_raw_fd()).unwrap();
 
-    let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, Fault::None);
+    let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::MINIMUM, Fault::None);
     assert!(matches!(
         output,
         Err(PhysicalRootError::Io(error))
@@ -638,7 +638,7 @@ fn native_source_contraction_refusals_reap_without_publishing_or_refunding_live_
         let workspace = tempfile::tempdir().unwrap();
         std::fs::write(workspace.path().join("payload"), b"source bytes").unwrap();
         let mut fixture = Fixture::new(workspace.path());
-        let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, fault);
+        let (output, verified, _, _) = fixture.finalize(FrozenArchiveQuota::MINIMUM, fault);
         assert!(
             output.is_err(),
             "{fault:?}: no sealed Source/view may escape a refused attempt"
@@ -686,10 +686,10 @@ fn native_source_contraction_uses_wide_inodes_when_actual_charges_exceed_small_a
     );
     let before = facts(fixture.builder.as_ref().unwrap().file.as_raw_fd());
     assert!(
-        before.used_inodes > FrozenArchiveQuota::TINY.quota().1,
+        before.used_inodes > FrozenArchiveQuota::MINIMUM.quota().1,
         "actual charges must exceed the small inode allowance: {before:?}"
     );
-    let expected = FrozenArchiveQuota::TINY_WIDE_INODES;
+    let expected = FrozenArchiveQuota::MINIMUM_WIDE_INODES;
     assert!(
         before.allocated <= expected.bytes(),
         "actual allocation must fit the smallest byte class: {before:?}"
@@ -732,7 +732,7 @@ fn native_compact_source_views_remain_readonly_across_two_executes_and_data_outl
         false,
     )
     .unwrap();
-    let expected = FrozenArchiveQuota::TINY;
+    let expected = FrozenArchiveQuota::MINIMUM;
     assert_eq!(source.frozen_archive_quota(), Some(expected));
     assert_eq!(
         (
@@ -751,7 +751,7 @@ fn native_compact_source_views_remain_readonly_across_two_executes_and_data_outl
     let code = r#"import errno,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])
 v=os.statvfs(p)
-assert v.f_blocks*v.f_frsize==8388608 and v.f_files==8192
+assert v.f_blocks*v.f_frsize==262144 and v.f_files==8192
 assert (p/'payload').read_bytes()==b'small source'
 for name in ['payload','new']:
  try: os.open(p/name,os.O_WRONLY|os.O_CREAT,0o644)
@@ -929,7 +929,7 @@ fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("payload"), BODY).unwrap();
     let mut fixture = Fixture::new(workspace.path());
-    let (output, _, _, _) = fixture.finalize(FrozenArchiveQuota::TINY, Fault::None);
+    let (output, _, _, _) = fixture.finalize(FrozenArchiveQuota::MINIMUM, Fault::None);
     let output = output.unwrap();
     let anchor = output.receipt.root().anchor();
     let path = NormalizedAbsolutePath::new(anchor.root().as_path().join("payload")).unwrap();

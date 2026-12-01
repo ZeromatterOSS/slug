@@ -9,6 +9,9 @@ use super::readonly::check_readonly;
 use super::readonly::check_writable;
 use super::*;
 
+const QUARTER_MIB_BYTES: u64 = 256 * 1024;
+const ONE_MIB_BYTES: u64 = 1024 * 1024;
+const FOUR_MIB_BYTES: u64 = 4 * 1024 * 1024;
 const TINY_BYTES: u64 = 8 * 1024 * 1024;
 const SMALL_BYTES: u64 = 16 * 1024 * 1024;
 const MEDIUM_BYTES: u64 = 256 * 1024 * 1024;
@@ -22,6 +25,9 @@ const ARCHIVE_REMOUNT_FLAGS: libc::c_ulong =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrozenArchiveSize {
+    QuarterMiB,
+    OneMiB,
+    FourMiB,
     Tiny,
     Small,
     Standard,
@@ -39,18 +45,18 @@ pub(in crate::runtime::repository_physical_root) struct FrozenArchiveQuota {
 
 impl FrozenArchiveQuota {
     #[cfg(test)]
-    pub(in crate::runtime::repository_physical_root) const TINY: Self = Self {
-        size: FrozenArchiveSize::Tiny,
+    pub(in crate::runtime::repository_physical_root) const MINIMUM: Self = Self {
+        size: FrozenArchiveSize::QuarterMiB,
         wide_inodes: false,
     };
     #[cfg(test)]
-    pub(in crate::runtime::repository_physical_root) const TINY_WIDE_INODES: Self = Self {
-        size: FrozenArchiveSize::Tiny,
+    pub(in crate::runtime::repository_physical_root) const MINIMUM_WIDE_INODES: Self = Self {
+        size: FrozenArchiveSize::QuarterMiB,
         wide_inodes: true,
     };
     #[cfg(test)]
-    pub(in crate::runtime::repository_physical_root) const SMALL: Self = Self {
-        size: FrozenArchiveSize::Small,
+    pub(in crate::runtime::repository_physical_root) const ONE_MIB: Self = Self {
+        size: FrozenArchiveSize::OneMiB,
         wide_inodes: false,
     };
     #[cfg(test)]
@@ -59,8 +65,11 @@ impl FrozenArchiveQuota {
         wide_inodes: false,
     };
 
-    pub(in crate::runtime::repository_physical_root) fn bytes(self) -> u64 {
+    pub(in crate::runtime::repository_physical_root) const fn bytes(self) -> u64 {
         match self.size {
+            FrozenArchiveSize::QuarterMiB => QUARTER_MIB_BYTES,
+            FrozenArchiveSize::OneMiB => ONE_MIB_BYTES,
+            FrozenArchiveSize::FourMiB => FOUR_MIB_BYTES,
             FrozenArchiveSize::Tiny => TINY_BYTES,
             FrozenArchiveSize::Small => SMALL_BYTES,
             FrozenArchiveSize::Standard => PROCESS_BYTES,
@@ -82,7 +91,10 @@ impl FrozenArchiveQuota {
     }
     pub(in crate::runtime::repository_physical_root) fn select(facts: QuotaFacts) -> Self {
         let size = match facts.allocated {
-            0..=TINY_BYTES => FrozenArchiveSize::Tiny,
+            0..=QUARTER_MIB_BYTES => FrozenArchiveSize::QuarterMiB,
+            ..=ONE_MIB_BYTES => FrozenArchiveSize::OneMiB,
+            ..=FOUR_MIB_BYTES => FrozenArchiveSize::FourMiB,
+            ..=TINY_BYTES => FrozenArchiveSize::Tiny,
             ..=SMALL_BYTES => FrozenArchiveSize::Small,
             ..=PROCESS_BYTES => FrozenArchiveSize::Standard,
             ..=MEDIUM_BYTES => FrozenArchiveSize::Medium,
@@ -472,27 +484,32 @@ mod tests {
             allocated,
             used_inodes,
         };
-        for (allocated_mib, overshoot, capacity_mib) in [
-            (0, 0, 8),
-            (8, 0, 8),
-            (8, 4096, 16),
-            (16, 0, 16),
-            (16, 4096, 64),
-            (64, 0, 64),
-            (64, 4096, 256),
-            (256, 0, 256),
-            (256, 4096, 512),
-            (512, 0, 512),
-            (512, 4096, 1024),
-            (1024, 0, 1024),
-            (1024, 4096, 2048),
-            (2048, 0, 2048),
+        for (allocated, capacity) in [
+            (0, QUARTER_MIB_BYTES),
+            (QUARTER_MIB_BYTES, QUARTER_MIB_BYTES),
+            (QUARTER_MIB_BYTES + 4096, ONE_MIB_BYTES),
+            (ONE_MIB_BYTES, ONE_MIB_BYTES),
+            (ONE_MIB_BYTES + 4096, FOUR_MIB_BYTES),
+            (FOUR_MIB_BYTES, FOUR_MIB_BYTES),
+            (FOUR_MIB_BYTES + 4096, TINY_BYTES),
+            (TINY_BYTES, TINY_BYTES),
+            (TINY_BYTES + 4096, SMALL_BYTES),
+            (SMALL_BYTES, SMALL_BYTES),
+            (SMALL_BYTES + 4096, PROCESS_BYTES),
+            (PROCESS_BYTES, PROCESS_BYTES),
+            (PROCESS_BYTES + 4096, MEDIUM_BYTES),
+            (MEDIUM_BYTES, MEDIUM_BYTES),
+            (MEDIUM_BYTES + 4096, HALF_GIB_BYTES),
+            (HALF_GIB_BYTES, HALF_GIB_BYTES),
+            (HALF_GIB_BYTES + 4096, LARGE_BYTES),
+            (LARGE_BYTES, LARGE_BYTES),
+            (LARGE_BYTES + 4096, ARCHIVE_BYTES),
+            (ARCHIVE_BYTES, ARCHIVE_BYTES),
         ] {
-            let allocated = allocated_mib * 1024 * 1024 + overshoot;
             for (used, inodes) in [(1, 8192), (8192, 8192), (8193, 262_144), (262_144, 262_144)] {
                 assert_eq!(
                     FrozenArchiveQuota::select(facts(allocated, used)).quota(),
-                    (capacity_mib * 1024 * 1024, inodes),
+                    (capacity, inodes),
                 );
             }
         }

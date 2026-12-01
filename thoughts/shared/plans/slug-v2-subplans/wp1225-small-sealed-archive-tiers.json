@@ -66,6 +66,27 @@
   "terminal": "WorkDeadline during configured Need injection after a 94-path Host DirectoryTraversal frontier",
   "boundary": "The model uses pinned archive members and per-file page rounding. It excludes added files, temporary writers and other repositories. Timings attribute a stopped correctness run.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "qualification": {
+    "new_readonly_tier_bytes": [
+      262144,
+      1048576,
+      4194304
+    ],
+    "ordinary": 35,
+    "installed": 37,
+    "installed_image_sha256": "e8a71224bbd93f23e47e131826004c7a1d46c70a512ae82adec5b0748d070647",
+    "proof": "The same readonly mount and last-owner refund hold at the new byte tiers. Actual allocation at the minimum and one page above selects the expected capacity. Wide inodes stay independent. The maximum observer report fits its existing partition."
+  },
+  "candidate_pinned": {
+    "peak_retained_bytes": 397316777,
+    "peak_native_fds": 359,
+    "peak_backing_bytes": 7599513600,
+    "backing_admission_refusal": null,
+    "rules_cc_execute_records": 25,
+    "libc_0_2_189_adoption_reached": true,
+    "terminal": "WorkDeadline at the first Archive for tokio-1.53.1",
+    "end_to_end_parity": "Pending"
+  },
   "raw": {
     "pinned-query-phase-boundaries.tmxZT8/stage16/phase-target-16.stderr": [
       10739,
@@ -90,6 +111,62 @@
     "pinned-query-phase-boundaries.tmxZT8/archive-backing-floor.json": [
       675,
       "445c3fbe6f1c6b8f026e3b5c924657ba3e972e43b38a131b9d9b298de1937ad3"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/ordinary.log": [
+      5053,
+      "93d0c21dc6b9943e55357ccfab9e7748f09f00080250c3a2dc177c6a61fe06dd"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/installed.log": [
+      2541,
+      "5c93c2f0e389ef51038a5e1c4bf992f8c20e41c32c514b54c40d7d0a201fca46"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/installed-quota.log": [
+      3055,
+      "44b8e98c7195c273b20973dee1cf951d236b969bbd70034422a45e8bf3af8f99"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/overlay-synthetic.log": [
+      368,
+      "2872e5a26822fbf89ff4ad4e055edbcd7d7a013604a7c94314eddc1981beb2e9"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/overlay-pinned.log": [
+      383,
+      "d9d5da8d669730829d280a33cff9e2269903de7d512f4a444bd929c37ee0c712"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/projection-synthetic.log": [
+      407,
+      "6dfd7fd683454fef75b7952ba55a9afc0a7667e76312d326ca9eef86ae348720"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/projection-pinned.log": [
+      410,
+      "8e9b251877aab92ac730ef79c196d972b8e4eab2fa774af16eeca7b9118a9484"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/ordinary.selection": [
+      57,
+      "eb69d309987257662bbc17c42a7768f3e13298e6d08a150be536efa259872d61"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/installed-quota.selection": [
+      2733,
+      "fdd12bcde86bf8ee0d5a929d1ae0b32fdc60a579d476fe2889d0ad9285237753"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/pinned/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "60e5a2a5ae681f1a02b2e00f21f61c37bfdb5244739a6bb4b1b3669a340f16e8"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/pinned/stage16/phase-target-16.stderr": [
+      10314,
+      "fe9f026dae89ddb260623454901c85fd55c9d86fcb6a605621fb2cacfbb7671e"
+    ],
+    "small-sealed-archive-tiers.jQEAP0/pinned/stage16/phase-target-16.json": [
+      750,
+      "be114cf10ffb12fb5947515b38d5d6cbced7b5512b4e763881909a4853458d12"
     ]
   }
 }

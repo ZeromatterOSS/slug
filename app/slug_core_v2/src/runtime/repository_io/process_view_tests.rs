@@ -27,7 +27,7 @@ use crate::runtime::repository_physical_root::SourceLinkSet;
 
 const ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS: u64 = 64 * 1024 * 1024;
-const SEALED_TINY_ARCHIVE: u64 = 8 * 1024 * 1024;
+const SEALED_MIN_ARCHIVE: u64 = 256 * 1024;
 const SEALED_MEDIUM_ARCHIVE: u64 = 256 * 1024 * 1024;
 struct Fixture {
     actor: RepositoryMaterializer,
@@ -338,7 +338,7 @@ impl Fixture {
             source_quota: if !overlay && large {
                 SEALED_MEDIUM_ARCHIVE
             } else {
-                SEALED_TINY_ARCHIVE
+                SEALED_MIN_ARCHIVE
             },
             executor_quota: if layered_executor {
                 PROCESS - 4096
@@ -857,7 +857,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         RepositoryMaterializationResultEpoch::new(fixture.actor.workspace().clone(), []).unwrap();
     assert_eq!(
         fixture.bank.snapshot().backing_bytes,
-        SEALED_MEDIUM_ARCHIVE + SEALED_TINY_ARCHIVE + PROCESS,
+        SEALED_MEDIUM_ARCHIVE + SEALED_MIN_ARCHIVE + PROCESS,
         "B's native history keeps both sealed Archive source roots after their rows and controllers retire"
     );
     assert_eq!(

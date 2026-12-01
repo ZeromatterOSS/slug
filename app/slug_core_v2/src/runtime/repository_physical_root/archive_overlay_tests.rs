@@ -298,7 +298,11 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         prefix,
         format,
     );
-    let lower_debit = if rustc.is_some() { 512 << 20 } else { 8 << 20 };
+    let lower_debit = if rustc.is_some() {
+        512 << 20
+    } else {
+        FrozenArchiveQuota::MINIMUM.bytes()
+    };
     assert_eq!(lower.usage.bytes, lower_debit);
     let sealed_io = RootIo::new(&lower.mount.root.file, limits).unwrap();
     let metadata = sealed_io.lstat(entry).unwrap();
@@ -694,7 +698,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(sealed.root().reservation(), first.reservation());
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::TINY)
+        Some(FrozenArchiveQuota::MINIMUM)
     );
     drop(sealed.root().image_source(&scope, &|| true).unwrap());
     let foreign_directory = File::open(directory.path()).unwrap();
@@ -738,8 +742,16 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     drop((seed, first, peer, rejected));
     materializer.discard(token).unwrap();
     drop((retirement, materializer));
-    let lower_debit = if rustc.is_some() { 512 << 20 } else { 8 << 20 };
-    assert_eq!(resources.snapshot().backing_bytes, lower_debit + (8 << 20));
+    let lower_debit = if rustc.is_some() {
+        512 << 20
+    } else {
+        FrozenArchiveQuota::MINIMUM.bytes()
+    };
+    let upper_debit = FrozenArchiveQuota::MINIMUM.bytes();
+    assert_eq!(
+        resources.snapshot().backing_bytes,
+        lower_debit + upper_debit
+    );
     assert_eq!(resources.snapshot().native_fds, baseline.native_fds + 2);
     let mut content = Vec::new();
     reader.read_to_end(&mut content).unwrap();
@@ -750,7 +762,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
     println!(
-        "ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit=8388608"
+        "ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit={upper_debit}"
     );
 }
 

@@ -130,8 +130,8 @@ impl BackingInventory {
     }
 }
 
-// Seven byte quotas paired with either inode quota.
-const CLOSED_ARCHIVE_QUOTA_ROWS: usize = 7 * 2;
+// Ten byte quotas paired with either inode quota.
+const CLOSED_ARCHIVE_QUOTA_ROWS: usize = 10 * 2;
 
 #[derive(Default)]
 pub(super) struct Totals {
@@ -144,7 +144,7 @@ pub(super) struct Totals {
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
     backing_inventory: Option<BackingInventory>,
-    closed_archive_quotas: [Option<(u32, u32, u64, u64)>; CLOSED_ARCHIVE_QUOTA_ROWS],
+    closed_archive_quotas: [Option<(u32, u32, u32, u32)>; CLOSED_ARCHIVE_QUOTA_ROWS],
 }
 
 impl Totals {
@@ -510,7 +510,7 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
             }); 4],
             complete: false,
         }),
-        closed_archive_quotas: [Some((u32::MAX, u32::MAX, u64::MAX, u64::MAX));
+        closed_archive_quotas: [Some((u32::MAX, u32::MAX, u32::MAX, u32::MAX));
             CLOSED_ARCHIVE_QUOTA_ROWS],
     }
     .report();
