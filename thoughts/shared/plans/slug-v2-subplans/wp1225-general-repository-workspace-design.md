@@ -499,6 +499,10 @@ request per package per dependency batch. Target rows preserve configuration,
 source admission and terminal order. The 16-worker pinned lane adopts all 76
 crates and reaches terminal selection at the original deadline.
 
+[Core observation unions][core-observation-unions] share validated command,
+certificate and selected-source backings. O3 tests preserve the first owner
+and stale-source checks. The terminal markers were unreached in these reruns.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -593,6 +597,7 @@ crates and reaches terminal selection at the original deadline.
 [dependency-preparation]: wp1225-configured-dependency-preparation.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [declared-package-sharing]: wp1225-declared-package-sharing.json
+[core-observation-unions]: wp1225-core-observation-unions.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

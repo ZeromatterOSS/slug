@@ -1,0 +1,143 @@
+{
+  "base": "5d893e590",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Locked nightly-2025-09-14 at O3 with original 27-second work and 3-second cleanup, native caps and serial Archive. Terminal markers time existing boundaries.",
+  "change": "Use the validated left-biased union for existing binary command, certificate, repository-definition, tool and runtime-source merges. Existing stale-source gates and admitted merge credits cover the same records.",
+  "baseline_traces": {
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27402,
+      "configured_us": [
+        13682335,
+        27276508
+      ],
+      "adopted_required": [
+        48,
+        76
+      ],
+      "stage": "graph",
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "f5d9de81a08991f1d8ca83db0385fd87cfd4d739287bb3c63b3103ff6c006dc4"
+        ],
+        "stderr": [
+          8744,
+          "d7743653572b073b6b0d5ec346e6f52d13166c6f29b3192592f64e492b6868ea"
+        ]
+      }
+    },
+    "12": {
+      "exit": 101,
+      "elapsed_ms": 27362,
+      "configured_us": [
+        13296795,
+        27254099
+      ],
+      "adopted_required": [
+        54,
+        76
+      ],
+      "stage": "graph",
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "9f17671bc83fe50d5ec2233c4cd12e171ab97109a76d214fc20841ef6768389e"
+        ],
+        "stderr": [
+          8445,
+          "c66ac3beb3564250d792a97dda4fccab285dc407b0cd5a1a5e1bcdbb792209fd"
+        ]
+      }
+    }
+  },
+  "original": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27373,
+      "configured_us": [
+        13305369,
+        27258687
+      ],
+      "adopted_required": [
+        47,
+        76
+      ],
+      "stage": "graph",
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "750047cfbb2eecf57a7ed24fc1f45aeb5b452076d67d3aa2002692c6f86e3839"
+        ],
+        "stderr": [
+          8786,
+          "f75d20eb36ce92bef33d14d191714e72f6bc71461da9bda940dad7ae7c19ab21"
+        ]
+      }
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27417,
+      "configured_us": [
+        12255545,
+        27278718
+      ],
+      "adopted_required": [
+        75,
+        76
+      ],
+      "stage": "graph",
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "284d3446576d35b5e1ce1bc9fb126e486185dca35a10564299edf9f4a2aa5724"
+        ],
+        "stderr": [
+          7402,
+          "debc3bf459e4dace43d6729eee88b6b0feb16e21bdcd95f1a31603b7f3137e33"
+        ]
+      }
+    }
+  },
+  "last_unadopted_in_16_worker_candidate": "rules_rust++i2+rrc__synstructure-0.13.1",
+  "ordinary": {
+    "selected": 37,
+    "summary": "test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 16.55s",
+    "exit": 0,
+    "stdout": [
+      156,
+      "1ca9581568f784eb39178d81d50271ac99d64eebf252464fbbfb3c45a72d1f6f"
+    ],
+    "stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+  },
+  "installed": [
+    {
+      "test": "installed_selected_replay_survives_configured_writer_handoff",
+      "exit": 0,
+      "elapsed_ms": 138,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.13s"
+    },
+    {
+      "test": "configured_completed_process_replays_with_source_dependencies",
+      "exit": 0,
+      "elapsed_ms": 186,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.18s"
+    },
+    {
+      "test": "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+      "exit": 0,
+      "elapsed_ms": 66,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.06s"
+    }
+  ],
+  "gate": "The terminal markers remained unreached in these runs. The earlier shared-package trace remains the deepest reported prefix. CrateInfo parity remains open."
+}

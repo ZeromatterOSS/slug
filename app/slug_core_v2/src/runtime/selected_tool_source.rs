@@ -387,15 +387,10 @@ fn progress_sources(
         // Existing rows also acquire clone/merge replacement storage. Keep
         // this admission alongside the incoming-batch credit through merge.
         let _merge_credit = frontier_credit(command, &command.path_observations)?;
-        let merged = PathObservationEpoch::from_shared(
-            command
-                .path_observations
-                .observations()
-                .iter()
-                .chain(fresh.observations().iter())
-                .map(|(demand, result)| (demand.clone(), result.dupe())),
-        )
-        .map_err(NativeDemandSessionError::PathEpoch)?;
+        let merged = command
+            .path_observations
+            .try_union(&fresh)
+            .map_err(NativeDemandSessionError::PathEpoch)?;
         guard.command.as_mut().unwrap().path_observations = merged;
         return Ok(());
     }

@@ -54,6 +54,8 @@ changed normalizations. [Shared package lookups][declared-package-sharing]
 reach terminal selection after adopting all 76 required crates with 16
 diagnostic workers. The default run stops at 41. Both hit the original
 deadline. The intermittent helper stage 21 EPERM remains open.
+[Core observation unions][core-observation-unions] reuse validated pairs.
+The latest runs stop before terminal selection at 47 and 75 of 76 crates.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The four previously failing Analysis cases pass in the default-feature O3 sweep.
 Complete parity before timing cold startup and retained-daemon commands.
@@ -231,6 +233,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [dependency-preparation]: wp1225-configured-dependency-preparation.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [declared-package-sharing]: wp1225-declared-package-sharing.json
+[core-observation-unions]: wp1225-core-observation-unions.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

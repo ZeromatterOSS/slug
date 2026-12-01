@@ -356,15 +356,10 @@ pub(in crate::runtime::dice) fn progress_sources_with_data(
             return Err(refusal("runtime image made no progress"));
         }
         let _merge = selected_tool_source::frontier_credit(command, &command.path_observations)?;
-        let merged = PathObservationEpoch::from_shared(
-            command
-                .path_observations
-                .observations()
-                .iter()
-                .chain(fresh.epoch.observations().iter())
-                .map(|(d, v)| (d.clone(), v.dupe())),
-        )
-        .map_err(NativeDemandSessionError::PathEpoch)?;
+        let merged = command
+            .path_observations
+            .try_union(&fresh.epoch)
+            .map_err(NativeDemandSessionError::PathEpoch)?;
         guard.command.as_mut().unwrap().path_observations = merged;
         return Ok(());
     }
