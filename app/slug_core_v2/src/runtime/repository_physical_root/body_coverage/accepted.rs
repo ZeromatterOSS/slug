@@ -78,8 +78,18 @@ impl RepositoryPhysicalRoot {
 }
 
 pub(in crate::runtime::repository_physical_root) struct AcceptedBodyComparison<'a> {
-    source: &'a AcceptedFinalBodySource,
+    source: ComparisonSource<'a>,
     compared: &'a mut usize,
+}
+
+#[derive(Clone, Copy)]
+enum ComparisonSource<'a> {
+    Final(&'a AcceptedFinalBodySource),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    Projected {
+        state: &'a RepositoryWorkspaceState,
+        ledger: &'a NativeBodyLedger,
+    },
 }
 
 impl AcceptedFinalBodySource {
@@ -96,7 +106,7 @@ impl AcceptedFinalBodySource {
             return Err(PhysicalRootError::Reservation);
         }
         Ok(AcceptedBodyComparison {
-            source: self,
+            source: ComparisonSource::Final(self),
             compared,
         })
     }
@@ -108,18 +118,30 @@ impl AcceptedBodyComparison<'_> {
         archive: &GeneratedRepositoryArchiveEffect,
         digest: [u8; 32],
     ) -> Option<archive_emission::ArchiveEmissions> {
-        archive_emission::ArchiveEmissions::new(&self.source.prior, archive, digest)
+        match self.source {
+            ComparisonSource::Final(source) => {
+                archive_emission::ArchiveEmissions::new(&source.prior, archive, digest)
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ComparisonSource::Projected { .. } => None,
+        }
     }
 
     pub(in crate::runtime::repository_physical_root) fn reuse_archive_content_identity(
         &self,
         transcript: &mut RepositoryWorkspaceTranscript,
     ) {
-        if !self.source.archive_only
-            && self.source.current.as_ref() == transcript.reservation().as_ref()
-            && let Some(prior) = &self.source.prior.pinned_archive_content_identity
-        {
-            transcript.reuse_pinned_archive_identity(prior);
+        match self.source {
+            ComparisonSource::Final(source) => {
+                if !source.archive_only
+                    && source.current.as_ref() == transcript.reservation().as_ref()
+                    && let Some(prior) = &source.prior.pinned_archive_content_identity
+                {
+                    transcript.reuse_pinned_archive_identity(prior);
+                }
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ComparisonSource::Projected { .. } => {}
         }
     }
 
@@ -135,15 +157,22 @@ impl AcceptedBodyComparison<'_> {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Option<RepositoryWorkspaceBody>, PhysicalRootError> {
-        let prior = &self.source.prior;
         let Some(text) = path.to_str() else {
             return Ok(None);
         };
-        let proved_emission = emissions.is_some_and(|proof| proof.covers(prior, text, framed));
-        if self.source.archive_only && !proved_emission {
-            return Ok(None);
-        }
-        let Some(entry) = prior.state().entry(text) else {
+        let (state, proved_emission) = match self.source {
+            ComparisonSource::Final(source) => {
+                let prior = &source.prior;
+                let proved = emissions.is_some_and(|proof| proof.covers(prior, text, framed));
+                if source.archive_only && !proved {
+                    return Ok(None);
+                }
+                (prior.state().as_ref(), proved)
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ComparisonSource::Projected { state, .. } => (state, false),
+        };
+        let Some(entry) = state.entry(text) else {
             return Ok(None);
         };
         let RepositoryWorkspaceNode::File(body) = entry.node() else {
@@ -162,11 +191,17 @@ impl AcceptedBodyComparison<'_> {
         // Charge the complete candidate length before reading, even on a miss.
         *self.compared = next;
         candidates.ledger.origin.check(active)?;
-        let lease = prior
-            ._body_coverage
-            .as_ref()
-            .and_then(|set| set.storage.bodies.get(&key(body)))
-            .ok_or(PhysicalRootError::Reservation)?;
+        let lease = match self.source {
+            ComparisonSource::Final(source) => source
+                .prior
+                ._body_coverage
+                .as_ref()
+                .and_then(|set| set.storage.bodies.get(&key(body)))
+                .cloned(),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            ComparisonSource::Projected { ledger, .. } => ledger.lookup(body, active)?,
+        }
+        .ok_or(PhysicalRootError::Reservation)?;
         if !body.ptr_eq(lease.body())
             || !candidates.ledger.origin.resources.owns_body_block(&lease.0)
         {
@@ -188,7 +223,28 @@ impl AcceptedBodyComparison<'_> {
             return Ok(None);
         }
         candidates.ledger.origin.check(active)?;
-        candidates.storage.insert(lease.clone())?;
-        Ok(Some(lease.body().clone()))
+        let body = lease.body().clone();
+        candidates.storage.insert(lease)?;
+        Ok(Some(body))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl<'a> AcceptedBodyComparison<'a> {
+    /// The command supplies the first completed state from this lower's producer.
+    /// A peer still compares the entire current rooted file before sharing a lease.
+    pub(in crate::runtime::repository_physical_root) fn projected(
+        state: &'a RepositoryWorkspaceState,
+        ledger: &'a NativeBodyLedger,
+        compared: &'a mut usize,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Self, PhysicalRootError> {
+        ledger.check_origin(resources, scope, state.reservation(), active)?;
+        Ok(Self {
+            source: ComparisonSource::Projected { state, ledger },
+            compared,
+        })
     }
 }

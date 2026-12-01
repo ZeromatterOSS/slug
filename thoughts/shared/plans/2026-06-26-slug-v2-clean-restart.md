@@ -55,8 +55,8 @@ still reaches the deadline, and the wakeup candidate has an intermittent
 refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 The layered Archive route passes locked Query and Generate under General.
-The configured self-query reaches Source allocation.
-[Layered descendant proof](./slug-v2-subplans/wp1225-layered-descendant-executable-2026-11-30.json).
+The configured self-query now reaches the work deadline.
+[Shared Archive history](./slug-v2-subplans/wp1225-layered-archive-history-2026-11-30.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)

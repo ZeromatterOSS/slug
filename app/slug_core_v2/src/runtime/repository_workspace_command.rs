@@ -309,7 +309,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     source_slots: Vec<NativeSourceSlot>,
     mount_domain: Option<Arc<NativeMountDomain>>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    archive_lower: Option<SealedArchiveLower>,
+    archive_lower: Option<(SealedArchiveLower, usize)>,
     // Semantic epoch payloads retire before the source-data lifetime union.
     source_dependencies: Arc<NativeReadViewDependencies>,
     scope: Arc<SourceServiceScope>,
@@ -1154,41 +1154,74 @@ impl RepositoryWorkspaceCommand {
         self.source_dependencies = self
             .source_dependencies
             .merge(sources.dependencies().owners(), &self.resources)?;
-        let reused = if let Some(lower) = self.archive_lower.take() {
+        let reused = if let Some((lower, producer_slot)) = self.archive_lower.take() {
             let (lower, overlay) =
                 lower.reuse(&expected, runtime, distdirs, scope, self.launcher(), active)?;
-            overlay.map(|overlay| (lower, overlay))
+            overlay.map(|overlay| (lower, overlay, producer_slot))
         } else {
             None
         };
-        let (lower, overlay) = match reused {
+        let (lower, overlay, producer_slot) = match reused {
             Some(pair) => pair,
-            None => SealedArchiveLower::initialize(
-                &expected,
-                domain,
-                scope,
-                &self.resources,
-                self.retirement_observer(),
-                self.launcher(),
-                runtime,
-                distdirs,
-                active,
-            )?,
+            None => {
+                let (lower, overlay) = SealedArchiveLower::initialize(
+                    &expected,
+                    domain,
+                    scope,
+                    &self.resources,
+                    self.retirement_observer(),
+                    self.launcher(),
+                    runtime,
+                    distdirs,
+                    active,
+                )?;
+                (lower, overlay, slot)
+            }
         };
         let (builder, outcome) = overlay.bind_root(claim, scope, active)?;
+        let mut comparison = if producer_slot == slot {
+            None
+        } else {
+            let producer = &self.roots[producer_slot];
+            let state = self
+                .epoch
+                .epoch
+                .transcripts()
+                .and_then(|transcripts| {
+                    transcripts.iter().find_map(|transcript| {
+                        if transcript.reservation() != &producer.reservation {
+                            return None;
+                        }
+                        let first = transcript.records().first()?;
+                        (first.result()
+                            == &slug_bzlmod_v2::RepositoryWorkspaceResult::Archive(outcome.sha256))
+                            .then(|| first.next())
+                    })
+                })
+                .ok_or(PhysicalRootError::Reservation)?;
+            Some(super::body_coverage::AcceptedBodyComparison::projected(
+                state,
+                &producer.body_ledger,
+                &mut self.accepted_body_comparison_bytes,
+                &self.resources,
+                scope,
+                active,
+            )?)
+        };
         let progress = RepositoryWorkspaceProgress::complete_first_projection(
             builder,
             self.roots[slot].body_ledger.clone(),
             expected,
             outcome,
             sources,
+            comparison.as_mut(),
             scope,
             active,
         )?;
         self.roots[slot].progress = Some(progress);
         self.publish(slot, scope, active)?;
         self.roots[slot].pending_claim = None;
-        self.archive_lower = Some(lower);
+        self.archive_lower = Some((lower, producer_slot));
         Ok(self)
     }
 

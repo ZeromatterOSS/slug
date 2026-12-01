@@ -83,6 +83,7 @@ impl RepositoryWorkspaceProgress {
         request: RepositoryWorkspaceRequest,
         outcome: archive::ArchiveProjectionOutcome,
         sources: Arc<SourceLinkSet>,
+        comparison: Option<&mut AcceptedBodyComparison<'_>>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
@@ -111,7 +112,7 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
             None,
-            None,
+            comparison,
         )
     }
 

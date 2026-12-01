@@ -181,8 +181,11 @@ preflight and current Source checks still precede effects. The shared
 [image authority][layered-image] validates sealed overlay descriptors. The
 [descendant executable proof][layered-descendant] checks the reopened mount by
 its actual sealed backing kind and exact plan identity before opening the
-tool. The pinned O3 route passes locked Query and Generate. The configured
-self-query reaches Source allocation. Attribute the refused reservation.
+tool. The pinned O3 route passes locked Query and Generate. [Shared Archive
+history][layered-history] ties the lower to its first published producer. A peer
+compares fresh rooted bytes against that credited state before sharing leases.
+The configured self-query advances from the 512 MiB allocation refusal to the
+original work deadline. Attribute the unfinished frontier.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -214,6 +217,7 @@ self-query reaches Source allocation. Attribute the refused reservation.
 [archive-dispatch]: wp1225-layered-archive-dispatch-2026-11-30.json
 [layered-image]: wp1225-layered-image-authority-2026-11-30.json
 [layered-descendant]: wp1225-layered-descendant-executable-2026-11-30.json
+[layered-history]: wp1225-layered-archive-history-2026-11-30.json
 
 ## Compatibility and semantic owner
 

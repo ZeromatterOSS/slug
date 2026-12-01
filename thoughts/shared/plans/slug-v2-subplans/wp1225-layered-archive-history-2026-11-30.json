@@ -1,0 +1,59 @@
+{
+  "base": "c99a70303",
+  "class": "Slug-native body coverage for an authenticated shared Archive lower",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "a9e298d3699f518e231253fea24dca0e5a5cc42624f5fbe9f38795fefa4cffa3",
+  "tests": {
+    "ordinary": 83,
+    "installed": 20,
+    "installed_layered_pair": 2
+  },
+  "proof": [
+    "Before reuse, both first records retained 197175240 bytes of bodies despite using one sealed lower. Archive index 1 then refused an XZ allocation of 67109520 bytes with 536868430 bytes already charged to the 512 MiB bank.",
+    "The command uses the lower's first published producer and its body ledger. Each peer verifies its current input checksum and compares the complete rooted file under the existing comparison budget before sharing a lease. Both transcripts retain their own entries and the original private write proof still passes.",
+    "The pinned configured rerun passes locked Query and Generate and advances to the original work deadline. Full configured correctness remains open."
+  ],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-history-reuse.yL2dYv/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "layered-history-reuse.yL2dYv/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-history-reuse.yL2dYv/passed.json": [
+      149,
+      "335cd9a17a6976b2d9d6d0a470c8564bbf2aaf12390fbc96008619d9b5eb2ee7"
+    ],
+    "layered-history-reuse.yL2dYv/command-tiny.stdout": [
+      409,
+      "5bdd8ffecb5f9ef6ede657b8636a5df30bf2313ced236e6e4e8af01dd5e4660a"
+    ],
+    "layered-history-reuse.yL2dYv/command-pinned-rustc.stdout": [
+      412,
+      "635d9fa328f46a24e6a1826cb218f2a5c49f78da50feb54b62150900aee890e4"
+    ],
+    "pinned/layered-source-allocation.stderr": [
+      1313,
+      "513954f66f9483592f0ff86b7f3dc3942a166034a9d2a9a5c4b4d2eff599a690"
+    ],
+    "pinned/layered-history-accounting.stderr": [
+      763,
+      "68a3ffe8e97f07eb7cc0779406cceeba1afc0f3fa65d1f9adae85f62a9f8fd2d"
+    ],
+    "pinned/layered-history-reuse.json": [
+      750,
+      "32efac39cc9c5be28cd9a2b14ae1a081d94022af6754dcf7567bdfd15f5df978"
+    ],
+    "pinned/layered-history-reuse.stdout": [
+      809,
+      "d6f87aeda524da57174829f326152248666621ff2b93652699dcc2557008b94b"
+    ],
+    "pinned/layered-history-reuse.stderr": [
+      414,
+      "bafc784b470acffaa2f86672e00bb0d36714ab5ea75c1c6acca89ff366e3086b"
+    ]
+  }
+}

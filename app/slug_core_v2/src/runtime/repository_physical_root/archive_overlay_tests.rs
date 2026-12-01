@@ -590,6 +590,25 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     };
     record(&command, first.reservation());
     record(&command, peer.reservation());
+    let mut bodies = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .filter(|transcript| {
+            [first.reservation(), peer.reservation()].contains(&transcript.reservation())
+        })
+        .map(|transcript| {
+            let RepositoryWorkspaceNode::File(body) =
+                transcript.current().entry(entry).unwrap().node()
+            else {
+                panic!("missing file")
+            };
+            body
+        });
+    let first_body = bodies.next().unwrap();
+    assert!(first_body.ptr_eq(bodies.next().unwrap()));
+    assert!(bodies.next().is_none());
     let write = command
         .request(
             first.reservation(),
