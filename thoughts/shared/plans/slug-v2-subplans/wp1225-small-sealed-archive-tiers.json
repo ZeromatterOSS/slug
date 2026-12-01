@@ -87,6 +87,38 @@
     "terminal": "WorkDeadline at the first Archive for tokio-1.53.1",
     "end_to_end_parity": "Pending"
   },
+  "selected_preparation_split": {
+    "implementation": "051282f3906b822728128d93aade475f55ba879e",
+    "columns": [
+      "attempts",
+      "wall_us",
+      "plan_us",
+      "data_plan_us",
+      "catalogue_us",
+      "fact_compute_us",
+      "completion_capture_us"
+    ],
+    "query_prefix_us": 7533984,
+    "query": [
+      61,
+      6841294,
+      152770,
+      139172,
+      67,
+      418947,
+      3456404
+    ],
+    "generate": [
+      4,
+      2315694,
+      27902,
+      12677,
+      5,
+      105306,
+      2112554
+    ],
+    "terminal": "Configured graph WorkDeadline after an 88-path Host Lstat frontier"
+  },
   "raw": {
     "pinned-query-phase-boundaries.tmxZT8/stage16/phase-target-16.stderr": [
       10739,
@@ -167,6 +199,22 @@
     "small-sealed-archive-tiers.jQEAP0/pinned/stage16/phase-target-16.json": [
       750,
       "be114cf10ffb12fb5947515b38d5d6cbced7b5512b4e763881909a4853458d12"
+    ],
+    "pinned-selected-phase-split.Iv2FwC/selected-phase-observer.patch": [
+      4209,
+      "ae67dd9a54577da466e84509e98e706effb2c8a6e66ddabb9504fea168f5b102"
+    ],
+    "pinned-selected-phase-split.Iv2FwC/stage16/phase-target-16.stderr": [
+      11200,
+      "4db90f90b4b54eaebac236072549b0bcb02f78ed7354e5253d1767ab2997e3ff"
+    ],
+    "pinned-selected-phase-split.Iv2FwC/stage16/phase-target-16.stdout": [
+      809,
+      "237c18946e54c806b1a900504339568e587f5bda94d61bd720627a1fdd61adcd"
+    ],
+    "pinned-selected-phase-split.Iv2FwC/stage16/phase-target-16.json": [
+      750,
+      "9e2400e4d781802f67cb0bdef2fa1dbdad62a4c70a0d62f54daec6c46120adcd"
     ]
   }
 }

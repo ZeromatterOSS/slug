@@ -316,9 +316,11 @@ original work deadline. The [crate backing census][small-sealed-archive-tiers]
 models 5.04 GiB for 314 projected archives under the earlier quotas and about
 565 MiB under the new classes. The model counts archive file pages and
 minimum uppers. The pinned run starts `libc` adoption and reaches `tokio`'s
-first Archive at the work deadline. Preparing locked Query takes 14.6 seconds
-in the bounded phase trace. Split the initial command prefix and tool-source
-preparation next. Full graph parity gates comparative timing.
+first Archive at the work deadline. The phase split assigns 7.53 seconds to
+the prefix before selected-source preparation. Completion capture takes
+3.46 seconds for Query and 2.11 seconds for Generate. Attribute their shared
+capture work while preserving current-source checks. Full graph parity gates
+comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
