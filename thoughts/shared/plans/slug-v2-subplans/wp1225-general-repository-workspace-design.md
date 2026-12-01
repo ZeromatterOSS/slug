@@ -53,17 +53,22 @@ sealed source, seeded only its mountpoint, and attested the recursive clone.
 Both setup launches charged 44,436,943 bytes for scratch and other runtime
 files. The second used the view renewed after the first helper's verified reap.
 
-Extend the same admission and lease custody to payload launches. Enforce
-rooted resolution, alias and absence checks across each admitted mount.
-Preserve fresh scratch and full copy when exact admission fails. Test changed
-or missing rows, foreign replay, premature scope closure, undeclared sibling
-mounts, scratch invisibility and last-owner release. Then rerun stock Generate
-and the pinned General diagnostic under the original caps.
+The [pinned payload][runtime-payload] used the mounted tools for locked Query.
+The broker opens canonical members beneath the attested mount with
+`NO_XDEV`. An alternate spelling that crosses a mount must match the
+certified route, including its first absent child or the returned mount and
+inode. Sparse replay retains its lower only for the same tool instance set.
+Fresh scratch and complete copy remain available on a layout mismatch.
+
+Qualify changed or missing rows, foreign replay, premature scope closure,
+undeclared sibling mounts and last-owner release with actual payloads. Run
+stock Generate and pinned General cquery under the original caps.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [runtime-backing]: wp1225-selected-runtime-native-backing-2026-11-30.json
 [runtime-placement]: wp1225-selected-native-tool-placement-2026-11-30.json
+[runtime-payload]: wp1225-selected-native-tool-payload-2026-11-30.json
 
 ## Compatibility and semantic owner
 

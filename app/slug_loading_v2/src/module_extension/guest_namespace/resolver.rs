@@ -72,6 +72,18 @@ impl ObservedGuestNamespaceFacts {
         operation: GuestNamespaceOperation,
         check: &mut dyn FnMut(&GuestNamespaceNode, GuestDirectoryCheck) -> bool,
     ) -> Result<&GuestNamespaceNode, GuestLookupError> {
+        self.lookup_with_absence(path, operation, check, &mut |_, _| true)
+    }
+
+    /// Supplies the first absent child relative to its certified parent.
+    /// Native callers can corroborate absence before reporting its errno.
+    pub fn lookup_with_absence(
+        &self,
+        path: &str,
+        operation: GuestNamespaceOperation,
+        check: &mut dyn FnMut(&GuestNamespaceNode, GuestDirectoryCheck) -> bool,
+        check_missing: &mut dyn FnMut(&GuestNamespaceNode, &str) -> bool,
+    ) -> Result<&GuestNamespaceNode, GuestLookupError> {
         if !path.starts_with('/') || path.as_bytes().contains(&0) {
             return Err(GuestLookupError::InvalidPath);
         }
@@ -129,7 +141,11 @@ impl ObservedGuestNamespaceFacts {
                             if current.is_owned_tree()
                                 || self.owns_missing_child(current, name) =>
                         {
-                            return Err(GuestLookupError::Missing);
+                            return Err(if check_missing(current, name) {
+                                GuestLookupError::Missing
+                            } else {
+                                GuestLookupError::ObservationRejected
+                            });
                         }
                         Err(_) => return Err(GuestLookupError::Unowned),
                     };

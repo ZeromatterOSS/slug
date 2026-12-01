@@ -1,0 +1,25 @@
+{
+  "base": "916c8d8258fe29af8259cea5b4cb2ef80d3b0f67",
+  "class": "Slug-native path certification across a read-only tool mount.",
+  "profile": "Stock locked offline nightly-2025-09-14 release O3",
+  "compile_seconds": [3, 27],
+  "installed_image_sha256": "abaedc414d2444366cce2e9239932d1ff225b9e51b2e1de59d76a1bc4e162a6a",
+  "core_test_image_sha256": "b7beb87a52ff11120d1e5c5093cf6898051cbbc8b56cfe4e27c5b249d9d3c339",
+  "pinned": {
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "general": "Enabled only in the fixture",
+    "elapsed_ms_including_two_setup_launches": 20418,
+    "query": "Locked original cargo-bazel Query exited zero with empty streams",
+    "query_written_bytes": 44436943,
+    "broker": "Canonical and dot-spelled reads agree. Missing first child and non-directory paths match the installed kernel view. Traversal through scratch is refused."
+  },
+  "also_passed": "Selected protected payload, runtime layer composition, nested General view renewal, mount preflight, nine wire tests and nine Loading guest namespace tests.",
+  "open": "Full stock Generate and General self-cquery, broader mounted-replay negatives and production activation.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/selected-native-tool-query-qualified.stdout": [465, "1f8d8aad16d2fcd7fcef95573c7e73ec5c435f185da9b9b91abfe14b62acd88b"],
+    "selected-tool-payload.hdH7PH/selected-wire.stdout": [1192, "84b6a197ace34408ab0550d2029cc83749e1e047c14f4f99ce997aa24f721c19"],
+    "selected-tool-payload.hdH7PH/generic-readonly.stdout": [290, "d09c5255630cd985a4b02a915fd8db9073be8a9e5e03547ee6aee222588953e6"],
+    "selected-tool-payload.hdH7PH/loading/guest-namespace.stdout": [1041, "d366ed5f5dcb3c6c8c8562e1054a3e7d920295c88a75eca317211d99329df6a4"]
+  }
+}

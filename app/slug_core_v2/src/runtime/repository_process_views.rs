@@ -383,7 +383,7 @@ impl ViewUseBinding {
         nonce: [u8; 16],
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<Arc<Self>, MountLeaseError> {
-        if mode != wire::RunMode::AttachSelectedWorkspace {
+        if !mode.selected_workspace() {
             return Err(MountLeaseError::Request);
         }
         Self::bind(ViewUse::Selected { mode, domain }, root, nonce, resources)

@@ -135,7 +135,15 @@ pub(super) fn run(
     group
         .bind_listener(listener(local, &handoff, deadline).map_err(at)?)
         .map_err(at)?;
-    supervise(group, executable_fd, &plan.argv[0], &mut broker, &scratch).map_err(at)
+    supervise(
+        group,
+        executable_fd,
+        &plan.argv[0],
+        &mut broker,
+        &scratch,
+        &plan.views,
+    )
+    .map_err(at)
 }
 
 fn denied() -> io::Error {
@@ -160,6 +168,7 @@ fn supervise(
     executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
+    views: &[wire::ViewEntry],
 ) -> io::Result<i32> {
     let mut exec_entry = false;
     let mut running = false;
@@ -256,7 +265,7 @@ fn supervise(
                         .as_mut()
                         .filter(|child| owner == Some(child.task))
                         .ok_or_else(denied)?
-                        .admit(entry, broker, scratch)?;
+                        .admit(entry, broker, scratch, views)?;
                 } else if !running {
                     let call = entry.call();
                     let [fd, _, _, _, flags, _] = call.args;

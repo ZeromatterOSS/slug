@@ -21,6 +21,7 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::RepositoryWorkspaceRetirementGuard;
+use super::batch::MountedToolViews;
 use super::batch::NativeViewBatch;
 use super::batch::RestoredProcessViews;
 use super::domain::NativeMountDomain;
@@ -71,6 +72,8 @@ struct Volume {
     capture: Option<ReapedCapture>,
     post_scratch: Option<ScratchTree>,
     restored_views: Option<RestoredProcessViews>,
+    tool_mounts: Option<MountedToolViews>,
+    tool_layout: ToolLayout,
 }
 
 struct SealedLower {
@@ -84,29 +87,36 @@ struct SealedLower {
 struct RuntimeBase {
     layer: SealedLower,
     facts: ObservedGuestNamespaceFacts,
+    tool_layout: ToolLayout,
 }
+
+type ToolLayout = [Option<u64>; wire::MAX_SELECTED_TOOL_VIEWS];
 
 pub(in crate::runtime::repository_physical_root) async fn execute_view(
     view: PreparedGuestNamespaceViewLease,
     replay: Option<&mut SelectedProcessReplay>,
     keep_base: bool,
+    inputs: Option<SelectedViewInputs>,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
-) -> Result<SelectedProcessObservation, PhysicalRootError> {
+) -> Result<(SelectedProcessObservation, Option<RestoredProcessViews>), PhysicalRootError> {
     check(scope, active)?;
     if !view.authorizes_command_scope(scope) {
         return Err(PhysicalRootError::Reservation);
     }
+    let tool_layout = tool_layout(inputs.as_ref())?;
     let prefix = view.facts().profile().tool_sources().prefix();
     let base = match replay {
         Some(replay) => {
             replay.verify_next(scope, prefix, active)?;
             match replay.base.take() {
                 Some(base)
-                    if view.extends_runtime(&base.facts, &|| check(scope, active).is_ok())? =>
+                    if base.tool_layout == tool_layout
+                        && view
+                            .extends_runtime(&base.facts, &|| check(scope, active).is_ok())? =>
                 {
                     Some(base)
                 }
@@ -116,17 +126,6 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
         None if prefix.prefix().process_index() != 0 => return Err(PhysicalRootError::Reservation),
         None => None,
     };
-    let namespace = base.as_ref().map(|base| &base.layer.root.mount.owner);
-    let scratch = super::selected_scratch_volume::initialize(
-        prefix.dupe(),
-        namespace,
-        scope,
-        resources,
-        retirement.clone(),
-        launcher,
-        active,
-    )
-    .await?;
     let mode = if base.is_some() {
         RunMode::ExecuteSelectedLayeredWorkspace
     } else if keep_base {
@@ -134,11 +133,10 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
     } else {
         RunMode::ExecuteSelectedWorkspace
     };
-    let runtime = install_with_base(
-        &scratch,
+    let (scratch, runtime) = prepare_placement(
         view,
         base,
-        &[],
+        inputs.as_ref(),
         scope,
         resources,
         retirement.clone(),
@@ -146,15 +144,16 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
         active,
     )
     .await?;
-    let mut result = attach(
-        mode, scratch, runtime, None, scope, resources, retirement, launcher, active,
+    let mut attached = attach(
+        mode, scratch, runtime, inputs, scope, resources, retirement, launcher, active,
     )
-    .await?
-    .into_process_observation(scope, active)?;
+    .await?;
+    let restored = attached.take_restored_views();
+    let mut result = attached.into_process_observation(scope, active)?;
     if !keep_base {
         result.base = None;
     }
-    Ok(result)
+    Ok((result, restored))
 }
 
 pub(in crate::runtime::repository_physical_root) async fn install(
@@ -283,6 +282,8 @@ async fn seal_layer(
         lower: None,
         received_base: false,
         views: None,
+        tool_mounts: None,
+        tool_layout: Default::default(),
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -307,6 +308,8 @@ async fn seal_layer(
         lower: None,
         received_base: false,
         views: None,
+        tool_mounts: None,
+        tool_layout: Default::default(),
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -350,6 +353,8 @@ async fn compose_layers(
         lower: Some(base),
         received_base: false,
         views: None,
+        tool_mounts: None,
+        tool_layout: Default::default(),
         overlays: Vec::new(),
         interpreters: None,
         _plan_paths_credit: None,
@@ -517,7 +522,11 @@ impl SelectedWorkspace {
             .dupe();
         let result = tree.into_result(prefix, capture)?;
         let base = match (self.volume.lower.take(), self.lower_facts) {
-            (Some(layer), Some(facts)) => Some(RuntimeBase { layer, facts }),
+            (Some(layer), Some(facts)) => Some(RuntimeBase {
+                layer,
+                facts,
+                tool_layout: self.volume.tool_layout,
+            }),
             (None, None) => None,
             _ => return Err(PhysicalRootError::Mode),
         };
@@ -582,6 +591,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
     {
         return Err(PhysicalRootError::Reservation);
     }
+    let tool_layout = tool_layout(view_inputs.as_ref())?;
     let views = view_inputs
         .map(|input| {
             input
@@ -670,6 +680,8 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         lower: runtime.volume.lower,
         received_base: false,
         views,
+        tool_mounts: None,
+        tool_layout,
         overlays,
         interpreters: Some(InterpreterChecks {
             paths,
@@ -697,6 +709,82 @@ pub(in crate::runtime::repository_physical_root) struct SelectedViewInputs {
     pub(in crate::runtime::repository_physical_root) pairs:
         Vec<(readonly::FinalizedRepositoryView, Arc<NativeReadViewData>)>,
     pub(in crate::runtime::repository_physical_root) domain: Arc<NativeMountDomain>,
+    pub(in crate::runtime::repository_physical_root) _credit: resources::ResourceCredit,
+}
+
+fn tool_layout(inputs: Option<&SelectedViewInputs>) -> Result<ToolLayout, PhysicalRootError> {
+    let mut layout: ToolLayout = Default::default();
+    if let Some(inputs) = inputs {
+        let slots = layout
+            .get_mut(..inputs.pairs.len())
+            .ok_or(PhysicalRootError::Resource)?;
+        for (slot, (view, _)) in slots.iter_mut().zip(&inputs.pairs) {
+            *slot = Some(view.instance().value());
+        }
+        layout.sort_unstable();
+    }
+    Ok(layout)
+}
+
+async fn prepare_placement(
+    view: PreparedGuestNamespaceViewLease,
+    base: Option<RuntimeBase>,
+    inputs: Option<&SelectedViewInputs>,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<(SelectedScratchVolume, SelectedRuntimeVolume), PhysicalRootError> {
+    let mut paths = [Path::new(""); wire::MAX_SELECTED_TOOL_VIEWS];
+    let mut count = 0;
+    if let Some(inputs) = inputs {
+        count = inputs.pairs.len();
+        let slots = paths.get_mut(..count).ok_or(PhysicalRootError::Resource)?;
+        for (slot, (controller, _)) in slots.iter_mut().zip(&inputs.pairs) {
+            *slot = controller.display().as_path();
+        }
+    }
+    let scratch = {
+        let (_credit, namespace) = match (base.as_ref(), inputs) {
+            (None, Some(inputs)) => {
+                let credit = resources.reserve(0, 1, 0)?;
+                let namespace = inputs
+                    .domain
+                    .duplicate_namespace()
+                    .map_err(PhysicalRootError::mount)?;
+                (Some(credit), Some(namespace))
+            }
+            _ => (None, None),
+        };
+        let owner = base
+            .as_ref()
+            .map(|base| &base.layer.root.mount.owner)
+            .or(namespace.as_ref());
+        super::selected_scratch_volume::initialize(
+            view.facts().profile().tool_sources().prefix().dupe(),
+            owner,
+            scope,
+            resources,
+            retirement.clone(),
+            launcher,
+            active,
+        )
+        .await?
+    };
+    let runtime = install_with_base(
+        &scratch,
+        view,
+        base,
+        &paths[..count],
+        scope,
+        resources,
+        retirement,
+        launcher,
+        active,
+    )
+    .await?;
+    Ok((scratch, runtime))
 }
 
 pub(in crate::runtime::repository_physical_root) async fn attach_native_tool_trees(
@@ -708,48 +796,10 @@ pub(in crate::runtime::repository_physical_root) async fn attach_native_tool_tre
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<SelectedWorkspace, PhysicalRootError> {
-    let namespace_credit = resources.reserve(0, 1, 0)?;
-    let namespace = inputs
-        .domain
-        .duplicate_namespace()
-        .map_err(PhysicalRootError::mount)?;
-    let prefix = view.facts().profile().tool_sources().prefix().dupe();
-    let scratch = super::selected_scratch_volume::initialize(
-        prefix,
-        Some(&namespace),
-        scope,
-        resources,
-        retirement.clone(),
-        launcher,
-        active,
-    )
-    .await?;
-    drop(namespace);
-    drop(namespace_credit);
-    let seed_credit = resources.reserve(
-        inputs
-            .pairs
-            .len()
-            .checked_mul(std::mem::size_of::<&Path>())
-            .ok_or(PhysicalRootError::Resource)?,
-        0,
-        0,
-    )?;
-    let mut paths = Vec::new();
-    paths
-        .try_reserve_exact(inputs.pairs.len())
-        .map_err(|_| PhysicalRootError::Resource)?;
-    if paths.capacity() > inputs.pairs.len() {
-        return Err(PhysicalRootError::Resource);
-    }
-    for (controller, _) in &inputs.pairs {
-        paths.push(controller.display().as_path());
-    }
-    let runtime = install_with_base(
-        &scratch,
+    let (scratch, runtime) = prepare_placement(
         view,
         None,
-        &paths,
+        Some(&inputs),
         scope,
         resources,
         retirement.clone(),
@@ -757,8 +807,6 @@ pub(in crate::runtime::repository_physical_root) async fn attach_native_tool_tre
         active,
     )
     .await?;
-    drop(paths);
-    drop(seed_credit);
     attach(
         RunMode::AttachSelectedWorkspace,
         scratch,
@@ -803,6 +851,8 @@ struct Setup {
     lower: Option<SealedLower>,
     received_base: bool,
     views: Option<NativeViewBatch>,
+    tool_mounts: Option<MountedToolViews>,
+    tool_layout: ToolLayout,
     overlays: Vec<CString>,
     interpreters: Option<InterpreterChecks>,
     _plan_paths_credit: Option<resources::ResourceCredit>,
@@ -968,6 +1018,7 @@ impl ProcessLaunch for Setup {
         }
         read_open::open_runtime(
             &root.mount,
+            self.tool_mounts.as_ref(),
             &checked.facts,
             &self.scope,
             path,
@@ -1070,6 +1121,11 @@ impl ProcessLaunch for Setup {
             {
                 return Err(PhysicalRootError::Backing);
             }
+            self.tool_mounts = self
+                .views
+                .as_ref()
+                .map(|views| views.verify_selected_runtime(&mount.token))
+                .transpose()?;
             self.candidate = Some(Root { file, mount });
             return Ok(());
         }
@@ -1101,9 +1157,11 @@ impl ProcessLaunch for Setup {
                 return Err(PhysicalRootError::Backing);
             }
         }
-        if let Some(views) = &self.views {
-            views.verify_selected_runtime(&mount.token)?;
-        }
+        self.tool_mounts = self
+            .views
+            .as_ref()
+            .map(|views| views.verify_selected_runtime(&mount.token))
+            .transpose()?;
         self.candidate = Some(Root { file, mount });
         Ok(())
     }
@@ -1210,6 +1268,8 @@ impl ProcessLaunch for Setup {
             capture: self.mode.has_payload().then_some(capture),
             post_scratch,
             restored_views,
+            tool_mounts: self.tool_mounts,
+            tool_layout: self.tool_layout,
         })
     }
 }

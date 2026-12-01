@@ -160,6 +160,33 @@ pub(super) struct ActiveSelectedExtension<'a> {
 }
 impl<'a> ActiveSelectedExtension<'a> {
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn execute_native_selected_view(
+        &mut self,
+        replay: Option<&mut SelectedProcessReplay>,
+        keep_base: bool,
+    ) -> Result<
+        crate::runtime::repository_physical_root::SelectedProcessObservation,
+        NativeDemandSessionError,
+    > {
+        let command = self
+            .guard
+            .command
+            .as_mut()
+            .expect("active selected command");
+        let progress = command
+            .workspace_progress
+            .as_mut()
+            .ok_or_else(|| failure("selected tool views require the native workspace command"))?;
+        progress.execute_native_selected_view(
+            command.runtime,
+            command.repository_session,
+            self.view.dupe(),
+            replay,
+            keep_base,
+        )
+    }
+
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn attach_native_tool_trees(
         &mut self,
     ) -> Result<

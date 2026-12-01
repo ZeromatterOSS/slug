@@ -48,7 +48,11 @@ pub(super) fn attach(
         let path = Path::new(std::ffi::OsStr::from_bytes(program.as_bytes()));
         if !path.starts_with(wire::SELECTED_SCRATCH_ROOT) {
             let relative = path.strip_prefix("/").map_err(|_| invalid(STAGE))?;
-            let source = root.open_read_regular(relative).map_err(at)?;
+            let source =
+                match open_tool_member(runtime, &plan.views, path, OFlag::O_RDONLY).map_err(at)? {
+                    Some(source) => source,
+                    None => root.open_read_regular(relative).map_err(at)?,
+                };
             check_readonly(&source)?;
             let metadata = source.metadata().map_err(at)?;
             if metadata.mode() & 0o111 == 0 {
@@ -149,6 +153,42 @@ pub(super) fn attach(
     })
 }
 
+/// Open a canonical tool member only beneath the declared, attached root.
+fn open_tool_member(
+    runtime: &File,
+    views: &[wire::ViewEntry],
+    path: &Path,
+    flags: OFlag,
+) -> io::Result<Option<File>> {
+    let Some((view, suffix)) = views.iter().find_map(|view| {
+        let root = Path::new(std::ffi::OsStr::from_bytes(view.display.as_bytes()));
+        path.strip_prefix(root).ok().map(|suffix| (view, suffix))
+    }) else {
+        return Ok(None);
+    };
+    let resolve = ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_SYMLINKS;
+    let root = File::from(openat2(
+        runtime,
+        view.display.as_c_str(),
+        OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+            .resolve(resolve),
+    )?);
+    let id = identity(&root).map_err(|error| native(STAGE, error).error)?;
+    if (id.device, id.inode, id.mount) != (view.device, view.inode, view.mount) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    readonly::check_readonly(&root).map_err(|error| native(STAGE, error).error)?;
+    let suffix = CString::new(suffix.as_os_str().as_bytes())?;
+    Ok(Some(File::from(openat2(
+        &root,
+        suffix.as_c_str(),
+        OpenHow::new()
+            .flags(flags | OFlag::O_CLOEXEC)
+            .resolve(resolve | ResolveFlag::RESOLVE_NO_XDEV),
+    )?)))
+}
+
 /// The caller has closed setup FDs and selected the assembled root as cwd.
 /// Stacking at "." lets the helper retire the scaffold without a directory
 /// inside the sealed runtime, using only its existing mount capability.
@@ -170,19 +210,25 @@ pub(super) fn check_interpreters(plan: &RunPlan, broker: &mut OpenChannel) -> Re
     const STAGE: u64 = 19;
     let io = |error| failure(STAGE, error);
     let root = File::open("/").map_err(io)?;
-    let how = OpenHow::new()
-        .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
-        .resolve(
-            ResolveFlag::RESOLVE_IN_ROOT
-                | ResolveFlag::RESOLVE_NO_XDEV
-                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
-        );
+    let how = |resolve| {
+        OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+            .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS | resolve)
+    };
     for path in &plan.selected_interpreters {
         let OpenResult::File(file) = broker.request(path).map_err(io)? else {
             return Err(invalid(STAGE));
         };
         let admitted = file.metadata().map_err(io)?;
-        let local = File::from(openat2(&root, path.as_c_str(), how).map_err(|e| io(e.into()))?);
+        let local = match openat2(&root, path.as_c_str(), how(ResolveFlag::RESOLVE_NO_XDEV)) {
+            // Core already verified the interpreter's exact spelling through
+            // every traversed mount in its separately attested runtime clone.
+            Err(nix::errno::Errno::EXDEV) if !plan.views.is_empty() => {
+                openat2(&root, path.as_c_str(), how(ResolveFlag::empty()))
+            }
+            result => result,
+        };
+        let local = File::from(local.map_err(|error| io(error.into()))?);
         let actual = local.metadata().map_err(io)?;
         if !admitted.is_file()
             || admitted.mode() & 0o111 == 0
@@ -225,22 +271,30 @@ pub(super) fn open_executable(plan: &RunPlan, expected: (u64, u64)) -> Result<Fi
     Ok(file)
 }
 
-pub(super) fn certify_descendant(path: &CStr, broker: &mut OpenChannel) -> io::Result<()> {
+pub(super) fn certify_descendant(
+    path: &CStr,
+    broker: &mut OpenChannel,
+    views: &[wire::ViewEntry],
+) -> io::Result<()> {
     let OpenResult::File(owned) = broker.request_executable(path)? else {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     };
     let root = File::open("/")?;
-    let local = File::from(openat2(
-        &root,
-        path,
-        OpenHow::new()
-            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
-            .resolve(
-                ResolveFlag::RESOLVE_IN_ROOT
-                    | ResolveFlag::RESOLVE_NO_XDEV
-                    | ResolveFlag::RESOLVE_NO_SYMLINKS,
-            ),
-    )?);
+    let name = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    let local = match open_tool_member(&root, views, name, OFlag::O_PATH)? {
+        Some(file) => file,
+        None => File::from(openat2(
+            &root,
+            path,
+            OpenHow::new()
+                .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+                .resolve(
+                    ResolveFlag::RESOLVE_IN_ROOT
+                        | ResolveFlag::RESOLVE_NO_XDEV
+                        | ResolveFlag::RESOLVE_NO_SYMLINKS,
+                ),
+        )?),
+    };
     let flags = readonly::check_readonly(&local).map_err(|error| native(STAGE, error).error)?;
     let expected = owned.metadata()?;
     let actual = local.metadata()?;

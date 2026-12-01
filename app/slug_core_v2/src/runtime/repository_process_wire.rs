@@ -136,6 +136,7 @@ impl TryFrom<u8> for RunMode {
 pub(super) const MAX_MIRRORS: usize = 128;
 pub(super) const MAX_MIRROR_TEXT: usize = 64 * 1024;
 pub(super) const MAX_VIEWS: usize = 128;
+pub(super) const MAX_SELECTED_TOOL_VIEWS: usize = 3;
 pub(super) const MAX_SELECTED_OVERLAYS: usize = 3;
 pub(super) const MAX_SELECTED_INTERPRETERS: usize = 3;
 pub(super) const SELECTED_READ_PATH_BYTES: usize = 4096;
@@ -232,9 +233,9 @@ impl RunPlan {
             || (self.mode.has_payload() && self.argv.is_empty())
             || (!self.mode.has_payload() && self.cwd != self.display)
             || self.views.len() > MAX_VIEWS
-            || (!(self.mode == RunMode::AttachSelectedWorkspace
-                || (self.mode.has_payload() && !selected_exec))
+            || (!(self.mode.selected_workspace() || self.mode.has_payload())
                 && !self.views.is_empty())
+            || (self.mode.selected_workspace() && self.views.len() > MAX_SELECTED_TOOL_VIEWS)
             || (selected_exec && self.index != 0)
         {
             return Err(invalid());

@@ -146,14 +146,12 @@ fn pinned_first_checkpoint(attach_native: bool) {
     if attach_native {
         let facts = active.view().facts();
         let tools = facts.profile().tool_sources();
-        let native_bytes = tools
+        let rustc = tools
             .sources()
             .find(|source| source.operand().role == SelectedToolRole::Rustc)
-            .unwrap()
-            .label_metadata()
-            .unwrap()
-            .image()
-            .total_file_bytes();
+            .unwrap();
+        let tool_path = rustc.selection().spelling().to_owned();
+        let native_bytes = rustc.label_metadata().unwrap().image().total_file_bytes();
         let runtime_bytes: u64 = facts
             .nodes()
             .iter()
@@ -185,9 +183,24 @@ fn pinned_first_checkpoint(attach_native: bool) {
                 .expect("frozen native tool view");
             let written = scope.snapshot().written_bytes - before;
             assert_eq!(written, expected);
+            if iteration == 1 {
+                assert_native_tool_broker(&attached, &tool_path);
+            }
             println!("PINNED_NATIVE_TOOL_VIEW assembly={iteration} written_bytes={written}");
             drop(attached);
         }
+        let before = scope.snapshot().written_bytes;
+        let observation = active
+            .execute_native_selected_view(None, true)
+            .expect("execute the pinned Query with the retained tool view");
+        assert_eq!(observation.result().return_code(), 0);
+        assert!(
+            observation.result().stdout().is_empty() && observation.result().stderr().is_empty()
+        );
+        let written = scope.snapshot().written_bytes - before;
+        assert_eq!(written, expected);
+        println!("PINNED_NATIVE_TOOL_VIEW query_written_bytes={written}");
+        drop(observation);
         active.discard().unwrap();
         return;
     }
@@ -287,4 +300,45 @@ fn pinned_first_checkpoint(attach_native: bool) {
     NativeDemandAbortGuard::new(preflight.into_command())
         .discard()
         .unwrap();
+}
+
+fn assert_native_tool_broker(
+    attached: &crate::runtime::repository_physical_root::SelectedWorkspace,
+    tool: &str,
+) {
+    use std::ffi::CString;
+    use std::io::Read as _;
+    use std::os::fd::AsFd as _;
+
+    use crate::runtime::repository_physical_root::OpenError;
+    use crate::runtime::repository_physical_root::OpenResult;
+    let (parent, name) = tool.rsplit_once('/').unwrap();
+    let query = |path: &str| attached.open_runtime_read(&CString::new(path).unwrap(), &|| true);
+    let read = |path: &str| {
+        let OpenResult::File(file) = query(path).unwrap() else {
+            panic!("expected native executable");
+        };
+        let mut elf = [0; 4];
+        std::fs::File::from(file.as_fd().try_clone_to_owned().unwrap())
+            .read_exact(&mut elf)
+            .unwrap();
+        assert_eq!(elf, *b"\x7fELF");
+    };
+    read(tool);
+    read(&format!("{parent}/./{name}"));
+    assert!(matches!(
+        query(&format!("{parent}/.slug-proof-absent/child")).unwrap(),
+        OpenResult::Error(OpenError::NoEntry)
+    ));
+    assert!(matches!(
+        query(&format!("{tool}/child")).unwrap(),
+        OpenResult::Error(OpenError::NotDirectory)
+    ));
+    assert!(
+        query(&format!(
+            "{}/..{tool}",
+            crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT
+        ))
+        .is_err()
+    );
 }

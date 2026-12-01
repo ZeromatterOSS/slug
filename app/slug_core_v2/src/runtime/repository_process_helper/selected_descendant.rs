@@ -52,9 +52,10 @@ impl Descendant {
         mut entry: trace::ExclusiveEntry<'_>,
         broker: &mut OpenChannel,
         scratch: &selected_scratch::Access<'_>,
+        views: &[wire::ViewEntry],
     ) -> io::Result<()> {
         match self.phase {
-            Phase::BeforeExec => self.pre_exec(entry, broker),
+            Phase::BeforeExec => self.pre_exec(entry, broker, views),
             Phase::Running if entry.call().number == libc::SYS_clone3 as u32 => {
                 entry.spawn_thread()
             }
@@ -71,6 +72,7 @@ impl Descendant {
         &mut self,
         mut entry: trace::ExclusiveEntry<'_>,
         broker: &mut OpenChannel,
+        views: &[wire::ViewEntry],
     ) -> io::Result<()> {
         let call = entry.call();
         match libc::c_long::from(call.number) {
@@ -85,7 +87,7 @@ impl Descendant {
                 let path = entry.read_c_string(0, &mut self.path)?;
                 // No sibling runs in the shared VM and the broker retains the
                 // sealed mount through this exact pathname's kernel exec.
-                super::super::selected_workspace::certify_descendant(path, broker)?;
+                super::super::selected_workspace::certify_descendant(path, broker, views)?;
                 self.path_bytes = path.to_bytes_with_nul().len();
                 self.phase = Phase::EnteredExec;
                 entry.allow()

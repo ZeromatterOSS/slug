@@ -36,6 +36,29 @@ pub(in crate::runtime::repository_physical_root) struct RestoredProcessViews {
     pairs: Vec<(FinalizedRepositoryView, Arc<NativeReadViewData>)>,
     _credit: Arc<resources::ResourceCredit>,
 }
+
+pub(super) struct MountedToolViews {
+    entries: Vec<MountedToolView>,
+    _credit: resources::ResourceCredit,
+}
+
+pub(super) struct MountedToolView {
+    display: std::ffi::CString,
+    pub(super) root: File,
+    pub(super) identity: RootIdentity,
+}
+
+impl MountedToolViews {
+    pub(super) fn route<'path>(
+        &self,
+        path: &'path Path,
+    ) -> Option<(&MountedToolView, &'path Path)> {
+        self.entries.iter().find_map(|entry| {
+            let prefix = Path::new(std::ffi::OsStr::from_bytes(entry.display.as_bytes()));
+            path.strip_prefix(prefix).ok().map(|suffix| (entry, suffix))
+        })
+    }
+}
 impl RestoredProcessViews {
     pub(in crate::runtime::repository_physical_root) fn pairs(
         &self,
@@ -77,7 +100,10 @@ impl NativeViewBatch {
         scope: Arc<SourceServiceScope>,
         resources: Arc<RepositoryRootResources>,
     ) -> Result<Self, PhysicalRootError> {
-        if mode != wire::RunMode::AttachSelectedWorkspace || pairs.is_empty() {
+        if !mode.selected_workspace()
+            || pairs.is_empty()
+            || pairs.len() > wire::MAX_SELECTED_TOOL_VIEWS
+        {
             return Err(PhysicalRootError::Mode);
         }
         Self::prepare(
@@ -274,7 +300,10 @@ impl NativeViewBatch {
         &self.entries
     }
 
-    pub(super) fn verify_selected_runtime(&self, runtime: &File) -> Result<(), PhysicalRootError> {
+    pub(super) fn verify_selected_runtime(
+        &self,
+        runtime: &File,
+    ) -> Result<MountedToolViews, PhysicalRootError> {
         use nix::fcntl::OFlag;
         use nix::fcntl::OpenHow;
         use nix::fcntl::ResolveFlag;
@@ -284,6 +313,21 @@ impl NativeViewBatch {
             return Err(PhysicalRootError::Mode);
         }
         check(&self.scope, &|| true)?;
+        let n = self.entries.len();
+        let bytes = self.entries.iter().try_fold(0usize, |total, entry| {
+            add(
+                total,
+                std::mem::size_of::<MountedToolView>() + entry.display.as_bytes_with_nul().len(),
+            )
+        })?;
+        let credit = self.resources.reserve(bytes, n, 0)?;
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(n)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if entries.capacity() > n {
+            return Err(PhysicalRootError::Resource);
+        }
         let how = OpenHow::new()
             .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
             .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_SYMLINKS);
@@ -297,8 +341,17 @@ impl NativeViewBatch {
                 return Err(PhysicalRootError::Backing);
             }
             readonly::check_readonly(&member).map_err(PhysicalRootError::mount)?;
+            entries.push(MountedToolView {
+                display: entry.display.clone(),
+                root: member,
+                identity: id,
+            });
         }
-        check(&self.scope, &|| true)
+        check(&self.scope, &|| true)?;
+        Ok(MountedToolViews {
+            entries,
+            _credit: credit,
+        })
     }
     pub(in crate::runtime::repository_physical_root) fn bind_attempt(
         &mut self,

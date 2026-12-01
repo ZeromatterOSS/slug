@@ -534,17 +534,20 @@ impl RepositoryWorkspaceCommand {
         super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
         PhysicalRootError,
     > {
-        super::mount_lease::selected_runtime_volume::execute_view(
+        let (result, restored) = super::mount_lease::selected_runtime_volume::execute_view(
             view,
             replay,
             keep_base,
+            None,
             &self.scope,
             &self.resources,
             self.retirement_observer(),
             self.launcher(),
             &|| true,
         )
-        .await
+        .await?;
+        debug_assert!(restored.is_none());
+        Ok(result)
     }
 
     /// Pure complete-frontier preadmission. Future snapshots remain actual

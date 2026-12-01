@@ -638,6 +638,34 @@ mod native {
     }
     impl NativeWorkspaceProgress {
         #[cfg(test)]
+        pub(in crate::runtime::dice) fn execute_native_selected_view(
+            &mut self,
+            runtime: &WorkspaceRuntime,
+            token: super::super::super::repository_io::RepositorySessionToken,
+            view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+            replay: Option<&mut crate::runtime::repository_physical_root::SelectedProcessReplay>,
+            keep_base: bool,
+        ) -> Result<
+            crate::runtime::repository_physical_root::SelectedProcessObservation,
+            NativeDemandSessionError,
+        > {
+            let command = self
+                .command
+                .take()
+                .ok_or_else(|| refusal("workspace command was consumed"))?;
+            let (command, observation) = runtime
+                .runtime
+                .block_on(
+                    command.execute_native_selected_view(view, replay, keep_base, &|| {
+                        runtime.repository_materializer.session_is_active(token)
+                    }),
+                )
+                .map_err(physical)?;
+            self.command = Some(command);
+            Ok(observation)
+        }
+
+        #[cfg(test)]
         pub(in crate::runtime::dice) fn attach_native_tool_trees(
             &mut self,
             runtime: &WorkspaceRuntime,

@@ -181,7 +181,15 @@ impl PreparedGuestNamespaceViewLease {
             if !installed(node) {
                 continue;
             }
-            if reused.next_if(|base| base.path() == node.path()).is_some() {
+            let was_reused = reused.next_if(|base| base.path() == node.path()).is_some();
+            if native_roots.iter().any(|root| {
+                Path::new(node.path())
+                    .strip_prefix(root)
+                    .is_ok_and(|suffix| !suffix.as_os_str().is_empty())
+            }) {
+                continue;
+            }
+            if was_reused {
                 // The current certificate is still live evidence. Rechecking
                 // it reads the source and verifies its digest without copying it.
                 match node.kind() {
@@ -197,13 +205,6 @@ impl PreparedGuestNamespaceViewLease {
                 continue;
             }
             let path = relative(node)?;
-            if native_roots.iter().any(|root| {
-                Path::new(node.path())
-                    .strip_prefix(root)
-                    .is_ok_and(|suffix| !suffix.as_os_str().is_empty())
-            }) {
-                continue;
-            }
             if lower.is_some() && node.kind() != GuestNamespaceNodeKind::Directory {
                 root.ensure_directory(path.parent().ok_or(PhysicalRootError::Snapshot)?, 0o755)?;
             }

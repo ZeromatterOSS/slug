@@ -28,13 +28,68 @@ impl RepositoryWorkspaceCommand {
         prepared: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<(Self, Option<selected_runtime_volume::SelectedWorkspace>), PhysicalRootError> {
+        let Some(inputs) = self.take_selected_tool_views(&prepared, active)? else {
+            return Ok((self, None));
+        };
+        let mut attached = selected_runtime_volume::attach_native_tool_trees(
+            prepared,
+            inputs,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await?;
+        let views = attached
+            .take_restored_views()
+            .ok_or(PhysicalRootError::Mode)?;
+        let scope = self.scope.clone();
+        let command = self.restore_process_views(views, &scope, active)?;
+        Ok((command, Some(attached)))
+    }
+
+    #[allow(dead_code)] // Selected module-extension activation remains private.
+    pub(in crate::runtime) async fn execute_native_selected_view(
+        mut self,
+        prepared: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        replay: Option<&mut super::super::super::SelectedProcessReplay>,
+        keep_base: bool,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Self, selected_runtime_volume::SelectedProcessObservation), PhysicalRootError>
+    {
+        let inputs = self.take_selected_tool_views(&prepared, active)?;
+        let (observation, views) = selected_runtime_volume::execute_view(
+            prepared,
+            replay,
+            keep_base,
+            inputs,
+            &self.scope,
+            &self.resources,
+            self.retirement_observer(),
+            self.launcher(),
+            active,
+        )
+        .await?;
+        if let Some(views) = views {
+            let scope = self.scope.clone();
+            self = self.restore_process_views(views, &scope, active)?;
+        }
+        Ok((self, observation))
+    }
+
+    fn take_selected_tool_views(
+        &mut self,
+        prepared: &crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<selected_runtime_volume::SelectedViewInputs>, PhysicalRootError> {
         self.check_scope(&self.scope, active)?;
         let Some(domain) = self.mount_domain().cloned() else {
-            return Ok((self, None));
+            return Ok(None);
         };
         let count = prepared.facts().profile().tool_sources().sources().len();
         let pair_bytes = std::mem::size_of::<(FinalizedRepositoryView, Arc<NativeReadViewData>)>();
-        let _prepare = self.resources.reserve(
+        let credit = self.resources.reserve(
             add(
                 count
                     .checked_mul(pair_bytes + std::mem::size_of::<usize>())
@@ -64,7 +119,7 @@ impl RepositoryWorkspaceCommand {
             }
         }
         if selected.is_empty() {
-            return Ok((self, None));
+            return Ok(None);
         }
         let mut pairs = Vec::new();
         pairs
@@ -79,22 +134,11 @@ impl RepositoryWorkspaceCommand {
                 .ok_or(PhysicalRootError::Reservation)?;
             pairs.push((retained.view, retained.data));
         }
-        let mut attached = selected_runtime_volume::attach_native_tool_trees(
-            prepared,
-            selected_runtime_volume::SelectedViewInputs { pairs, domain },
-            &self.scope,
-            &self.resources,
-            self.retirement_observer(),
-            self.launcher(),
-            active,
-        )
-        .await?;
-        let views = attached
-            .take_restored_views()
-            .ok_or(PhysicalRootError::Mode)?;
-        let scope = self.scope.clone();
-        let command = self.restore_process_views(views, &scope, active)?;
-        Ok((command, Some(attached)))
+        Ok(Some(selected_runtime_volume::SelectedViewInputs {
+            pairs,
+            domain,
+            _credit: credit,
+        }))
     }
 
     pub(in crate::runtime) fn source_links_for_declared(
