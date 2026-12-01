@@ -1086,6 +1086,8 @@ pub enum CoercedAttributeValue {
         /// `getReachableLabels(..., false)` excludes these keys.
         branches: Arc<[(CanonicalLabel, Arc<CoercedAttributeValue>)]>,
         default: Option<Arc<CoercedAttributeValue>>,
+        /// Custom diagnostic for a selector with no matching branch or default.
+        no_match_error: Option<Arc<str>>,
     },
     Concatenation(Arc<CoercedAttributeValue>, Arc<CoercedAttributeValue>),
 }
@@ -1115,7 +1117,7 @@ impl CoercedAttributeValue {
     pub fn selector_key_labels(&self) -> Vec<CanonicalLabel> {
         fn collect(value: &CoercedAttributeValue, labels: &mut Vec<CanonicalLabel>) {
             match value {
-                CoercedAttributeValue::Selector { branches, default } => {
+                CoercedAttributeValue::Selector { branches, default, .. } => {
                     for (condition, branch) in branches.iter() {
                         if !labels.contains(condition) {
                             labels.push(condition.clone());
@@ -1310,7 +1312,11 @@ impl CoercedAttributeValue {
                     .collect::<Result<Vec<_>, String>>()?
                     .into(),
             ),
-            Self::Selector { branches, default } => Self::Selector {
+            Self::Selector {
+                branches,
+                default,
+                no_match_error,
+            } => Self::Selector {
                 branches: branches
                     .iter()
                     .map(|(condition, value)| {
@@ -1329,6 +1335,7 @@ impl CoercedAttributeValue {
                             .map(Arc::new)
                     })
                     .transpose()?,
+                no_match_error: no_match_error.clone(),
             },
             Self::Concatenation(left, right) => Self::Concatenation(
                 Arc::new(left.rebind_provisional_root_labels(destination)?),
@@ -1375,7 +1382,7 @@ impl CoercedAttributeValue {
             Self::LabelListDict(values) => {
                 labels.extend(values.iter().flat_map(|(_, values)| values.iter().cloned()))
             }
-            Self::Selector { branches, default } => {
+            Self::Selector { branches, default, .. } => {
                 for (_, value) in branches.iter() {
                     value.labels(labels);
                 }
@@ -1618,7 +1625,7 @@ fn expand_attr_candidates(
                 )
             }))
         }
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector { branches, default, .. } => {
             let selector = SelectorKeySet { branches };
             let mut candidates = Vec::new();
             for (condition, branch) in branches.iter() {
@@ -1864,6 +1871,7 @@ mod tests {
     fn external_rebinding_reaches_selector_keys_values_and_foreign_labels() {
         let foreign = label("@@bazel_tools//tools:test");
         let value = CoercedAttributeValue::Selector {
+            no_match_error: Some("choose a target".into()),
             branches: Arc::from([(
                 label("@@//pkg:condition"),
                 Arc::new(CoercedAttributeValue::LabelKeyedStringDict(Arc::from([
@@ -1880,9 +1888,15 @@ mod tests {
         };
         let repo = CanonicalRepoName::new("dep+").unwrap();
         let rebound = value.rebind_provisional_root_labels(&repo).unwrap();
-        let CoercedAttributeValue::Selector { branches, default } = rebound else {
+        let CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } = rebound
+        else {
             panic!("selector shape changed")
         };
+        assert_eq!(no_match_error.as_deref(), Some("choose a target"));
         assert_eq!(branches[0].0.to_string(), "@@dep+//pkg:condition");
         let CoercedAttributeValue::LabelKeyedStringDict(entries) = branches[0].1.as_ref() else {
             panic!("branch dictionary shape changed")
@@ -1914,6 +1928,7 @@ mod tests {
 
     fn string_selector(branches: &[(&str, &str)]) -> CoercedAttributeValue {
         CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: branches
                 .iter()
                 .map(|(condition, value)| {
@@ -1943,6 +1958,7 @@ mod tests {
                 [before.clone()],
             ))),
             Arc::new(CoercedAttributeValue::Selector {
+                no_match_error: None,
                 branches: Arc::from([(
                     CanonicalLabel::parse("@@//conditions:enabled").unwrap(),
                     Arc::new(CoercedAttributeValue::LabelList(Arc::from([
@@ -2021,10 +2037,12 @@ mod tests {
     fn attr_candidates_correlate_explicit_keys_even_when_only_one_selector_has_default() {
         let condition = label("@@//conditions:a");
         let left = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition.clone(), string_value("x"))]),
             default: Some(string_value("y")),
         };
         let right = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition, string_value("z"))]),
             default: None,
         };
@@ -2040,10 +2058,12 @@ mod tests {
     fn nested_selectors_reject_conflicting_equal_key_and_default_bindings() {
         let condition = label("@@//conditions:a");
         let inner_for_explicit = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition.clone(), string_value("explicit-explicit"))]),
             default: Some(string_value("explicit-default-conflict")),
         };
         let explicit_outer = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition.clone(), Arc::new(inner_for_explicit))]),
             default: None,
         };
@@ -2056,10 +2076,12 @@ mod tests {
         );
 
         let inner_for_default = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition.clone(), string_value("default-explicit-conflict"))]),
             default: Some(string_value("default-default")),
         };
         let default_outer = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([(condition, Arc::new(CoercedAttributeValue::None))]),
             default: Some(Arc::new(inner_for_default)),
         };
@@ -2218,6 +2240,7 @@ mod tests {
         let second = label("@@//conditions:second");
         let expression = CoercedAttributeValue::Concatenation(
             Arc::new(CoercedAttributeValue::Selector {
+                no_match_error: None,
                 branches: Arc::from([(
                     first.clone(),
                     Arc::new(CoercedAttributeValue::StringList(Arc::from([
@@ -2225,6 +2248,7 @@ mod tests {
                     ]))),
                 )]),
                 default: Some(Arc::new(CoercedAttributeValue::Selector {
+                    no_match_error: None,
                     branches: Arc::from([(
                         second.clone(),
                         Arc::new(CoercedAttributeValue::StringList(Arc::from([]))),

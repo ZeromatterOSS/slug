@@ -4388,6 +4388,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
             name: "selected".to_owned(),
             kind: PackageTargetKind::Alias {
                 actual: AliasActual::Visible(CoercedAttributeValue::Selector {
+                    no_match_error: None,
                     branches: Arc::from([(
                         provisional("condition"),
                         Arc::new(CoercedAttributeValue::Label(provisional("left"))),

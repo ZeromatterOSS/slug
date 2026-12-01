@@ -33177,12 +33177,15 @@ async fn string_allowed_values_enforce_configurable_candidates() {
 async fn frozen_bzl_string_list_select_retains_ordered_parts_and_matches_live_build_select() {
     const DEFS: &str = r#"def _impl(ctx): fail('implementation must stay lazy')
 probe = rule(implementation = _impl, attrs = {'debug': attr.string_list()})
-DEBUG = select({str(Label(':trace')): ['trace'], '//conditions:default': []}) + select({str(Label(':timings')): ['timings'], '//conditions:default': []})
+DEBUG = select({str(Label(':trace')): ['trace'], '//conditions:default': []}, no_match_error = 'choose trace') + select({str(Label(':timings')): ['timings'], '//conditions:default': []}, 'choose timings')
 def emit(): probe(name = 'frozen', debug = DEBUG, visibility = ['//visibility:public'])
+def _forward(name, visibility, debug): probe(name = name, visibility = visibility, debug = debug)
+forward = macro(implementation = _forward, attrs = {'debug': attr.string_list()})
 "#;
-    const BUILD: &str = r#"load(':defs.bzl', 'emit', 'probe')
+    const BUILD: &str = r#"load(':defs.bzl', 'DEBUG', 'emit', 'forward', 'probe')
 emit()
-probe(name = 'live', debug = select({':trace': ['trace'], '//conditions:default': []}) + select({':timings': ['timings'], '//conditions:default': []}), visibility = ['//visibility:public'])
+probe(name = 'live', debug = select({':trace': ['trace'], '//conditions:default': []}, no_match_error = 'choose trace') + select({':timings': ['timings'], '//conditions:default': []}, no_match_error = 'choose timings'), visibility = ['//visibility:public'])
+forward(name = 'forwarded', debug = DEBUG, visibility = ['//visibility:public'])
 "#;
     let dice = host_fixture_dice();
     let outcome = compute_package(
@@ -33195,6 +33198,10 @@ probe(name = 'live', debug = select({':trace': ['trace'], '//conditions:default'
     let frozen = starlark_attr(package, "frozen", "debug");
     let live = starlark_attr(package, "live", "debug");
     assert_eq!(frozen, live);
+    assert_eq!(
+        frozen.value,
+        starlark_attr(package, "forwarded", "debug").value
+    );
 
     let CoercedAttributeValue::Concatenation(first, second) = &frozen.value else {
         panic!(
@@ -33202,13 +33209,19 @@ probe(name = 'live', debug = select({':trace': ['trace'], '//conditions:default'
             frozen.value
         );
     };
-    for (part, condition, item) in [
-        (first.as_ref(), "@@//pkg:trace", "trace"),
-        (second.as_ref(), "@@//pkg:timings", "timings"),
+    for (part, condition, item, message) in [
+        (first.as_ref(), "@@//pkg:trace", "trace", "choose trace"),
+        (second.as_ref(), "@@//pkg:timings", "timings", "choose timings"),
     ] {
-        let CoercedAttributeValue::Selector { branches, default } = part else {
+        let CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } = part
+        else {
             panic!("selector part was flattened: {part:?}");
         };
+        assert_eq!(no_match_error.as_deref(), Some(message));
         assert_eq!(branches.len(), 1);
         assert_eq!(branches[0].0.to_string(), condition);
         assert_eq!(
@@ -33248,6 +33261,11 @@ NESTED = select({'//:trace': select({'//conditions:default': ['nested']}), '//co
             "probe(name = 'bad', debug = NESTED)",
             "nested frozen select values",
         ),
+        (
+            1118,
+            "probe(name = 'bad', debug = select({'//conditions:default': []}, no_match_error = None))",
+            "no_match_error",
+        ),
     ] {
         let build =
             format!("load(':defs.bzl', 'probe', 'TAGS', 'WRONG', 'FLAG', 'NESTED')\n{call}\n");
@@ -33264,8 +33282,9 @@ NESTED = select({'//:trace': select({'//conditions:default': ['nested']}), '//co
 #[tokio::test]
 async fn frozen_bzl_string_list_select_replays_source_a_b_a_on_same_dice() {
     const BUILD: &str = "load(':defs.bzl', 'emit')\nemit()\n";
-    const DEFS_A: &str = "def _impl(ctx): fail('lazy')\nprobe=rule(implementation=_impl,attrs={'debug':attr.string_list()})\nDEBUG=select({'//pkg:trace':['trace'],'//conditions:default':[]})\ndef emit(): probe(name='subject',debug=DEBUG,visibility=['//visibility:public'])\n";
-    const DEFS_B: &str = "def _impl(ctx): fail('lazy')\nprobe=rule(implementation=_impl,attrs={'debug':attr.string_list()})\nDEBUG=select({'//pkg:trace':['trace-edited'],'//conditions:default':[]})\ndef emit(): probe(name='subject',debug=DEBUG,visibility=['//visibility:public'])\n";
+    const DEFS_A: &str = "def _impl(ctx): fail('lazy')\nprobe=rule(implementation=_impl,attrs={'debug':attr.string_list()})\nDEBUG=select({'//pkg:trace':['trace'],'//conditions:default':[]},no_match_error='original diagnostic')\ndef emit(): probe(name='subject',debug=DEBUG,visibility=['//visibility:public'])\n";
+    let defs_b = DEFS_A.replace("['trace']", "['trace-edited']");
+    let changed_message = DEFS_A.replace("original diagnostic", "new diagnostic");
     let dice = host_fixture_dice();
     let a = compute_package(
         &dice,
@@ -33275,7 +33294,13 @@ async fn frozen_bzl_string_list_select_replays_source_a_b_a_on_same_dice() {
     .await;
     let b = compute_package(
         &dice,
-        EpochBuilder::workspace_sources("", BUILD, &[("defs.bzl", DEFS_B)], 1114).build(),
+        EpochBuilder::workspace_sources("", BUILD, &[("defs.bzl", &defs_b)], 1114).build(),
+        package_policy(),
+    )
+    .await;
+    let changed = compute_package(
+        &dice,
+        EpochBuilder::workspace_sources("", BUILD, &[("defs.bzl", &changed_message)], 1117).build(),
         package_policy(),
     )
     .await;
@@ -33287,8 +33312,10 @@ async fn frozen_bzl_string_list_select_replays_source_a_b_a_on_same_dice() {
     .await;
     let a_value = starlark_attr(terminal_package(&a), "subject", "debug");
     let b_value = starlark_attr(terminal_package(&b), "subject", "debug");
+    let changed_value = starlark_attr(terminal_package(&changed), "subject", "debug");
     let restored_value = starlark_attr(terminal_package(&restored), "subject", "debug");
     assert_ne!(a_value, b_value);
+    assert_ne!(a_value, changed_value);
     assert_eq!(a_value, restored_value);
     assert!(!RootPackageLoadKey::equality(&a, &b));
     assert!(RootPackageLoadKey::equality(&a, &restored));
@@ -39788,7 +39815,7 @@ async fn package_relative_label_in_canonical_external_macro_uses_calling_package
         .find(|target| target.name == "typed_first")
         .unwrap();
     let PackageTargetKind::Alias {
-        actual: AliasActual::Visible(CoercedAttributeValue::Selector { branches, default }),
+        actual: AliasActual::Visible(CoercedAttributeValue::Selector { branches, default, .. }),
     } = &typed_first.kind
     else {
         panic!("typed condition must be retained in the native alias: {typed_first:?}")
@@ -39811,7 +39838,7 @@ async fn package_relative_label_in_canonical_external_macro_uses_calling_package
         .find(|target| target.name == "typed_default")
         .unwrap();
     let PackageTargetKind::Alias {
-        actual: AliasActual::Visible(CoercedAttributeValue::Selector { branches, default }),
+        actual: AliasActual::Visible(CoercedAttributeValue::Selector { branches, default, .. }),
     } = &typed_default.kind
     else {
         panic!("canonical default must be retained in the native alias: {typed_default:?}")

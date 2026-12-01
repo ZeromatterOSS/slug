@@ -1,0 +1,112 @@
+{
+  "base": "859cfe072",
+  "class": "Bazel 9.2.0 select custom-message argument and selection semantics",
+  "oracle": {
+    "revision": "8220c6198837d5c13d53fea211cf3282aa12408a",
+    "anchors": [
+      "SelectorList.select",
+      "ConfiguredAttributeMapper.resolveSelector",
+      "ConfigurableAttributesTest.noMatchCustomErrorMessage"
+    ],
+    "cases": [
+      "matched condition",
+      "default branch",
+      "custom no-match message"
+    ],
+    "bazel_status": [
+      0,
+      0,
+      1
+    ],
+    "default_slug_cli_status": [
+      0,
+      0,
+      2
+    ]
+  },
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "tests": {
+    "loading": 4,
+    "loading-build": 3,
+    "analysis": 9,
+    "query": 3,
+    "slug_loading_v2-audit": 8,
+    "slug_analysis_v2-audit": 3
+  },
+  "scope": "Optional immutable error text survives loading, freezing, owner metadata accounting, symbolic macros, concatenation, external rebinding and same-DICE source edits. Existing configured selection emits it on the no-match path.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "configured_diagnostic": {
+    "image_sha256": "aad34a0e4e4093159a753c973d2ef0fe4d2d1d05ac4afcaf0427471ba1b2900b",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "scope": "Local wakeup, same diagnostic history and local capture accounting, verified decoded replay.",
+    "exit": 101,
+    "elapsed_ms": 26475,
+    "stage": "RepositoryWorkspace(Resource) in native root bootstrap",
+    "root_write_bytes": 1955708244,
+    "decoded_bytes": 1896931828,
+    "source_attempts": 38
+  },
+  "raw": {
+    "select-message.m2JuZe/loading.stdout": [
+      577,
+      "fb772bcc6e2270b8a70c90249d8043ee605c756a9b1a39ec0c2bea49925154c8"
+    ],
+    "select-message.m2JuZe/loading-build.stdout": [
+      343,
+      "215adcfc7916526d1650bad4ea6b907c98c191727a20915834f1dfc82b9f07a3"
+    ],
+    "select-message.m2JuZe/analysis.stdout": [
+      936,
+      "b34802e74e0d44e5e6c7cdfae2c763811c859863d0d8dc28dd442dee8348b974"
+    ],
+    "select-message.m2JuZe/query.stdout": [
+      389,
+      "439cf7857e9d6a4393bb21a4d826de973f9b1af2ea4051dc8a0c2c6fa5d65480"
+    ],
+    "select-message.m2JuZe/slug_loading_v2-audit.stdout": [
+      1079,
+      "dee713bb0442112361479d5dca9dcd6724bb67b9d6ea454088eee362d6636784"
+    ],
+    "select-message.m2JuZe/slug_analysis_v2-audit.stdout": [
+      481,
+      "320f042f19b1c44903c32c56eb37f8e2fb6ed361cdfb478abb519268201b5441"
+    ],
+    "select-message.m2JuZe/bazel-miss.stderr": [
+      755,
+      "6f48b3340e252e06a5a152cd5be71e6c7b83fc97b3718bf97898a9e6ca1e6b66"
+    ],
+    "select-message.m2JuZe/bazel-default.stdout": [
+      21,
+      "01e7307fdc65e43605606a04bc611aeff66aeae93c58fe9f65ebf5882f053ab9"
+    ],
+    "select-message.m2JuZe/bazel-matched.stdout": [
+      18,
+      "7dafa383659e649ef23945f0005205c33d20df8d58ee484a804c1bda21e8dcf8"
+    ],
+    "select-message.m2JuZe/slug-miss.stderr": [
+      232,
+      "5336c51f5857716c1aebde46b59c889577c1f5d6406bbfb3098ea7db3293b548"
+    ],
+    "select-message.m2JuZe/slug-default.stdout": [
+      89,
+      "66a618e2218e8c7495cbd4980076427bf91bd33255af08ed8b761843486fa6fb"
+    ],
+    "select-message.m2JuZe/slug-matched.stdout": [
+      86,
+      "87c8100155c073021d98ed71cd59586161f62727ec6f6f8f482b5b82c43fac88"
+    ],
+    "pinned/configured-select-no-match-error.stdout": [
+      809,
+      "ede0ec8b6d8adb31d1f0934d29a4b653a996b5d94f5065dbf09bfcfd89f86cde"
+    ],
+    "pinned/configured-select-no-match-error.stderr": [
+      3881,
+      "71aba8155f7bce48cc6d528e66233614b16f46ee061e61989cba34b4099c6ba7"
+    ],
+    "select-message.m2JuZe/public-rust.stderr": [
+      251,
+      "2f12eab4bfad3c58cd3df097ebdd47df62908b74f51e31d517805ebf3dfb763c"
+    ]
+  },
+  "public_rust_cquery": "Default CLI, original fixture, fresh one-shot destination, exit 2 MissingArchiveChecksum."
+}

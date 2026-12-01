@@ -5104,7 +5104,7 @@ fn native_rule_attributes_keep_ruleclass_order_overrides_and_removals() {
     );
     let selected = loaded.native_attributes("selected").unwrap();
     let selected_srcs = selected.get("srcs").unwrap().1;
-    let CoercedAttributeValue::Selector { branches, default } = &selected_srcs.value else {
+    let CoercedAttributeValue::Selector { branches, default, .. } = &selected_srcs.value else {
         panic!("selected srcs should retain its selector");
     };
     assert_eq!(branches.len(), 1);
@@ -5942,7 +5942,7 @@ probe = rule(implementation = _impl, initializer = _init, attrs = {
     );
     let copts = starlark_rule_attr(&loaded, "subject", "copts");
     assert_eq!(copts.provenance, AttributeProvenance::Explicit);
-    let CoercedAttributeValue::Selector { branches, default } = copts.value.as_ref() else {
+    let CoercedAttributeValue::Selector { branches, default, .. } = copts.value.as_ref() else {
         panic!("initializer lost COPTS selector")
     };
     assert_eq!(branches.len(), 1);
@@ -5959,7 +5959,7 @@ probe = rule(implementation = _impl, initializer = _init, attrs = {
     );
     let linkopts = starlark_rule_attr(&loaded, "subject", "linkopts");
     assert_eq!(linkopts.provenance, AttributeProvenance::Explicit);
-    let CoercedAttributeValue::Selector { branches, default } = linkopts.value.as_ref() else {
+    let CoercedAttributeValue::Selector { branches, default, .. } = linkopts.value.as_ref() else {
         panic!("initializer lost LINKOPTS selector")
     };
     assert_eq!(
@@ -6568,7 +6568,7 @@ alias(name = "selected", actual = select({":a": ":left", ":b": ":right", "//cond
     else {
         panic!("selected target must remain an alias")
     };
-    let CoercedAttributeValue::Selector { branches, default } = actual else {
+    let CoercedAttributeValue::Selector { branches, default, .. } = actual else {
         panic!("selected actual must retain its selector")
     };
     assert_eq!(

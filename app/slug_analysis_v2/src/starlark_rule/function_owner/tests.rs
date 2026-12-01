@@ -205,6 +205,7 @@ fn configured_owner_borrowed_audit_refuses_transient_functions_and_excess_depth(
     let mut nested = CoercedAttributeValue::None;
     for _ in 0..257 {
         nested = CoercedAttributeValue::Selector {
+            no_match_error: None,
             branches: Arc::from([]),
             default: Some(Arc::new(nested)),
         };

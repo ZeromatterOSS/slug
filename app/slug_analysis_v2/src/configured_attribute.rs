@@ -64,7 +64,7 @@ pub(crate) struct ResolvedRuleAttribute {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) enum ConfiguredAttributeError {
     MissingCondition(CanonicalLabel),
-    NoMatchingCondition,
+    NoMatchingCondition(Option<Arc<str>>),
     Ambiguous {
         first: CanonicalLabel,
         second: CanonicalLabel,
@@ -79,7 +79,11 @@ impl fmt::Display for ConfiguredAttributeError {
             Self::MissingCondition(label) => {
                 write!(f, "configured selector condition was not prepared: {label}")
             }
-            Self::NoMatchingCondition => f.write_str(
+            Self::NoMatchingCondition(Some(message)) => write!(
+                f,
+                "configurable attribute has no matching condition and no default condition: {message}"
+            ),
+            Self::NoMatchingCondition(None) => f.write_str(
                 "configurable attribute has no matching condition and no default condition",
             ),
             Self::Ambiguous { first, second } => write!(
@@ -103,7 +107,11 @@ pub(crate) fn resolve_configured_attribute(
     conditions: &[ConfiguredAttributeCondition],
 ) -> Result<CoercedAttributeValue, ConfiguredAttributeError> {
     match value {
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } => {
             let mut matching = Vec::new();
             for (label, branch) in branches.iter() {
                 let condition = conditions
@@ -117,7 +125,9 @@ pub(crate) fn resolve_configured_attribute(
             if matching.is_empty() {
                 return default
                     .as_deref()
-                    .ok_or(ConfiguredAttributeError::NoMatchingCondition)
+                    .ok_or_else(|| {
+                        ConfiguredAttributeError::NoMatchingCondition(no_match_error.clone())
+                    })
                     .and_then(|value| resolve_configured_attribute(value, conditions));
             }
 

@@ -3039,7 +3039,7 @@ fn reject_filegroup_data_duplicates(
         CoercedAttributeValue::LabelList(labels) => {
             reject_duplicate_canonical_labels(labels, "data", name)?
         }
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector { branches, default, .. } => {
             for (_, branch) in branches.iter() {
                 reject_filegroup_data_duplicates(branch, name)?;
             }
@@ -3828,7 +3828,7 @@ fn coerce_native_overrides<'v>(
 fn selector_key_labels(value: &CoercedAttributeValue) -> Vec<CanonicalLabel> {
     fn collect(value: &CoercedAttributeValue, labels: &mut Vec<CanonicalLabel>) {
         match value {
-            CoercedAttributeValue::Selector { branches, default } => {
+            CoercedAttributeValue::Selector { branches, default, .. } => {
                 for (condition, branch) in branches.iter() {
                     if !labels.contains(condition) {
                         labels.push(condition.clone());
@@ -4213,6 +4213,14 @@ fn coerce_selector_value<'v, V: ValueLike<'v>>(
         let selected = CoercedAttributeValue::Selector {
             branches: branches.into(),
             default,
+            no_match_error: part.no_match_error.map(|message| {
+                Arc::from(
+                    message
+                        .to_value()
+                        .unpack_str()
+                        .expect("selector error is a string"),
+                )
+            }),
         };
         let selected =
             part.prefix
@@ -5913,7 +5921,11 @@ fn normalize_starlark_value(
             values.sort_by(CanonicalLabel::bazel_natural_cmp);
             CoercedAttributeValue::LabelList(values.into())
         }
-        CoercedAttributeValue::Selector { branches, default } => CoercedAttributeValue::Selector {
+        CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } => CoercedAttributeValue::Selector {
             branches: branches
                 .iter()
                 .map(|(condition, value)| {
@@ -5926,6 +5938,7 @@ fn normalize_starlark_value(
                 .into(),
             default: default
                 .map(|value| Arc::new(normalize_starlark_value((*value).clone(), true))),
+            no_match_error,
         },
         CoercedAttributeValue::Concatenation(left, right) => CoercedAttributeValue::Concatenation(
             Arc::new(normalize_starlark_value((*left).clone(), true)),
@@ -5968,7 +5981,7 @@ fn validate_allowed_integer_value(
         CoercedAttributeValue::Integer(value) => {
             anyhow::bail!("invalid value in `{attribute_name}` attribute: {value} is not allowed")
         }
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector { branches, default, .. } => {
             for (_, value) in branches.iter() {
                 validate_allowed_integer_value(attribute_name, value, allowed)?;
             }
@@ -6893,6 +6906,7 @@ struct SelectorPartGen<V> {
     prefix: Vec<V>,
     suffix: Vec<V>,
     branches: Vec<SelectorBranchGen<V>>,
+    no_match_error: Option<V>,
 }
 
 #[derive(Debug, Trace, Freeze, ProvidesStaticType, NoSerialize, Allocative)]
@@ -6921,6 +6935,7 @@ where
         let mut parts = Vec::with_capacity(self.parts.len());
         for (index, part) in self.parts.iter().enumerate() {
             parts.push(SelectorPartGen {
+                no_match_error: part.no_match_error.map(ValueLike::to_value),
                 prefix: {
                     let mut prefix = if index == 0 { vec![lhs] } else { Vec::new() };
                     prefix.extend(part.prefix.iter().copied().map(ValueLike::to_value));
@@ -6950,6 +6965,7 @@ where
             .parts
             .iter()
             .map(|part| SelectorPartGen {
+                no_match_error: part.no_match_error.map(ValueLike::to_value),
                 prefix: part
                     .prefix
                     .iter()
@@ -6977,6 +6993,7 @@ where
                 starlark::__macro_refs::Either::Left(other) => {
                     parts.extend(other.parts.iter().map(|part| {
                         SelectorPartGen {
+                            no_match_error: part.no_match_error,
                             prefix: part.prefix.clone(),
                             suffix: part.suffix.clone(),
                             branches: part
@@ -6993,6 +7010,7 @@ where
                 starlark::__macro_refs::Either::Right(other) => {
                     parts.extend(other.parts.iter().map(|part| {
                         SelectorPartGen {
+                            no_match_error: part.no_match_error.map(ValueLike::to_value),
                             prefix: part.prefix.iter().map(|value| value.to_value()).collect(),
                             suffix: part.suffix.iter().map(|value| value.to_value()).collect(),
                             branches: part
@@ -8815,7 +8833,11 @@ fn allocate_macro_attribute<'v>(
                 )
             })))
         }
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } => {
             let mut selector_branches = branches
                 .iter()
                 .map(|(condition, value)| {
@@ -8836,6 +8858,7 @@ fn allocate_macro_attribute<'v>(
                     prefix: Vec::new(),
                     suffix: Vec::new(),
                     branches: selector_branches,
+                    no_match_error: no_match_error.as_deref().map(|message| heap.alloc(message)),
                 }],
             })
         }
@@ -9030,6 +9053,7 @@ fn allocate_configurable_macro_attribute<'v>(
         parts: vec![SelectorPartGen {
             prefix: Vec::new(),
             suffix: Vec::new(),
+            no_match_error: None,
             branches: vec![SelectorBranchGen {
                 condition: SelectorCondition::Raw("//conditions:default".into()),
                 value,
@@ -10307,7 +10331,10 @@ fn is_repository_rule_attribute_name(name: &str) -> bool {
 
 #[starlark_module]
 fn select_globals(builder: &mut GlobalsBuilder) {
-    fn select<'v>(branches: Value<'v>) -> anyhow::Result<SelectorValue<'v>> {
+    fn select<'v>(
+        branches: Value<'v>,
+        no_match_error: Option<StringValue<'v>>,
+    ) -> anyhow::Result<SelectorValue<'v>> {
         let branches = DictRef::from_value(branches)
             .ok_or_else(|| anyhow::anyhow!("select() requires a dictionary of conditions"))?;
         if branches.is_empty() {
@@ -10331,6 +10358,9 @@ fn select_globals(builder: &mut GlobalsBuilder) {
                 prefix: Vec::new(),
                 suffix: Vec::new(),
                 branches,
+                no_match_error: no_match_error
+                    .filter(|message| !message.as_str().is_empty())
+                    .map(StringValue::to_value),
             }],
         })
     }

@@ -220,7 +220,11 @@ pub(crate) fn coerced(
                 }
             }
         }
-        CoercedAttributeValue::Selector { branches, default } => {
+        CoercedAttributeValue::Selector {
+            branches,
+            default,
+            no_match_error,
+        } => {
             for (key, value) in &**branches {
                 row::<(CanonicalLabel, Arc<CoercedAttributeValue>)>(visit)?;
                 label(key, visit)?;
@@ -228,6 +232,10 @@ pub(crate) fn coerced(
             }
             if let Some(value) = default {
                 coerced(value, visit, depth + 1)?;
+            }
+            if let Some(message) = no_match_error {
+                row::<[usize; 2]>(visit)?;
+                text(message, visit)?;
             }
         }
         CoercedAttributeValue::Concatenation(left, right) => {

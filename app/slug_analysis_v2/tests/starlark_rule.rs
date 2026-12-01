@@ -14433,10 +14433,10 @@ config_setting(name = "equal_a", values = {"compilation_mode": "fastbuild"})
 config_setting(name = "equal_b", values = {"stamp": "false"})
 parent(
     name = "parent",
-    text = select({":base": "base", ":specific": "specific"}),
+    text = select({":base": "base", ":specific": "specific"}, no_match_error = "no matching compilation mode"),
     words = select({":equal_a": select({":base": ["same"]}), ":equal_b": ["same"]}) + ["tail"],
     dep = select({":base": "//leaf:selected", "//conditions:default": "//leaf:unselected_missing"}),
-    mapped = {"key": "//leaf:mapped"},
+    mapped = select({"//conditions:default": {"key": "//leaf:mapped"}}, no_match_error = "default must win"),
     reverse = {"//leaf:selected": "reverse"},
     grouped = {"group": ["//leaf:grouped"]},
     out = "result.txt",
@@ -14509,6 +14509,18 @@ async fn configured_attribute_no_match_and_ambiguity_fail_before_rule_evaluation
             "no matching condition and no default",
         ),
         (
+            "empty_message",
+            r#"config_setting(name = "opt", values = {"compilation_mode": "opt"})"#,
+            r#"select({":opt": "value"}, no_match_error = "")"#,
+            "no matching condition and no default",
+        ),
+        (
+            "custom_no_default",
+            r#"config_setting(name = "opt", values = {"compilation_mode": "opt"})"#,
+            r#""prefix" + select({"//conditions:default": "fallback"}, no_match_error = "DEFAULT_BRANCH_ERROR") + REQUIRED"#,
+            "choose opt mode for this attribute",
+        ),
+        (
             "ambiguous",
             "config_setting(name = \"mode\", values = {\"compilation_mode\": \"fastbuild\"})\nconfig_setting(name = \"stamp\", values = {\"stamp\": \"false\"})",
             "select({\":mode\": \"one\", \":stamp\": \"two\"})",
@@ -14519,13 +14531,17 @@ async fn configured_attribute_no_match_and_ambiguity_fail_before_rule_evaluation
         fs::write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n").unwrap();
         fs::write(
             workspace.join("defs.bzl"),
-            "def _impl(ctx):\n    fail(\"RULE_EVALUATED\")\nprobe = rule(implementation = _impl, attrs = {\"value\": attr.string()})\n",
+            r#"REQUIRED = select({":opt": "selected"}, no_match_error = "choose opt mode for this attribute")
+def _impl(ctx):
+    fail("RULE_EVALUATED")
+probe = rule(implementation = _impl, attrs = {"value": attr.string()})
+"#,
         )
         .unwrap();
         fs::write(
             workspace.join("BUILD.bazel"),
             format!(
-                "load(\":defs.bzl\", \"probe\")\n{conditions}\nprobe(name = \"probe\", value = {selection})\n"
+                "load(\":defs.bzl\", \"probe\", \"REQUIRED\")\n{conditions}\nprobe(name = \"probe\", value = {selection})\n"
             ),
         )
         .unwrap();
@@ -14539,6 +14555,7 @@ async fn configured_attribute_no_match_and_ambiguity_fail_before_rule_evaluation
         .unwrap_err();
         assert!(error.contains(expected), "{name}: {error}");
         assert!(!error.contains("RULE_EVALUATED"), "{name}: {error}");
+        assert!(!error.contains("DEFAULT_BRANCH_ERROR"), "{name}: {error}");
     }
 }
 

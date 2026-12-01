@@ -223,7 +223,7 @@ mod tests {
             attribute("dictionary", CoercedAttributeValue::StringDict(Arc::from([]))),
             attribute("empty", CoercedAttributeValue::StringList(Arc::from([]))),
             attribute("multiple", CoercedAttributeValue::StringList(Arc::from(["one".into(), "two".into()]))),
-            attribute("selected", CoercedAttributeValue::Selector { branches: Arc::from([(condition, Arc::new(CoercedAttributeValue::String("value".into())))]), default: None }),
+            attribute("selected", CoercedAttributeValue::Selector { branches: Arc::from([(condition, Arc::new(CoercedAttributeValue::String("value".into())))]), default: None, no_match_error: None }),
         ];
         for (placeholder, expected) in [
             ("unknown", "Invalid placeholder(s)"),

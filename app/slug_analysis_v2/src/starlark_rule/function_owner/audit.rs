@@ -194,7 +194,11 @@ impl Audit {
                     }
                 }
             }
-            V::Selector { branches, default } => {
+            V::Selector {
+                branches,
+                default,
+                no_match_error,
+            } => {
                 for (key, value) in &**branches {
                     self.edge()?;
                     self.label(key)?;
@@ -203,6 +207,11 @@ impl Audit {
                 if let Some(value) = default {
                     self.edge()?;
                     self.coerced(value, depth + 1)?;
+                }
+                if let Some(message) = no_match_error {
+                    self.edge()?;
+                    self.row::<[usize; 2]>()?;
+                    self.bytes(message.len())?;
                 }
             }
             V::Concatenation(left, right) => {
