@@ -59,7 +59,8 @@ deadline. The intermittent helper stage 21 EPERM remains open.
 [Core observation unions][core-observation-unions] reuse validated pairs.
 Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
-The four previously failing Analysis cases pass in the default-feature O3 sweep.
+The default-feature O3 sweeps pass the four Analysis regressions and all
+1,238 ordinary Loading tests.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.

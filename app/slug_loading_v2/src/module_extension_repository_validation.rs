@@ -866,6 +866,7 @@ mod tests {
     use slug_workspace_v2::PathObservationEpochKey;
 
     use super::*;
+    use crate::bzl_module::LoadingEventBatch;
     use crate::module_extension_repository_instantiation::HostInstantiatedModuleExtensionRepositoriesObservationError;
     use crate::module_extension_repository_instantiation::HostInstantiatedModuleExtensionRepositoriesObservationKey;
     use crate::module_extension_repository_instantiation::ObservedHostInstantiatedModuleExtensionRepositories;
@@ -983,7 +984,7 @@ ext=module_extension(implementation=impl)
         fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {
             let batch = activation
                 .evaluation_data()
-                .and_then(|data| data.downcast_ref::<EventBatch>())
+                .and_then(LoadingEventBatch::batch_from_evaluation_data)
                 .map(Dupe::dupe);
             self.activations.lock().unwrap().push((
                 key.to_string(),

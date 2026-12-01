@@ -1975,6 +1975,7 @@ mod tests {
     use starlark_map::small_map::SmallMap;
 
     use super::*;
+    use crate::bzl_module::LoadingEventBatch;
     use crate::module_extension_repository_instantiation::tests::WORKSPACE;
     use crate::module_extension_repository_instantiation::tests::transaction_untracked as base_transaction_untracked;
     use crate::module_extension_repository_instantiation::tests::transaction_with_tracker as base_transaction_with_tracker;
@@ -2233,7 +2234,7 @@ cc_configure = repository_rule(
                 activation.kind(),
                 activation
                     .evaluation_data()
-                    .and_then(|data| data.downcast_ref::<EventBatch>())
+                    .and_then(LoadingEventBatch::batch_from_evaluation_data)
                     .map(Dupe::dupe),
             ));
         }

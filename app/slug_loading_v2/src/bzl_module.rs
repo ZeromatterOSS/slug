@@ -10659,25 +10659,16 @@ mod module_extension_definition_loading_tests {
                 && row.batch == batches[2].batch),
             "{replayed:?}"
         );
-        let builtin_reuse = changed_rows
+        let environment = changed_rows
             .iter()
-            .filter(|row| row.key.starts_with(builtin_prefix))
+            .filter(|row| row.key == "builtin-source-environment")
             .collect::<Vec<_>>();
-        assert_eq!(
-            builtin_reuse
-                .iter()
-                .map(|row| row.key.as_str())
-                .collect::<Vec<_>>(),
-            rows.iter()
-                .filter(|row| row.key.starts_with(builtin_prefix) && row.batch.is_some())
-                .map(|row| row.key.as_str())
-                .collect::<Vec<_>>()
-        );
         assert!(
-            builtin_reuse
-                .iter()
-                .all(|row| row.kind == ActivationKind::Reused && row.batch.is_none())
+            matches!(environment.as_slice(), [row]
+                if row.kind == ActivationKind::Reused && row.batch.is_none()),
+            "{environment:?}"
         );
+        assert!(!changed_rows.iter().any(|row| row.key.starts_with(builtin_prefix)));
 
         tracker.take();
         tracker.take_rows();

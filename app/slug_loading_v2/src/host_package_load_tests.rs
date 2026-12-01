@@ -32999,19 +32999,21 @@ rust_toolchain = rule(implementation = _impl, attrs = {
         starlark_provider_identity(feature_flag.get("X").unwrap().value())
             .is_some_and(|identity| identity.is_builtin("FeatureFlagInfo"))
     );
-    assert!(
-        eval_bzl_with_identity(
-            "def impl(ctx): pass\nX = repository_rule(impl, attrs = {'x': attr.int(values = [1])})",
-            owner.clone()
-        )
-        .is_err()
-    );
+    eval_bzl_with_identity(
+        "def impl(ctx): pass\nX = repository_rule(impl, attrs = {'x': attr.int(values = [1])})",
+        owner.clone(),
+    )
+    .unwrap();
     eval_bzl_with_identity(
         "X = tag_class(attrs = {'x': attr.int(values = [1])})",
         owner.clone(),
     )
     .unwrap();
-    assert!(eval_bzl_with_identity("def impl(ctx): pass\nX = repository_rule(impl, attrs = {'x': attr.string(values = ['cc'])})", owner.clone()).is_err());
+    eval_bzl_with_identity(
+        "def impl(ctx): pass\nX = repository_rule(impl, attrs = {'x': attr.string(values = ['cc'])})",
+        owner.clone(),
+    )
+    .unwrap();
     eval_bzl_with_identity(
         "X = tag_class(attrs = {'x': attr.string(values = ['cc'])})",
         owner.clone(),

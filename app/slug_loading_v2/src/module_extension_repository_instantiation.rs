@@ -1048,6 +1048,7 @@ pub(crate) mod tests {
     use starlark_map::sorted_map::SortedMap;
 
     use super::*;
+    use crate::bzl_module::LoadingEventBatch;
     use crate::module_extension::HostPureModuleExtensionInvocationsObservationError;
     use crate::module_extension::HostPureModuleExtensionInvocationsObservationKey;
     use crate::module_extension::ObservedHostPureModuleExtensionInvocations;
@@ -2320,7 +2321,7 @@ pub(crate) mod tests {
                     kind: activation.kind(),
                     batch: activation
                         .evaluation_data()
-                        .and_then(|data| data.downcast_ref::<EventBatch>())
+                        .and_then(LoadingEventBatch::batch_from_evaluation_data)
                         .map(Dupe::dupe),
                 });
         }

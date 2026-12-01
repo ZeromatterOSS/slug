@@ -87,6 +87,7 @@ use crate::HostPackageInventoryErrorRef;
 use crate::HostPackageInventoryKey;
 use crate::HostPackageInventoryObservationKey;
 use crate::RootPackageLoadObservationKey;
+use crate::bzl_module::LoadingEventBatch;
 use crate::bzl_module::RepositoryPackageInventoryObservationKey;
 use crate::cycle_detector::bzl_load_cycle_detector;
 use crate::package::NativeToolchainTarget;
@@ -241,7 +242,7 @@ impl ActivationTracker for InventoryTracker {
             kind: activation.kind(),
             batch: activation
                 .evaluation_data()
-                .and_then(|data| data.downcast_ref::<EventBatch>())
+                .and_then(LoadingEventBatch::batch_from_evaluation_data)
                 .map(Dupe::dupe),
         });
     }
