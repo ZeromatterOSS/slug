@@ -26,9 +26,10 @@ has a Bazel provider reference. [Physical path batches][physical-demand-roots]
 check requested root associations. [Exact File replay][file-replay] shares the
 recorded body. [Locked Query and Generate][query-preparation] pass.
 [Function-owner admission][function-owner-admission] clears the registered
-toolchain refusal under the 64 MiB cap. The [configured gate][configured-dependencies]
-still reaches the work deadline before the Bazel 9.2 provider comparison.
-Complete that comparison before comparative timing.
+toolchain refusal under the 64 MiB cap. The [configured census][remaining-frontier]
+reaches 75 of 76 required crates with 16 diagnostic DICE workers. Qualify
+bounded graph scheduling and complete the Bazel 9.2 provider comparison
+before comparative timing.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -187,6 +188,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [query-preparation]: wp1225-pinned-query-preparation.json
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
+[remaining-frontier]: wp1225-configured-remaining-frontier.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json

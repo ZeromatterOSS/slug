@@ -1,0 +1,324 @@
+{
+  "base": "d72a1bb69462e5221e583c4fd326ea7979393e74",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-function-owner-physical-admission.json",
+  "scope": "Same O3 pinned configured query, installed helper, and native work, cleanup and resource limits. Count exact Bazel crate-repository labels by first offered operation and successful adoption. Path rows count offers, including repeated offers.",
+  "native_peak_columns": [
+    "retained_bytes",
+    "fds",
+    "backing_bytes"
+  ],
+  "observations": {
+    "control": {
+      "workers": 1,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 30
+      },
+      "remaining": 29,
+      "remaining_without_operation": 29,
+      "native_peaks": [
+        393437353,
+        427,
+        7930855424
+      ],
+      "path_columns": [
+        "retries",
+        "offered_demands",
+        "unsupplied_demands"
+      ],
+      "paths": {
+        "operation": [
+          122,
+          8523,
+          8523
+        ],
+        "reservation": [
+          20,
+          1203,
+          1203
+        ],
+        "materialization": [
+          17,
+          769,
+          769
+        ],
+        "other": [
+          677,
+          4757,
+          4757
+        ]
+      },
+      "pending": {
+        "offers": 228,
+        "multi_frontiers": 44,
+        "largest": 9,
+        "dispatches": 101
+      }
+    },
+    "lstat_co_read": {
+      "workers": 1,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 30
+      },
+      "remaining": 29,
+      "remaining_without_operation": 29,
+      "native_peaks": [
+        393437242,
+        429,
+        7875321856
+      ],
+      "co_read": {
+        "mixed with workspace progress": 128,
+        "lstat_only": 38,
+        "lstat_rows": 3446,
+        "observed_frontiers": 15,
+        "observed_rows": 97
+      }
+    },
+    "four_dice_workers": {
+      "workers": 4,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 37
+      },
+      "remaining": 22,
+      "remaining_without_operation": 12,
+      "native_peaks": [
+        393437596,
+        432,
+        7930855424
+      ]
+    },
+    "eight_dice_workers": {
+      "workers": 8,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 47
+      },
+      "remaining": 12,
+      "remaining_without_operation": 4,
+      "native_peaks": [
+        393437174,
+        464,
+        7956291584
+      ]
+    },
+    "twelve_dice_workers": {
+      "workers": 12,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 57
+      },
+      "remaining": 2,
+      "remaining_without_operation": 1,
+      "native_peaks": [
+        393436978,
+        464,
+        7956291584
+      ],
+      "last_missing": [
+        [
+          "rules_rust++i2+rrc__litemap-0.7.4",
+          true
+        ],
+        [
+          "rules_rust++i2+rrc__synstructure-0.13.1",
+          false
+        ]
+      ]
+    },
+    "sixteen_dice_workers": {
+      "workers": 16,
+      "stage_target": 16,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 58
+      },
+      "remaining": 1,
+      "remaining_without_operation": 0,
+      "native_peaks": [
+        393437198,
+        464,
+        7956291584
+      ],
+      "last_missing": [
+        [
+          "rules_rust++i2+rrc__synstructure-0.13.1",
+          true
+        ]
+      ]
+    },
+    "sixteen_workers_stage_twenty": {
+      "workers": 16,
+      "stage_target": 20,
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "adopted": {
+        "Slug": 17,
+        "rules_rust helpers": 58
+      },
+      "remaining": 1,
+      "remaining_without_operation": 0,
+      "native_peaks": [
+        393684456,
+        466,
+        7957331968
+      ],
+      "last_missing": [
+        [
+          "rules_rust++i2+rrc__synstructure-0.13.1",
+          true
+        ]
+      ]
+    }
+  },
+  "interpretation": "The metadata trial advanced no additional repository. More DICE workers advanced the required dependency prefix within the same native caps. Runtime adoption still needs event, invalidation, lifecycle and whole-process memory qualification.",
+  "xz": "The six distinct initial tool archive pins each contain one stream and one block. The XZ index census uses read-only cache blobs.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-remaining-frontier.vXpdAa",
+  "raw": {
+    "configured.json": [
+      750,
+      "d4d7115dfd8650d0ef0f58138878451749c1bd66039997ab408f2b0d302e665a"
+    ],
+    "configured.stderr": [
+      7435,
+      "e1aad2e842ceb9348da1d481d98cf9a67e50f609775146c4750878bb30a6c03b"
+    ],
+    "profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "run": [
+      1169,
+      "b1bb5554b92c9e1db642db0e2ecd72e51e1afb0c26d7b9c30de3084e16e11386"
+    ],
+    "instrument.py": [
+      6241,
+      "348bed3d8eed463fba2d15c5604ac3d27068608d087a07ea5bfa88fe16015726"
+    ],
+    "co-read/configured.json": [
+      750,
+      "97ee12b2f457ddf04b796be7eef45ab4aadc2db849886cd557ce9a45e952ea2a"
+    ],
+    "co-read/configured.stderr": [
+      7574,
+      "8addc310f6d900f98c2e73603f8094f9d5688db167f6c965602e801638ba3530"
+    ],
+    "co-read/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "co-read/run": [
+      1167,
+      "f22161cb1b5146f1078f0d7fb5c33a6b856a1b1a5c28de1019764bb6236a4c15"
+    ],
+    "co-read/instrument.py": [
+      3649,
+      "a820adf9053bbe59078eab78880b5d2f376f0534910647ee4c561fe38f9d9a33"
+    ],
+    "parallel-dice/configured.json": [
+      750,
+      "c2961c991595d2e62592b04054d4743326dff1ff30ce3aba99c93af7a295f1c0"
+    ],
+    "parallel-dice/configured.stderr": [
+      7230,
+      "c1f9451a5f601111c9a30002783dbaab35a65cdd5606fd64bdcb23b815d236f0"
+    ],
+    "parallel-dice/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "parallel-dice/run": [
+      1200,
+      "0ba65078272dc9bd05e24edc3f94c6f22478d7ed58441256c145ae707e657c6f"
+    ],
+    "parallel-dice/instrument.py": [
+      851,
+      "4acbe238422d5a4e64905c0d36da592705753b06a00f8e60b659b55bb4ba4c20"
+    ],
+    "dice-8/configured.json": [
+      750,
+      "69ccc0135115d27e37f2be18be052b347e7030822f47eeb030fc47d0a58ca7f0"
+    ],
+    "dice-8/configured.stderr": [
+      6739,
+      "6ed025fc9d997c1b130bbfc9ad0274dc4a35d76042e4164a0530e0fa75dfe169"
+    ],
+    "dice-8/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "dice-8/run": [
+      1194,
+      "19f84b06755247f8fc3596031784e66b6965ce7e6b5369ad99155ceed05ff6c2"
+    ],
+    "dice-12/configured.json": [
+      750,
+      "cba65877109ba1afeedf51adc7b9d820b1c42f99e8ce509abec5f9df916139f9"
+    ],
+    "dice-12/configured.stderr": [
+      6243,
+      "6812966e01ff1fe80e59a382b26e981c152726c623c714f642c55aa80c85d5fc"
+    ],
+    "dice-12/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "dice-12/run": [
+      1196,
+      "e13af3010c710e82cf0509ee7598f62bea6bd3b947a9cdb86d5f47d606bd74b1"
+    ],
+    "dice-16/configured.json": [
+      750,
+      "561b81bf6f60d26701ae38a3ce152016b7d5c659d45630e020ad22ceffd87da9"
+    ],
+    "dice-16/configured.stderr": [
+      6198,
+      "8333514f907ce34e033015dbf465a8e3438fd98bd1c5741f094e2b1376250c82"
+    ],
+    "dice-16/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "dice-16/run": [
+      1196,
+      "860406df321f80a18ede85a826b1b0b99f384b6d7a606ef8f7a864e8d57765d4"
+    ],
+    "dice-16-stage-20/configured.json": [
+      750,
+      "ed4e4149bd2249e5d04a7f05f82f64326ee869ee77c21394adb3eb09052b2b7b"
+    ],
+    "dice-16-stage-20/configured.stderr": [
+      6199,
+      "5804944b181c689e7bbc333bc8aad1cb44b77b5bc618f2f975ea2085d5dd37a5"
+    ],
+    "dice-16-stage-20/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "dice-16-stage-20/run": [
+      1205,
+      "2e409cae51d39cba8cf22edec82c05d08c7daa480ca27a6bf015cda2c6afb288"
+    ]
+  }
+}

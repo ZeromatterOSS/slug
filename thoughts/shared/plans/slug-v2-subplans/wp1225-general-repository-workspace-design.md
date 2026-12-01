@@ -400,6 +400,13 @@ charges the actual row graph and full catalog storage. Isolated registration
 accepts 283 labels. The pinned query passes this frontier and still reaches the
 original graph work deadline.
 
+The [remaining closure census][remaining-frontier] adopts 47 of 76 Bazel crate
+repositories on the current-thread runtime. A same-retry Lstat trial supplies
+97 facts and reaches the same closure. Bounded DICE trials reach 54, 64, 74
+and 75 with 4, 8, 12 and 16 workers. The last run offers `synstructure` before
+the deadline. Candidate runtime adoption requires event, invalidation, drain
+and whole-process memory evidence. Native Archive progress stays serial.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -478,6 +485,7 @@ original graph work deadline.
 [query-preparation]: wp1225-pinned-query-preparation.json
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
+[remaining-frontier]: wp1225-configured-remaining-frontier.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
