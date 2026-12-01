@@ -32,7 +32,7 @@ sealed roots, read-only bytes, mount identity and resource release after reap.
 
 The [authenticated replay][runtime-replay] passed the synthetic stock fixture
 and the pinned write gate with the wakeup candidate. Stock pinned Generate
-still times out. General configured replay reaches a later source write cap.
+still times out. Earlier General replay exhausted the source write cap.
 
 The [write attribution][runtime-backing] identifies a second materialization
 of the same Rust archive under a different repository identity. Reusing the
@@ -61,8 +61,12 @@ inode. Sparse replay retains its lower only for the same tool instance set.
 Fresh scratch and complete copy remain available on a layout mismatch.
 
 Qualify changed or missing rows, foreign replay, premature scope closure,
-undeclared sibling mounts and last-owner release with actual payloads. Run
-stock Generate and pinned General cquery under the original caps.
+undeclared sibling mounts and last-owner release with actual payloads. Stock
+Generate still times out. With the local wakeup candidate, Query and Generate
+complete, and cquery's repeated nightly Rust archive reaches the 512 MiB
+retained-memory limit at 1,599,509,676 written bytes. The refusal comes from
+the complete successor epoch forecast in `RepositoryWorkspaceCommand::publish`
+while the old epoch still owns its credit.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

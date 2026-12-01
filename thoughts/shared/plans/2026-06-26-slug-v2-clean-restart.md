@@ -54,10 +54,9 @@ original clock with the supervisor wakeup candidate. The stock supervisor
 still reaches the deadline, and the wakeup candidate has an intermittent
 refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
-With General enabled for diagnosis, frozen archives pass image admission.
-Configured self-cquery reaches the command write limit extracting a Rust
-archive already used by the first tool repository.
-[Write attribution](./slug-v2-subplans/wp1225-selected-runtime-native-backing-2026-11-30.json).
+With General enabled for diagnosis, mounted tool views clear the earlier write
+refusal. The repeated nightly Rust archive reaches the retained-memory limit.
+[Mounted payload receipt](./slug-v2-subplans/wp1225-selected-native-tool-payload-2026-11-30.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)

@@ -14,12 +14,30 @@
     "broker": "Canonical and dot-spelled reads agree. Missing first child and non-directory paths match the installed kernel view. Traversal through scratch is refused."
   },
   "also_passed": "Selected protected payload, runtime layer composition, nested General view renewal, mount preflight, nine wire tests and nine Loading guest namespace tests.",
-  "open": "Full stock Generate and General self-cquery, broader mounted-replay negatives and production activation.",
+  "full_replay_diagnostic": {
+    "stock": "Query passed; Generate reached WorkDeadline at 27 seconds.",
+    "wakeup_image_sha256": "1fcb93f7327f9e6fe147a92e71f1cc90b00e7c54002376efd7edf8b478649f55",
+    "generate_elapsed_ms": 18469,
+    "generate_scratch_entries": 903,
+    "generate_written_bytes": 19356303,
+    "failing_repository": "@@rules_rust++rust+rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools",
+    "archive_operation": 0,
+    "written_at_refusal_bytes": 1599509676,
+    "retained_live_bytes": 533929870,
+    "retained_requested_bytes": 8147536,
+    "retained_limit_bytes": 536870912,
+    "allocation": "RepositoryWorkspaceCommand::publish, repository_workspace_command.rs:939. The request covers the whole successor epoch while the prior epoch remains credited."
+  },
+  "open": "Stock Generate deadline, configured cquery retained memory, broader mounted-replay negatives and production activation.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
   "raw": {
     "pinned/selected-native-tool-query-qualified.stdout": [465, "1f8d8aad16d2fcd7fcef95573c7e73ec5c435f185da9b9b91abfe14b62acd88b"],
     "selected-tool-payload.hdH7PH/selected-wire.stdout": [1192, "84b6a197ace34408ab0550d2029cc83749e1e047c14f4f99ce997aa24f721c19"],
     "selected-tool-payload.hdH7PH/generic-readonly.stdout": [290, "d09c5255630cd985a4b02a915fd8db9073be8a9e5e03547ee6aee222588953e6"],
-    "selected-tool-payload.hdH7PH/loading/guest-namespace.stdout": [1041, "d366ed5f5dcb3c6c8c8562e1054a3e7d920295c88a75eca317211d99329df6a4"]
+    "selected-tool-payload.hdH7PH/loading/guest-namespace.stdout": [1041, "d366ed5f5dcb3c6c8c8562e1054a3e7d920295c88a75eca317211d99329df6a4"],
+    "pinned/configured-native-tool-stock.stderr": [382, "8711f58d71f78f16f51b039ac5f04db85a8c2cefb76bd7d386357df0809244c8"],
+    "pinned/configured-native-tool-resource.stdout": [809, "ebb04bb2455424e90e72eb97ff4ede937996d09bc6d0a14249f97fb76fe5c24d"],
+    "pinned/configured-native-tool-resource.stderr": [1195, "86f743559b26f233a7b6c1deb6df4d137883150be1010bb32c724ecf66745781"],
+    "pinned/configured-native-tool-retained-location.stderr": [533, "bd93e7859e3ea7cc95fca09bf4f6c8508f20cecbaa5f5ff7b6dcb1a177d47da8"]
   }
 }
