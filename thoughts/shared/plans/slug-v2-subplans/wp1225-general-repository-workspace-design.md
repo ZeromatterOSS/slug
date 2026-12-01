@@ -194,8 +194,10 @@ command. The pinned O3 self-query reaches the first Archive of
 `anyhow-1.0.104`. The [read-only cache route][offline-archive-cache] checks
 pinned blobs by SHA-256 under the selected Bazel cache. The configured probe
 advances to its graph deadline. [Public commands][offline-cache-command] accept
-`--repository_cache=<directory>` as a read-only input. Identify the remaining
-configured work against the pinned crate closure.
+`--repository_cache=<directory>` as a read-only input. After Generate the
+configured run adopts three crates across 956 root compute intervals,
+including the aborted interval. Classify the retry frontiers before changing
+scheduling.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
