@@ -152,6 +152,18 @@ superblock freeze returned EBUSY. Freezing the overlay sealed both view mounts
 and left direct upper writes possible. Freezing the upper also refused these
 writes. Qualify both freezes and last-owner release in the installed lifecycle.
 
+[Rooted replacement][rooted-replacement] unifies Source and patch staging.
+It skips occupied root slots and checks the target frame under the rename FD.
+The O3 proof uses the actual writer, an overlay and installed seal tests.
+
+Bootstrap currently pins the empty tmpfs before the first operation. The pinned
+rules_rust tools rule starts with rustc Archive (388,931,931 selected bytes).
+Reserve the logical path before binding the eventual root for the first Archive.
+Use a complete lower projection of digest, format, prefix and output. Verify
+the empty predecessor, current input, successor and upper quota. Bind one view
+before publication. Qualify subsequent mutations, Process64 and both seals
+through the installed helper before enabling this backing.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -168,6 +180,7 @@ writes. Qualify both freezes and last-owner release in the installed lifecycle.
 [verify-xz-replay]: wp1225-verify-xz-replay-2026-11-30.json
 [content-history]: wp1225-content-history-2026-11-30.json
 [prefix-writes]: wp1225-prefix-write-accounting-2026-11-30.json
+[rooted-replacement]: wp1225-rooted-replacement-2026-11-30.json
 
 ## Compatibility and semantic owner
 

@@ -1,13 +1,9 @@
 //! Verified Source replacements stay on the eventual backing. No permission
 //! change or writable open of an existing archive inode is required.
 use std::io::Write as _;
-use std::path::PathBuf;
 
 use super::*;
 use crate::runtime::repository_root_io::WriteMode;
-use crate::runtime::repository_root_io::unchanged;
-
-const STAGING_SLOTS: usize = 8192;
 
 pub(super) fn place_capture(
     capture: &Capture,
@@ -38,37 +34,19 @@ pub(super) fn place_capture(
         drop(output);
         return check(scope, active);
     };
-    // Root-level staging avoids inheriting a deep target's path length. Every
-    // existing node kind is a collision, including links and special files.
-    let mut staged = None;
-    for index in 0..STAGING_SLOTS {
-        check(scope, active)?;
-        let name = PathBuf::from(format!(".slug-source-placement-{index:04x}"));
-        if name == target {
-            continue;
-        }
-        match io.lstat(&name) {
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        match io.open_write_regular(&name, WriteMode::CreateNew) {
-            Ok(file) => {
-                staged = Some((name, file));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let (name, mut output) = staged.ok_or(PhysicalRootError::Resource)?;
+    let (name, mut output) = io
+        .stage_regular_replacement(
+            target,
+            ".slug-source-placement-",
+            || check(scope, active),
+            PhysicalRootError::from,
+        )?
+        .ok_or(PhysicalRootError::Resource)?;
     write_capture(capture, io, &mut output, mode, scope, active)?;
     check(scope, active)?;
-    let current = io.lstat(target)?;
-    if !unchanged(&before, &current) {
+    if !io.replace_regular(&name, target, &output, &before)? {
         return Err(PhysicalRootError::Snapshot);
     }
-    io.replace_regular(&name, target, &output)?;
     // No writer survives into the final inventory/hash or Source publication.
     drop(output);
     check(scope, active)

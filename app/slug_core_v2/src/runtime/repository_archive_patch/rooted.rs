@@ -7,7 +7,6 @@ use std::io::BufReader;
 
 use super::*;
 use crate::runtime::repository_root_io::RootIo;
-use crate::runtime::repository_root_io::WriteMode;
 
 fn fail(e: impl std::fmt::Display) -> ArchiveMaterializationError {
     materialization(format!("rooted selected BCR patch: {e}"))
@@ -31,35 +30,32 @@ pub(super) fn apply(
     if !crate::runtime::repository_root_io::unchanged(&before, &root.lstat(path).map_err(fail)?) {
         return Err(fail("source changed"));
     }
-    let parent = path.parent().unwrap_or(Path::new(""));
-    let mut staged = None;
-    for index in 0..8192 {
-        if !active() {
-            return Err(fail("cancelled"));
-        }
-        let name = parent.join(format!(".slug-source-patch-{index:04x}"));
-        match root.open_write_regular(&name, WriteMode::CreateNew) {
-            Ok(file) => {
-                staged = Some((name, file));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(fail(e)),
-        }
-    }
-    let (name, mut output) = staged.ok_or_else(|| fail("temporary name limit"))?;
+    let (name, mut output) = root
+        .stage_regular_replacement(
+            path,
+            ".slug-source-patch-",
+            || active().then_some(()).ok_or_else(|| fail("cancelled")),
+            fail,
+        )?
+        .ok_or_else(|| fail("temporary name limit"))?;
     // Any error discards the entire private generation. No staged path escapes.
     let input = root.open_read_regular(path).map_err(fail)?;
     stream(input, hunks, active, |bytes| {
         source_service::write_counted(&mut output, bytes, active, scope).map_err(fail)
     })?;
-    if !crate::runtime::repository_root_io::unchanged(&before, &root.lstat(path).map_err(fail)?) {
-        return Err(fail("source changed"));
-    }
     root.chmod_regular(&output, (before.st_mode & 0o7777) as u32)
         .map_err(fail)?;
     output.flush().map_err(fail)?;
-    root.replace_regular(&name, path, &output).map_err(fail)
+    if !active() {
+        return Err(fail("cancelled"));
+    }
+    if !root
+        .replace_regular(&name, path, &output, &before)
+        .map_err(fail)?
+    {
+        return Err(fail("source changed"));
+    }
+    Ok(())
 }
 fn stream(
     file: File,

@@ -16,6 +16,7 @@ use std::io::Read;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::path::PathBuf;
 
 use sha2::Digest;
 use sha2::Sha256;
@@ -735,16 +736,56 @@ impl<'root> RootIo<'root> {
         Ok(())
     }
 
-    /// Commit a privately staged regular replacement. Both names are walked
-    /// without following links; caller retains the exact staged file handle.
-    pub fn replace_regular(&self, staged: &Path, target: &Path, file: &File) -> io::Result<()> {
+    /// Allocate a fresh inode in the private root. Root-level staging keeps
+    /// the temporary name independent of the target's path length and depth.
+    /// All existing node kinds occupy a slot. Failed callers discard the root.
+    pub(super) fn stage_regular_replacement<E>(
+        &self,
+        target: &Path,
+        prefix: &str,
+        check: impl Fn() -> Result<(), E>,
+        io_error: impl Fn(io::Error) -> E,
+    ) -> Result<Option<(PathBuf, File)>, E> {
+        for index in 0..8192 {
+            check()?;
+            let name = PathBuf::from(format!("{prefix}{index:04x}"));
+            if name == target {
+                continue;
+            }
+            match self.lstat(&name) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(error)),
+            }
+            match self.open_write_regular(&name, WriteMode::CreateNew) {
+                Ok(file) => return Ok(Some((name, file))),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Commit the exact staged inode if the target still has its prior frame.
+    /// Check both names relative to the same FDs used by the rename.
+    pub(super) fn replace_regular(
+        &self,
+        staged: &Path,
+        target: &Path,
+        file: &File,
+        expected: &libc::stat,
+    ) -> io::Result<bool> {
         let opened = self.check_regular(file)?;
         let (from_parent, from) = self.parent(staged)?;
         let (to_parent, to) = self.parent(target)?;
         if !unchanged(&opened, &linux::lstat(&from_parent, from)?) {
             return Err(stale());
         }
-        self.check_regular_metadata(&linux::lstat(&to_parent, to)?)?;
+        let current = linux::lstat(&to_parent, to)?;
+        if !unchanged(expected, &current) {
+            return Ok(false);
+        }
+        self.check_regular_metadata(&current)?;
         linux::rename(&from_parent, from, &to_parent, to)?;
         let moved = linux::stat(file)?;
         if opened.st_dev != moved.st_dev
@@ -755,7 +796,7 @@ impl<'root> RootIo<'root> {
         {
             return Err(stale());
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Remove the named file/link itself; never follow its literal target.

@@ -55,8 +55,8 @@ still reaches the deadline, and the wakeup candidate has an intermittent
 refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 With General enabled for diagnosis, mounted tool views and shared epoch credit
-clear the earlier write and publication refusals. Cquery reaches a Source
-allocation refusal.
+clear earlier resource refusals. Full self-query still reaches the 2 GiB Source
+write limit or work deadline.
 [Epoch transition receipt](./slug-v2-subplans/wp1225-native-epoch-transition-2026-11-30.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.

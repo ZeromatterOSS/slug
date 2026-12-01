@@ -1,0 +1,74 @@
+{
+  "base": "eb3bc5dec",
+  "class": "Slug-native rooted complete replacement for Source overlays and BCR patches",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_helper_sha256": "5c79f92b5797f3e5f55642d9edffd961ce494053ec6cd279e18589dd25cf9c9b",
+  "ordinary_tests": {
+    "root_io": 19,
+    "patch": 11,
+    "placement": 8,
+    "bcr": 23
+  },
+  "installed_tests": 3,
+  "private_overlay_probe": {
+    "scope": "Standalone O3 probe compiled the actual RootIo source. Installed tests exercise the existing read-only composition and Source lifecycle.",
+    "new_output_allocation_bytes": 4096,
+    "in_place_open": "ENOSPC",
+    "staged_replacement": "occupied slot skipped, stale frame refused, exact staged inode installed",
+    "other_view_unchanged": true
+  },
+  "configured_diagnostic": {
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "elapsed_ms": 27217,
+    "exit": 101,
+    "scope": "Local fixture enables General and verified decoded replay. Stock helper, work clock and Source limits apply.",
+    "result": "Locked Query and Generate passed. Configured self-query stopped at WorkDeadline."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "rooted-replacement.ihcUYp/preflight.stdout": [
+      57,
+      "87d8d3509c890cf6b31ab94fca767c0c6d71de592cdf40a98e83d2d3c724dff9"
+    ],
+    "rooted-replacement.ihcUYp/root_io.stdout": [
+      2308,
+      "786e6f1ebbbe0185725402058f6cd0a431ada1c850bdd31a54f60b2aba40d987"
+    ],
+    "rooted-replacement.ihcUYp/patch.stdout": [
+      1450,
+      "23bd25d73ba02e8015752d249833f33df78b3357a97389f9075068b3483c5a1e"
+    ],
+    "rooted-replacement.ihcUYp/placement.stdout": [
+      1378,
+      "fd8c313b52bf8de3fae2e68bd7897d32cb37bc33ade856cfa8b2cdf8b073efcd"
+    ],
+    "rooted-replacement.ihcUYp/bcr.stdout": [
+      3037,
+      "28c15bd4640dd1256d8d12db037a76f5c9de113dc00374878cfb1a652b9f6b13"
+    ],
+    "rooted-replacement.ihcUYp/installed_selected_runtime_composes_two_sealed_layers.stdout": [
+      261,
+      "35cd02b9971d92ed5e1098169e5e3c931740f8c443251fccf16b99391017d4c3"
+    ],
+    "rooted-replacement.ihcUYp/native_source_global_freeze_refuses_a_live_original_writer.stdout": [
+      252,
+      "594c3b3a9c6b7f980309f709349462d423f1bb4250e55446e03445fd62f5c71e"
+    ],
+    "rooted-replacement.ihcUYp/native_small_source_contraction_keeps_original_identity_old_debit_until_reap_and_last_reader.stdout": [
+      286,
+      "8872abb6cd4a4932bac101a59e19a2361064b41cfefc6dcefd733d213f4bcb97"
+    ],
+    "rooted-replacement.ihcUYp/layered-root-io.stdout": [
+      903,
+      "69e369cc08c99a38e4cea88a9fc5c0dabc7bee341dd68c731a6eff31c8bff420"
+    ],
+    "pinned/configured-shared-rooted-replacement.stdout": [
+      809,
+      "fbc4a38d4197cdddfbb1479ec18284134a4121ffc11255faf01a4e7403e09c5f"
+    ],
+    "pinned/configured-shared-rooted-replacement.stderr": [
+      414,
+      "ec7060515bc88c904a38ebc64b546043945de24b5273d8c97be0802607b04522"
+    ]
+  }
+}
