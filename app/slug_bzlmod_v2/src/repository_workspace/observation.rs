@@ -118,6 +118,94 @@ impl RepositoryWorkspaceContextInputKey {
             }
         })
     }
+
+    /// Published observations depend on the request and their exact slot.
+    /// Current observations also require the live writer lease.
+    pub async fn observe_transcript(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        demand: &RepositoryWorkspaceReservationDemand,
+    ) -> anyhow::Result<Arc<RepositoryWorkspaceTranscriptObservation>> {
+        let opaque = ctx.compute_opaque(self).await?;
+        let Some((workspace, request_lease, limits)) =
+            ctx.projection(&opaque, &WorkspaceRequestProjection)??
+        else {
+            return self.observe(ctx).await?.transcript(ctx, demand).await;
+        };
+        let input = versioned_input::observe(
+            &RepositoryWorkspaceTranscriptInputKey::new(demand.key().clone()),
+            ctx,
+        )
+        .await?;
+        let context = if let Some(published) = input
+            .as_ref()
+            .filter(|input| input.publication_request.is_some())
+        {
+            Arc::new(RepositoryWorkspaceContext {
+                workspace,
+                lease: published.transcript.reservation().lease(),
+                request_lease,
+                limits,
+            })
+        } else {
+            self.observe(ctx).await?.context().clone()
+        };
+        Ok(RepositoryWorkspaceTranscriptObservation::from_input(
+            context, demand, input,
+        )?)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
+struct WorkspaceRequestProjection;
+
+impl fmt::Display for WorkspaceRequestProjection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("repository-workspace-request")
+    }
+}
+
+impl ProjectionKey for WorkspaceRequestProjection {
+    type DeriveFromKey = RepositoryWorkspaceContextInputKey;
+    type Value = Result<
+        Option<(
+            NormalizedAbsolutePath,
+            NonZeroU64,
+            RepositoryWorkspaceRetentionLimits,
+        )>,
+        RepositoryWorkspaceError,
+    >;
+
+    fn compute(
+        &self,
+        value: &versioned_input::VersionedInput<RepositoryWorkspaceContextInput>,
+        _: &DiceProjectionComputations,
+    ) -> Self::Value {
+        match value
+            .as_ref()
+            .map_err(|_| RepositoryWorkspaceError::Revoked)?
+        {
+            RepositoryWorkspaceContextInput::LegacyEpoch => Ok(None),
+            RepositoryWorkspaceContextInput::Scoped(context) => context
+                .as_ref()
+                .map(|context| {
+                    Some((
+                        context.workspace.clone(),
+                        context.request_lease,
+                        context.limits,
+                    ))
+                })
+                .map_err(Clone::clone),
+        }
+    }
+
+    fn equality(a: &Self::Value, b: &Self::Value) -> bool {
+        a == b
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        value.is_ok()
+    }
 }
 
 impl fmt::Display for RepositoryWorkspaceContextInputKey {
@@ -362,6 +450,7 @@ impl ProjectionKey for RepositoryWorkspaceContextProjection {
 pub struct RepositoryWorkspaceTranscriptObservation {
     context: Arc<RepositoryWorkspaceContext>,
     transcript: Option<RepositoryWorkspaceTranscript>,
+    published: bool,
 }
 impl RepositoryWorkspaceTranscriptObservation {
     pub fn from_epoch(
@@ -373,6 +462,7 @@ impl RepositoryWorkspaceTranscriptObservation {
         Ok(Arc::new(Self {
             context,
             transcript,
+            published: false,
         }))
     }
     fn from_input(
@@ -391,11 +481,17 @@ impl RepositoryWorkspaceTranscriptObservation {
         }
         Ok(Arc::new(Self {
             context,
+            published: input
+                .as_ref()
+                .is_some_and(|input| input.publication_request.is_some()),
             transcript: input.map(|input| input.transcript),
         }))
     }
     pub fn context(&self) -> &Arc<RepositoryWorkspaceContext> {
         &self.context
+    }
+    pub fn is_published(&self) -> bool {
+        self.published
     }
     /// Requests reconstructed from this exact transcript are UNADMITTED. Core
     /// must check its actual full command epoch before any new native effect.

@@ -1,0 +1,80 @@
+{
+  "base": "425c24090",
+  "class": "Slug-native request-scoped reuse of sealed repository observations",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "The same published DICE observation survives a writer change without a consumer recompute. A stale live slot and a published slot from a different request refuse. Loading reuses this authenticated context for Label sources and refuses a new operation beyond the sealed transcript. Installed configured Archive and Process replay, selected generator handoff and rollback pass.",
+  "boundary": "The full pinned configured graph and timing parity remain open.",
+  "tests": {
+    "ordinary_core": 95,
+    "pure": {
+      "slug_bzlmod_v2": 4,
+      "slug_loading_v2": 22
+    },
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "layered-adopted-reader",
+      "layered-process-quota",
+      "layered-seal-pair",
+      "original-general-rule",
+      "process-cancellation",
+      "selected-borrowed-regression",
+      "selected-writer-cquery",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "ff9657d93680b585f9abdaf0de7a3f9992e5048f60d29780278d4b4ed4aeab89",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "sealed-request-context.j6OV2N/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "sealed-request-context.j6OV2N/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "sealed-request-context.j6OV2N/pure-profiles.json": [
+      323,
+      "5148ed9b673cc1e3541988fcf2ee2969e89c6d9ff18aeb9ac6d3af581bc48848"
+    ],
+    "sealed-request-context.j6OV2N/slug_bzlmod_v2.stdout": [
+      595,
+      "afa21060dfdc7c1e997039f5977e8c6648be50171848162dbc7aecc3df11a993"
+    ],
+    "sealed-request-context.j6OV2N/slug_loading_v2.stdout": [
+      3365,
+      "b1170e7960eded25f26a296ce7a1b1f9404f6d8fb2baf14010ea97cd6db7fb76"
+    ],
+    "sealed-request-context.j6OV2N/selected-writer-cquery.stdout": [
+      257,
+      "876a91705cbeaf965858fd3acdeee409692d673a5d24a0fb4105910776c1fa8d"
+    ],
+    "sealed-request-context.j6OV2N/configured-archive-stages.stdout": [
+      240,
+      "3b9f05e3a9bed3a8514502a50d7ee5f65588441030e4f85f591115eac22a9b68"
+    ],
+    "sealed-request-context.j6OV2N/staged-process.stdout": [
+      240,
+      "f7d7c84fef60392290a076affddd75fbd7c1f693ac1b72eecd85d4ae4743c2fd"
+    ],
+    "sealed-request-context.j6OV2N/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ],
+    "sealed-request-context.j6OV2N/passed-slots.json": [
+      370,
+      "252ba16a85c0a1a2707b0d611b4ad9db3c63e88f3e9a70205ad677bcda1b16b4"
+    ],
+    "sealed-request-context.j6OV2N/passed-pure.json": [
+      45,
+      "b4ba03501464bea44f7aa9124a807c96fe4311ee13aff303d6bd11d32cb7f4fb"
+    ]
+  }
+}

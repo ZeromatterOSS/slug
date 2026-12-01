@@ -187,6 +187,10 @@ impl RepositoryRuleInvocationInput {
         self
     }
 
+    pub(crate) fn workspace_context(&self) -> Option<&Arc<slug_bzlmod_v2::RepositoryWorkspaceContext>> {
+        self.workspace.as_ref().map(workspace::WorkspaceInput::context)
+    }
+
     pub(crate) fn has_workspace(&self) -> bool {
         self.workspace.is_some()
     }

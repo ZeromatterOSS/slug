@@ -42,6 +42,7 @@ use slug_bzlmod_v2::RepositoryFilesystemTranscript;
 use slug_bzlmod_v2::RepositoryHostInputTransaction;
 use slug_bzlmod_v2::RepositoryLabelPathAddress;
 use slug_bzlmod_v2::RepositoryPlatformKey;
+use slug_bzlmod_v2::RepositoryWorkspaceContext;
 use slug_bzlmod_v2::RootPackageBzlTarget;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_bzlmod_v2::SourcePreparationOutcome;
@@ -922,6 +923,7 @@ async fn resolve_repository_label_path(
     key: &HostSelectedRepositoryFileEffectKey,
     certificate: &Arc<HostSelectedExtensionOwnerCertificate>,
     address: RepositoryLabelPathAddress,
+    context: Option<&Arc<RepositoryWorkspaceContext>>,
     mode: EffectMode,
     observations: PathObservationEpoch,
 ) -> Result<
@@ -934,8 +936,6 @@ async fn resolve_repository_label_path(
     ),
     EffectDriver,
 > {
-    let context = general::fence(ctx, key).await?;
-    let context = context.as_ref().map(|input| input.context());
     let (route, observations) = if address.repo().is_root() {
         (None, observations)
     } else {
@@ -1213,15 +1213,17 @@ async fn resolve_repository_source(
     key: &HostSelectedRepositoryFileEffectKey,
     certificate: &Arc<HostSelectedExtensionOwnerCertificate>,
     address: &RepositoryLabelPathAddress,
+    context: Option<&Arc<RepositoryWorkspaceContext>>,
     mode: EffectMode,
     observations: PathObservationEpoch,
 ) -> Result<(Arc<[u8]>, PathObservationEpoch), EffectDriver> {
-    if let Some(context) = general::fence(ctx, key).await? {
+    if let Some(context) = context {
         let ((path, binding), observations) = resolve_repository_label_path(
             ctx,
             key,
             certificate,
             address.clone(),
+            Some(context),
             mode,
             observations,
         )
@@ -1239,7 +1241,7 @@ async fn resolve_repository_source(
                     observations.dupe(),
                 )
             })?,
-            context.context().clone(),
+            context.clone(),
             mode,
             observations,
         )
@@ -1644,15 +1646,7 @@ async fn compute_effect(
             match general::reservation(ctx, key, context, &certificate, &repository, &observations)
                 .await
             {
-                Ok((demand, observed)) if observed.context() == context.context() => {
-                    Some((demand, observed))
-                }
-                Ok(_) => {
-                    return complete_effect_error(
-                        host_input_error(&certificate, key.ordinal, "workspace context changed"),
-                        observations,
-                    );
-                }
+                Ok((demand, observed)) => Some((demand, observed)),
                 Err(outcome) => return outcome,
             }
         }
