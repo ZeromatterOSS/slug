@@ -384,7 +384,11 @@ Mixed batches keep whole-batch preflight and the post-I/O association check.
 [File replay][file-replay] compares path, mode and full bytes before sharing the
 recorded body. Request and predecessor checks still run. The pinned query
 reuses 1,927 bodies covering 835,763 bytes during configured evaluation and
-reaches the work deadline with the optional stage observer disabled.
+reaches the work deadline with the optional stage observer disabled. The
+[O3 preparation census][query-preparation] finds six distinct initial XZ
+inputs and five later replays. The unsampled gate run reaches configured
+evaluation with no provider row before the deadline. Complete the provider
+comparison on the same command clock before measuring comparative timings.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -461,6 +465,7 @@ reaches the work deadline with the optional stage observer disabled.
 [writable-inodes]: wp1225-projected-archive-writable-inodes.json
 [physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [file-replay]: wp1225-file-replay-body-reuse.json
+[query-preparation]: wp1225-pinned-query-preparation.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

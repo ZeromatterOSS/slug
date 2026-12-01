@@ -24,7 +24,10 @@ Semver backing refusal. [Projected upper composition][writable-inodes] clears
 the later `smallvec` write. The [configured frontier][configured-frontier]
 has a Bazel provider reference. [Physical path batches][physical-demand-roots]
 check requested root associations. [Exact File replay][file-replay] shares the
-recorded body. Configured graph parity remains open.
+recorded body. The [latest O3 gate run][query-preparation] passed locked Query
+and Generate, then reached the work deadline without a configured provider
+row. Compare that row with the pinned Bazel 9.2 reference before comparative
+timing.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -180,6 +183,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [writable-inodes]: wp1225-projected-archive-writable-inodes.json
 [physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [file-replay]: wp1225-file-replay-body-reuse.json
+[query-preparation]: wp1225-pinned-query-preparation.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json

@@ -1,0 +1,100 @@
+{
+  "base": "b823dc5ed79d9c768c6ff940fba80bdec0a7bdeb",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "reference": "wp1225-pinned-configured-frontier.json",
+  "protected_checks": "wp1225-file-replay-body-reuse.json",
+  "scope": "Unchanged pinned Stage 16 fixture and local Git mirror, original 27-second work and 3-second cleanup clock and native caps. Locked nightly-2025-09-14 release opt_level 3 with test-only instrumentation.",
+  "unsampled_correctness_run": {
+    "selected": 1,
+    "passed": 0,
+    "terminal": "SourceService(WorkDeadline)",
+    "query": "Locked Query succeeded.",
+    "generate": "Exited zero with 903 captured entries.",
+    "configured_provider_rows": 0,
+    "completed_graph_attempts": 1057,
+    "phase_us_from_command_start": {
+      "prepare_query": 10871152,
+      "execute_generate": 13401356,
+      "begin_configured_query": 13402548,
+      "finish_configured_query": 27260215
+    },
+    "peaks": {
+      "peak_retained_bytes": 393436200,
+      "peak_native_fds": 427,
+      "peak_backing_bytes": 7930855424
+    }
+  },
+  "preparation_diagnostics": {
+    "initial_xz_distinct_inputs": 6,
+    "initial_xz_final_cumulative_decoded_bytes": 820514816,
+    "initial_xz_total_extract_us": 4288312,
+    "first_tool_capture_us": 2968141,
+    "later_xz_replays": 5,
+    "later_xz_new_inputs": 1,
+    "flat_perf": {
+      "frequency_hz": 199,
+      "preparation_samples": 1774,
+      "lzma_decode_samples": 713,
+      "stop": "Helper stage 21 errno 1 after preparation."
+    },
+    "stack_perf": {
+      "frequency_hz": 49,
+      "preparation_samples": 385,
+      "lzma_decode_samples": 178,
+      "stop": "Recorder reached its configured size limit after locked generation and Git adoption. Most preparation callers did not unwind."
+    }
+  },
+  "gate": "Compare the configured Slug provider with the pinned Bazel 9.2 row on the original command clock before comparative timing or activation.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-query-preparation.oSxbTP",
+  "raw": {
+    "archives/stage16/phase-target-16.stderr": [
+      5556,
+      "4dfd9ec3c770c84bd87c1399e8514cf87a661cf8aed99758c098158756ef9319"
+    ],
+    "archives/stage16/phase-target-16.stdout": [
+      809,
+      "6517b95f93bcf5d6ae25a43ad11f1cc18298f9c85c7d5a37f95ee20c6ddbcaf3"
+    ],
+    "archives/stage16/phase-target-16.json": [
+      750,
+      "e1af92963c722ba36278dc15b461c18009114d33cafbd0577fc07773dee66678"
+    ],
+    "profile/stage16/phase-target-16.stderr": [
+      1086,
+      "17f1afe8fdbbe9bbb25854161d26b9aff2cb2b7662e5e3e0460f6c1450ea8cb1"
+    ],
+    "profile/stage16/phase-target-16.stdout": [
+      570,
+      "5f511e0fa303840900d0b1d782c7ac27fa298dc6cd44aa5cc3c547d02948ea8c"
+    ],
+    "profile/stage16/phase-target-16.json": [
+      750,
+      "5ed153e0e719b0d81dd74e7584c9fb88c3300ba012103edb888bd733f238bfb7"
+    ],
+    "stacks/stage16/phase-target-16.stderr": [
+      1257,
+      "29dfab7c3754f5d8b6a6823ad193cc2e04dc0322b08e442af8963f6266d1da6b"
+    ],
+    "stacks/stage16/phase-target-16.stdout": [
+      555,
+      "55674fa1ffc337d031a9d8465d0fa9696acaf19dc7f551e9bf07e943a4e83a59"
+    ],
+    "stacks/stage16/phase-target-16.json": [
+      750,
+      "556bc8bd97aa4abbd00850d55f2b340c023d27e1bd1c8f9176af062ec07c188a"
+    ],
+    "archives/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ],
+    "preparation-leaves.json": [
+      4345,
+      "037df600edd699e76844ad39686e7adf04d24cc432f3e8b5cf820c00e84b2446"
+    ],
+    "preparation-stacks.json": [
+      2008,
+      "a214dae847a4e2e0c7b33daf9dbf4f3ae849ad82e7161f19bd69899165ecdbf7"
+    ]
+  }
+}
