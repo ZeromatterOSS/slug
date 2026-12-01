@@ -11,14 +11,18 @@ use super::materialization;
 pub(super) trait ArchiveDestination {
     fn validate_root(&self) -> Result<(), ArchiveMaterializationError>;
     fn ensure_directory(&self, relative: &str) -> Result<(), ArchiveMaterializationError>;
-    fn open_regular(&self, relative: &str) -> Result<File, ArchiveMaterializationError>;
+    fn write_regular(
+        &self,
+        relative: &str,
+        active: &dyn Fn() -> bool,
+        write: &mut dyn FnMut(&mut File) -> Result<(), ArchiveMaterializationError>,
+    ) -> Result<(), ArchiveMaterializationError>;
     fn set_mode(
         &self,
         relative: &str,
         file: &File,
         mode: u32,
     ) -> Result<(), ArchiveMaterializationError>;
-    fn completed_regular(&self, _relative: &str, _file: &File) {}
     fn admit_file_size(&self, _size: u64) -> Result<(), ArchiveMaterializationError> {
         Ok(())
     }
@@ -47,16 +51,24 @@ impl ArchiveDestination for PathDestination<'_> {
         )
     }
 
-    fn open_regular(&self, relative: &str) -> Result<File, ArchiveMaterializationError> {
+    fn write_regular(
+        &self,
+        relative: &str,
+        _active: &dyn Fn() -> bool,
+        write: &mut dyn FnMut(&mut File) -> Result<(), ArchiveMaterializationError>,
+    ) -> Result<(), ArchiveMaterializationError> {
         let parent = ensure_parent(self.0, relative)?;
         let path = parent.join(relative.rsplit('/').next().unwrap_or(relative));
         admit_regular_target(&path, relative)?;
-        OpenOptions::new()
+        let mut file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .open(&path)
-            .map_err(|error| materialization(format!("opening generated file {relative}: {error}")))
+            .map_err(|error| {
+                materialization(format!("opening generated file {relative}: {error}"))
+            })?;
+        write(&mut file)
     }
 
     fn set_mode(
@@ -77,8 +89,26 @@ pub(in crate::runtime) trait RootedArchiveWrites {
 
 #[cfg(target_os = "linux")]
 pub(super) struct RootedDestination<'a, 'root> {
-    pub(super) root: &'a crate::runtime::repository_root_io::RootIo<'root>,
-    pub(super) writes: Option<&'a dyn RootedArchiveWrites>,
+    root: &'a crate::runtime::repository_root_io::RootIo<'root>,
+    writes: Option<&'a dyn RootedArchiveWrites>,
+    replacement: crate::runtime::repository_root_io::RegularReplacement,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a, 'root> RootedDestination<'a, 'root> {
+    pub(super) fn new(
+        root: &'a crate::runtime::repository_root_io::RootIo<'root>,
+        writes: Option<&'a dyn RootedArchiveWrites>,
+    ) -> Result<Self, ArchiveMaterializationError> {
+        let replacement = root.regular_replacement().map_err(|error| {
+            materialization(format!("inspecting rooted archive filesystem: {error}"))
+        })?;
+        Ok(Self {
+            root,
+            writes,
+            replacement,
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -100,7 +130,12 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
             })
     }
 
-    fn open_regular(&self, relative: &str) -> Result<File, ArchiveMaterializationError> {
+    fn write_regular(
+        &self,
+        relative: &str,
+        active: &dyn Fn() -> bool,
+        write: &mut dyn FnMut(&mut File) -> Result<(), ArchiveMaterializationError>,
+    ) -> Result<(), ArchiveMaterializationError> {
         let path = Path::new(relative);
         if let Some(parent) = path
             .parent()
@@ -112,19 +147,22 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
                 ))
             })?;
         }
-        let file = self
-            .root
-            .open_write_regular(
-                path,
-                crate::runtime::repository_root_io::WriteMode::ReplaceRegular,
-            )
-            .map_err(|error| {
-                materialization(format!("opening rooted archive file {relative}: {error}"))
-            })?;
+        let file = self.root.write_complete_regular(
+            path,
+            self.replacement,
+            active,
+            |error| materialization(format!("placing rooted archive file {relative}: {error}")),
+            |file| {
+                if let Some(writes) = self.writes {
+                    writes.opened(relative);
+                }
+                write(file)
+            },
+        )?;
         if let Some(writes) = self.writes {
-            writes.opened(relative);
+            writes.completed(relative, &file);
         }
-        Ok(file)
+        Ok(())
     }
 
     fn set_mode(
@@ -136,12 +174,6 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
         self.root.chmod_regular(file, mode).map_err(|error| {
             materialization(format!("setting rooted archive mode {relative}: {error}"))
         })
-    }
-
-    fn completed_regular(&self, relative: &str, file: &File) {
-        if let Some(writes) = self.writes {
-            writes.completed(relative, file);
-        }
     }
 
     fn admit_file_size(&self, size: u64) -> Result<(), ArchiveMaterializationError> {

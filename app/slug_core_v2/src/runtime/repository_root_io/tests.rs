@@ -61,7 +61,11 @@ fn renamed_root_and_foreign_display_preserve_actual_reads_and_mutations() {
         &|| true,
     )
     .unwrap();
-    assert_eq!(io.lstat(Path::new("data")).unwrap().st_ino, inode);
+    let written_inode = io.lstat(Path::new("data")).unwrap().st_ino;
+    match io.regular_replacement().unwrap() {
+        RegularReplacement::InPlace => assert_eq!(written_inode, inode),
+        RegularReplacement::Staged => assert_ne!(written_inode, inode),
+    }
     assert_eq!(read(&io, "data"), b"next");
     let capture = io.digest_file(Path::new("data"), &|| true).unwrap();
     assert_eq!(capture.digest, <[u8; 32]>::from(Sha256::digest(b"next")));

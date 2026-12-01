@@ -25,6 +25,188 @@ fn limits() -> RootIoLimits {
 }
 
 #[test]
+#[ignore = "requires an unprivileged Linux user and mount namespace with overlayfs"]
+fn native_layered_archive_and_file_writes_avoid_lower_copy_up() {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::Instant;
+
+    use nix::mount::MsFlags;
+    use nix::mount::mount;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::repository_root_io::WriteMode;
+
+    const PRIVATE_ROOT: &str = "SLUG_LAYERED_ARCHIVE_TEST_ROOT";
+    let Some(private_root) = std::env::var_os(PRIVATE_ROOT) else {
+        let fixture = tempfile::tempdir().unwrap();
+        let (_, harness_module) = module_path!().split_once("::").unwrap();
+        let test =
+            format!("{harness_module}::native_layered_archive_and_file_writes_avoid_lower_copy_up");
+        let status = Command::new("/usr/bin/unshare")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "--propagation",
+                "private",
+                "--",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", &test])
+            .env(PRIVATE_ROOT, fixture.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(fixture.path().join("verified").is_file());
+        return;
+    };
+    let private_root = PathBuf::from(private_root);
+    let lower = private_root.join("lower");
+    let scratch = private_root.join("scratch");
+    let view = private_root.join("view");
+    let peer = private_root.join("peer");
+    for path in [&lower, &scratch, &view, &peer] {
+        fs::create_dir(path).unwrap();
+    }
+    let confined = MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    mount(
+        Some("tmpfs"),
+        &lower,
+        Some("tmpfs"),
+        confined,
+        Some("size=1m,nr_inodes=64"),
+    )
+    .unwrap();
+    let old = vec![0x57; 128 * 1024];
+    fs::create_dir(lower.join("bin")).unwrap();
+    for name in ["bin/archive", "body", "short"] {
+        fs::write(lower.join(name), &old).unwrap();
+    }
+    mount(
+        None::<&str>,
+        &lower,
+        None::<&str>,
+        confined | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY,
+        None::<&str>,
+    )
+    .unwrap();
+    mount(
+        Some("tmpfs"),
+        &scratch,
+        Some("tmpfs"),
+        confined,
+        Some("size=32k,nr_inodes=64"),
+    )
+    .unwrap();
+    for (index, mountpoint) in [&view, &peer].into_iter().enumerate() {
+        let upper = scratch.join(format!("upper{index}"));
+        let work = scratch.join(format!("work{index}"));
+        fs::create_dir(&upper).unwrap();
+        fs::create_dir(&work).unwrap();
+        let options = format!(
+            "userxattr,xino=on,lowerdir={},upperdir={},workdir={}",
+            lower.display(),
+            upper.display(),
+            work.display()
+        );
+        mount(
+            Some("overlay"),
+            mountpoint,
+            Some("overlay"),
+            confined,
+            Some(options.as_str()),
+        )
+        .unwrap();
+    }
+    let upper = scratch.join("upper0");
+
+    let fd = File::open(&view).unwrap();
+    let root = RootIo::new(&fd, limits()).unwrap();
+    let archive = Path::new("bin/archive");
+    let error = root
+        .open_write_regular(archive, WriteMode::ReplaceRegular)
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+    let format = GeneratedRepositoryArchiveFormat::TarGz;
+    let replacement = b"new archive";
+    let capture = archive_with_format(format, |tar| {
+        append_entry(
+            tar,
+            "pkg/bin/archive",
+            tar::EntryType::Regular,
+            0o755,
+            replacement,
+        );
+    });
+    let work = Instant::now() + Duration::from_secs(3);
+    let scope = SourceServiceScope::new_for_test(
+        NormalizedAbsolutePath::new("/workspace").unwrap(),
+        work,
+        work + Duration::from_secs(1),
+        SourceServiceLimits {
+            written_bytes: replacement.len() as u64,
+            ..SourceServiceLimits::default()
+        },
+    )
+    .unwrap();
+    let mut decoded = 0;
+    extract_generated_archive_at(
+        capture.as_file(),
+        &root,
+        "pkg",
+        format,
+        &|| true,
+        &mut decoded,
+        Some(&scope),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(scope.snapshot().written_bytes, replacement.len() as u64);
+    assert_eq!(scope.snapshot().decoded_bytes, decoded);
+    assert!(decoded > replacement.len() as u64);
+    root.write_file_chunks(
+        Path::new("body"),
+        8,
+        0o640,
+        WriteMode::ReplaceRegular,
+        &|| true,
+        |put| put(b"new body"),
+    )
+    .unwrap();
+    for (name, body, mode) in [
+        ("bin/archive", b"new archive".as_slice(), 0o755),
+        ("body", b"new body".as_slice(), 0o640),
+    ] {
+        assert_eq!(fs::read(view.join(name)).unwrap(), body);
+        assert_eq!(fs::metadata(view.join(name)).unwrap().mode() & 0o777, mode);
+        assert_eq!(fs::metadata(upper.join(name)).unwrap().blocks() * 512, 4096);
+        assert_eq!(fs::read(peer.join(name)).unwrap(), old);
+    }
+    assert_eq!(
+        fs::metadata(view.join("bin/archive")).unwrap().mtime(),
+        1_600_000_000
+    );
+    assert_eq!(fs::read_dir(&upper).unwrap().count(), 2);
+    assert!(
+        root.write_file_chunks(
+            Path::new("short"),
+            2,
+            0o644,
+            WriteMode::ReplaceRegular,
+            &|| true,
+            |put| put(b"x"),
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(view.join("short")).unwrap(), old);
+    assert!(!upper.join("short").exists());
+    fs::write(private_root.join("verified"), []).unwrap();
+}
+
+#[test]
 fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_tree() {
     for format in [
         GeneratedRepositoryArchiveFormat::TarXz,
@@ -313,10 +495,7 @@ fn rooted_archive_admits_file_size_before_truncation_and_shares_decoded_limits()
     assert_eq!(fs::read(parent.path().join("file")).unwrap(), b"keep");
     small.max_file_bytes = 4;
     let root = RootIo::new(&descriptor, small).unwrap();
-    let destination = RootedDestination {
-        root: &root,
-        writes: None,
-    };
+    let destination = RootedDestination::new(&root, None).unwrap();
     let mut exact = 0;
     extract_with_destination_and_limits(
         capture.as_file(),

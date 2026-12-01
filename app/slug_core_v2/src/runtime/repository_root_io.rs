@@ -66,6 +66,12 @@ pub(super) enum WriteMode {
     ReplaceRegular,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RegularReplacement {
+    InPlace,
+    Staged,
+}
+
 pub(super) struct FileCapture {
     pub metadata: libc::stat,
     pub digest: [u8; 32],
@@ -556,6 +562,72 @@ impl<'root> RootIo<'root> {
         self.open_write_regular_at(&parent, name, mode)
     }
 
+    /// Select the write strategy for an already admitted root FD. Filesystem
+    /// type selects IO behavior only. Mount authority stays with the caller.
+    pub(super) fn regular_replacement(&self) -> io::Result<RegularReplacement> {
+        use nix::sys::statfs::OVERLAYFS_SUPER_MAGIC;
+        use nix::sys::statfs::fstatfs;
+
+        Ok(
+            if fstatfs(self.root)?.filesystem_type() == OVERLAYFS_SUPER_MAGIC {
+                RegularReplacement::Staged
+            } else {
+                RegularReplacement::InPlace
+            },
+        )
+    }
+
+    /// Finish a whole-file write before publishing a private overlay
+    /// replacement. Opening the old overlay inode writable would copy up
+    /// its entire body before the writer could truncate it.
+    pub(super) fn write_complete_regular<E>(
+        &self,
+        relative: &Path,
+        replacement: RegularReplacement,
+        active: &dyn Fn() -> bool,
+        io_error: impl Fn(io::Error) -> E,
+        write: impl FnOnce(&mut File) -> Result<(), E>,
+    ) -> Result<File, E> {
+        check_active(active).map_err(&io_error)?;
+        if matches!(replacement, RegularReplacement::Staged) {
+            match self.lstat(relative) {
+                Ok(before) => {
+                    self.check_regular_metadata(&before).map_err(&io_error)?;
+                    let (name, mut file) = self
+                        .stage_regular_replacement(
+                            relative,
+                            ".slug-repository-write-",
+                            || check_active(active).map_err(&io_error),
+                            &io_error,
+                        )?
+                        .ok_or_else(|| io_error(limit()))?;
+                    write(&mut file)?;
+                    check_active(active).map_err(&io_error)?;
+                    if !self
+                        .replace_regular(&name, relative, &file, &before)
+                        .map_err(&io_error)?
+                    {
+                        return Err(io_error(stale()));
+                    }
+                    return Ok(file);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let mut file = self
+                        .open_write_regular(relative, WriteMode::CreateNew)
+                        .map_err(&io_error)?;
+                    write(&mut file)?;
+                    return Ok(file);
+                }
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        let mut file = self
+            .open_write_regular(relative, WriteMode::ReplaceRegular)
+            .map_err(&io_error)?;
+        write(&mut file)?;
+        Ok(file)
+    }
+
     fn open_write_regular_at(
         &self,
         parent: &File,
@@ -599,33 +671,48 @@ impl<'root> RootIo<'root> {
         let mode = checked_mode(mode)?;
         self.admit_file_size(length)?;
         check_active(active)?;
-        let mut file = self.open_write_regular(relative, write_mode)?;
-        let mut written = 0u64;
-        produce(&mut |chunk| {
-            if chunk.len() > 64 * 1024 {
-                return Err(limit());
-            }
-            let next = written
-                .checked_add(chunk.len() as u64)
-                .filter(|n| *n <= length)
-                .ok_or_else(limit)?;
-            let mut remaining = chunk;
-            while !remaining.is_empty() {
-                check_active(active)?;
-                let count = file.write(remaining)?;
-                if count == 0 {
-                    return Err(io::Error::from(io::ErrorKind::WriteZero));
+        let write = |file: &mut File| -> io::Result<()> {
+            let mut written = 0u64;
+            produce(&mut |chunk| {
+                if chunk.len() > 64 * 1024 {
+                    return Err(limit());
                 }
-                remaining = &remaining[count..];
+                let next = written
+                    .checked_add(chunk.len() as u64)
+                    .filter(|n| *n <= length)
+                    .ok_or_else(limit)?;
+                let mut remaining = chunk;
+                while !remaining.is_empty() {
+                    check_active(active)?;
+                    let count = file.write(remaining)?;
+                    if count == 0 {
+                        return Err(io::Error::from(io::ErrorKind::WriteZero));
+                    }
+                    remaining = &remaining[count..];
+                }
+                written = next;
+                Ok(())
+            })?;
+            check_active(active)?;
+            if written != length {
+                return Err(stale());
             }
-            written = next;
-            Ok(())
-        })?;
-        check_active(active)?;
-        if written != length {
-            return Err(stale());
-        }
-        self.chmod_regular(&file, mode)?;
+            self.chmod_regular(file, mode)
+        };
+        let file = match write_mode {
+            WriteMode::CreateNew => {
+                let mut file = self.open_write_regular(relative, write_mode)?;
+                write(&mut file)?;
+                file
+            }
+            WriteMode::ReplaceRegular => self.write_complete_regular(
+                relative,
+                self.regular_replacement()?,
+                active,
+                io::Error::from,
+                write,
+            )?,
+        };
         let opened = self.check_regular(&file)?;
         if opened.st_size < 0
             || opened.st_size as u64 != length
@@ -644,27 +731,14 @@ impl<'root> RootIo<'root> {
         write_mode: WriteMode,
         active: &dyn Fn() -> bool,
     ) -> io::Result<()> {
-        let mode = checked_mode(mode)?;
-        self.admit_file_size(bytes.len() as u64)?;
-        check_active(active)?;
-        let mut file = self.open_write_regular(relative, write_mode)?;
-        let mut remaining = bytes;
-        while !remaining.is_empty() {
-            check_active(active)?;
-            let length = remaining.len().min(64 * 1024);
-            let count = file.write(&remaining[..length])?;
-            if count == 0 {
-                return Err(io::Error::from(io::ErrorKind::WriteZero));
-            }
-            remaining = &remaining[count..];
-        }
-        check_active(active)?;
-        self.chmod_regular(&file, mode)?;
-        let opened = self.check_regular(&file)?;
-        if !unchanged(&opened, &self.lstat(relative)?) {
-            return Err(stale());
-        }
-        Ok(())
+        self.write_file_chunks(
+            relative,
+            bytes.len() as u64,
+            mode,
+            write_mode,
+            active,
+            |put| bytes.chunks(FILE_READ_BUFFER_BYTES).try_for_each(put),
+        )
     }
 
     /// Install a new literal relative link without following its destination.

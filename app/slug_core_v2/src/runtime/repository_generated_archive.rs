@@ -193,7 +193,7 @@ pub(super) fn extract_generated_archive_at(
 ) -> Result<(), ArchiveMaterializationError> {
     extract_with_destination_and_limits(
         capture,
-        &RootedDestination { root, writes },
+        &RootedDestination::new(root, writes)?,
         strip_prefix,
         format,
         active,
@@ -214,7 +214,7 @@ pub(super) fn extract_replayed_archive_at(
     scope: Option<&Arc<SourceServiceScope>>,
     writes: Option<&dyn RootedArchiveWrites>,
 ) -> Result<(), ArchiveMaterializationError> {
-    let root = RootedDestination { root, writes };
+    let root = RootedDestination::new(root, writes)?;
     check_extraction(
         &root,
         strip_prefix,
@@ -473,14 +473,14 @@ fn extract_tar(
                 EntryKind::Directory => root.ensure_directory(path)?,
                 EntryKind::Regular => {
                     root.admit_file_size(size)?;
-                    let mut output = root.open_regular(path)?;
-                    tar.read_payload(size, Some((&mut output, path)), &mut payload_buffer)?;
-                    output.flush().map_err(|error| {
-                        materialization(format!("flushing generated file {path}: {error}"))
+                    root.write_regular(path, active, &mut |output| {
+                        tar.read_payload(size, Some((output, path)), &mut payload_buffer)?;
+                        output.flush().map_err(|error| {
+                            materialization(format!("flushing generated file {path}: {error}"))
+                        })?;
+                        root.set_mode(path, output, mode | 0o400)?;
+                        set_file_mtime(output, header, path)
                     })?;
-                    root.set_mode(path, &output, mode | 0o400)?;
-                    set_file_mtime(&output, &header, path)?;
-                    root.completed_regular(path, &output);
                 }
             }
         } else if kind == EntryKind::Regular {

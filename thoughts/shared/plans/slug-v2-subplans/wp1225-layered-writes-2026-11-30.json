@@ -1,0 +1,60 @@
+{
+  "base": "1f2184703",
+  "class": "Slug-native rooted whole-file replacement on overlayfs",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_helper_sha256": "b9277be73573c59a42bd487f4a1b8da81a9f88241a50fa562ec69f832beefef8",
+  "ordinary_tests": {
+    "generated": 21,
+    "rooted": 19,
+    "source-replacement": 19
+  },
+  "installed_tests": 4,
+  "native_overlay_test": {
+    "lower_file_bytes": 131072,
+    "upper_capacity_bytes": 32768,
+    "in_place_open": "ENOSPC",
+    "upper_allocation_bytes_per_replacement": 4096,
+    "tar_write_charge_bytes": 11,
+    "checks": "Nested Archive and chunked File paths preserved exact content and mode. Archive preserved mtime and full decoded accounting. Second overlay kept lower bytes. Short input never replaced its lower file."
+  },
+  "qualification_scope": "Private kernel overlay and existing installed helper paths. General layered birth, Process64 and dual seal lifecycle are pending.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-writes.Aw2DvK/final/preflight.stdout": [
+      57,
+      "c9d2f0a30c969a5f1d623aa92078ce2b2b28451eef0ca0173c9058eb80b6d2d3"
+    ],
+    "layered-writes.Aw2DvK/final/generated.stdout": [
+      2918,
+      "7598c849a39a0b7bbeb4594c9f444b164f67b8e3c9e426e612d1aad3f3ddae97"
+    ],
+    "layered-writes.Aw2DvK/final/rooted.stdout": [
+      2308,
+      "eb02becd4fe8fd4527ac83c16ad6043efbf5c43a9fef56ad069ef8a501f3ac31"
+    ],
+    "layered-writes.Aw2DvK/final/source-replacement.stdout": [
+      2712,
+      "83af1f56512bff72ce7cfe80d342397a36097c4ecd26c1947a0bdeb8acbb085d"
+    ],
+    "layered-writes.Aw2DvK/final/native-layered-writers.stdout": [
+      478,
+      "5d7fa304658ea5265149d03576a185b2c886530950f06f40d86a1133b249ff02"
+    ],
+    "layered-writes.Aw2DvK/final/installed-readonly-overlay.stdout": [
+      261,
+      "f7e0249627352842d3beb6504e3ee76fc7e438fce56303e64947c974bd639284"
+    ],
+    "layered-writes.Aw2DvK/final/installed-native-decoder.stdout": [
+      300,
+      "500f6f3110acaba4ec1872993d8dd701121afb9527ff993c2a0825a0afca0bf4"
+    ],
+    "layered-writes.Aw2DvK/final/installed-shared-bodies.stdout": [
+      299,
+      "7e891f381ddda0b1e9313820193da5c3792ad382ef53d22d23ba648a4538e8b5"
+    ],
+    "layered-writes.Aw2DvK/final/installed-starlark-effects.stdout": [
+      260,
+      "5560f1d44c5fb0a2308f9e4dfad6d3ad0b787fe2bb5ee25a41454fb2c924ec1a"
+    ]
+  }
+}

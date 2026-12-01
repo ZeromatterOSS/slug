@@ -153,8 +153,9 @@ and left direct upper writes possible. Freezing the upper also refused these
 writes. Qualify both freezes and last-owner release in the installed lifecycle.
 
 [Rooted replacement][rooted-replacement] unifies Source and patch staging.
-It skips occupied root slots and checks the target frame under the rename FD.
-The O3 proof uses the actual writer, an overlay and installed seal tests.
+Generated Archive and File use [the same staging on overlays][layered-writes].
+The target frame is checked under the rename FD. Native proof covers exact
+decode and write charges, permissions, mtime and peer isolation.
 
 Logical reservations publish empty history and paths without mounts. Bound
 effects and ready terminals take priority over one pending writable root per
@@ -184,6 +185,7 @@ mutations, Process64 and both seals through the installed helper.
 [prefix-writes]: wp1225-prefix-write-accounting-2026-11-30.json
 [rooted-replacement]: wp1225-rooted-replacement-2026-11-30.json
 [deferred-root]: wp1225-deferred-root-2026-11-30.json
+[layered-writes]: wp1225-layered-writes-2026-11-30.json
 
 ## Compatibility and semantic owner
 
