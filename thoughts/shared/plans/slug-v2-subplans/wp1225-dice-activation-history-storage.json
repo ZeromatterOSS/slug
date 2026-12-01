@@ -1,0 +1,48 @@
+{
+  "base": "fd572ca57",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3 with the original 27-second work clock, 3-second cleanup, native caps and serial Archive. The 16-worker run is diagnostic.",
+  "prior_profile": {
+    "configured_samples": 772,
+    "version_retirement_samples": 27
+  },
+  "ownership": "Keep the latest activation transition directly in the keyed table. Only keys with older transitions enter floor pruning. Preserve predecessor lookup, same-version replacement and last live guard retirement.",
+  "ordinary": {
+    "dice": 124,
+    "core": 37,
+    "installed": 3
+  },
+  "pinned": {
+    "1": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "8ee00631b2fcd779fb951b79eda7773d1456c0fb466aaa3878ab829970513818"
+        ],
+        "stderr": [
+          4618,
+          "6a6ca1b6634e4546f50d4e6b56e487784efcbd42381eb44c464484817d72d2a5"
+        ]
+      }
+    },
+    "16": {
+      "exit": 101,
+      "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+      "raw": {
+        "stdout": [
+          809,
+          "c7b4f07d685d88c88dcf0229984822d02d2b9ae6f72b029f971695def3ccbb2b"
+        ],
+        "stderr": [
+          4638,
+          "146177f02c35dcd484c221b6fc31d10f24e76405ca50173fef5784a9e6e2ed73"
+        ]
+      }
+    }
+  },
+  "gate": "Both lanes stop before the accepted CrateInfo comparison."
+}

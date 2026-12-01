@@ -167,6 +167,9 @@
 //! A: This could also be interesting to explore. It's possible that this could resolve all the issues with doing
 //! value-based dep checks.
 
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
+
 use allocative::Allocative;
 use dupe::Dupe;
 
@@ -203,7 +206,10 @@ pub(crate) struct VersionedGraph {
     /// VacantGraphEntries can only be present when no other entries are present for the key at
     /// any version.
     pub(crate) nodes: HashMap<DiceKey, VersionedGraphNode>,
-    activation_history: HashMap<DiceKey, Vec<ActivationTransitionEntry>>,
+    // Keep the common latest-only history inline. Older rows are needed only
+    // while a live transaction can still observe an earlier transition.
+    latest_activation: HashMap<DiceKey, ActivationTransitionEntry>,
+    older_activations: HashMap<DiceKey, Vec<ActivationTransitionEntry>>,
 }
 
 #[derive(Allocative)]
@@ -222,7 +228,8 @@ impl VersionedGraph {
     pub(crate) fn new() -> Self {
         Self {
             nodes: Default::default(),
-            activation_history: Default::default(),
+            latest_activation: Default::default(),
+            older_activations: Default::default(),
         }
     }
 
@@ -419,34 +426,48 @@ impl VersionedGraph {
         &self,
         key: VersionedGraphKey,
     ) -> Option<&ActivationTransition> {
-        let history = self.activation_history.get(&key.k)?;
+        let latest = self.latest_activation.get(&key.k)?;
+        if latest.version <= key.v {
+            return Some(&latest.transition);
+        }
+        let history = self.older_activations.get(&key.k)?;
         let index = history.partition_point(|entry| entry.version <= key.v);
         index.checked_sub(1).map(|index| &history[index].transition)
     }
 
     pub(crate) fn prune_activation_history(&mut self, floor: VersionNumber) {
-        self.activation_history.retain(|_, history| {
+        if self.older_activations.is_empty() {
+            return;
+        }
+        let latest = &self.latest_activation;
+        self.older_activations.retain(|key, history| {
+            if latest[key].version <= floor {
+                return false;
+            }
             let first_after_floor = history.partition_point(|entry| entry.version <= floor);
             let remove = first_after_floor.saturating_sub(1);
             if remove != 0 {
                 history.drain(..remove);
             }
-            !history.is_empty()
+            true
         });
     }
 
     pub(crate) fn clear_activation_history(&mut self) {
-        self.activation_history.clear();
+        self.latest_activation.clear();
+        self.older_activations.clear();
     }
 
     #[cfg(test)]
     pub(crate) fn activation_history_len(&self, key: DiceKey) -> usize {
-        self.activation_history.get(&key).map_or(0, Vec::len)
+        usize::from(self.latest_activation.contains_key(&key))
+            + self.older_activations.get(&key).map_or(0, Vec::len)
     }
 
     #[cfg(test)]
     pub(crate) fn remove_activation_history(&mut self, key: DiceKey) {
-        self.activation_history.remove(&key);
+        self.latest_activation.remove(&key);
+        self.older_activations.remove(&key);
     }
 
     // -----------------------------------------------------------------------------
@@ -510,16 +531,33 @@ impl VersionedGraph {
         key: VersionedGraphKey,
         transition: ActivationTransition,
     ) {
-        let history = self.activation_history.entry(key.k).or_default();
-        match history.binary_search_by_key(&key.v, |entry| entry.version) {
-            Ok(index) => history[index].transition = transition,
-            Err(index) => history.insert(
-                index,
-                ActivationTransitionEntry {
-                    version: key.v,
-                    transition,
-                },
-            ),
+        let row = ActivationTransitionEntry {
+            version: key.v,
+            transition,
+        };
+        match self.latest_activation.entry(key.k) {
+            Entry::Vacant(entry) => {
+                entry.insert(row);
+            }
+            Entry::Occupied(mut entry) => match key.v.cmp(&entry.get().version) {
+                Ordering::Equal => {
+                    entry.insert(row);
+                }
+                Ordering::Greater => {
+                    let previous = entry.insert(row);
+                    self.older_activations
+                        .entry(key.k)
+                        .or_default()
+                        .push(previous);
+                }
+                Ordering::Less => {
+                    let history = self.older_activations.entry(key.k).or_default();
+                    match history.binary_search_by_key(&key.v, |entry| entry.version) {
+                        Ok(index) => history[index] = row,
+                        Err(index) => history.insert(index, row),
+                    }
+                }
+            },
         }
     }
 }
@@ -625,6 +663,7 @@ mod tests {
     use dice_futures::cancellation::CancellationContext;
     use dupe::Dupe;
 
+    use super::ActivationTransition;
     use crate::api::computations::DiceComputations;
     use crate::api::key::InvalidationSourcePriority;
     use crate::api::key::Key;
@@ -641,6 +680,67 @@ mod tests {
     use crate::impls::value::DiceValidValue;
     use crate::impls::value::TrackedInvalidationPaths;
     use crate::versions::VersionNumber;
+
+    #[test]
+    fn prunes_older_activation_transitions_without_losing_the_floor() {
+        let mut graph = VersionedGraph::new();
+        let key = DiceKey { index: 0 };
+        let singleton = DiceKey { index: 1 };
+        let at = |version| VersionedGraphKey::new(VersionNumber::new(version), key);
+        let middle = Arc::new(SeriesParallelDeps::None);
+        let latest = Arc::new(SeriesParallelDeps::None);
+
+        graph.record_activation_transition(at(6), ActivationTransition::Verified(latest.dupe()));
+        graph.record_activation_transition(at(2), ActivationTransition::Verified(middle.dupe()));
+        graph.record_activation_transition(at(4), ActivationTransition::Verified(middle.dupe()));
+        graph.record_activation_transition(at(2), ActivationTransition::Dirty);
+        graph.record_activation_transition(
+            VersionedGraphKey::new(VersionNumber::new(3), singleton),
+            ActivationTransition::Dirty,
+        );
+
+        assert_eq!(graph.activation_history_len(key), 3);
+        assert!(!graph.older_activations.contains_key(&singleton));
+        graph.prune_activation_history(VersionNumber::new(3));
+        assert!(matches!(
+            graph.activation_transition_at(at(3)),
+            Some(ActivationTransition::Dirty)
+        ));
+        assert!(matches!(
+            graph.activation_transition_at(at(4)),
+            Some(ActivationTransition::Verified(deps)) if Arc::ptr_eq(deps, &middle)
+        ));
+        assert!(matches!(
+            graph.activation_transition_at(at(6)),
+            Some(ActivationTransition::Verified(deps)) if Arc::ptr_eq(deps, &latest)
+        ));
+
+        graph.prune_activation_history(VersionNumber::new(5));
+        assert_eq!(graph.activation_history_len(key), 2);
+        assert!(graph.activation_transition_at(at(3)).is_none());
+        graph.record_activation_transition(at(8), ActivationTransition::Dirty);
+        graph.prune_activation_history(VersionNumber::new(6));
+        assert_eq!(graph.activation_history_len(key), 2);
+        assert_eq!(triomphe::Arc::strong_count(&middle), 1);
+        assert!(matches!(
+            graph.activation_transition_at(at(7)),
+            Some(ActivationTransition::Verified(deps)) if Arc::ptr_eq(deps, &latest)
+        ));
+
+        graph.prune_activation_history(VersionNumber::new(8));
+        assert!(graph.older_activations.is_empty());
+        assert_eq!(graph.activation_history_len(singleton), 1);
+        assert_eq!(triomphe::Arc::strong_count(&latest), 1);
+        assert!(matches!(
+            graph.activation_transition_at(at(8)),
+            Some(ActivationTransition::Dirty)
+        ));
+
+        graph.record_activation_transition(at(9), ActivationTransition::Dirty);
+        graph.clear_activation_history();
+        assert!(graph.older_activations.is_empty());
+        assert!(graph.activation_transition_at(at(9)).is_none());
+    }
 
     #[derive(Allocative, Clone, Dupe, Debug, Display, PartialEq, Eq, Hash)]
     struct K;

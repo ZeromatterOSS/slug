@@ -503,6 +503,11 @@ crates and reaches terminal selection at the original deadline.
 certificate and selected-source backings. O3 tests preserve the first owner
 and stale-source checks. The terminal markers were unreached in these reruns.
 
+[DICE activation history][dice-activation-history] stores the latest transition
+inline. Pruning visits keys with older rows and preserves the predecessor of
+the oldest live transaction. O3 lifecycle and installed replay tests pass.
+Both pinned configured runs still reach the work deadline before `CrateInfo`.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -598,6 +603,7 @@ and stale-source checks. The terminal markers were unreached in these reruns.
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [declared-package-sharing]: wp1225-declared-package-sharing.json
 [core-observation-unions]: wp1225-core-observation-unions.json
+[dice-activation-history]: wp1225-dice-activation-history-storage.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

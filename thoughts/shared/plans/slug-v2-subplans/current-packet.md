@@ -58,6 +58,8 @@ diagnostic workers. The default run stops at 41. Both hit the original
 deadline. The intermittent helper stage 21 EPERM remains open.
 [Core observation unions][core-observation-unions] reuse validated pairs.
 Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
+[DICE activation history][dice-activation-history] prunes only older rows.
+Both pinned lanes still reach the deadline before returning `CrateInfo`.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -237,6 +239,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [declared-package-sharing]: wp1225-declared-package-sharing.json
 [core-observation-unions]: wp1225-core-observation-unions.json
+[dice-activation-history]: wp1225-dice-activation-history-storage.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md
