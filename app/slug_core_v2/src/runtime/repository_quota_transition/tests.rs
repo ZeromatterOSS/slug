@@ -616,3 +616,36 @@ fn native_failure_after_quota_commit_poisoned_after_reap_keeps_guard_until_dispo
     );
     assert_eq!(scope.snapshot().live_buffer_bytes, 0);
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn layered_process_quota_accounts_for_both_backings_before_shrink() {
+    let (bytes, inodes) = quota(RepositoryWorkspaceMode::Archive);
+    let upper = QuotaFacts {
+        bytes,
+        inodes,
+        allocated: 4096,
+        used_inodes: 4,
+    };
+    let limit = LayeredProcessQuota::admit(PROCESS_BYTES - 4096, 8192 - 4, upper).unwrap();
+    assert_eq!((limit.after.bytes, limit.after.inodes), (4096, 4));
+    for (bytes, inodes) in [
+        (PROCESS_BYTES, 1),
+        (4097, 1),
+        (4096, 8192),
+        (4096, 8192 - 3),
+    ] {
+        assert!(LayeredProcessQuota::admit(bytes, inodes, upper).is_err());
+    }
+    assert!(
+        LayeredProcessQuota::admit(
+            4096,
+            1,
+            QuotaFacts {
+                allocated: PROCESS_BYTES,
+                ..upper
+            }
+        )
+        .is_err()
+    );
+}

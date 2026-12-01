@@ -130,7 +130,11 @@ fn plan_path_scope_environment_roles_and_native_caps_fail_closed() {
 
 #[test]
 fn archive_overlay_setup_refuses_payload_and_read_views() {
-    for mode in [RunMode::ComposeArchiveOverlay, RunMode::SealArchiveOverlay] {
+    for mode in [
+        RunMode::ComposeArchiveOverlay,
+        RunMode::SealArchiveOverlay,
+        RunMode::PrepareArchiveOverlayProcess,
+    ] {
         let mut p = plan();
         p.mode = mode;
         p.cwd = p.display.clone();

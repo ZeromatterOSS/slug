@@ -111,6 +111,53 @@ pub(super) fn seal(
     )
 }
 
+pub(super) fn prepare_process(
+    plan: &RunPlan,
+    view: &File,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    deadline: Instant,
+) -> Result<()> {
+    let archive_quota = quota(RepositoryWorkspaceMode::Archive);
+    let upper = attach(
+        receive(plan, Kind::ArchiveUpper, 3, deadline)?,
+        UPPER,
+        archive_quota,
+        false,
+        resources,
+        scope,
+    )?;
+    let (before_view, before_upper) =
+        check_archive_overlay_backing(view, &upper.file, false).map_err(|e| native(STAGE, e))?;
+    let (frame, _) = receive_frame(plan, Kind::ArchiveProcessBudget, 0, deadline)?;
+    let [lower_bytes, lower_inodes, 0, 0, 0, 0, 0, 0] = frame.words else {
+        return Err(invalid(STAGE));
+    };
+    let before = quota::facts_for_quota(&upper.file, archive_quota).map_err(|_| invalid(STAGE))?;
+    let admitted = quota::LayeredProcessQuota::admit(lower_bytes, lower_inodes, before)
+        .map_err(|_| invalid(STAGE))?;
+    let target = (admitted.after.bytes, admitted.after.inodes);
+    let observed =
+        quota::shrink_attached_to(&upper, path(UPPER), target, resources, scope, &|| true)
+            .map_err(|e| native(STAGE, e))?;
+    if observed != (admitted.before, admitted.after)
+        || check_archive_overlay_quota(view, &upper.file, target, false)
+            .map_err(|e| native(STAGE, e))?
+            != (before_view, before_upper)
+    {
+        return Err(invalid(STAGE));
+    }
+    send_layer(
+        plan,
+        Kind::ArchiveUpper,
+        &upper.file,
+        UPPER,
+        resources,
+        scope,
+    )?;
+    send(plan, Kind::Quota, admitted.attestation(), &[])
+}
+
 fn path(name: &CStr) -> &Path {
     use std::os::unix::ffi::OsStrExt;
     Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()))

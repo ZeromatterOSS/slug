@@ -1,0 +1,69 @@
+{
+  "base": "616c595d9",
+  "class": "Slug-native layered Process backing admission",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "1ff43f8ad575d3b9858d64648eb3231a4d24446b741505c592737740976754c1",
+  "tests": {
+    "ordinary": {
+      "layered-quota": 1,
+      "wire": 10,
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 13,
+    "mount_pair": 2,
+    "command_adoption": 2,
+    "layered_process_backing": 2
+  },
+  "proof": [
+    "Measured immutable lower allocation and inode use subtract from the 64 MiB and 8192-inode envelope. Zero, misaligned and insufficient upper quotas refuse.",
+    "Installed no-payload setup remounts the same upper. Parent checks quota, allocation, identity and filesystem pairing before ACK. The original view accepts the last page and refuses one more with ENOSPC.",
+    "The actual pinned Rustc lower is physically oversized and refuses contraction. Its original pair retains Archive quota.",
+    "Preparation retains both Archive backing debits through reap and retirement. Protected plain tmpfs Process shrink, resource ceilings and refusal/reap pass."
+  ],
+  "scope": "Physical no-payload prerequisite. Whole-command Process64 admission, backing debit commit, rolling layered Execute and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-process-budget.KYFDLd/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "layered-process-budget.KYFDLd/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-process-budget.KYFDLd/preflight.stdout": [
+      57,
+      "949d79b9080c89a56e5b735ac6b8bebaedb935cb13f54be8519e58f5a826c8d6"
+    ],
+    "layered-process-budget.KYFDLd/passed.json": [
+      128,
+      "e758713f5b4def09a1550ccf782773310a12505491226cbe49be762a0cbda350"
+    ],
+    "layered-process-budget.KYFDLd/process-tiny.stdout": [
+      348,
+      "6fe3d2781b11884cfbe0d5a560a821fca262cf54991410ac57ffbdc4e55b1d4b"
+    ],
+    "layered-process-budget.KYFDLd/process-pinned-rustc.stdout": [
+      330,
+      "192de957ddb273c6de6726a20d9751d067f43bee7b333de5f74b9d79311ac64b"
+    ],
+    "layered-process-budget.KYFDLd/layered-quota.stdout": [
+      252,
+      "681b740cd3bfc318ccac3c3b400dd9bedd19c7d3ae3a6c248229e02b6a0b167b"
+    ],
+    "layered-process-budget.KYFDLd/native-process-shrink.stdout": [
+      263,
+      "034993787e50b8ce212ecbe45badcb47f264c6cde4ebcb5bc3bdd93150652868"
+    ],
+    "layered-process-budget.KYFDLd/native-process-refusal-reap.stdout": [
+      270,
+      "20965e83777e428c0bbb4578a7f46e396ef407d30015c37a58f6f4eba3b5c153"
+    ],
+    "layered-process-budget.KYFDLd/native-layered-views.stdout": [
+      234,
+      "4f3ae34fda3d00abd4b039daf841e81fd39b5eb8c6f07cc6f735efe765279e5b"
+    ]
+  }
+}

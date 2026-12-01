@@ -65,6 +65,67 @@ fn admit_physical(value: QuotaFacts) -> Result<(), PhysicalRootError> {
     Ok(())
 }
 
+/// The immutable lower occupies part of the Process envelope even when a
+/// private upper hides a member. A zero tmpfs limit would mean unlimited.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LayeredProcessQuota {
+    pub(super) lower_allocated: u64,
+    pub(super) lower_inodes: u64,
+    pub(super) before: QuotaFacts,
+    pub(super) after: QuotaFacts,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl LayeredProcessQuota {
+    pub(super) fn attestation(&self) -> [u64; 8] {
+        let before = self.before;
+        let after = self.after;
+        [
+            before.bytes,
+            before.inodes,
+            before.allocated,
+            before.used_inodes,
+            after.bytes,
+            after.inodes,
+            after.allocated,
+            after.used_inodes,
+        ]
+    }
+
+    pub(super) fn admit(
+        lower_allocated: u64,
+        lower_inodes: u64,
+        before: QuotaFacts,
+    ) -> Result<Self, PhysicalRootError> {
+        let (max_bytes, max_inodes) = quota(RepositoryWorkspaceMode::Process);
+        let bytes = max_bytes
+            .checked_sub(lower_allocated)
+            .filter(|bytes| *bytes >= 4096 && *bytes % 4096 == 0)
+            .ok_or(PhysicalRootError::Backing)?;
+        let inodes = max_inodes
+            .checked_sub(lower_inodes)
+            .filter(|inodes| *inodes != 0 && lower_inodes != 0)
+            .ok_or(PhysicalRootError::Backing)?;
+        if (before.bytes, before.inodes) != quota(RepositoryWorkspaceMode::Archive)
+            || before.allocated > bytes
+            || before.used_inodes > inodes
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        Ok(Self {
+            lower_allocated,
+            lower_inodes,
+            before,
+            after: QuotaFacts {
+                bytes,
+                inodes,
+                ..before
+            },
+        })
+    }
+}
+
 /// Kernel-only trusted setup stage. The parent has already authenticated a
 /// NativeProcessAdmission for this exact incoming setup/nonce. This function
 /// does not pretend to reconstruct command history from an FD or wire digest.
@@ -75,14 +136,44 @@ pub(super) fn shrink_attached(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    shrink_attached_to(
+        root,
+        display,
+        quota(RepositoryWorkspaceMode::Process),
+        resources,
+        scope,
+        active,
+    )
+}
+
+pub(super) fn shrink_attached_to(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    target: (u64, u64),
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    let (bytes, inodes) = target;
+    if !(4096..=PROCESS_BYTES).contains(&bytes)
+        || bytes % 4096 != 0
+        || !(1..=8192).contains(&inodes)
+    {
+        return Err(MountLeaseError::AttachedRoot);
+    }
     check(scope, active)?;
     let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;
     let before = facts(&root.file, RepositoryWorkspaceMode::Archive)?;
-    admit_physical(before)?;
+    super::readonly::check_writable(&root.file)?;
+    if before.allocated > bytes || before.used_inodes > inodes {
+        return Err(PhysicalRootError::Backing.into());
+    }
     let path = std::ffi::CString::new(display.as_os_str().as_bytes())
+        .map_err(|_| MountLeaseError::AttachedRoot)?;
+    let options = std::ffi::CString::new(format!("size={bytes},nr_inodes={inodes}"))
         .map_err(|_| MountLeaseError::AttachedRoot)?;
     if unsafe {
         libc::mount(
@@ -90,13 +181,14 @@ pub(super) fn shrink_attached(
             path.as_ptr(),
             c"tmpfs".as_ptr(),
             libc::MS_REMOUNT | libc::MS_NOSUID | libc::MS_NODEV,
-            c"size=67108864,nr_inodes=8192".as_ptr().cast(),
+            options.as_ptr().cast(),
         )
     } != 0
     {
         return Err(io::Error::last_os_error().into());
     }
-    let after = facts(&root.file, RepositoryWorkspaceMode::Process)?;
+    let after = facts_for_quota(&root.file, target)?;
+    super::readonly::check_writable(&root.file)?;
     if identity(&root.file)? != before_id
         || before.allocated != after.allocated
         || before.used_inodes != after.used_inodes

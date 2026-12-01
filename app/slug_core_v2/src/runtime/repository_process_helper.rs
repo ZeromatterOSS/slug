@@ -88,17 +88,26 @@ fn receive_words(
     words: [u64; 8],
     deadline: Instant,
 ) -> Result<Vec<File>> {
+    let (frame, files) = receive_frame(plan, kind, count, deadline)?;
+    if frame.words != words {
+        return Err(invalid(8));
+    }
+    Ok(files)
+}
+
+fn receive_frame(
+    plan: &RunPlan,
+    kind: Kind,
+    count: usize,
+    deadline: Instant,
+) -> Result<(Frame, Vec<File>)> {
     loop {
         match wire::receive(control()) {
             Ok((frame, files)) => {
-                if frame.kind != kind
-                    || !frame.matches(plan)
-                    || frame.words != words
-                    || files.len() != count
-                {
+                if frame.kind != kind || !frame.matches(plan) || files.len() != count {
                     return Err(invalid(8));
                 }
-                return Ok(files);
+                return Ok((frame, files));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
@@ -243,6 +252,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         .unwrap_or_else(|| &attached.as_ref().expect("attached role").file);
     if plan.mode == RunMode::SealArchiveOverlay {
         archive_overlay::seal(plan, root, &resources, &scope, deadline)?;
+    }
+    if plan.mode == RunMode::PrepareArchiveOverlayProcess {
+        archive_overlay::prepare_process(plan, root, &resources, &scope, deadline)?;
     }
     if plan.mode == RunMode::FirstExecute {
         let (before, after) = quota::shrink_attached(

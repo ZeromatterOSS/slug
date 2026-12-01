@@ -663,3 +663,151 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
     println!("ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private");
 }
+
+#[test]
+#[ignore = "requires the installed helper and unprivileged overlayfs"]
+fn installed_archive_overlay_partitions_process_quota_on_same_view() {
+    let reservation = reservation(Path::new("/__slug_repositories__/archive_process"), 51);
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+    )
+    .unwrap();
+    let work = Instant::now() + Duration::from_secs(27);
+    let scope = SourceServiceScope::new_command(
+        reservation.workspace().clone(),
+        work,
+        work + Duration::from_secs(2),
+        Default::default(),
+        resources.clone(),
+    )
+    .unwrap();
+    let command = RepositoryWorkspaceCommand::new(
+        reservation.workspace().clone(),
+        reservation.lease(),
+        reservation.limits(),
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let baseline = resources.snapshot();
+    let retirement = command.retirement_observer();
+    let launcher = command.launcher();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let bootstrap = launch::BootstrapLaunch::new(
+        reservation.clone(),
+        resources.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap();
+    let (seed, initial) = runtime
+        .block_on(process_owner::run(
+            bootstrap,
+            launcher.platform().unwrap(),
+            &|| true,
+        ))
+        .unwrap();
+    let domain = NativeMountDomain::from_initial(&seed, &initial, &scope, &|| true).unwrap();
+    drop((seed, initial));
+    let (tiny, tiny_digest) = tiny_archive(b"layered process");
+    let rustc = std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from);
+    let (input, digest, prefix, format, _) = archive_fixture(&tiny, tiny_digest, rustc.as_deref());
+    let request = archive_request(reservation.clone(), input, digest, prefix, format);
+    let (lower, pair) = SealedArchiveLower::initialize(
+        &request,
+        &domain,
+        &scope,
+        &resources,
+        retirement.clone(),
+        launcher,
+        &runtime,
+        &ArchiveDistdirPolicy::default(),
+        &|| true,
+    )
+    .unwrap();
+    let aliases = resources.reserve(0, 2, 0).unwrap();
+    let view = pair.view.file.try_clone().unwrap();
+    let upper = pair.upper.file.try_clone().unwrap();
+    let original = pair.view.mount.attached;
+    let lower_usage = pair.lower_usage;
+    let backing = pair.backing.clone();
+    let result = runtime.block_on(pair.prepare_process(launcher, &|| true));
+    if rustc.is_some() {
+        assert!(lower_usage.allocated > PROCESS_BYTES);
+        assert!(matches!(result, Err(PhysicalRootError::Backing)));
+        assert_eq!(
+            check_archive_overlay_backing(&view, &upper, false)
+                .unwrap()
+                .0,
+            original
+        );
+        println!("ARCHIVE_PROCESS oversized_lower_refused=1");
+    } else {
+        let prepared = result.unwrap();
+        let quota = prepared.quota;
+        let target = (quota.after.bytes, quota.after.inodes);
+        assert_eq!(
+            (
+                target.0 + lower_usage.allocated,
+                target.1 + lower_usage.used_inodes
+            ),
+            super::super::quota(RepositoryWorkspaceMode::Process)
+        );
+        assert_eq!(
+            check_archive_overlay_quota(&view, &upper, target, false)
+                .unwrap()
+                .0,
+            original
+        );
+        assert!(same_backing(prepared.overlay.view.mount.attached, original));
+        // The installed namespace has reaped. Only its successor keeps the
+        // mount. Verify on the original alias that the kernel enforces the
+        // exact remaining upper capacity, including the work filesystem.
+        let io = RootIo::new(
+            &view,
+            io_limits(RepositoryWorkspaceMode::Process, &reservation),
+        )
+        .unwrap();
+        let file = io
+            .open_write_regular(Path::new("capacity"), WriteMode::CreateNew)
+            .unwrap();
+        let available = (target.0 - quota.after.allocated) as libc::off_t;
+        assert!(available > 0);
+        assert_eq!(
+            unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, available) },
+            0
+        );
+        assert_eq!(
+            unsafe { libc::posix_fallocate(file.as_raw_fd(), available, 4096) },
+            libc::ENOSPC
+        );
+        drop(file);
+        assert_eq!(
+            quota::facts_for_quota(&upper, target).unwrap().allocated,
+            target.0
+        );
+        let mut bytes = Vec::new();
+        io.open_read_regular(Path::new("data"))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"layered process");
+        assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+        println!("ARCHIVE_PROCESS same_root=1 bytes_exact=1 extra_page=ENOSPC");
+    }
+    drop((view, upper, aliases, backing, lower, domain));
+    let _drained = runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), retirement.close_process_jobs()).await
+        })
+        .unwrap()
+        .unwrap();
+    let after = resources.snapshot();
+    assert_eq!(after.backing_bytes, baseline.backing_bytes);
+    assert_eq!(after.native_fds, baseline.native_fds);
+    assert_eq!(after.retained_bytes, baseline.retained_bytes);
+}

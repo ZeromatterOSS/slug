@@ -172,10 +172,20 @@ fn check_archive_overlay_backing(
     upper: &File,
     sealed: bool,
 ) -> Result<(RootIdentity, RootIdentity), MountLeaseError> {
+    check_archive_overlay_quota(view, upper, quota(RepositoryWorkspaceMode::Archive), sealed)
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn check_archive_overlay_quota(
+    view: &File,
+    upper: &File,
+    expected: (u64, u64),
+    sealed: bool,
+) -> Result<(RootIdentity, RootIdentity), MountLeaseError> {
     use nix::sys::statvfs::fstatvfs;
 
     let overlay = mount_identity(view, MountRootKind::ArchiveOverlay)?;
-    let backing = backing_identity_for_quota(upper, quota(RepositoryWorkspaceMode::Archive))?;
+    let backing = backing_identity_for_quota(upper, expected)?;
     let view_quota = fstatvfs(view).map_err(io::Error::from)?;
     let upper_quota = fstatvfs(upper).map_err(io::Error::from)?;
     let required = (libc::ST_NOSUID | libc::ST_NODEV) as u64;
