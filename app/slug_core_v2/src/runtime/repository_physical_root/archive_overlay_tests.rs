@@ -298,7 +298,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         prefix,
         format,
     );
-    let lower_debit = if rustc.is_some() { 1 << 30 } else { 8 << 20 };
+    let lower_debit = if rustc.is_some() { 512 << 20 } else { 8 << 20 };
     assert_eq!(lower.usage.bytes, lower_debit);
     let sealed_io = RootIo::new(&lower.mount.root.file, limits).unwrap();
     let metadata = sealed_io.lstat(entry).unwrap();
@@ -432,7 +432,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, 512, (5 << 30) + (256 << 20)).unwrap(),
+        RepositoryRootResourceLimits::new(512 << 20, 512, (4 << 30) + (768 << 20)).unwrap(),
     )
     .unwrap();
     let work = Instant::now() + Duration::from_secs(27);
@@ -738,7 +738,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     drop((seed, first, peer, rejected));
     materializer.discard(token).unwrap();
     drop((retirement, materializer));
-    let lower_debit = if rustc.is_some() { 1 << 30 } else { 8 << 20 };
+    let lower_debit = if rustc.is_some() { 512 << 20 } else { 8 << 20 };
     assert_eq!(resources.snapshot().backing_bytes, lower_debit + (8 << 20));
     assert_eq!(resources.snapshot().native_fds, baseline.native_fds + 2);
     let mut content = Vec::new();

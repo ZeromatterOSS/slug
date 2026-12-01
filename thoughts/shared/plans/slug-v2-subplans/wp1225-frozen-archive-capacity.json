@@ -39,6 +39,14 @@
   },
   "attributed_bytes": 7131455488,
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "qualification": {
+    "scope": "General, Source and projected lower read-only quota selection. Mutable quotas and original request limits stay in force.",
+    "tests_passed": 55,
+    "installed_image_sha256": "e664a363fd6db920de018dcf3a4bce04f7804413e0bda1b1fe93fc9a7adfeb54",
+    "pinned_lower_debit_bytes": 536870912,
+    "pinned_lower_written_bytes": 388931931,
+    "reclaimed_bytes_for_two_lowers": 1073741824
+  },
   "raw": {
     "source-bootstrap-backing.mE3ska/bootstrap-observer.patch": [
       491,
@@ -71,6 +79,46 @@
     "source-backing-sites.p8i82u/stage16/phase-target-16.json": [
       750,
       "1e499ced83f14c35596826de54ff8b293f1f6b040b31093d5e39390effc9ea7e"
+    ],
+    "frozen-archive-half-gib.lF7QMk/ordinary.log": [
+      5053,
+      "ce1100fa3c2b5321a91f26f15e93ce3231e87b26053cbd019bcb901925338e25"
+    ],
+    "frozen-archive-half-gib.lF7QMk/installed.log": [
+      2541,
+      "5c93c2f0e389ef51038a5e1c4bf992f8c20e41c32c514b54c40d7d0a201fca46"
+    ],
+    "frozen-archive-half-gib.lF7QMk/overlay-synthetic.log": [
+      368,
+      "442dce314503b5d2969a72abb9b08570188dbaa2a2ff2be1f736866a4a5645cb"
+    ],
+    "frozen-archive-half-gib.lF7QMk/overlay-pinned.log": [
+      383,
+      "d9d5da8d669730829d280a33cff9e2269903de7d512f4a444bd929c37ee0c712"
+    ],
+    "frozen-archive-half-gib.lF7QMk/projection.log": [
+      409,
+      "c96831cba69daa3ce2f80a0da5e6c4480180053685c66e6caaf2e3fda46d531c"
+    ],
+    "frozen-archive-half-gib.lF7QMk/projection-pinned.log": [
+      411,
+      "9a03bf200a61dd630a991557782744b5669fcb36f56870a13eedcf74e9fea181"
+    ],
+    "frozen-archive-half-gib.lF7QMk/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "frozen-archive-half-gib.lF7QMk/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "frozen-archive-half-gib.lF7QMk/ordinary.selection": [
+      57,
+      "eb69d309987257662bbc17c42a7768f3e13298e6d08a150be536efa259872d61"
+    ],
+    "frozen-archive-half-gib.lF7QMk/projection.selection": [
+      164,
+      "aa124b5e1510e9049bf5d9f8f2b64b9613b46bc1aa88df2e9ccc33cdbeadb176"
     ]
   }
 }

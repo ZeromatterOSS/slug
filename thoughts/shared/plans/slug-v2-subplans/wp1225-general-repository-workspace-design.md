@@ -307,9 +307,10 @@ in later configured graph computation after a 54-path Lstat Need led by
 lower mount is sealed and attested. The successor verifies its pin through EOF
 and reuses the TAR. The pinned run records the first Tinyjson Archive, then the
 next Source bootstrap requests 2 GiB with 7,131,455,488 bytes live under the
-8 GiB backing cap, after eviction of all decoded replay. Attribute that live
-backing before changing Source admission. Full graph parity gates comparative
-timing.
+8 GiB backing cap, after eviction of all decoded replay. The [backing
+census][frozen-archive-capacity] attributes 2 GiB to the two sealed compiler
+lowers. The shared read-only seal admits each at 512 MiB using attested tmpfs
+usage. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -368,6 +369,7 @@ timing.
 [published-archive-bodies]: wp1225-published-archive-bodies.json
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
 [projected-xz-replay]: wp1225-projected-xz-replay.json
+[frozen-archive-capacity]: wp1225-frozen-archive-capacity.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
@@ -1143,9 +1145,9 @@ contract below extends physical finalization separately. Process finalization
 is unchanged.
 The eligibility decision uses actual quiescent tmpfs allocated block bytes and
 used inode units. Select the smallest fitting byte quota from 8, 16, 64, 256,
-1,024 and 2,048 MiB, independently of the 8,192 or 262,144 inode ceiling. The helper
-remounts the same superblock if either quota changes. Apply by physical owner
-and lifecycle facts. This is a Slug-native resource policy.
+512, 1,024 and 2,048 MiB, independently of the 8,192 or 262,144 inode ceiling.
+The helper remounts the same superblock if either quota changes. Apply by
+physical owner and lifecycle facts. This is a Slug-native resource policy.
 
 The private native frozen-quota class is distinct from semantic mutable mode.
 Before contraction, authenticate the consuming full finalization request,

@@ -12,6 +12,7 @@ use super::*;
 const TINY_BYTES: u64 = 8 * 1024 * 1024;
 const SMALL_BYTES: u64 = 16 * 1024 * 1024;
 const MEDIUM_BYTES: u64 = 256 * 1024 * 1024;
+const HALF_GIB_BYTES: u64 = 512 * 1024 * 1024;
 const LARGE_BYTES: u64 = 1024 * 1024 * 1024;
 const COMPACT_INODES: u64 = 8192;
 const FULL_INODES: u64 = 262_144;
@@ -25,6 +26,7 @@ enum FrozenArchiveSize {
     Small,
     Standard,
     Medium,
+    HalfGiB,
     Large,
     Full,
 }
@@ -63,6 +65,7 @@ impl FrozenArchiveQuota {
             FrozenArchiveSize::Small => SMALL_BYTES,
             FrozenArchiveSize::Standard => PROCESS_BYTES,
             FrozenArchiveSize::Medium => MEDIUM_BYTES,
+            FrozenArchiveSize::HalfGiB => HALF_GIB_BYTES,
             FrozenArchiveSize::Large => LARGE_BYTES,
             FrozenArchiveSize::Full => ARCHIVE_BYTES,
         }
@@ -83,6 +86,7 @@ impl FrozenArchiveQuota {
             ..=SMALL_BYTES => FrozenArchiveSize::Small,
             ..=PROCESS_BYTES => FrozenArchiveSize::Standard,
             ..=MEDIUM_BYTES => FrozenArchiveSize::Medium,
+            ..=HALF_GIB_BYTES => FrozenArchiveSize::HalfGiB,
             ..=LARGE_BYTES => FrozenArchiveSize::Large,
             _ => FrozenArchiveSize::Full,
         };
@@ -477,7 +481,9 @@ mod tests {
             (64, 0, 64),
             (64, 4096, 256),
             (256, 0, 256),
-            (256, 4096, 1024),
+            (256, 4096, 512),
+            (512, 0, 512),
+            (512, 4096, 1024),
             (1024, 0, 1024),
             (1024, 4096, 2048),
             (2048, 0, 2048),
