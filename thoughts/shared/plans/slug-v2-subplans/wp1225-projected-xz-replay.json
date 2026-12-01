@@ -21,6 +21,27 @@
   "proof": "The pending recording drops cleanly before publication. The installed Rustc lower reaps and attests before publication. A new acquisition then hashes all 83,872,880 compressed bytes without a compressed write. Changed bytes still refuse.",
   "boundary": "The existing replay bank, archive quotas, rooted writes, request clock, and full seal still govern each writer.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "pinned_query": {
+    "implementation": "6b0bb48de8eed40aec5996db4858373c28ccb2ee",
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "compiler_fresh": 1,
+    "compiler_replay": 1,
+    "total_replays": 5,
+    "rules_cc_execute_records": 25,
+    "rules_cc_configuration_adopted": true,
+    "last_record": "First Archive in rules_rust++i+rules_rust_tinyjson",
+    "terminal": "RepositoryWorkspace(Resource) during the next Source bootstrap",
+    "backing_refusal": {
+      "limit_bytes": 8589934592,
+      "live_bytes": 7131455488,
+      "requested_bytes": 2147483648
+    },
+    "decoded_replay_evicted_bytes": 830341120,
+    "peak_retained_bytes": 397303012,
+    "peak_native_fds": 349,
+    "peak_backing_bytes": 8162377728,
+    "end_to_end_parity": "Pending"
+  },
   "raw": {
     "projected-xz-replay.Jmnizd/ordinary.log": [
       4663,
@@ -77,6 +98,18 @@
     "staged-seal-attribution.mvXcfO/replay/replay-observer.patch": [
       2799,
       "61e25bed7fceb4422478101cb631532f378591754e8a801049ad8a99a56f1b90"
+    ],
+    "projected-xz-replay.Jmnizd/pinned/stage16/phase-target-16.stderr": [
+      9344,
+      "b0fadb608d47e57a1bf4ee36bf47ee36f2bf2f45aacb0f567a541a9f74af623e"
+    ],
+    "projected-xz-replay.Jmnizd/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "273ecc3dc989209f9a4d85bea27ca3aa748e73590862326f3f0e180b76af2178"
+    ],
+    "projected-xz-replay.Jmnizd/pinned/stage16/phase-target-16.json": [
+      750,
+      "3ef9a68d150f793ba80860217b9a6709174e34206639a0ea11b4bb0614f415c8"
     ]
   }
 }

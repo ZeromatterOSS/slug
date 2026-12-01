@@ -287,12 +287,9 @@ evaluation completes four Archive extractions at 402,017,033 peak retained
 bytes and hits the work deadline. [Verified decoded replay][request-archive-replay]
 follows the request through writer handoffs. Each writer verifies its current
 pinned input and charges its own work. Replay stays evictable and the request
-releases its registration at teardown. [Projected XZ replay][projected-xz-replay]
-publishes its first decoded TAR after the lower mount is sealed and attested.
-The successor verifies its current pin through EOF before consuming that TAR.
-The one-root probe completes six extractions. An earlier sixteen-root probe
-hit XZ memory admission in projected
-Archive work. [Projected Archive bodies][projected-archive-bodies] now reuse the
+releases its registration at teardown. The one-root probe completes six
+extractions. An earlier sixteen-root probe hit XZ memory admission in projected
+Archive work. [Projected Archive bodies][projected-archive-bodies] reuse the
 exact request publication after comparing the entire rooted file. The matched
 run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
@@ -305,8 +302,14 @@ before helper attachment. The configured fixture verifies original bytes and
 the actual exit after handoff. The pinned rerun publishes 25 `rules_cc` Execute
 records and adopts the configuration repository. The work deadline falls
 in later configured graph computation after a 54-path Lstat Need led by
-`rules_rust+/ffi/cc`. Request teardown releases custody. Full graph parity
-gates comparative timing.
+`rules_rust+/ffi/cc`. Request teardown releases custody.
+[Projected XZ replay][projected-xz-replay] publishes the decoded TAR after the
+lower mount is sealed and attested. The successor verifies its pin through EOF
+and reuses the TAR. The pinned run records the first Tinyjson Archive, then the
+next Source bootstrap requests 2 GiB with 7,131,455,488 bytes live under the
+8 GiB backing cap, after eviction of all decoded replay. Attribute that live
+backing before changing Source admission. Full graph parity gates comparative
+timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
