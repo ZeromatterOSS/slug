@@ -29,9 +29,9 @@ recorded body. [Locked Query and Generate][query-preparation] pass.
 The [bounded catalog memo][catalog-memo] addresses the intermittent registered
 toolchain refusal under the 64 MiB cap. The [configured census][remaining-frontier]
 reaches 75 of 76 required crates with 16 diagnostic DICE workers. [Focused
-lifecycle checks][dice-qualification] pass. Both runtime modes reach the work
-deadline without a provider row. Complete the Bazel 9.2 provider comparison
-before comparative timing.
+lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cutoff]
+locates a later deadline in `rules_rust+` Source TAR population. Complete the
+Bazel 9.2 provider comparison before comparative timing.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -193,6 +193,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
+[source-cutoff]: wp1225-source-population-cutoff.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json

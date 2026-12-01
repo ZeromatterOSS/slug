@@ -413,6 +413,13 @@ runs still reach the deadline. Sampled process-family memory peaks at 761 and
 and the matched memory gate before adopting a scheduler change. Native
 Archive progress stays serial.
 
+The [O3 phase trace][source-cutoff] adds 56 path facts, including four file
+bodies, through the existing continuation in an 894-attempt prefix. Four
+Source bootstraps complete. The fourth population reaches the original
+deadline while reading the `rules_rust+` TAR payload. The selected helper's
+intermittent stage 21 refusal recurs once with the stock image. Subsequent
+traced replays pass helper setup.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -494,6 +501,7 @@ Archive progress stays serial.
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
+[source-cutoff]: wp1225-source-population-cutoff.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

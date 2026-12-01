@@ -1,0 +1,200 @@
+{
+  "base": "5a8769a88afbbd7fbf7a6986c8e1eeba958f39bb",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-function-owner-catalog-memo.json",
+  "profile": "Pinned nightly-2025-09-14 release opt-level 3 for Core, Loading and installed helper. One exact configured test per process. Original 27-second work plus 3-second cleanup and native caps.",
+  "scope": "Stopped prefixes under variable host CPU pressure. Graph spans are wall-time diagnostics. Continuation spans are nested in progress. Source phase rows include work before graph entry. These probes use test-only counters and do not compare completed commands or prove parity.",
+  "stock_helper_sha256": "8c779ce05494b30110834ae6df6310fddca845428d3dabb7d9e33768f33ee70b",
+  "instrumented_helper_sha256": "3adcc82fe6e4db0c243b87e074e32996f5f079bf19ccf32cb3d39001ecd4c1cd",
+  "installed_vfork_check": {
+    "selected": 1,
+    "passed": 1,
+    "stdout": [
+      235,
+      "abb45827580a4a46f4af7021687405e3958269ab50e52219273dddafae11a3eb"
+    ]
+  },
+  "lanes": {
+    "stock_helper": {
+      "1": {
+        "terminal": "WorkDeadline",
+        "last_stage": "stage=graph observer=off",
+        "repositories_adopted": 1,
+        "wall_us_from_command_start": {
+          "prepare_query": 18160977,
+          "begin_configured_query": 23287010,
+          "finish_configured_query": 27232886
+        },
+        "exit": 101,
+        "provider_row": false,
+        "stdout": [
+          809,
+          "182ca80f49d854ccecbfa2debca24621da35bb928e39f7c4bea2b98d6b9a9b0c"
+        ],
+        "stderr": [
+          9021,
+          "3a15cdff84d07bb02a038c27a7b6291ee08c9f555e0e620d751605d5d53fc7f8"
+        ],
+        "graph_phase_rows": [
+          [228, 201536647],
+          [228, 1972799885],
+          [227, 1483067142],
+          [13, 483660]
+        ],
+        "path_continuation_counts": [0, 8, 112, 0, 0, 44, 0, 0, 13, 8, 1]
+      },
+      "16": {
+        "helper_setup_stage": 21,
+        "errno": 1,
+        "wall_us_from_command_start": {
+          "prepare_query": 18338609
+        },
+        "exit": 101,
+        "provider_row": false,
+        "stdout": [
+          570,
+          "5a3b6f1c9a47605c0d1b3fe30eb27575097c765ff9c31e6804666e7aa4445ddd"
+        ],
+        "stderr": [
+          2217,
+          "2614e34f022c35e542ae6141a3d3a6f073a1338cfc52480bbd56d12ec7c51e88"
+        ]
+      }
+    },
+    "instrumented_helper": {
+      "1": {
+        "terminal": "WorkDeadline",
+        "last_stage": "stage=source_bootstrap observer=off",
+        "repositories_adopted": 7,
+        "wall_us_from_command_start": {
+          "prepare_query": 13300006,
+          "begin_configured_query": 16367024,
+          "finish_configured_query": 27206436
+        },
+        "exit": 101,
+        "provider_row": false,
+        "stdout": [
+          809,
+          "5f06b6af8031a584fc4a45f118b88ad21960ded5ff149312b807055ee3647658"
+        ],
+        "stderr": [
+          9934,
+          "d7acd5435b224805269f6c7332d7550836c9a67965cf893d6e729371062aabc9"
+        ],
+        "graph_phase_rows": [
+          [894, 490352845],
+          [894, 5762488925],
+          [894, 4424703378],
+          [106, 3319989]
+        ],
+        "path_continuation_counts": [0, 10, 390, 0, 0, 107, 0, 0, 106, 56, 4]
+      },
+      "16": {
+        "terminal": "WorkDeadline",
+        "last_stage": "stage=source_bootstrap observer=off",
+        "repositories_adopted": 7,
+        "wall_us_from_command_start": {
+          "prepare_query": 13327318,
+          "begin_configured_query": 16401329,
+          "finish_configured_query": 27233363
+        },
+        "exit": 101,
+        "provider_row": false,
+        "stdout": [
+          809,
+          "cea896ff3675bfe850b8e4d6885b750cd13a6b2886b3236fd584c9cd4ace9118"
+        ],
+        "stderr": [
+          9936,
+          "be00f9f0b5f399576d6ae44de2d386fb596083e63d93dfa39b3f5653e04d6b1b"
+        ],
+        "graph_phase_rows": [
+          [894, 519212843],
+          [894, 5733048147],
+          [894, 4406057377],
+          [106, 3173894]
+        ],
+        "path_continuation_counts": [0, 10, 390, 0, 0, 107, 0, 0, 106, 56, 4]
+      }
+    },
+    "source_split": {
+      "terminal": "WorkDeadline",
+      "last_stage": "stage=source_bootstrap observer=off",
+      "repositories_adopted": 7,
+      "source_phases": {
+        "columns": [
+          "calls",
+          "complete",
+          "wall_ns"
+        ],
+        "labels": [
+          "bootstrap",
+          "population",
+          "state",
+          "finalize"
+        ],
+        "rows": [
+          [4, 4, 25204347],
+          [4, 3, 256776775],
+          [3, 3, 140451],
+          [3, 3, 34938517]
+        ]
+      },
+      "source_failure": "phase=1 repository=rules_rust+ elapsed_ms=163 error=Mutation(ArchiveMaterializationError { stage: Materialization, message: \"reading tar file payload: source service refused: WorkDeadline\" })",
+      "wall_us_from_command_start": {
+        "prepare_query": 13068804,
+        "begin_configured_query": 16123841,
+        "finish_configured_query": 27249625
+      },
+      "exit": 101,
+      "provider_row": false,
+      "stdout": [
+        809,
+        "a459a251baf0fcdf5f58180f2f128c485be27e843f3e2a658458e0e05ec40212"
+      ],
+      "stderr": [
+        10339,
+        "67957740b58939e66dadcefec323c8fe877cf189fbf20dd562bbdc2544cd253f"
+      ],
+      "graph_phase_rows": [
+        [894, 530616346],
+        [894, 5733756976],
+        [894, 4693691512],
+        [106, 3211167]
+      ],
+      "path_continuation_counts": [0, 10, 390, 0, 0, 107, 0, 0, 106, 56, 4]
+    }
+  },
+  "raw_roots": [
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-graph-path-ledger.viJWK3",
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/selected-helper-recurrence.WWhp0M",
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/source-snapshot-deadline.G5iUa0"
+  ],
+  "graph_legend": {
+    "phases": [
+      "injection",
+      "compute",
+      "progress",
+      "file_continuation"
+    ],
+    "phase_columns": [
+      "calls",
+      "wall_ns"
+    ],
+    "continuation_reasons": [
+      "scope_unavailable",
+      "mixed_or_oversized",
+      "no_file_hint",
+      "wrong_namespace",
+      "no_current_root",
+      "ineligible_root_or_fact",
+      "no_resource_owner",
+      "optional_scratch_refused",
+      "eligible",
+      "new_rows",
+      "new_file_bytes"
+    ]
+  },
+  "decision": "Keep the current continuation eligibility and helper policy. Separate Source population latency from bootstrap and sealing in subsequent correctness diagnostics. The occasional stage 21 refusal still needs attribution."
+}
