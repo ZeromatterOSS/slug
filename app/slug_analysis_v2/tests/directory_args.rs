@@ -28,6 +28,9 @@ subject=rule(implementation=_impl, attrs={'mode':attr.string(), 'policy':attr.st
         CanonicalLabel::parse("@@//:subject").unwrap(),
         typed_action_test_configuration(),
     );
+    let tool = expected_output_path(key.configuration(), "tool");
+    let tree = expected_output_path(key.configuration(), "tree");
+    let param_file = format!("{tree}\n");
     for mode in ["seq", "depset"] {
         let mut first = None;
         for policy in ["false", "default", "true", "false"] {
@@ -36,10 +39,10 @@ subject=rule(implementation=_impl, attrs={'mode':attr.string(), 'policy':attr.st
             if policy == "false" {
                 let result = result.unwrap();
                 let spawn = result.actions()[1].spawn_spec().unwrap();
-                assert_eq!(spawn.render_argv().unwrap(), ["tool", "tree"]);
+                assert_eq!(spawn.render_argv().unwrap(), [tool.as_str(), tree.as_str()]);
                 assert_eq!(
                     spawn.expand_forced_param_files().unwrap().param_files()[0].bytes(),
-                    b"tree\n"
+                    param_file.as_bytes()
                 );
                 if let Some(first) = &first {
                     assert_eq!(first, &result);

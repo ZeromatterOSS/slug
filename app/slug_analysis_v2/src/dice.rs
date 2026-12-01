@@ -180,13 +180,14 @@ impl AnalysisError {
         }
     }
 
-    fn from_loaded_rule_error(error: LoadedRuleError, events: &mut Option<EventBatch>) -> Self {
+    fn from_loaded_rule_error(error: LoadedRuleError, events: Option<&EventBatch>) -> Self {
         let kind = match error {
             LoadedRuleError::Message(message) => AnalysisErrorKind::Message(message),
-            // The failed node is transient, so its local prints travel with the failure.
+            // The failed node is transient. Share its local batch with the
+            // terminal failure while keeping it available to the activation.
             LoadedRuleError::StarlarkFail(message) => AnalysisErrorKind::StarlarkFail {
                 message,
-                prefix: events.take().unwrap_or_else(EventBatch::empty),
+                prefix: events.map(Dupe::dupe).unwrap_or_else(EventBatch::empty),
             },
             LoadedRuleError::ExecutableRuleMissingExecutable { rule_class } => {
                 AnalysisErrorKind::ExecutableRuleMissingExecutable { rule_class }
@@ -2644,7 +2645,7 @@ where
     );
     *event_batch = print_capture.map(AnalysisPrintCapture::into_batch);
     value
-        .map_err(|error| AnalysisError::from_loaded_rule_error(error, event_batch))
+        .map_err(|error| AnalysisError::from_loaded_rule_error(error, event_batch.as_ref()))
         .map(|result| result.with_edges(edges).with_exec_groups(exec_groups))
 }
 

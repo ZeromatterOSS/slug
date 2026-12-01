@@ -53,6 +53,8 @@ deadline at 41 of 76 required crates by default and 48 with 16 diagnostic worker
 [Configured dependency preparation][dependency-preparation] borrows requested keys
 and retains only changed normalizations. The intermittent helper stage 21 EPERM
 remains open after successful first-process diagnostics.
+[Analysis failure events][analysis-failure-events] retain their local prefix.
+The four previously failing Analysis cases pass in the default-feature O3 sweep.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -226,6 +228,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
 [dependency-preparation]: wp1225-configured-dependency-preparation.json
+[analysis-failure-events]: wp1225-analysis-failure-events.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

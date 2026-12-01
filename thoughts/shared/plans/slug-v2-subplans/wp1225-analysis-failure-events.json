@@ -1,0 +1,95 @@
+{
+  "base": "5556d2209",
+  "prior": "wp1225-configured-dependency-preparation.json",
+  "profile": "Clean default-feature build with nightly-2025-09-14, Cargo --release --locked --offline and O3. The scratch source mirror excludes local uncommitted probe work.",
+  "event_ownership": "An explicit transient analysis failure and its DICE activation share the same immutable target-local event batch. The Build terminal prints the prefix once and before its diagnostic.",
+  "fixture_assertions": "Assert execution-rooted paths for literal directory argv, parameter bytes and forwarded output groups. Match the request harness Need category after module loss and verify provider restoration.",
+  "checks": {
+    "starlark_rule": {
+      "selected": 311,
+      "elapsed_ms": 32084,
+      "exit": 0,
+      "summary": "test result: ok. 311 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.07s",
+      "stdout": [
+        455,
+        "cafb989b889f26e9527f011823b672a7ba2d53635a0ed877b5436aa072287e10"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "subrule": {
+      "selected": 25,
+      "elapsed_ms": 1538,
+      "exit": 0,
+      "summary": "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s",
+      "stdout": [
+        140,
+        "48527db27bb8f35f879e3ea22aedbe147518631956b381d51227242564253e8a"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_analysis_v2": {
+      "selected": 215,
+      "elapsed_ms": 240,
+      "exit": 0,
+      "summary": "test result: ok. 215 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s",
+      "stdout": [
+        349,
+        "79285a82081eaab9b606f39c7c6488472623484721cc2967ef92460744662091"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "selected": 7,
+      "elapsed_ms": 3396,
+      "exit": 0,
+      "summary": "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 3.39s",
+      "stdout": [
+        123,
+        "7d4186117cb6f3f1cbf0e09175ecc7352641c4f98307447831cd9b0e77f1a6a4"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "requested_build": {
+      "selected": 4,
+      "elapsed_ms": 855,
+      "exit": 0,
+      "summary": "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.85s",
+      "stdout": [
+        117,
+        "94d25ce8360e8995c0c90528275f5c58f30e46bbaf5e9ae8f502f4f659e382bd"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_server_v2": {
+      "selected": 2,
+      "elapsed_ms": 174,
+      "exit": 0,
+      "summary": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 82 filtered out; finished in 0.17s",
+      "stdout": [
+        116,
+        "df8997a0ba3e82d8a2bc3cb087e1c5e6a9f6e19ea8498baacbab076beb342823"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "cli_fixture": "The first attempt reached a Unix socket bind error under the deep scratch checkout. The same compiled tests passed with a short temporary fixture root.",
+  "open": "The pinned Git CrateInfo comparison remains open at the original work deadline."
+}

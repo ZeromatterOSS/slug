@@ -164,7 +164,10 @@ async fn template_payload_order_and_cross_provider_aliases_invalidate_and_restor
     // Tracked module loss and recreation must not serve a stale native provider.
     fs::remove_file(root.join("defs.bzl")).unwrap();
     let error = request(&dice, &root, "consumer").await.unwrap_err();
-    assert_eq!(error, "root request returned Needs");
+    assert!(
+        error.starts_with("root request returned Needs: "),
+        "{error}"
+    );
     fs::write(root.join("defs.bzl"), DEFS).unwrap();
     assert_eq!(first, request(&dice, &root, "forward").await.unwrap());
     assert_eq!(
