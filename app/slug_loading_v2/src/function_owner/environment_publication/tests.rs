@@ -39,23 +39,7 @@ fn seal(mut b: PublishedValueArenaBuilder) -> PublishedValueArena {
 }
 
 #[test]
-fn declaration_scratch_bound_and_precopy_refusals_are_positive() {
-    use starlark_map::small_map::SmallMap;
-    for count in [0usize, 1, 4, 5, 16, 128, 1024] {
-        let mut set = SmallSet::<usize>::with_capacity(count);
-        for i in 0..count {
-            set.insert(i);
-        }
-        assert!(
-            std::mem::size_of::<SmallSet<usize>>() <= std::mem::size_of::<SmallMap<usize, usize>>()
-        );
-        assert!(
-            set.retained_storage_bytes_upper_bound().unwrap()
-                + std::mem::size_of::<SmallSet<usize>>()
-                <= descriptor_memo_scratch_bytes(count).unwrap()
-        );
-    }
-    assert!(descriptor_memo_scratch_bytes(usize::MAX).is_err());
+fn declaration_preflight_refuses_before_copying_guards() {
     let o = owner(&manifest(), "def f(): return 1", false, []).unwrap();
     let v = validity(&o);
     let env = &v.rows[0].key.environment;
@@ -72,28 +56,6 @@ fn declaration_scratch_bound_and_precopy_refusals_are_positive() {
         ..zero_shape()
     };
     assert!(admit_catalogs(&v.rows, count, &mut retained, &mut full_work).is_err());
-    assert_eq!(Arc::strong_count(env), before);
-    // Exact and +1 joint scratch boundaries, without allocation or guard copies.
-    let scratch = descriptor_memo_scratch_bytes(count).unwrap();
-    let retained = PublicationShape {
-        bytes: 64 * 1024 * 1024 - scratch,
-        ..zero_shape()
-    };
-    let work = PublicationShape {
-        bytes: scratch,
-        ..zero_shape()
-    };
-    peak(retained, work).unwrap();
-    assert!(
-        peak(
-            retained,
-            PublicationShape {
-                bytes: scratch + 1,
-                ..work
-            }
-        )
-        .is_err()
-    );
     assert_eq!(Arc::strong_count(env), before);
 }
 
@@ -154,6 +116,8 @@ async fn original_environment_stream_declares_duplicate_and_foreign_catalog_guar
     // The full actual catalogs and SAME scratch ledger pass exactly, then
     // refuse +1 before any extra env/catalog guard clone. No credit is reused.
     let base = 64 * 1024 * 1024 - r.bytes - w.bytes;
+    let repeated_rows: Vec<_> = v.rows.iter().cycle().take(256).cloned().collect();
+    let repeated_uses = uses(&repeated_rows).count();
     for (extra_byte, succeeds) in [(0, true), (1, false)] {
         let mut retained = PublicationShape {
             bytes: base + extra_byte,
@@ -161,9 +125,14 @@ async fn original_environment_stream_declares_duplicate_and_foreign_catalog_guar
         };
         let mut work = zero_shape();
         assert_eq!(
-            admit_catalogs(&v.rows, original.len(), &mut retained, &mut work).is_ok(),
+            admit_catalogs(&repeated_rows, repeated_uses, &mut retained, &mut work).is_ok(),
             succeeds
         );
+        if succeeds {
+            assert_eq!(retained.bytes - base, r.bytes);
+            assert_eq!(work.bytes, w.bytes);
+            assert!(work.visits > w.visits);
+        }
         assert_eq!(Arc::strong_count(mixed.inputs()), env_before);
         assert_eq!(Arc::strong_count(cb), catalog_before);
     }

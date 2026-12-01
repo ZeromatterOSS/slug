@@ -1,0 +1,98 @@
+{
+  "base": "b20dbf1bfebb2ec63fd8ebef2adef9e7aeb8f6f8",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-function-owner-physical-admission.json",
+  "profile": "Locked nightly-2025-09-14 release opt-level 3. Exact source edits applied to the detached pinned driver, stage observer off.",
+  "scope": "Slug-native physical memo admission. Preserve full catalog guards, structural identity, configured labels, native caps, and the 27-second work plus 3-second cleanup scope.",
+  "joint_limit_bytes": 67108864,
+  "control_registration_refusal": {
+    "retained": 56548935,
+    "work": 10564206,
+    "over_limit": 4277,
+    "stderr": [
+      9261,
+      "b780ae668b4fb059b07c488763e814f700a9d8890fabea1ea2b0b739b2e48d55"
+    ]
+  },
+  "decision": "Use bounded SmallMap lookup and growth for distinct actual catalog allocations. Pay each lookup and whole distinct catalog on the same combined ledger. The repeated-reference regression admits the exact cap and refuses one additional byte.",
+  "checks": {
+    "prior_catalog_memo_exact": {
+      "selected": 1,
+      "passed": 0,
+      "exit": 101
+    },
+    "slug_loading_v2": {
+      "selected": 170,
+      "passed": 170,
+      "exit": 0
+    },
+    "slug_core_v2": {
+      "selected": 4,
+      "passed": 4,
+      "exit": 0
+    }
+  },
+  "pinned": {
+    "isolated-1": {
+      "rows": 118,
+      "environment_uses": 476,
+      "retained": 56548935,
+      "work": 10455532,
+      "joint_bytes": 67004467,
+      "exit": 0,
+      "workers": 1,
+      "registered_labels": 283,
+      "stderr": [
+        295,
+        "4762783ef8117b938bba3e16784a4ba833e75d3437fd918f2f5debf2db1208ce"
+      ],
+      "stdout": [
+        300,
+        "fd914c08e82dfc584a5701bbe2552dfc17ac32ff7ccd8948463dde3507f2da2c"
+      ]
+    },
+    "configured-1": {
+      "rows": 118,
+      "environment_uses": 476,
+      "retained": 56624059,
+      "work": 10459624,
+      "joint_bytes": 67083683,
+      "exit": 101,
+      "workers": 1,
+      "repositories_adopted": 41,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_rows": 0,
+      "stderr": [
+        7780,
+        "130c2a24bd484f2d1a5e4c0ae5138da2336a2723694146f6a4fc94dd0bfaf602"
+      ],
+      "stdout": [
+        809,
+        "653e2368a7da0bb211b8a4971a8deadd5573e85d2f75e86d36d146c809d03930"
+      ]
+    },
+    "configured-16": {
+      "rows": 118,
+      "environment_uses": 476,
+      "retained": 56642840,
+      "work": 10460647,
+      "joint_bytes": 67103487,
+      "exit": 101,
+      "workers": 16,
+      "repositories_adopted": 53,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_rows": 0,
+      "stderr": [
+        7283,
+        "5db723c40161f057a18331bdc62d01f73a5c76c1afb25a048138d157401395d3"
+      ],
+      "stdout": [
+        809,
+        "8aaf42ec57d694495a7937b253b3d3ed5598e8162a6c712757a6f3c0291028dc"
+      ]
+    }
+  },
+  "declined_map_composition_trial": "The two single-epoch consumption wrappers spent 833,433 ns including mixed composition before the control registration refusal. The reuse lane had a different stopped prefix. No path-composition change is included.",
+  "remaining_gate": "Both configured lanes passed the observed function-owner admission and timed out without a provider row. Full exact CrateInfo parity remains open. Defer comparative benchmarks."
+}

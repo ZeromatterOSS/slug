@@ -25,7 +25,8 @@ the later `smallvec` write. The [configured frontier][configured-frontier]
 has a Bazel provider reference. [Physical path batches][physical-demand-roots]
 check requested root associations. [Exact File replay][file-replay] shares the
 recorded body. [Locked Query and Generate][query-preparation] pass.
-[Function-owner admission][function-owner-admission] clears the registered
+[Function-owner admission][function-owner-admission] charges actual rows.
+The [bounded catalog memo][catalog-memo] addresses the intermittent registered
 toolchain refusal under the 64 MiB cap. The [configured census][remaining-frontier]
 reaches 75 of 76 required crates with 16 diagnostic DICE workers. [Focused
 lifecycle checks][dice-qualification] pass. Both runtime modes reach the work
@@ -189,6 +190,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [query-preparation]: wp1225-pinned-query-preparation.json
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
+[catalog-memo]: wp1225-function-owner-catalog-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [api]: wp1225-repository-api-source-contract.md

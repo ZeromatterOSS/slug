@@ -1,11 +1,12 @@
 //! Closed declarations for the exact environments held by these native rows.
-use starlark_map::small_set::SmallSet;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
+use starlark_map::small_map::SmallMap;
 
 use super::*;
 use crate::bzl_environment::BzlEnvironmentInputs;
 use crate::bzl_environment::publication_shape;
 use crate::bzl_environment::references::EnvironmentReferencePlan;
-use crate::bzl_environment::references::descriptor_memo_scratch_bytes;
 use crate::bzl_module::semantic_evaluation::budget::Budget;
 
 impl ImmutablePublicationInput for BzlEnvironmentInputs {
@@ -81,6 +82,16 @@ fn overflow() -> anyhow::Error {
     anyhow::anyhow!("environment shared reference overflow")
 }
 
+fn memo_error(error: BoundedMapError<anyhow::Error>) -> anyhow::Error {
+    match error {
+        BoundedMapError::Operation(error) => error,
+        BoundedMapError::AllocationFailed => {
+            anyhow::anyhow!("environment catalog memo allocation failed")
+        }
+        _ => overflow(),
+    }
+}
+
 /// No guard is cloned here. Rows retain every borrowed env/catalog until this
 /// scratch set drops; actual addresses are only a no-ABA physical admission key.
 pub(super) fn admit_catalogs(
@@ -89,20 +100,18 @@ pub(super) fn admit_catalogs(
     retained: &mut PublicationShape,
     work: &mut PublicationShape,
 ) -> anyhow::Result<()> {
-    // The existing environment declarations own the guards. Forecast the
-    // borrowed walk and its memo, including catalogs outside a source proof.
+    // The existing declarations own the guards, including catalogs outside
+    // a source proof. Pay for the walk and charge memo growth on first use.
     operations(work, count.checked_mul(3).ok_or_else(overflow)?, 0)?;
     operations(
         work,
         1,
-        std::mem::size_of::<Budget>() + 8 * std::mem::size_of::<usize>(),
+        std::mem::size_of::<Budget>()
+            + 8 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<SmallMap<usize, ()>>(),
     )?;
-    let scratch = descriptor_memo_scratch_bytes(count).map_err(anyhow::Error::msg)?;
-    operations(work, 1, scratch)?;
     peak(*retained, *work)?;
-    // SmallSet<usize> is SmallMap<usize,()>: the prepaid usize/usize bound
-    // dominates its entries/alignment/hash array/index and minimum capacity.
-    let mut admitted = SmallSet::<usize>::with_capacity(count);
+    let mut admitted = SmallMap::<usize, ()>::new();
     let mut environments = uses(rows);
     for _ in 0..count {
         let environment = environments
@@ -111,12 +120,25 @@ pub(super) fn admit_catalogs(
         if let Some(catalog) = environment.own_catalog() {
             // Both actual pointer read and lookup precede any cached body read.
             operations(work, 2, 0)?;
-            let pointer = catalog.pointer();
-            if !admitted.contains(&pointer.1) {
+            let key = Hashed::new(catalog.pointer().1);
+            if admitted
+                .get_hashed_bounded(
+                    key.hash(),
+                    |pointer| Ok(pointer == key.key()),
+                    |visits, bytes| operations(work, visits, bytes),
+                )
+                .map_err(memo_error)?
+                .is_none()
+            {
                 operations(work, 2, std::mem::size_of::<Budget>())?;
                 add_shape(retained, publication_shape(catalog.physical_budget()), 1)?;
                 peak(*retained, *work)?;
-                admitted.insert(pointer.1);
+                admitted
+                    .try_insert_unique_hashed_bounded(key, (), |visits, bytes| {
+                        operations(work, visits, bytes)?;
+                        peak(*retained, *work)
+                    })
+                    .map_err(memo_error)?;
             }
         }
     }

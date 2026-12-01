@@ -30,12 +30,12 @@ row and key forecasts remain conservative and complete. The full standalone refe
 for general preparation and source proofs; all original construction work stays
 paid alongside any new operation cost. Additional declaration handles and transfer peaks are admitted
 before clones; original payload and nested source/catalog guards remain visible.
-Each environment also declares its own actual catalog, including when its
-source proof retains an equal foreign catalog. A prepaid constructor-local memo
-admits complete own-catalog storage once per actual allocation; every declared
-reference and lookup stays paid. Original row guards cover the borrowed memo's
-lifetime, and it drops before publication. No owner, heap, semantic identity,
-comparison, event credit or cap is replaced.
+Each environment declares its actual catalog, including when its source proof
+retains an equal foreign catalog. The constructor's bounded SmallMap admits
+lookup work for each reference and storage growth for distinct allocations.
+Each distinct catalog is charged in full. Row guards outlive the memo, and
+the memo drops before publication. Semantic equality and event credits follow
+the existing owner. [Catalog memo receipt](wp1225-function-owner-catalog-memo.json).
 
 
 ## Resource callback registration

@@ -396,9 +396,11 @@ The [exact target closure][configured-dependencies] has 17 Slug crates and
 Another reaches a Starlark function-owner peak refusal during Kotlin
 registration via `@rules_java//java:defs.bzl`. Keep Bazel's registration
 expansion and the 64 MiB cap. [Owner admission][function-owner-admission]
-charges the actual row graph and full catalog storage. Isolated registration
-accepts 283 labels. The pinned query passes this frontier and still reaches the
-original graph work deadline.
+charges the actual row graph and full catalog storage. A later pinned control
+reproduces the intermittent refusal with a fixed scratch forecast based on
+all references. The [bounded catalog memo][catalog-memo] charges lookup work
+and grows for distinct allocations. Complete the pinned query on the original
+work deadline.
 
 The [remaining closure census][remaining-frontier] adopts 47 of 76 Bazel crate
 repositories on the current-thread runtime. A same-retry Lstat trial supplies
@@ -489,6 +491,7 @@ Archive progress stays serial.
 [query-preparation]: wp1225-pinned-query-preparation.json
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
+[catalog-memo]: wp1225-function-owner-catalog-memo.json
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
