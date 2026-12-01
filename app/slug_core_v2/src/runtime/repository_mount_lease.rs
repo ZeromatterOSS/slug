@@ -109,6 +109,7 @@ fn cloexec(file: &File) -> Result<(), MountLeaseError> {
 enum MountRootKind {
     Tmpfs,
     SelectedOverlay,
+    ArchiveOverlay,
 }
 
 fn identity(file: &File) -> Result<RootIdentity, MountLeaseError> {
@@ -120,12 +121,14 @@ fn mount_identity(file: &File, kind: MountRootKind) -> Result<RootIdentity, Moun
     match kind {
         MountRootKind::Tmpfs if stat.st_ino != 1 => return Err(MountLeaseError::AttachedRoot),
         MountRootKind::Tmpfs => {}
-        MountRootKind::SelectedOverlay => {
+        MountRootKind::SelectedOverlay | MountRootKind::ArchiveOverlay => {
             let fs = nix::sys::statfs::fstatfs(file).map_err(io::Error::from)?;
             if fs.filesystem_type() != nix::sys::statfs::OVERLAYFS_SUPER_MAGIC {
                 return Err(MountLeaseError::AttachedRoot);
             }
-            readonly::check_readonly(file)?;
+            if matches!(kind, MountRootKind::SelectedOverlay) {
+                readonly::check_readonly(file)?;
+            }
         }
     }
     let mut extended = std::mem::MaybeUninit::<libc::statx>::zeroed();
@@ -161,6 +164,37 @@ fn mount_identity(file: &File, kind: MountRootKind) -> Result<RootIdentity, Moun
 }
 fn same_backing(left: RootIdentity, right: RootIdentity) -> bool {
     left.device == right.device && left.inode == right.inode
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn check_archive_overlay_backing(
+    view: &File,
+    upper: &File,
+    sealed: bool,
+) -> Result<(), MountLeaseError> {
+    use nix::sys::statvfs::fstatvfs;
+
+    let overlay = mount_identity(view, MountRootKind::ArchiveOverlay)?;
+    let backing = backing_identity_for_quota(upper, quota(RepositoryWorkspaceMode::Archive))?;
+    let view_quota = fstatvfs(view).map_err(io::Error::from)?;
+    let upper_quota = fstatvfs(upper).map_err(io::Error::from)?;
+    let required = (libc::ST_NOSUID | libc::ST_NODEV) as u64;
+    let mask = required | (libc::ST_NOEXEC | libc::ST_RDONLY) as u64;
+    let expected = required | if sealed { libc::ST_RDONLY as u64 } else { 0 };
+    if overlay.device == backing.device
+        || view_quota.filesystem_id() != upper_quota.filesystem_id()
+        || view_quota.flags().bits() as u64 & mask != expected
+        || upper_quota.flags().bits() as u64 & mask != expected
+        || view_quota.fragment_size() != upper_quota.fragment_size()
+        || view_quota.block_size() != upper_quota.block_size()
+        || view_quota.blocks() != upper_quota.blocks()
+        || view_quota.blocks_free() != upper_quota.blocks_free()
+        || view_quota.files() != upper_quota.files()
+        || view_quota.files_free() != upper_quota.files_free()
+    {
+        return Err(MountLeaseError::AttachedRoot);
+    }
+    Ok(())
 }
 fn path_identity(path: &Path, expected: RootIdentity) -> Result<(), MountLeaseError> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())

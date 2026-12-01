@@ -146,11 +146,11 @@ In a private namespace, two overlays read one sealed lower through rooted
 before truncation triggered ENOSPC. Staging a fresh upper file and renaming it
 over the lower succeeded with one page. A whiteout and replacement stayed
 private. A detached clone preserved device and inode with a new mount ID.
-Overlay `statvfs` reports the upper's quota and use. Authenticate the upper
-separately and retain the tmpfs type check. With an open writer, the respective
-superblock freeze returned EBUSY. Freezing the overlay sealed both view mounts
-and left direct upper writes possible. Freezing the upper also refused these
-writes. Qualify both freezes and last-owner release in the installed lifecycle.
+The [installed overlay proof][installed-archive-overlay] pairs the view with
+its tmpfs upper by filesystem ID and quota. The mount uses `uuid=null`.
+Only no-payload compose gets DAC override for the kernel work directory.
+The helper renews the sealed lower for peers and seals both superblocks.
+A raw upper writer causes EBUSY. Reap and last-owner release retire credits.
 
 [Rooted replacement][rooted-replacement] unifies Source and patch staging.
 Generated Archive and File use [the same staging on overlays][layered-writes].
@@ -164,8 +164,8 @@ frontier. An authenticated empty terminal can bind directly. The
 The pinned rules_rust tools rule starts with rustc Archive
 (388,931,931 selected bytes). Its reusable lower needs a complete projection
 of digest, format, prefix and output. Verify the current input, successor and
-upper quota. Bind one view before publishing completion. Qualify subsequent
-mutations, Process64 and both seals through the installed helper.
+upper quota. Bind one view before publishing completion. Wire the verified
+lower owner and qualify Process64 before repository activation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -186,6 +186,7 @@ mutations, Process64 and both seals through the installed helper.
 [rooted-replacement]: wp1225-rooted-replacement-2026-11-30.json
 [deferred-root]: wp1225-deferred-root-2026-11-30.json
 [layered-writes]: wp1225-layered-writes-2026-11-30.json
+[installed-archive-overlay]: wp1225-installed-archive-overlay-2026-11-30.json
 
 ## Compatibility and semantic owner
 

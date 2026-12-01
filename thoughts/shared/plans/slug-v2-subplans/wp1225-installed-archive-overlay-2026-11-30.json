@@ -1,0 +1,67 @@
+{
+  "base": "84c454879",
+  "class": "Slug-native installed no-payload archive overlay mount and seal",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_helper_sha256": "049fa07722a959eb20fbcc3e2feee61c2f61b6c55da161ea89a91735f9e5cfb6",
+  "tests": {
+    "wire": 10,
+    "mount": 3,
+    "installed": 6
+  },
+  "kernel_reference": "https://docs.kernel.org/filesystems/overlayfs.html#uuid-and-fsid",
+  "proof": [
+    "A sealed lower survives renewed attachment into two isolated writable views. Different uppers with equal quotas are refused.",
+    "The two views retain one shared lower debit and two private uppers. Peer content stays unchanged after rooted replacement.",
+    "Sealing preserves view device and inode. Original view and raw upper aliases refuse writes.",
+    "An outstanding raw upper writer causes EBUSY. The backing remains charged until its last owner leaves.",
+    "The initial installed compose reported EACCES. DAC override is granted only to no-payload compose for the kernel work directory."
+  ],
+  "scope": "The installed helper uses a finalized fixture lower. Archive projection selection, Process64 and configured self-query qualification remain pending.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "installed-archive-overlay.xZXN38/bounded/preflight.stdout": [
+      57,
+      "3d8ce2649dba2567b177a129f9de3c75f79d98d271e4a628d1fc2aacc0a92f52"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/wire.stdout": [
+      1300,
+      "0ed3e0bee4b8714da28016f5593231a29ca6bea48be27c77576919693aa55dfc"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/mount.stdout": [
+      515,
+      "fb7ae76869997f4cd306507fed403196b60c034930cbb2736c9de384e52250e4"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/archive-overlay.stdout": [
+      283,
+      "e9327a1c3ce217b9338acff6bb676490dfb569b777299b33380f9d94c770e9a5"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/selected-overlay.stdout": [
+      261,
+      "2f6964aca60d2b440a71fb84e1bd4831c945f916330ee438d4b6e3c47f0c5237"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/archive-freeze.stdout": [
+      292,
+      "d41b361c5a2453cc58b8e577bf160934f55414483144f6332de102663cebf1ac"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/source-freeze.stdout": [
+      252,
+      "5d3bb72af30ced91c39c86347275aee3f439c0e3d0606f6081cd26aeaf2cd4ee"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/workspaces.stdout": [
+      260,
+      "5eab77d2828e85906bb1754662d8bb4a7b227d32604c1e5de0c2156c9fcf6ce8"
+    ],
+    "installed-archive-overlay.xZXN38/bounded/frontier.stdout": [
+      243,
+      "941a5ddd1837dbc31b30ebceaf86c64720b677766fb76eb1a0e5c1aef10c6841"
+    ],
+    "installed-archive-overlay.xZXN38/fsid-uuid-null.stdout": [
+      101,
+      "b6cc1cfc904496722c9680c5f6bd4dc72ee955e90f3f20130e5d8bb1982d411f"
+    ],
+    "installed-archive-overlay.xZXN38/archive-overlay.stderr": [
+      471,
+      "9410e4278b53cbce66af2fe036825a42760a2f81f32dd540c17cee8d4cc9dc8b"
+    ]
+  }
+}

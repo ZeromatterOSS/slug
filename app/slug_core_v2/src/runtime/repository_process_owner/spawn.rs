@@ -577,6 +577,13 @@ fn arguments(
     ] {
         add(arg.as_bytes())?;
     }
+    if plan.mode == RunMode::ComposeArchiveOverlay {
+        // OverlayFS stashes the mounting credentials for access to its own
+        // mode-000 work directory. This private no-payload setup is the only
+        // mode that receives the capability.
+        add(b"--cap-add")?;
+        add(b"CAP_DAC_OVERRIDE")?;
+    }
     for row in &plan.mirrors {
         let mut target = Vec::with_capacity(1 + row.name.as_bytes().len());
         target.push(b'/');

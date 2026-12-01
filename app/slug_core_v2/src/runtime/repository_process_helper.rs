@@ -15,6 +15,8 @@ use wire::RunPlan;
 use super::*;
 use crate::runtime::repository_process_wire as wire;
 
+#[path = "repository_process_helper/archive_overlay.rs"]
+mod archive_overlay;
 #[path = "repository_process_helper/selected_execute.rs"]
 mod selected_execute;
 #[path = "repository_process_helper/selected_layers.rs"]
@@ -188,7 +190,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     send(plan, Kind::Ready, [0; 8], &[])?;
     let composed = plan.mode == RunMode::ComposeSelectedRuntime;
     let layered = plan.mode == RunMode::ExecuteSelectedLayeredWorkspace;
-    let root_kind = if composed || layered {
+    let root_kind = if plan.mode.archive_overlay() {
+        MountRootKind::ArchiveOverlay
+    } else if composed || layered {
         MountRootKind::SelectedOverlay
     } else {
         MountRootKind::Tmpfs
@@ -196,6 +200,13 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     let (initial, attached) = if composed {
         (
             Some(selected_layers::compose(
+                plan, &resources, &scope, deadline,
+            )?),
+            None,
+        )
+    } else if plan.mode == RunMode::ComposeArchiveOverlay {
+        (
+            Some(archive_overlay::compose(
                 plan, &resources, &scope, deadline,
             )?),
             None,
@@ -230,6 +241,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     let root = initial
         .as_ref()
         .unwrap_or_else(|| &attached.as_ref().expect("attached role").file);
+    if plan.mode == RunMode::SealArchiveOverlay {
+        archive_overlay::seal(plan, root, &resources, &scope, deadline)?;
+    }
     if plan.mode == RunMode::FirstExecute {
         let (before, after) = quota::shrink_attached(
             attached.as_ref().ok_or_else(|| invalid(6))?,
@@ -299,7 +313,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         }
         _ => quota(RepositoryWorkspaceMode::Process),
     };
-    if !composed && !layered {
+    if !composed && !layered && !plan.mode.archive_overlay() {
         backing_identity_for_quota(root, compact_quota.unwrap_or(root_quota))
             .map_err(|_| invalid(6))?;
     }
@@ -326,15 +340,15 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
             root_kind,
         )
         .map_err(|e| native(7, e))?
-    } else if composed {
+    } else if composed || plan.mode.archive_overlay() {
         clone_attached_mount(
             root,
-            Path::new(wire::SELECTED_RUNTIME_ROOT),
+            Path::new(plan.display.to_str().map_err(|_| invalid(7))?),
             &resources,
             &scope,
             &|| true,
             false,
-            MountRootKind::SelectedOverlay,
+            root_kind,
         )
         .map_err(|error| native(7, error))?
     } else if plan.mode.is_finalize() {

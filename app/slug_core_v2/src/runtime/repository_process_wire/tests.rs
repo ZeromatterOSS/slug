@@ -129,6 +129,25 @@ fn plan_path_scope_environment_roles_and_native_caps_fail_closed() {
 }
 
 #[test]
+fn archive_overlay_setup_refuses_payload_and_read_views() {
+    for mode in [RunMode::ComposeArchiveOverlay, RunMode::SealArchiveOverlay] {
+        let mut p = plan();
+        p.mode = mode;
+        p.cwd = p.display.clone();
+        p.index = 0;
+        let views = std::mem::take(&mut p.views);
+        assert!(p.validate().is_err());
+        p.argv.clear();
+        assert!(p.validate().is_err());
+        p.env.clear();
+        let encoded = p.encode().unwrap();
+        assert_eq!(RunPlan::decode(&encoded).unwrap().mode, mode);
+        p.views = views;
+        assert!(p.validate().is_err());
+    }
+}
+
+#[test]
 fn selected_scratch_initialization_has_one_mountpoint_and_no_payload() {
     let mut p = plan();
     p.mode = RunMode::InitializeSelectedScratch;

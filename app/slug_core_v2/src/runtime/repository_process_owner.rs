@@ -141,6 +141,16 @@ pub(super) trait ProcessLaunch: Send + 'static {
     ) -> Result<(), PhysicalRootError> {
         Err(PhysicalRootError::Mode)
     }
+    fn verify_archive_layer(
+        &mut self,
+        _kind: Kind,
+        _attached: File,
+        _token: File,
+        _userns: File,
+        _words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        Err(PhysicalRootError::Mode)
+    }
     fn finish_reaped(
         self,
         capture: ReapedCapture,
@@ -861,6 +871,22 @@ fn drive<L: ProcessLaunch>(
                             .try_into()
                             .map_err(|_| failure("invalid selected base rights"))?;
                         owner.verify_selected_base(attached, token, userns, frame.words)?;
+                    }
+                    Kind::ArchiveLower | Kind::ArchiveUpper
+                        if phase == Phase::Successor
+                            && owner.mode().archive_overlay()
+                            && rights.len() == 3 =>
+                    {
+                        let [attached, token, userns]: [File; 3] = rights
+                            .try_into()
+                            .map_err(|_| failure("invalid archive layer rights"))?;
+                        owner.verify_archive_layer(
+                            frame.kind,
+                            attached,
+                            token,
+                            userns,
+                            frame.words,
+                        )?;
                     }
                     Kind::Successor
                         if rights.len() == 3

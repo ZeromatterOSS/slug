@@ -51,6 +51,8 @@ pub(super) enum RunMode {
     ComposeSelectedRuntime = 12,
     ExecuteSelectedWorkspaceWithBase = 13,
     ExecuteSelectedLayeredWorkspace = 14,
+    ComposeArchiveOverlay = 15,
+    SealArchiveOverlay = 16,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -81,6 +83,9 @@ impl RunMode {
             Self::ExecuteSelectedWorkspaceWithBase | Self::ComposeSelectedRuntime
         )
     }
+    pub fn archive_overlay(self) -> bool {
+        matches!(self, Self::ComposeArchiveOverlay | Self::SealArchiveOverlay)
+    }
     pub fn is_finalize(self) -> bool {
         matches!(
             self,
@@ -89,6 +94,8 @@ impl RunMode {
                 | Self::FinalizeSourceArchive
                 | Self::FinalizeSelectedRuntime
                 | Self::ComposeSelectedRuntime
+                | Self::ComposeArchiveOverlay
+                | Self::SealArchiveOverlay
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -129,6 +136,8 @@ impl TryFrom<u8> for RunMode {
             12 => Ok(Self::ComposeSelectedRuntime),
             13 => Ok(Self::ExecuteSelectedWorkspaceWithBase),
             14 => Ok(Self::ExecuteSelectedLayeredWorkspace),
+            15 => Ok(Self::ComposeArchiveOverlay),
+            16 => Ok(Self::SealArchiveOverlay),
             _ => Err(invalid()),
         }
     }
@@ -620,6 +629,8 @@ pub(super) enum Kind {
     SelectedBroker = 16,
     SelectedLowerIncoming = 17,
     SelectedBaseSuccessor = 18,
+    ArchiveLower = 19,
+    ArchiveUpper = 20,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -643,6 +654,8 @@ impl TryFrom<u8> for Kind {
             16 => Ok(Self::SelectedBroker),
             17 => Ok(Self::SelectedLowerIncoming),
             18 => Ok(Self::SelectedBaseSuccessor),
+            19 => Ok(Self::ArchiveLower),
+            20 => Ok(Self::ArchiveUpper),
             _ => Err(invalid()),
         }
     }

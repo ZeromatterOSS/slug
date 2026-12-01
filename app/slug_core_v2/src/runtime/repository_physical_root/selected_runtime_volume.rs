@@ -1275,6 +1275,10 @@ impl ProcessLaunch for Setup {
 }
 
 #[cfg(test)]
+#[path = "archive_overlay_tests.rs"]
+mod archive_overlay_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
     use std::time::Instant;
