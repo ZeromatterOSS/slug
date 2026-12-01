@@ -60,8 +60,9 @@ deadline.
 Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
 [DICE activation history][dice-activation-history] prunes only older rows.
 [Workspace replay][workspace-replay-admission] reuses admitted Process states.
-The latest default lane reaches the work deadline. The diagnostic lane hits
-the intermittent helper stage 21 EPERM during first Execute.
+[Selected syscall entry][selected-entry-defer] waits for the guard while the
+task stays stopped. Both pinned lanes pass first Execute and reach the work
+deadline before returning `CrateInfo`.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -243,6 +244,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [core-observation-unions]: wp1225-core-observation-unions.json
 [dice-activation-history]: wp1225-dice-activation-history-storage.json
 [workspace-replay-admission]: wp1225-workspace-replay-admission.json
+[selected-entry-defer]: wp1225-selected-entry-defer.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

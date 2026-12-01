@@ -186,8 +186,11 @@ fn supervise(
     let mut main = None;
     let mut descendant: Option<Descendant> = None;
     let mut ready = VecDeque::with_capacity(MAX_PAYLOAD_TASKS);
+    let mut deferred_entry = None;
     loop {
-        match group.poll()? {
+        let event = match group.poll()? {
+            Poll::Ready(event) => event,
+            Poll::Pending if deferred_entry.is_some() => deferred_entry.take().unwrap(),
             Poll::Pending => {
                 if let Some((task, signal)) = ready.front().copied() {
                     if group.resume(task, signal)?.is_ready() {
@@ -196,24 +199,27 @@ fn supervise(
                     }
                 }
                 wait_for_trace_status(&mut wakeup);
+                continue;
             }
-            Poll::Ready(TraceEvent::Initial(task)) if main.is_none() => {
+        };
+        match event {
+            TraceEvent::Initial(task) if main.is_none() => {
                 main = Some(task);
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::Initial(task))
+            TraceEvent::Initial(task)
                 if descendant
                     .as_ref()
                     .is_some_and(|child| group.leader(task) == Some(child.task)) =>
             {
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::Spawn {
+            TraceEvent::Spawn {
                 parent,
                 child,
                 kind: Birth::Clone,
                 stopped,
-            }) if descendant.as_ref().is_some_and(|owner| {
+            } if descendant.as_ref().is_some_and(|owner| {
                 group.leader(parent) == Some(owner.task) && group.leader(child) == Some(owner.task)
             }) =>
             {
@@ -222,12 +228,12 @@ fn supervise(
                 }
                 schedule(&mut ready, parent, false)?;
             }
-            Poll::Ready(TraceEvent::Spawn {
+            TraceEvent::Spawn {
                 parent,
                 child,
                 kind: Birth::Vfork,
                 stopped,
-            }) if main == Some(parent)
+            } if main == Some(parent)
                 && running
                 && descendant.as_ref().is_none_or(Descendant::waited) =>
             {
@@ -236,11 +242,11 @@ fn supervise(
                     schedule(&mut ready, child, false)?;
                 }
             }
-            Poll::Ready(TraceEvent::SyscallExit {
+            TraceEvent::SyscallExit {
                 task,
                 value,
                 failed,
-            }) if main == Some(task) => {
+            } if main == Some(task) => {
                 if exec_entry && !running {
                     return Err(denied());
                 }
@@ -250,11 +256,11 @@ fn supervise(
                 descriptors.finish(&group, task, value, failed)?;
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::SyscallExit {
+            TraceEvent::SyscallExit {
                 task,
                 value,
                 failed,
-            }) if descendant
+            } if descendant
                 .as_ref()
                 .is_some_and(|child| group.leader(task) == Some(child.task)) =>
             {
@@ -264,10 +270,15 @@ fn supervise(
                     .child_syscall_exit(&group, task, value, failed)?;
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::SyscallEntry(task)) => {
+            TraceEvent::SyscallEntry(task) if deferred_entry.is_none() => {
                 let owner = group.leader(task);
                 let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
-                    return Err(denied());
+                    // A newborn can still be reporting its stop. Keep the
+                    // exact entry stopped and drain kernel events before
+                    // resuming any task from the ready queue.
+                    deferred_entry = Some(event);
+                    wait_for_trace_status(&mut wakeup);
+                    continue;
                 };
                 if main != Some(task) {
                     descendant
@@ -305,32 +316,32 @@ fn supervise(
                     }
                 }
             }
-            Poll::Ready(TraceEvent::Exec(task)) if main == Some(task) && exec_entry && !running => {
+            TraceEvent::Exec(task) if main == Some(task) && exec_entry && !running => {
                 running = true;
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::Exec(task))
+            TraceEvent::Exec(task)
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
                 descendant.as_mut().unwrap().exec(&group)?;
                 schedule(&mut ready, main.ok_or_else(denied)?, false)?;
                 schedule(&mut ready, task, false)?;
             }
-            Poll::Ready(TraceEvent::Signal {
+            TraceEvent::Signal {
                 task,
                 number: libc::SIGCHLD,
-            }) if main == Some(task) => {
+            } if main == Some(task) => {
                 descendant
                     .as_mut()
                     .ok_or_else(denied)?
                     .signal(&group, task)?;
                 schedule(&mut ready, task, true)?;
             }
-            Poll::Ready(TraceEvent::Exit {
+            TraceEvent::Exit {
                 task,
                 leader,
                 status,
-            }) if descendant
+            } if descendant
                 .as_ref()
                 .is_some_and(|child| child.task == leader) =>
             {
@@ -344,7 +355,7 @@ fn supervise(
                     return Err(denied());
                 }
             }
-            Poll::Ready(TraceEvent::Exit { task, status, .. })
+            TraceEvent::Exit { task, status, .. }
                 if main == Some(task)
                     && running
                     && libc::WIFEXITED(status)
@@ -352,7 +363,7 @@ fn supervise(
             {
                 terminal = Some(status);
             }
-            Poll::Ready(TraceEvent::Reaped) => return terminal.ok_or_else(denied),
+            TraceEvent::Reaped => return terminal.ok_or_else(denied),
             _ => return Err(denied()),
         }
     }

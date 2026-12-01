@@ -1,0 +1,80 @@
+{
+  "base": "4e31ef75c",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. Original 27-second work plus 3-second cleanup, native caps and serial Archive. The 16-worker lane is diagnostic.",
+  "attribution": {
+    "fixture": "Installed reduced pinned cargo-bazel Query",
+    "status": [
+      27000001270,
+      1
+    ],
+    "stdout_sha256": "314b1386c7af9c0ec443704c97d6b690c353807a59f08276d1eda8bb2d3a2a58",
+    "boundary": "Selected helper supervise received Poll::Pending from guarded_entry at a syscall-entry stop and returned EPERM."
+  },
+  "controlled": {
+    "trigger": "Force exactly one otherwise ready guard to wait with at least two live trace tasks. Successful completion requires the forced pause to have occurred.",
+    "legacy": {
+      "exit": 101,
+      "stdout": [
+        1107,
+        "5eb5307e46975794574052c3f85179d27f9d1f448e8144547c1ef9d404fb2795"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "candidate": {
+      "exit": 0,
+      "stdout": [
+        249,
+        "8b856f993e5aee6ba082176ad89ea1ffa04e4d2f91abc736bb461a40c170bcc5"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "ordinary": {
+    "core": 37,
+    "installed_replay": 3,
+    "reduced_query": 8,
+    "vfork_and_denials": 1
+  },
+  "pinned": {
+    "1": {
+      "first_execute": "passed",
+      "terminal": "SourceService(WorkDeadline)",
+      "exit": 101,
+      "raw": {
+        "stdout": [
+          809,
+          "e9e60b9b184d7fb71b5f3316578321a642cb5189903067a3c048f3fc90ecc4e1"
+        ],
+        "stderr": [
+          4559,
+          "a9751b039ebd6e53495f8833c759d1080e494dd82b2f08aef0bc3f06bb01337b"
+        ]
+      }
+    },
+    "16": {
+      "first_execute": "passed",
+      "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+      "exit": 101,
+      "raw": {
+        "stdout": [
+          809,
+          "45bd09c1774e7ca7fae8cb50871b7f03cddc9244f5586525b1a27441a5ea5b38"
+        ],
+        "stderr": [
+          4643,
+          "0eaf21aadf812ebe75df5a54680e4e2a8c23afa32c4c4261c41128811dc03320"
+        ]
+      }
+    }
+  },
+  "gate": "The pinned CrateInfo comparison remains open."
+}

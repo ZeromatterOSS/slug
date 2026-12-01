@@ -513,6 +513,12 @@ stack. Execute reuses the completed Process predecessor and still checks its
 current limits, manifest and cumulative history. The default O3 prefix
 replays 11,951 records and reuses admission for 3,517 Process predecessors.
 
+[Selected syscall entry][selected-entry-defer] retains the stopped task when
+its guard is pending. The supervisor processes kernel status and retries the
+guard on the original clock. The reduced pinned Query reproduces stage 21
+EPERM at this boundary.
+The forced pause passes after the fix, along with the installed denial checks.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -610,6 +616,7 @@ replays 11,951 records and reuses admission for 3,517 Process predecessors.
 [core-observation-unions]: wp1225-core-observation-unions.json
 [dice-activation-history]: wp1225-dice-activation-history-storage.json
 [workspace-replay-admission]: wp1225-workspace-replay-admission.json
+[selected-entry-defer]: wp1225-selected-entry-defer.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
