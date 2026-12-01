@@ -37,13 +37,20 @@ impl RepositoryPhysicalRoot {
     ) -> Result<(), InputImageCaptureError> {
         self.check_origin(scope, active)
             .map_err(|_| InputImageCaptureError::Cancelled)?;
-        self.validate_backing()
+        let original_flags = self
+            .validated_backing_flags()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
-        let (identity, _) = self
+        let (identity, view_flags) = self
             .backing_for_view(file)
             .map_err(|_| InputImageCaptureError::StaleSource)?;
         if identity != self.identity {
             return Err(InputImageCaptureError::StaleSource);
+        }
+        if self.frozen_archive_quota.is_some() {
+            for flags in [original_flags, view_flags] {
+                mount_lease::readonly::validate_flags(flags)
+                    .map_err(|_| InputImageCaptureError::StaleSource)?;
+            }
         }
         self.check_origin(scope, active)
             .map_err(|_| InputImageCaptureError::Cancelled)

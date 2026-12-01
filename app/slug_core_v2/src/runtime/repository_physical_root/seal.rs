@@ -3,7 +3,10 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use sha2::Digest;
+use sha2::Sha256;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_workspace_v2::FileContentDigest;
 
 use super::archive_digests::ArchiveFileEvidence;
 use super::*;
@@ -13,11 +16,18 @@ pub(super) use crate::runtime::repository_root_io::unchanged;
 /// Frame from a complete canonical byte comparison on the read-only original
 /// backing after reap. The owning receipt table binds it to its exact member.
 #[derive(Clone, Copy)]
-pub(in crate::runtime) struct ArchiveFileFrame(RootedFrame);
+pub(in crate::runtime) struct ArchiveFileFrame {
+    frame: RootedFrame,
+    digest: FileContentDigest,
+}
 
 impl ArchiveFileFrame {
     pub(in crate::runtime) fn matches(&self, actual: &libc::stat) -> bool {
-        self.0.matches(actual)
+        self.frame.matches(actual)
+    }
+
+    pub(super) fn digest(&self) -> FileContentDigest {
+        self.digest
     }
 }
 
@@ -237,6 +247,7 @@ fn verify_impl(
                 }
                 let mut offset = 0usize;
                 let mut mismatch = false;
+                let mut sha = (frames.is_some() && body.raw_arc().is_none()).then(Sha256::new);
                 let resources = frames.as_ref().map(|(_, resources)| resources.as_ref());
                 let captured =
                     snapshot::body_recovery::compare_with_resources(body, resources, |compare| {
@@ -247,6 +258,9 @@ fn verify_impl(
                                 return Err(io::Error::other(
                                     "physical root file differs from final state",
                                 ));
+                            }
+                            if let Some(sha) = &mut sha {
+                                sha.update(chunk);
                             }
                             offset = end.unwrap();
                             Ok(())
@@ -260,12 +274,18 @@ fn verify_impl(
                 if offset != body.len() || !unchanged(&before, &captured) {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                if body.raw_arc().is_none()
+                if let Some(sha) = sha
                     && let Some((receipts, resources)) = frames.as_mut()
                 {
+                    let digest =
+                        FileContentDigest::new(sha.finalize().into(), captured.st_size as u64)
+                            .ok_or(PhysicalRootError::Snapshot)?;
                     receipts.insert(
                         index,
-                        ArchiveFileEvidence::Sealed(ArchiveFileFrame((&captured).into())),
+                        ArchiveFileEvidence::Sealed(ArchiveFileFrame {
+                            frame: (&captured).into(),
+                            digest,
+                        }),
                         resources,
                     );
                 }

@@ -700,7 +700,84 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         sealed.root().frozen_archive_quota(),
         Some(FrozenArchiveQuota::MINIMUM)
     );
-    drop(sealed.root().image_source(&scope, &|| true).unwrap());
+    use slug_workspace_v2::FileContentDigest;
+    use slug_workspace_v2::ImageChargedPath;
+    use slug_workspace_v2::ImageDescriptorBudget;
+    use slug_workspace_v2::ImageObservationData;
+    use slug_workspace_v2::ImageObservationOperation;
+    use slug_workspace_v2::ImageObservationRequest;
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    let root = sealed.root();
+    let image = root.image_source(&scope, &|| true).unwrap();
+    let budget = ImageDescriptorBudget::new(1 << 20);
+    let observe_digest = |relative: &Path, max_bytes| {
+        let anchor = root.anchor();
+        let demand = PathObservationDemand::input_image(
+            anchor.namespace(),
+            ImageChargedPath::pin_existing(
+                NormalizedAbsolutePath::new(anchor.root().as_path().join(relative)).unwrap(),
+                &budget,
+            )
+            .unwrap(),
+            ImageObservationRequest::new(
+                ImageChargedPath::pin_existing(anchor.root().clone(), &budget).unwrap(),
+                ImageObservationOperation::BoundedDigest { max_bytes },
+            ),
+        )
+        .unwrap();
+        let work = crate::runtime::repository_root_io::read_work_for_test::begin();
+        let PathObservationResult::InputImage(result) =
+            image.observe(&demand, &budget, &|| true).unwrap()
+        else {
+            panic!("expected scoped image observation");
+        };
+        (result, work.image_digest_sha())
+    };
+    let (raw, hashed) = observe_digest(Path::new(entry), 7);
+    assert_eq!(hashed, 7);
+    let raw_expected = FileContentDigest::new(sha2::Sha256::digest(b"private").into(), 7).unwrap();
+    assert_eq!(
+        raw.data(),
+        &ImageObservationData::Digest(PathOperationResult::Present(raw_expected)),
+    );
+    if rustc.is_some() {
+        let (index, member, body) = root
+            .state()
+            .entries()
+            .iter()
+            .enumerate()
+            .find_map(|(index, member)| match member.node() {
+                slug_bzlmod_v2::RepositoryWorkspaceNode::File(body)
+                    if body.raw_arc().is_none() && body.len() >= 64 * 1024 =>
+                {
+                    Some((index, Path::new(member.path()), body))
+                }
+                _ => None,
+            })
+            .expect("pinned archive has a packed member");
+        // The first image lookup uses the seal frame before a normal FileDigest
+        // observation has had a chance to earn a receipt.
+        assert!(root.archive_digest_receipt(index).is_none());
+        let mut sha = sha2::Sha256::new();
+        body.for_each_chunk(&mut |chunk| sha.update(chunk));
+        let bytes = body.len() as u64;
+        let expected = FileContentDigest::new(sha.finalize().into(), bytes).unwrap();
+        for _ in 0..2 {
+            let (result, hashed) = observe_digest(member, bytes);
+            assert_eq!(hashed, 0);
+            assert_eq!(
+                result.data(),
+                &ImageObservationData::Digest(PathOperationResult::Present(expected)),
+            );
+        }
+        let (result, hashed) = observe_digest(member, bytes - 1);
+        assert_eq!(hashed, 0);
+        assert_eq!(result.data(), &ImageObservationData::LimitExceeded);
+    }
+    drop(image);
     let foreign_directory = File::open(directory.path()).unwrap();
     assert!(matches!(
         sealed

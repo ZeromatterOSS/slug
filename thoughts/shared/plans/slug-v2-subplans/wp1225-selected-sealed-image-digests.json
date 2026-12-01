@@ -80,6 +80,15 @@
   },
   "basis": "The same pinned source, tool inputs and deadline. Counts actual payload bytes hashed in successful bounded image digest observations.",
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "qualification": {
+    "class": "Slug-native reuse of the exact packed file's consuming seal",
+    "control_revision": "75e2dc65e087fa1f5092f316d2daeb6ba9d7f0fc",
+    "serial_ordinary_each": 123,
+    "installed": 22,
+    "image_sha256": "bfa97b0d7293b4d74d9f34e7e66f615581aea8545d7dc664e7ff6ebb2c1226e5",
+    "proof": "Zero image SHA bytes at the exact limit on first and repeated reads of an unobserved packed Rustc member. One byte below refuses. Raw File replacement verifies seven actual bytes. Foreign image directory still refuses.",
+    "test_invocation": "The broader parallel suite varied across runs. Matched serial runs passed every selector on the exact control and candidate."
+  },
   "raw": {
     "pinned-selected-capture.a33MHw/selected-capture-observer.patch": [
       2677,
@@ -112,6 +121,54 @@
     "pinned-selected-image-digests.Dhiuyk/stage16/phase-target-16.stderr": [
       12098,
       "e44bfb86f13195f1ffb6038c59ea254718196f0fcfb6cc0470c8a92b5f0a15fb"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/ordinary.log": [
+      15222,
+      "e5d1520312cd989aa9d1a835bdbaa12821b646f180cf9fd42d323afa7d4abd12"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/baseline/ordinary.log": [
+      15222,
+      "01ad37e402d2126fbec941043a981ae26897badba2804bfd1c1f9c6d98d6b41a"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/installed.log": [
+      2541,
+      "e37ee0026e1ecaa069da522819b4dc05ce54f07217840510b6b994d9bb3fc5bc"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/native.log": [
+      771,
+      "2398d6b0d45916764db3b55bf1427ad636ae96a773ba3c4313da440b0e960c9e"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/projection-synthetic.log": [
+      407,
+      "6dfd7fd683454fef75b7952ba55a9afc0a7667e76312d326ca9eef86ae348720"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/projection-pinned.log": [
+      410,
+      "c390b04a6ca5f77b762fe19391b399e42466ef006fbc149cfa9d96b4ed3f0a78"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/compiler-profile.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/ordinary.selection": [
+      58,
+      "98b235b6dd0428c9a4632ae7307ceb16366ccbd13e20be5a33a7f8609332bdfa"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/baseline/ordinary.selection": [
+      58,
+      "98b235b6dd0428c9a4632ae7307ceb16366ccbd13e20be5a33a7f8609332bdfa"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/native.selection": [
+      607,
+      "dc00ad19ec440f63851ecab466d17a655eccaea60b63a2ede37013589185996f"
+    ],
+    "selected-sealed-image-digest-candidate.HHiOau/projection.selection": [
+      164,
+      "aa124b5e1510e9049bf5d9f8f2b64b9613b46bc1aa88df2e9ccc33cdbeadb176"
     ]
   }
 }

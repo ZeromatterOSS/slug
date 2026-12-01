@@ -318,9 +318,13 @@ models 5.04 GiB for 314 projected archives under the earlier quotas and about
 minimum uppers. The pinned run starts `libc` adoption and reaches `tokio`'s
 first Archive at the work deadline. The phase split assigns 7.53 seconds to
 the prefix before selected-source preparation. Completion capture takes
-3.46 seconds for Query and 2.11 seconds for Generate. Attribute their shared
-capture work while preserving current-source checks. Full graph parity gates
-comparative timing.
+3.46 seconds for Query and 2.11 seconds for Generate. [Selected digest
+evidence][selected-sealed-image-digests] traces 8.36 GB of bounded digest reads
+against physical tool archives. The full consuming seal now retains SHA-256
+with each admitted packed file frame. Image observations still check the
+current scope, mount, name and exact opened file before and after using that
+digest. Host files and absent evidence use the full bounded reader.
+Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -381,6 +385,7 @@ comparative timing.
 [projected-xz-replay]: wp1225-projected-xz-replay.json
 [frozen-archive-capacity]: wp1225-frozen-archive-capacity.json
 [small-sealed-archive-tiers]: wp1225-small-sealed-archive-tiers.json
+[selected-sealed-image-digests]: wp1225-selected-sealed-image-digests.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
