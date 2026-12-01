@@ -70,6 +70,8 @@ The default-feature O3 sweeps pass the four Analysis regressions and all
 [Current O3 profiles][critical-profile] identify single-block XZ preparation,
 sealed-file comparison and workspace realization. [Packed-body digests][packed-seal-digest]
 share SHA-256 on the same immutable allocation and keep full native verification.
+[The seal stream][distinct-workspace-digest] matches the v2 digest for both
+distinct toolchain trees in the pinned query.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -252,6 +254,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json
+[distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

@@ -1,0 +1,115 @@
+{
+  "base": "6bf38aa15",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. Exact pinned correctness fixture under original work, cleanup and native limits. Sixteen DICE workers are diagnostic.",
+  "census": {
+    "proof": "An initialized state memo contributes no cold hash. Track calculated workspace digests and retain at most 4096 weak owners. The cap was unreached.",
+    "columns": [
+      "new_hashes",
+      "packed_bytes",
+      "repeated_whole_digest_occurrences",
+      "repeated_whole_digest_bytes",
+      "exact_live_tree_match_bytes",
+      "equal_predecessor_bytes",
+      "already_hashed_equal_predecessor_bytes"
+    ],
+    "default": {
+      "terminal": "SourceService(WorkDeadline)",
+      "raw": {
+        "stdout": [
+          809,
+          "3f10ce978791b4e49a3ffb8f8af48810e56b38a1e1c111355fcb7d844c6636b7"
+        ],
+        "stderr": [
+          5089,
+          "8e9651fb793b1a4b0196eae7dc9e394b1b263ab473ab0a07def23fc5e08b9061"
+        ]
+      },
+      "before_configured": [
+        1,
+        819834648,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "configured": [
+        50,
+        847146437,
+        0,
+        0,
+        0,
+        22912111,
+        0
+      ]
+    },
+    "diagnostic_16": {
+      "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+      "raw": {
+        "stdout": [
+          809,
+          "5e11b55c78de8c15ae9013476ada428993c0d69802ce349a86e2d9e37d74308a"
+        ],
+        "stderr": [
+          5103,
+          "928dece83a4b83c53e07fa5126ab4f67c6ce080e4b99dd02967f8235247ca411"
+        ]
+      },
+      "before_configured": [
+        1,
+        819834648,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "configured": [
+        66,
+        853147402,
+        0,
+        0,
+        0,
+        28913076,
+        0
+      ]
+    }
+  },
+  "seal_stream": {
+    "proof": "Hash the exact v2 sequence during native seal using current file bytes after exact comparison. Assert equality against the ordinary realization digest. Both hash paths run in this diagnostic. The measured large trees have no Source bindings.",
+    "columns": [
+      "entries",
+      "file_bytes",
+      "packed_bytes",
+      "workspace_digest"
+    ],
+    "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+    "raw": {
+      "stdout": [
+        809,
+        "ec2c9260a7a898bf553eccabdb041c0f49752e3af00870747027e8b1c873c41c"
+      ],
+      "stderr": [
+        5057,
+        "4fa88b43eaa57b575792239e4e386c6c2f00d1a41f66b259f810cb1a1878d3e6"
+      ]
+    },
+    "matches": {
+      "rules_rust++rust_host_tools+slug_rust_host_tools": [
+        172,
+        819839117,
+        819834648,
+        "73888d20c18c5deca1690d92158731754f3929782e276f32b208679179f5903b"
+      ],
+      "rules_rust++rust+rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools": [
+        172,
+        822081838,
+        822077338,
+        "cbde95cc6b56be953f27d8635ec3ca8f9c5c3449375225f83b55b4c7cc030b5d"
+      ]
+    }
+  },
+  "gate": "Pinned CrateInfo comparison remains open. The native stream can supply exact v2 bytes for the two distinct large trees. Any production change must preserve Source-bound order, coverage, current file verification, structural equality and cancellation."
+}
