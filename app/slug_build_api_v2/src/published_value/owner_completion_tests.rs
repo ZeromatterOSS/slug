@@ -135,6 +135,16 @@ fn owner_and_seal_count_the_same_feature_body_once_across_arenas() {
     };
     let shared = make_arena(configured(model)).0;
     let separate = make_arena(configured(features("feature".into()))).0;
+    let mut draft = PublishedValueArenaBuilder::new();
+    draft.charge_visit().unwrap();
+    draft.audit_arena_closure(&first, 0).unwrap();
+    draft.audit_arena_closure(&shared, 0).unwrap();
+    let retained = draft.owner_draft_shape();
+    assert_eq!(retained.visits, 1);
+    assert!(draft.charged_visits() > retained.visits);
+    let memo_bytes = draft.retained_backings.scratch_bytes;
+    assert!(memo_bytes > 0);
+    assert_eq!(draft.intrinsic_shape().bytes - retained.bytes, memo_bytes);
     let composed_owner = |second| {
         FunctionEvaluationOwner::new(
             FunctionOwnerDomain::ConfiguredRule,

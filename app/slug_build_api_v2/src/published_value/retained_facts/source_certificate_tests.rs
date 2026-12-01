@@ -94,17 +94,20 @@ fn sealed_source_count_survives_scalar_reuse_with_independent_import_work() {
     assert_eq!(prior.sources()[0], authority);
     let full_facts = prior.0.local_shape.visits;
     assert_eq!(full_facts, authority.fact_count() + 4);
-    for remaining in [3, 2] {
+    // Two arena/registration visits, one source retention visit, and one
+    // source header, two mapping lookups and one insertion for the backing.
+    for remaining in [7, 6] {
         let mut imported = PublishedValueArenaBuilder::new();
         for _ in 0..NODE_LIMIT - remaining {
             imported.charge_visit().unwrap();
         }
         let result = imported.import(prior.clone());
-        assert_eq!(result.is_ok(), remaining == 3);
+        assert_eq!(result.is_ok(), remaining == 7);
         assert_eq!(imported.charged_visits(), NODE_LIMIT);
         assert_eq!(imported.import_visits, full_facts);
+        assert_eq!(imported.cached_import_visits(), Some(full_facts - 2048));
         assert_eq!(imported.sources[0], authority);
-        if remaining == 3 {
+        if remaining == 7 {
             assert_eq!(
                 imported.complete_shape().unwrap().visits,
                 NODE_LIMIT + full_facts
@@ -140,9 +143,9 @@ fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
     let mut setup_work = 0;
     super::prepare_checked_draft(&mut setup_work, &mut 0, &mut 0, &mut false).unwrap();
     assert_eq!(setup_work, 8);
-    let mapping_work = 3; // One source count and two mapping reference reads.
+    let mapping_work = 4; // Source header, two mapping reads and one insertion.
     let required = raw_work + setup_work + 1 + mapping_work;
-    assert_eq!(required, 19);
+    assert_eq!(required, 20);
     for (remaining, succeeds) in [(required, true), (required - 1, false)] {
         let authority = source(2048);
         let mut builder = PublishedValueArenaBuilder::new();

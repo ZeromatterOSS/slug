@@ -57,18 +57,38 @@ impl PublishedValueArenaBuilder {
         let next_import_visits = self
             .import_visits
             .checked_add(shape.visits)
-            .filter(|visits| {
-                visits
-                    .checked_add(self.owner_payload.visits)
-                    .and_then(|facts| facts.checked_add(self.certified_shared_visits))
-                    .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
-            })
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::Limit("import visits")
             })?;
+        let check_visits = |this: &mut Self, shared: backing_accounting::SharedBackingVisits| {
+            let fits = shared
+                .remove_from(next_import_visits)
+                .and_then(|imports| imports.checked_add(this.owner_payload.visits))
+                .and_then(|facts| facts.checked_add(this.certified_shared_visits))
+                .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT);
+            if fits {
+                Ok(())
+            } else {
+                this.failed_budget = true;
+                Err(PublishedValueError::Limit("import visits"))
+            }
+        };
+        let has_backings = !arena.sources().is_empty() || !arena.0.feature_atoms.is_empty();
+        let mut shared = self.retained_backings.imported;
+        if !has_backings {
+            check_visits(self, shared)?;
+        }
         self.charge_bytes(std::mem::size_of::<PublishedArenaIdentity>() * 3)?;
         self.arena_active.insert(key.clone());
+        if has_backings {
+            // Keep the arena owning every address added to the memo, including
+            // on a refusal. A failed admission poisons the enclosing builder.
+            shared = self.count_import_backing_reuse(arena).inspect_err(|_| {
+                self.failed_budget = true;
+            })?;
+            check_visits(self, shared)?;
+        }
         self.charge_storage(crate::DepsetStorageCharge {
             nodes: shape.nodes,
             edges: shape.edges,
@@ -88,7 +108,7 @@ impl PublishedValueArenaBuilder {
         // Commit only after the complete body storage admission. A later
         // descendant failure poisons the builder; accepted charges stay paid.
         self.import_visits = next_import_visits;
-        self.imported_feature_atoms += arena.0.feature_atoms.len();
+        self.retained_backings.imported = shared;
         self.import_depth = self.import_depth.max(depth.saturating_add(shape.depth));
         for owner in arena.owners() {
             self.walk_owner(owner, depth.saturating_add(1))?;

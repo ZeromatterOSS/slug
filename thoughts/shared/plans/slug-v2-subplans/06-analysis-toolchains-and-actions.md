@@ -143,12 +143,13 @@ pays full shared work recursively through owners/imports. Consumer encounters,
 depth and memo checks remain paid, with raw-first work never refunded or promoted
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
-producer W=checked(V-O-C)<=65536, 0<=C<=S<=65536 and cached R=I+O+C<=131072.
-Raw local V, intrinsic V-O-S and aggregate V+I retain full counts. Before checking
-131072, owner completion and seal count each exact shared source mapping and
-certified C++ feature-model body once across the closure. Each wrapper and
-configuration suffix retains its full charge. Seal loans only W and restores V
-with O+C.
+producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
+counts admitted imports after shared-backing reuse, plus O and C. Raw local V,
+intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission,
+owner completion and seal count each exact source mapping and certified C++
+feature-model body once across the closure. Each wrapper, configuration suffix
+and arena-local source identity retains its full charge. Seal loans only W and
+restores V with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
 Host min(host-remaining, native-remaining) clipping stay unchanged.
@@ -159,7 +160,8 @@ Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.
 Configured drafts pay closure lookups and traversal against producer work.
-Owner completion accounts for the declared bodies and reference cells.
+The backing-lookup work and memo bytes expire with the draft. Owner completion
+accounts for the declared bodies and reference cells.
 All construction byte forecasts remain fully paid under one fixed 128 MiB joint
 publication policy, shared by retained closure and post-seal projection. This
 explicitly doubles the former aggregate resource envelope; it does not reduce

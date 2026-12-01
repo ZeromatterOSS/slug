@@ -127,12 +127,14 @@ fn imported(
         b.import_visits, expected,
         "full sealed facts remain admitted"
     );
-    assert_eq!(
-        b.charged_visits(),
-        2,
-        "one closure lookup and one import registration"
+    assert!(
+        b.charged_visits() > 2,
+        "model backing lookups pay producer work"
     );
-    assert_eq!(b.complete_shape().unwrap().visits, expected + 2);
+    assert_eq!(
+        b.complete_shape().unwrap().visits,
+        expected + b.charged_visits()
+    );
     let range = b
         .append_edges(&[PublishedEdge::Imported {
             arena: index,
@@ -185,6 +187,35 @@ fn same_backing_shares_model_facts_and_preserves_joint_wrapper_aliases() {
             .unwrap()
             .publication_eq(&separate.value(b).unwrap())
     );
+}
+
+#[test]
+fn import_at_limit_requires_exact_model_backing_reuse() {
+    use crate::published_value::builder::import_accounting::tests::leaf;
+
+    let (shared, _) = graph(false, false);
+    let (distinct, _) = graph(true, false);
+    let filler = RETAINED_FACT_LIMIT - shared.shape().visits;
+    let left = leaf(NODE_LIMIT);
+    let right = leaf(filler - NODE_LIMIT);
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.import(left.clone()).unwrap();
+    builder.import(right.clone()).unwrap();
+    let raw = left.0.local_shape.visits + right.0.local_shape.visits + shared.0.local_shape.visits;
+    builder.import(shared).unwrap();
+    assert_eq!(builder.import_visits, raw);
+    assert!(raw > RETAINED_FACT_LIMIT);
+    assert_eq!(builder.checked_cached_visits(), Some(RETAINED_FACT_LIMIT));
+
+    let mut refused = PublishedValueArenaBuilder::new();
+    refused.import(left).unwrap();
+    refused.import(right).unwrap();
+    assert!(matches!(
+        refused.import(distinct),
+        Err(PublishedValueError::Limit("import visits"))
+    ));
+    assert_eq!(refused.import_visits, filler);
+    assert!(refused.failed_budget);
 }
 
 #[test]

@@ -48,7 +48,7 @@ pub struct PublishedValueArenaBuilder {
     import_bytes: usize,
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
-    imported_feature_atoms: usize,
+    retained_backings: backing_accounting::RetainedBackings,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
 }
@@ -76,7 +76,7 @@ impl PublishedValueArenaBuilder {
             .and_then(|work| work.checked_sub(self.certified_shared_visits))
     }
     fn checked_cached_visits(&self) -> Option<usize> {
-        self.import_visits
+        self.cached_import_visits()?
             .checked_add(self.owner_payload.visits)
             .and_then(|facts| facts.checked_add(self.certified_shared_visits))
     }
@@ -578,8 +578,7 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
-        let (shared_mapping_rows, _) = self.measure_shared_source_mappings()?;
-        let (shared_feature_visits, _) = self.measure_shared_feature_models()?;
+        let shared = self.count_local_backing_reuse(&sources)?;
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
@@ -591,13 +590,12 @@ impl PublishedValueArenaBuilder {
             self.shared_payload.visits,
             local_facts.total,
         )
-        .and_then(|total| total.checked_sub(shared_mapping_rows))
-        .and_then(|total| total.checked_sub(shared_feature_visits));
+        .and_then(|total| shared.remove_from(total));
         complete_shape.visits = checked_total
             .filter(|visits| *visits <= RETAINED_FACT_LIMIT)
             .ok_or_else(|| {
                 self.failed_budget = true;
-                self.retained_fact_refusal(local_facts, work, shared_mapping_rows, checked_total)
+                self.retained_fact_refusal(local_facts, work, shared.mapping_rows, checked_total)
             })?;
         intrinsic_shape.visits = local_facts.total;
         let rows = self
@@ -661,11 +659,8 @@ mod import_accounting;
 #[path = "shared_input_accounting.rs"]
 mod shared_input_accounting;
 
-#[path = "source_mapping_accounting.rs"]
-mod source_mapping_accounting;
-
-#[path = "feature_model_accounting.rs"]
-mod feature_model_accounting;
+#[path = "backing_accounting.rs"]
+mod backing_accounting;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

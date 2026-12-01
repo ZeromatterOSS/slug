@@ -161,8 +161,9 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
         + imported_only.0.local_shape.visits;
     // Two intrinsic part records; seven explicit arena encounters, two nested
     // diamond encounters and three LOCAL source lookups. No fabricated shape.
-    let work = 14usize + 22 + 6; // completion plus two sources and four mapping reads
-    let shared_rows = 2 * authority.data().root.repository_mapping.len();
+    // Three arena-local source headers, six mapping lookups and two inserts.
+    let work = 14usize + 22 + 3 + 6 + 2;
+    let shared_rows = 4 * authority.data().root.repository_mapping.len();
     let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 7 - source_local - (NODE_LIMIT - 1);
     let arena_weak = Arc::downgrade(&a.0);
     let key = part(6, 1, vec![], vec![]);

@@ -70,7 +70,8 @@ deadline before returning `CrateInfo`.
 The default pinned run reaches its original deadline. A longer diagnostic
 adopts all 76 crates and reaches the `proc_macro2` retained-visit refusal.
 [Shared feature bodies][feature-model-retained] count once at owner completion
-and seal. The extended query now stops at the raw import-visit gate.
+and seal. [Import admission][canonical-import-visits] uses the same backing
+proofs. The extended query clears `proc_macro2` and stops at `syn` publication.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -262,6 +263,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [selected-entry-defer]: wp1225-selected-entry-defer.json
 [helper-control-receive]: wp1225-helper-control-receive.json
 [feature-model-retained]: wp1225-feature-model-retained.json
+[canonical-import-visits]: wp1225-canonical-import-visits.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

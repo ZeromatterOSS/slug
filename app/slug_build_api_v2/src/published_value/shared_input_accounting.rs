@@ -103,8 +103,8 @@ impl PublishedValueArenaBuilder {
                     .certified_shared_visits
                     .checked_add(shape.visits)
                     .filter(|facts| {
-                        self.import_visits
-                            .checked_add(self.owner_payload.visits)
+                        self.cached_import_visits()
+                            .and_then(|imports| imports.checked_add(self.owner_payload.visits))
                             .and_then(|n| n.checked_add(*facts))
                             .is_some_and(|n| n <= RETAINED_FACT_LIMIT)
                     })

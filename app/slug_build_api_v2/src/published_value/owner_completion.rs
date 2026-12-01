@@ -107,22 +107,18 @@ impl PublishedValueArenaBuilder {
             PublishedValueError::Limit("owner declaration references")
         })?;
         // Keep legacy arithmetic/strict checks and all admitted non-visit fields.
-        let (shared_mapping_rows, scratch_bytes) = self.measure_shared_source_mappings()?;
-        let (shared_feature_visits, feature_scratch_bytes) =
-            self.measure_shared_feature_models()?;
+        let shared = self.retained_backings.imported;
         let mut shape = self.complete_shape()?;
         shape.bytes = shape
             .bytes
-            .checked_sub(scratch_bytes)
-            .and_then(|n| n.checked_sub(feature_scratch_bytes))
+            .checked_sub(self.retained_backings.scratch_bytes)
             .ok_or(PublishedValueError::Invalid("owner shared backing scratch"))?;
         shape.visits = original_intrinsic_visits
             .checked_add(self.owner_payload.visits)
             .and_then(|n| n.checked_add(self.shared_payload.visits))
             .and_then(|n| n.checked_add(self.import_visits))
             .and_then(|n| n.checked_add(references))
-            .and_then(|n| n.checked_sub(shared_mapping_rows))
-            .and_then(|n| n.checked_sub(shared_feature_visits))
+            .and_then(|n| shared.remove_from(n))
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::Limit("owner complete visits")
@@ -130,7 +126,7 @@ impl PublishedValueArenaBuilder {
         Ok(OwnerCompletion {
             shape,
             declaration_references: references,
-            shared_mapping_rows,
+            shared_mapping_rows: shared.mapping_rows,
         })
     }
 }

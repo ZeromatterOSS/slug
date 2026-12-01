@@ -1,0 +1,28 @@
+{
+  "base": "85d2ba49b",
+  "prior": "wp1225-feature-model-retained.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "contract": "Import, owner and seal use one paid ledger over live mapping and model backings. Wrapper, suffix and source-identity facts stay charged. The draft's lookup visits and memo storage stay in producer admission.",
+  "profile": "Locked nightly-2025-09-14 release O3 with one DICE worker, Stage 16, serial Archive and the existing native caps.",
+  "checks": {"BuildApi": 315, "Analysis": 215, "installed_lifecycle": 3},
+  "installed_build_seconds": 15,
+  "installed_sha256": "afb75cc5405fb9a83f0615accde1271efd18a3d2d7a965fe42ddcd841c4f3566",
+  "work_clock_27": {
+    "terminal": "RepositoryWorkspace(SourceService(WorkDeadline))",
+    "elapsed_ms": 27394,
+    "adopted_of_76": 48,
+    "stderr": [7006, "0d3fd7eb68e7d31a73ff4021ccff08e8c706db1f0b9b6c25a23a6c06bcd819e8"]
+  },
+  "diagnostic_clock_54": {
+    "elapsed_ms": 37831,
+    "adopted_of_76": 76,
+    "import_gate": {"raw": 132534, "admitted": 113478, "cap": 131072, "mapping_rows_reused": 15718, "feature_visits_reused": 3338},
+    "terminal": "PublicationOwnerRetainedVisitRefusal",
+    "owner": "@@rules_rust++i2+rrc__syn-2.0.98//:syn",
+    "complete_visits": 146985,
+    "limit_visits": 131072,
+    "stderr": [7622, "6b6e03252c06602aba0b4bd8a5dc851528247f304d0906e0d6c723c41160450d"]
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/canonical-import-final.KfbPJi"
+}

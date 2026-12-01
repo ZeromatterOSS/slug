@@ -38,7 +38,9 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
     let (feature, _) = native_arena(vec![AnalysisValue::cc_toolchain_features(f)]);
     let arena_weak = Arc::downgrade(&feature.0);
     // Intrinsic2 +four explicit arenas +one local source encounter.
-    let work = 7usize + 22 + 3; // completion plus one source and two mapping reads
+    // Completion, source header, two mapping reads, one mapping insertion,
+    // and the feature row, lookup and insertion.
+    let work = 7usize + 22 + 1 + 2 + 1 + 3;
     let facts = channel.0.local_shape.visits + feature.0.local_shape.visits;
     let shared_rows = channel.sources()[0].data().root.repository_mapping.len();
     let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 4 - facts - (NODE_LIMIT - 1);

@@ -63,6 +63,7 @@ impl PublishedValueArenaBuilder {
     pub fn owner_draft_shape(&self) -> PublicationShape {
         let mut shape = self.intrinsic_shape();
         shape.visits -= self.closure_walk_visits;
+        shape.bytes -= self.retained_backings.scratch_bytes;
         shape
     }
 
@@ -162,8 +163,8 @@ impl PublishedValueArenaBuilder {
             .checked_add(shape.visits)
             .zip(self.visits.checked_add(shape.visits))
             .filter(|(owner_visits, _)| {
-                self.import_visits
-                    .checked_add(*owner_visits)
+                self.cached_import_visits()
+                    .and_then(|imports| imports.checked_add(*owner_visits))
                     .and_then(|facts| facts.checked_add(self.certified_shared_visits))
                     .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
             })
