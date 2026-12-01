@@ -331,7 +331,10 @@ preserves mode and bytes for four pinned archive samples, including regular
 files at 0640 and 0664. The mode-only rerun reaches an all-NUL timestamp in
 `pathdiff`'s Cargo manifest. The generated TAR parser assigns that encoding
 the Unix epoch, as Bazel does for the pinned file. Three locked archives use
-it. Full graph parity gates comparative timing.
+it. The next pinned run records the `pathdiff` Archive and reaches `semver`
+1.0.25. Its first Archive requests 2 GiB with 6,897,041,408 bytes live after
+decoded replay eviction. Attribute the live backing across these pending
+archives. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

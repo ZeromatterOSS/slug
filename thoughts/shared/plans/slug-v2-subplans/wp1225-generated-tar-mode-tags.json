@@ -80,6 +80,21 @@
     "image_sha256": "3d67093e895f72a9521bc6c5bfa8455c0bc5f7c6a2ce1fb2feab7a1b11be4a01",
     "proof": "Fresh and replayed rooted XZ extraction set the epoch for a 12-byte all-NUL field. Both generated TAR formats refuse malformed nonempty fields. The ordinary positive nonzero timestamp check passes."
   },
+  "mtime_pinned": {
+    "implementation": "5b8145df821c9f671c03601c69456ee427209b49",
+    "pathdiff_first_archive_record": true,
+    "terminal": "Native backing refusal during the first semver-1.0.25 Archive",
+    "backing_refusal": {
+      "limit_bytes": 8589934592,
+      "live_bytes": 6897041408,
+      "requested_bytes": 2147483648
+    },
+    "decoded_replay_evicted_bytes": 830341120,
+    "peak_retained_bytes": 397316552,
+    "peak_native_fds": 363,
+    "peak_backing_bytes": 7938441216,
+    "end_to_end_parity": "Pending"
+  },
   "raw": {
     "pinned-pathdiff-tar-mode.uaNgfz/all-mode-oracle-result.json": [
       895,
@@ -158,6 +173,22 @@
       "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
     ],
     "pinned-legacy-tar-mtime.N8NlNp/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/pinned/stage16/phase-target-16.stderr": [
+      12190,
+      "487ac3180be5bf6266c288d3c60f2925bf08a5df70252fb568d0452270fe8e95"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "d013cd617332b24fcd7bddfabb8b628490b77be611fe3edcce07037d2769013f"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/pinned/stage16/phase-target-16.json": [
+      750,
+      "76456a7656e1a96bf5999472eaaee1d5e285225850938c0f7e2d8bfb4e955fed"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/pinned/profiles.json": [
       164,
       "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
     ]
