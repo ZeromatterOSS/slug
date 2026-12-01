@@ -120,23 +120,6 @@ impl FrozenArchiveQuota {
 
 /// Kernel setup only, with the same owning-namespace/attached-root checks as
 /// Process shrink. No Execute admission, state cap or result is manufactured.
-pub(super) fn compact_attached(
-    root: &AttachedSetupRoot,
-    display: &Path,
-    resources: &Arc<RepositoryRootResources>,
-    scope: &Arc<SourceServiceScope>,
-    active: &dyn Fn() -> bool,
-) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
-    compact_attached_from(
-        root,
-        display,
-        quota(RepositoryWorkspaceMode::Archive),
-        resources,
-        scope,
-        active,
-    )
-}
-
 pub(super) fn compact_attached_from(
     root: &AttachedSetupRoot,
     display: &Path,

@@ -1041,8 +1041,8 @@ fn native_layered_executor_retains_history_and_rolls_same_root() {
     let before = fixture.bank.snapshot().backing_bytes;
     fixture.execute(operation.clone());
     assert_eq!(
-        before - fixture.bank.snapshot().backing_bytes,
-        ARCHIVE - fixture.executor_quota
+        fixture.bank.snapshot().backing_bytes,
+        before + fixture.executor_quota - 256 * 1024
     );
     let command = fixture.command.take().unwrap();
     let write = command

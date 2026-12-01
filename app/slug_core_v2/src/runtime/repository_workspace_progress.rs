@@ -23,6 +23,19 @@ use crate::runtime::probe_observer::workspace_progress::Stage;
 use crate::runtime::repository_filesystem_progress::deletion::DeleteWork;
 use crate::runtime::repository_root_io::WriteMode;
 
+fn writes_filesystem(operation: &RepositoryWorkspaceOperation) -> bool {
+    match operation {
+        RepositoryWorkspaceOperation::File { .. }
+        | RepositoryWorkspaceOperation::Template { .. }
+        | RepositoryWorkspaceOperation::Symlink { .. }
+        | RepositoryWorkspaceOperation::Delete(_)
+        | RepositoryWorkspaceOperation::Archive(_) => true,
+        RepositoryWorkspaceOperation::Read(_)
+        | RepositoryWorkspaceOperation::Exists(_)
+        | RepositoryWorkspaceOperation::Execute(_) => false,
+    }
+}
+
 struct IncomingOperation {
     request: RepositoryWorkspaceRequest,
     candidates: NativeBodyCandidates,
@@ -265,6 +278,7 @@ impl RepositoryWorkspaceProgress {
         {
             return Ok(self);
         }
+        self.builder.check_archive_write_capacity()?;
         // The test installs its observer on the synchronous dispatch thread.
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
@@ -519,6 +533,9 @@ impl RepositoryWorkspaceProgress {
         let result = {
             let _scratch = self.builder.resources.reserve(IO_SCRATCH, 3, 0)?;
             self.builder.check_writable_backing()?;
+            if writes_filesystem(incoming.request.operation()) {
+                self.builder.check_archive_write_capacity()?;
+            }
             let io = RootIo::new(
                 &self.builder.file,
                 io_limits(self.builder.mode, &self.builder.reservation),

@@ -334,10 +334,18 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             peer.view.mount.attached.device
         );
         // The blank uppers still have the same capacity and usage.
-        assert!(check_archive_overlay_backing(&first.view.file, &peer.upper.file, false).is_err());
+        assert!(
+            check_archive_overlay_quota(
+                &first.view.file,
+                &peer.upper.file,
+                PROJECTED_ARCHIVE_UPPER_QUOTA,
+                false,
+            )
+            .is_err()
+        );
         assert_eq!(
             resources.snapshot().backing_bytes,
-            lower_debit + 2 * ARCHIVE_BYTES
+            lower_debit + 2 * PROJECTED_ARCHIVE_UPPER_QUOTA.0
         );
         let file = entry;
         RootIo::new(&first.view.file, limits)
@@ -379,7 +387,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         drop((old_view, old_upper, aliases, sealed));
         assert_eq!(
             resources.snapshot().backing_bytes,
-            lower_debit + ARCHIVE_BYTES
+            lower_debit + PROJECTED_ARCHIVE_UPPER_QUOTA.0
         );
         readonly::check_writable(&peer.view.file).unwrap();
         assert_eq!(read(&peer.view.file), body);
@@ -397,7 +405,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             if error.to_string() == format!("repository helper stage 24 errno {}", libc::EBUSY)));
         assert_eq!(
             resources.snapshot().backing_bytes,
-            lower_debit + ARCHIVE_BYTES
+            lower_debit + PROJECTED_ARCHIVE_UPPER_QUOTA.0
         );
         drop((writer, writer_credit, backing));
     });
@@ -436,7 +444,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, 512, (4 << 30) + (768 << 20)).unwrap(),
+        RepositoryRootResourceLimits::new(512 << 20, 512, (2 << 30) + (768 << 20)).unwrap(),
     )
     .unwrap();
     let work = Instant::now() + Duration::from_secs(27);
@@ -589,7 +597,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
 
     let entry = entry.to_str().unwrap();
     let record = |command: &RepositoryWorkspaceCommand,
-                  reservation: &Arc<RepositoryWorkspaceReservation>| {
+                  reservation: &Arc<RepositoryWorkspaceReservation>,
+                  count| {
         let transcript = command
             .epoch()
             .transcripts()
@@ -597,7 +606,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             .iter()
             .find(|item| item.reservation() == reservation)
             .unwrap();
-        assert_eq!(transcript.records().len(), 1);
+        assert_eq!(transcript.records().len(), count);
         assert_eq!(
             transcript.records()[0].result(),
             &RepositoryWorkspaceResult::Archive(digest)
@@ -619,8 +628,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             assert_eq!(check, body);
         }
     };
-    record(&command, first.reservation());
-    record(&command, peer.reservation());
+    record(&command, first.reservation(), 1);
+    record(&command, peer.reservation(), 1);
     let mut bodies = command
         .epoch()
         .transcripts()
@@ -640,6 +649,19 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     let first_body = bodies.next().unwrap();
     assert!(first_body.ptr_eq(bodies.next().unwrap()));
     assert!(bodies.next().is_none());
+    let projected_debit = resources.snapshot().backing_bytes;
+    let exists = command
+        .request(
+            peer.reservation(),
+            RepositoryWorkspaceOperation::Exists(entry.into()),
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+    let command = command
+        .apply(exists, &runtime, &distdirs, &scope, &|| true)
+        .unwrap();
+    assert_eq!(resources.snapshot().backing_bytes, projected_debit);
     let write = command
         .request(
             first.reservation(),
@@ -673,6 +695,10 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         assert_eq!(comparisons.snapshot().comparison_bytes, untouched_raw_bytes);
         command
     };
+    assert_eq!(
+        resources.snapshot().backing_bytes,
+        projected_debit + ARCHIVE_BYTES - PROJECTED_ARCHIVE_UPPER_QUOTA.0
+    );
     let transcript = command
         .epoch()
         .transcripts()
@@ -682,7 +708,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .unwrap();
     assert_eq!(transcript.records().len(), 2);
     assert_eq!(transcript.current().entry(entry).unwrap().mode(), 0o640);
-    record(&command, peer.reservation());
+    record(&command, peer.reservation(), 2);
     let terminal = Arc::new(RepositoryMaterializationRequest {
         id: RepositoryMaterializationRequestId {
             workspace: first.reservation().workspace().clone(),
@@ -919,7 +945,7 @@ fn installed_archive_overlay_partitions_process_quota_on_same_view() {
         assert!(lower_usage.allocated > PROCESS_BYTES);
         assert!(matches!(result, Err(PhysicalRootError::Backing)));
         assert_eq!(
-            check_archive_overlay_backing(&view, &upper, false)
+            check_archive_overlay_quota(&view, &upper, PROJECTED_ARCHIVE_UPPER_QUOTA, false)
                 .unwrap()
                 .0,
             original
@@ -977,7 +1003,7 @@ fn installed_archive_overlay_partitions_process_quota_on_same_view() {
         assert_eq!(bytes, b"layered process");
         assert_eq!(
             resources.snapshot().backing_bytes,
-            lower_usage.bytes + ARCHIVE_BYTES
+            lower_usage.bytes + target.0
         );
         println!("ARCHIVE_PROCESS same_root=1 bytes_exact=1 extra_page=ENOSPC");
     }

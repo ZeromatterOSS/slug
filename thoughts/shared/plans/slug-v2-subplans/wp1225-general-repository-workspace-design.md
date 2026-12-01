@@ -334,11 +334,12 @@ the Unix epoch, as Bazel does for the pinned file. Three locked archives use
 it. The [backing census][pinned-archive-backing-census] reproduces the refusal
 at `semver` 1.0.25 under the 8 GiB cap. `cargo-util-schemas` and `pathdiff`
 each hold a 2 GiB writable upper after a first Archive projected from a sealed
-lower. A namespace probe grew a 256 KiB upper through an attached alias while
-preserving both original mount identities and the projected bytes. Admit the
-native backing delta before granting write authority. Prove read-only seal,
-Archive writes and Process admission through the installed launcher, then rerun
-the pinned query on the original bank and clock. Full graph parity gates timing.
+lower. [Projected uppers][projected-archive-upper] start at 256 KiB. Reads and
+terminal seals use that capacity. The first filesystem write prepays the full
+Archive quota delta and grows the paired upper through the installed helper.
+Execute prepays only its verified remaining Process capacity. Keep the view's
+identity, exact transcript and same-bank custody through reap. Rerun the pinned
+query on the original bank and clock. Full graph parity gates timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -402,6 +403,7 @@ the pinned query on the original bank and clock. Full graph parity gates timing.
 [selected-sealed-image-digests]: wp1225-selected-sealed-image-digests.json
 [generated-tar-mode-tags]: wp1225-generated-tar-mode-tags.json
 [pinned-archive-backing-census]: wp1225-pinned-archive-backing-census.json
+[projected-archive-upper]: wp1225-projected-archive-upper.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

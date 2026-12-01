@@ -135,7 +135,8 @@ pub(super) fn seal(
         archive_overlay: match builder.mount {
             RepositoryMount::Tmpfs => None,
             RepositoryMount::SealedArchiveOverlay(backing) => Some(backing),
-            RepositoryMount::ArchiveOverlay(_) | RepositoryMount::SealingArchiveOverlay { .. } => {
+            RepositoryMount::ArchiveOverlay(_)
+            | RepositoryMount::TransitioningArchiveOverlay { .. } => {
                 return Err(PhysicalRootError::Mode);
             }
         },

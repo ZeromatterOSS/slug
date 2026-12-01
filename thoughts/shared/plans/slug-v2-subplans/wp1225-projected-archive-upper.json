@@ -1,0 +1,53 @@
+{
+  "base": "3567f0a197e14e727a9f740409adab0c1842d160",
+  "classification": "Slug-native backing admission with unchanged exact operation records and file bytes",
+  "first_archive_upper_bytes_inodes": [
+    262144,
+    8192
+  ],
+  "archive_write_upper_bytes_inodes": [
+    2147483648,
+    262144
+  ],
+  "process_limit": "Prior lower and admitted upper together fit 64 MiB and 8192 inodes.",
+  "checks": {
+    "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+    "ordinary": 153,
+    "installed": 21,
+    "installed_with_pinned_rustc": 3,
+    "installed_image_sha256": "302d9a9b0fb2a196593c395d9521d1a16d395f4b9176102d534a4cff687bc748",
+    "archive_sha256": "0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7",
+    "proof": "The 2.75 GiB command holds two projected Archive records. Exists preserves the backing debit. File grows one upper and keeps the sibling data. Native Execute from a compact upper preserves same-root replay and exact Process admission. Read-only seals and last-reader release pass. The pinned Rust lower refuses Process before resize."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/projected-archive-upper.96DSY6",
+  "raw": {
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "ordinary.selection.gz": [
+      6908,
+      "5a62455a32d148049c987aaee0bf72b9d421e5af0fe1d15bb04147e52e60855d"
+    ],
+    "ordinary.log": [
+      16384,
+      "f1258fe2f579c54b04b290aac7d34f6d17dc51e02d531ebd1e74e8d10f46417d"
+    ],
+    "installed.selection": [
+      2928,
+      "f822038a7d0bb93ce5bb9fdd53bff1218b4d0718851ede2f0ceac570d23b4b3f"
+    ],
+    "installed.log": [
+      3298,
+      "c1332a785ef2cd01c4d12b3a1863276555d808ce05966dc29a0c97b16039f2a1"
+    ],
+    "installed-pinned-layer.log": [
+      894,
+      "1c77123a3043080d89a7e2c4239107a5f927ec5eb2ede6d060087cf9dcb522e4"
+    ]
+  }
+}

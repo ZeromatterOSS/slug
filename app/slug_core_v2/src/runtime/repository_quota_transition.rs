@@ -113,7 +113,7 @@ impl LayeredProcessQuota {
             .checked_sub(lower_inodes)
             .filter(|inodes| *inodes != 0 && lower_inodes != 0)
             .ok_or(PhysicalRootError::Backing)?;
-        if (before.bytes, before.inodes) != quota(RepositoryWorkspaceMode::Archive)
+        if !archive_upper_quota((before.bytes, before.inodes))
             || before.allocated > bytes
             || before.used_inodes > inodes
         {
@@ -164,16 +164,75 @@ pub(super) fn shrink_attached_to(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
-    let (bytes, inodes) = target;
     if !valid_process_upper(target) {
         return Err(MountLeaseError::AttachedRoot);
     }
+    remount_writable(
+        root,
+        display,
+        quota(RepositoryWorkspaceMode::Archive),
+        target,
+        resources,
+        scope,
+        active,
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) fn resize_layered_process_upper(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    admitted: LayeredProcessQuota,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    remount_writable(
+        root,
+        display,
+        (admitted.before.bytes, admitted.before.inodes),
+        admitted.upper_quota(),
+        resources,
+        scope,
+        active,
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) fn grow_projected_archive_upper(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    remount_writable(
+        root,
+        display,
+        PROJECTED_ARCHIVE_UPPER_QUOTA,
+        quota(RepositoryWorkspaceMode::Archive),
+        resources,
+        scope,
+        active,
+    )
+}
+
+fn remount_writable(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    expected: (u64, u64),
+    target: (u64, u64),
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    let (bytes, inodes) = target;
     check(scope, active)?;
     let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;
-    let before = facts(&root.file, RepositoryWorkspaceMode::Archive)?;
+    let before = facts_for_quota(&root.file, expected)?;
     super::readonly::check_writable(&root.file)?;
     if before.allocated > bytes || before.used_inodes > inodes {
         return Err(PhysicalRootError::Backing.into());
@@ -265,7 +324,7 @@ impl VerifiedProcessQuota {
         if identity != self.root {
             return Err(PhysicalRootError::RootIdentity);
         }
-        builder.backing.shrink_to_process(self)?;
+        builder.backing.commit_process_quota(self)?;
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if let RepositoryMount::ArchiveOverlay(pair) = &mut builder.mount {
             pair.commit_quota(self.upper_quota);
@@ -381,6 +440,17 @@ impl ProcessQuotaTransition {
         let attempt = lease
             .begin_covered(admission.builder(), request, admission.scope(), active)
             .map_err(PhysicalRootError::mount)?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(quota) = layered {
+            if quota.after.bytes > quota.before.bytes {
+                let root = admission.builder();
+                root.backing.prepay_projected_upper(
+                    root.identity,
+                    &root.reservation,
+                    quota.after.bytes,
+                )?;
+            }
+        }
         Ok(Self {
             attempt: Some(attempt),
             inflight: None,

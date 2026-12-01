@@ -167,15 +167,6 @@ fn same_backing(left: RootIdentity, right: RootIdentity) -> bool {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-fn check_archive_overlay_backing(
-    view: &File,
-    upper: &File,
-    sealed: bool,
-) -> Result<(RootIdentity, RootIdentity), MountLeaseError> {
-    check_archive_overlay_quota(view, upper, quota(RepositoryWorkspaceMode::Archive), sealed)
-}
-
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[derive(Debug, Eq, PartialEq)]
 struct ArchiveOverlayFilesystem {
     filesystem_id: u64,

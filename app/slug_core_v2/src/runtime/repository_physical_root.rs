@@ -130,6 +130,12 @@ pub(in crate::runtime) async fn run_selected_process(
 
 const ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS_BYTES: u64 = 64 * 1024 * 1024;
+const PROJECTED_ARCHIVE_UPPER_QUOTA: (u64, u64) = (256 * 1024, 8192);
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn archive_upper_quota(expected: (u64, u64)) -> bool {
+    expected == PROJECTED_ARCHIVE_UPPER_QUOTA || expected == quota(RepositoryWorkspaceMode::Archive)
+}
 // Three temporary descriptors are positively counted in the separate native
 // bank. Fixed credits cover actual native buffers/control, never kernel RAM.
 const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
@@ -261,7 +267,7 @@ enum RepositoryMount {
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     ArchiveOverlay(Box<ArchiveMounts>),
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    SealingArchiveOverlay {
+    TransitioningArchiveOverlay {
         _credit: Arc<ResourceCredit>,
     },
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -323,14 +329,14 @@ impl RepositoryPhysicalRootBuilder {
             RepositoryMount::Tmpfs => backing_identity(file, self.mode),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(pair)
-                if (pair.upper_quota() == quota(RepositoryWorkspaceMode::Archive))
+                if archive_upper_quota(pair.upper_quota())
                     == (self.mode == RepositoryWorkspaceMode::Archive) =>
             {
                 pair.writable_identity(file)
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(_)
-            | RepositoryMount::SealingArchiveOverlay { .. }
+            | RepositoryMount::TransitioningArchiveOverlay { .. }
             | RepositoryMount::SealedArchiveOverlay(_) => Err(PhysicalRootError::Mode),
         }
     }
@@ -340,6 +346,19 @@ impl RepositoryPhysicalRootBuilder {
             return Err(PhysicalRootError::RootIdentity);
         }
         Ok(())
+    }
+
+    fn check_archive_write_capacity(&self) -> Result<(), PhysicalRootError> {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if self.needs_archive_growth() {
+            return Err(PhysicalRootError::Mode);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn needs_archive_growth(&self) -> bool {
+        matches!(&self.mount, RepositoryMount::ArchiveOverlay(pair) if pair.upper_quota() == PROJECTED_ARCHIVE_UPPER_QUOTA)
     }
 
     fn native_quota(&self) -> (u64, u64) {
@@ -354,9 +373,8 @@ impl RepositoryPhysicalRootBuilder {
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::SealedArchiveOverlay(pair) => pair.checked_view(&self.file),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryMount::ArchiveOverlay(_) | RepositoryMount::SealingArchiveOverlay { .. } => {
-                Err(PhysicalRootError::Mode)
-            }
+            RepositoryMount::ArchiveOverlay(_)
+            | RepositoryMount::TransitioningArchiveOverlay { .. } => Err(PhysicalRootError::Mode),
         }
     }
     pub(super) fn check_origin(
