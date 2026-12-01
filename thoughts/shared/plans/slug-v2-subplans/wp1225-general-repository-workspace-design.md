@@ -275,10 +275,12 @@ records 6.38 s of root compute and 10 configured-phase adoptions at a one-root
 threshold, and 3.14 s and 51 adoptions at sixteen roots. Handoffs take about
 19 ms in either run. [Sealed replay][sealed-request-context] depends on the
 request and exact published slot, so writer changes preserve the DICE result.
-Live work still depends on the current writer. Two [one-root
-reruns][staged-cold-retained-pressure] reach 51 configured-phase adoptions.
-Archive extraction requests 67,109,520 bytes at 525,879,201 live bytes under
-the 512 MiB retained limit. Full graph parity gates comparative timing.
+Live work still depends on the current writer. [One-root
+reruns][staged-cold-retained-pressure] reach 51 configured-phase adoptions
+before a 67,109,520-byte Archive allocation refuses under the 512 MiB cap.
+[Preparation retirement][preparation-retirement-probe] releases 192,520 bytes
+before configured evaluation. Live published and in-flight Archive storage
+still overlap at the same refusal. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -332,6 +334,7 @@ the 512 MiB retained limit. Full graph parity gates comparative timing.
 [staged-cold-attribution]: wp1225-staged-cold-attribution.json
 [sealed-request-context]: wp1225-sealed-request-context.json
 [staged-cold-retained-pressure]: wp1225-staged-cold-retained-pressure.json
+[preparation-retirement-probe]: wp1225-preparation-retirement-probe.json
 
 ## Compatibility and semantic owner
 

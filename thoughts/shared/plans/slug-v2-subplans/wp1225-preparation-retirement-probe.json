@@ -1,0 +1,58 @@
+{
+  "class": "Pinned configured query preparation lifetime probe",
+  "setup": "Same offline O3 one-root trial and limits. Compare releasing the finished preparation inside finish with also releasing stale caller-held copies.",
+  "observed": {
+    "caller": "Query helper stage 21 EPERM before release",
+    "finish": {
+      "before_release_bytes_fds_backing": [
+        315088422,
+        37,
+        2589851648
+      ],
+      "configured_entry_bytes_fds_backing": [
+        315088422,
+        37,
+        2589851648
+      ],
+      "post_rollback_bytes_fds_backing": [
+        312983775,
+        17,
+        2147483648
+      ],
+      "retained_refusal": {
+        "limit_bytes": 536870912,
+        "requested_bytes": 67109520,
+        "sampled_live_bytes": 525921509
+      }
+    },
+    "both": {
+      "before_release_bytes_fds_backing": [
+        315088422,
+        37,
+        2589851648
+      ],
+      "configured_entry_bytes_fds_backing": [
+        314895902,
+        21,
+        2589851648
+      ],
+      "post_rollback_bytes_fds_backing": [
+        592396,
+        0,
+        0
+      ],
+      "retained_refusal": {
+        "limit_bytes": 536870912,
+        "requested_bytes": 67109520,
+        "sampled_live_bytes": 525728869
+      }
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/cold-preparation-release.CtlqNM",
+  "stderr_sha256": {
+    "caller": "7195d70f870d2c367dbd666f4947b31ea8c9c411ee509b4a5d4f75fb4a3af727",
+    "finish": "8fff3b989d602b4a10eaeea28ff3f55a4abcb2e9b69cce8ab18093ef22fcc872",
+    "both": "9fdef55dc7c893a9ab8005b124106cc301ae906f67a39947fc9c50672e8f9681"
+  },
+  "boundary": "Both configured runs reach 55 total adoptions and the same allocation refusal. Releasing both owners returns 192520 bytes before evaluation. That run rolls back to zero charged descriptors and backing."
+}
