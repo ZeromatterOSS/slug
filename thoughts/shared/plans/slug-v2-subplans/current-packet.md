@@ -55,11 +55,13 @@ preparation][dependency-preparation] borrows requested keys and retains only
 changed normalizations. [Shared package lookups][declared-package-sharing]
 reach terminal selection after adopting all 76 required crates with 16
 diagnostic workers. The default run stops at 41. Both hit the original
-deadline. The intermittent helper stage 21 EPERM remains open.
+deadline.
 [Core observation unions][core-observation-unions] reuse validated pairs.
 Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
 [DICE activation history][dice-activation-history] prunes only older rows.
-Both pinned lanes still reach the deadline before returning `CrateInfo`.
+[Workspace replay][workspace-replay-admission] reuses admitted Process states.
+The latest default lane reaches the work deadline. The diagnostic lane hits
+the intermittent helper stage 21 EPERM during first Execute.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -240,6 +242,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [declared-package-sharing]: wp1225-declared-package-sharing.json
 [core-observation-unions]: wp1225-core-observation-unions.json
 [dice-activation-history]: wp1225-dice-activation-history-storage.json
+[workspace-replay-admission]: wp1225-workspace-replay-admission.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

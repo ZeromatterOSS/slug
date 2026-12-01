@@ -13,6 +13,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceReadView;
 use slug_bzlmod_v2::RepositoryWorkspaceReadViewManifest;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
+use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
@@ -71,7 +72,7 @@ impl WorkspaceInput {
 }
 #[derive(Debug, Allocative)]
 struct PendingFileWrites {
-    first: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
+    first: Arc<RepositoryWorkspaceRequest>,
     tail: Vec<RepositoryWorkspaceOperation>,
     bytes: usize,
 }
@@ -174,7 +175,7 @@ impl WorkspaceReplay {
         if record.is_some() || content.len() > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES {
             return self.replay(operation).map(|_| false);
         }
-        let first = self.request(operation)?;
+        let first = Arc::new(self.request(operation)?);
         self.pending_files = Some(PendingFileWrites {
             first,
             tail: Vec::new(),
@@ -198,8 +199,7 @@ impl WorkspaceReplay {
     fn request(
         &self,
         operation: RepositoryWorkspaceOperation,
-    ) -> Result<Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>, RepositoryRuleInvocationError>
-    {
+    ) -> Result<RepositoryWorkspaceRequest, RepositoryRuleInvocationError> {
         let request = self
             .transcript
             .request_at(self.index, operation)
@@ -207,12 +207,12 @@ impl WorkspaceReplay {
         if request.predecessor() != &self.state {
             return Err(RepositoryRuleInvocationError::WorkspaceReplay);
         }
-        Ok(Arc::new(request))
+        Ok(request)
     }
 
     fn demand(
         &self,
-        request: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
+        request: Arc<RepositoryWorkspaceRequest>,
         tail: Vec<RepositoryWorkspaceOperation>,
     ) -> Result<Arc<RepositoryWorkspaceOperationDemand>, RepositoryRuleInvocationError> {
         if self.input.observed.is_published() {
@@ -241,10 +241,10 @@ impl WorkspaceReplay {
         let request = self.request(operation)?;
         let Some(record) = self.transcript.records().get(self.index) else {
             return Err(RepositoryRuleInvocationError::WorkspaceNeed(
-                self.demand(request, Vec::new())?,
+                self.demand(Arc::new(request), Vec::new())?,
             ));
         };
-        if record.request() != request.as_ref() {
+        if record.request() != &request {
             return Err(RepositoryRuleInvocationError::WorkspaceReplay);
         }
         self.state = record.next().clone();

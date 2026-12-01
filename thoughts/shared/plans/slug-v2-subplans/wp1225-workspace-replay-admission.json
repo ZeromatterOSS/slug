@@ -1,0 +1,62 @@
+{
+  "base": "33edda28e",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. Original 27-second work clock, 3-second cleanup, native caps and serial Archive. The 16-worker lane and replay counters are diagnostic.",
+  "checks": {
+    "bzlmod": 883,
+    "loading": 1238,
+    "core": 37,
+    "installed": 3
+  },
+  "reuse_columns": [
+    "recorded_ops_replayed",
+    "replayed_executes",
+    "requests_with_admitted_process_predecessor",
+    "entries_in_those_predecessors"
+  ],
+  "pinned": {
+    "1": {
+      "exit": 101,
+      "raw": {
+        "stdout": [
+          809,
+          "c9f911c71fbcf845663be0a382da10ba7a0bb0c68e3e2063d5f1c33e517519d7"
+        ],
+        "stderr": [
+          4812,
+          "aa2a4b735264ecf4312133f67d42f27712d044ca52acc38f4f053213e8aeee38"
+        ]
+      },
+      "preparation": [
+        38,
+        0,
+        0,
+        0
+      ],
+      "configured": [
+        11951,
+        4974,
+        3517,
+        77894
+      ],
+      "terminal": "Repository(SourceService(WorkDeadline))"
+    },
+    "16": {
+      "exit": 101,
+      "raw": {
+        "stdout": [
+          570,
+          "6bb7272d924a342748ea90517bb3368f9a94935c53229e97f8f8644d267b4377"
+        ],
+        "stderr": [
+          2417,
+          "7b321cdd7de2dce1a795288ed0656b65657f89900fc193f429e69e3a09a5faab"
+        ]
+      },
+      "terminal": "Helper stage 21 EPERM during first selected Execute"
+    }
+  },
+  "gate": "Both lanes stop before the CrateInfo comparison."
+}

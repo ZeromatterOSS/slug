@@ -570,25 +570,31 @@ impl RepositoryWorkspaceTranscript {
             // First capability admits writable repository cwd/root descendants
             // only. Foreign/Host cwd needs a separately tracked read-only binding
             // contract; Host Path/Label argv remains ordinary request data.
-            if self.records[..index]
-                .iter()
-                .filter(|record| {
-                    matches!(
-                        &record.request.operation,
-                        RepositoryWorkspaceOperation::Execute(_)
-                    )
-                })
-                .count()
-                >= REPOSITORY_WORKSPACE_EXECUTES
+            if self.retention.executes >= REPOSITORY_WORKSPACE_EXECUTES
+                && self.records[..index]
+                    .iter()
+                    .filter(|record| {
+                        matches!(
+                            &record.request.operation,
+                            RepositoryWorkspaceOperation::Execute(_)
+                        )
+                    })
+                    .count()
+                    >= REPOSITORY_WORKSPACE_EXECUTES
             {
                 return Err(RepositoryWorkspaceError::StateLimit);
             }
-            RepositoryWorkspaceState::validate_base(
-                &self.reservation,
-                RepositoryWorkspaceMode::Process,
-                predecessor.entries(),
-            )?;
-            state_sources::BindingSelection::for_state(predecessor)?;
+            // Process successors already passed Process admission and source
+            // binding selection when this transcript completed their records.
+            // Crossing from Archive still requires the stricter Process check.
+            if predecessor.mode() != RepositoryWorkspaceMode::Process {
+                RepositoryWorkspaceState::validate_base(
+                    &self.reservation,
+                    RepositoryWorkspaceMode::Process,
+                    predecessor.entries(),
+                )?;
+                state_sources::BindingSelection::for_state(predecessor)?;
+            }
             // Check ALL retained history, not just the latest body lengths.
             self.retention.check(self.reservation.limits, true)?;
         }

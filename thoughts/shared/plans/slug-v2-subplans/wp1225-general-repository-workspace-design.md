@@ -508,6 +508,11 @@ inline. Pruning visits keys with older rows and preserves the predecessor of
 the oldest live transaction. O3 lifecycle and installed replay tests pass.
 Both pinned configured runs still reach the work deadline before `CrateInfo`.
 
+[Workspace replay][workspace-replay-admission] keeps matched requests on the
+stack. Execute reuses the completed Process predecessor and still checks its
+current limits, manifest and cumulative history. The default O3 prefix
+replays 11,951 records and reuses admission for 3,517 Process predecessors.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -604,6 +609,7 @@ Both pinned configured runs still reach the work deadline before `CrateInfo`.
 [declared-package-sharing]: wp1225-declared-package-sharing.json
 [core-observation-unions]: wp1225-core-observation-unions.json
 [dice-activation-history]: wp1225-dice-activation-history-storage.json
+[workspace-replay-admission]: wp1225-workspace-replay-admission.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
