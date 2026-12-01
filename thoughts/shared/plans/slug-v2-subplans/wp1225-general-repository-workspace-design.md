@@ -90,7 +90,8 @@ bytes at that refusal using a temporary allocation-identity census. The offline
 Slug self-query fixture stages both observed rustfmt pins in ordered distdirs.
 With those inputs and diagnostic alias accounting, all six nightly Archive
 records publish within the 27-second work clock. The [write census][source-write-census]
-counts 1,642,802,100 rooted Archive bytes and 412,808,680 local capture bytes.
+counts 1,642,802,100 Archive write charges before prefix-accounting correction
+and 412,808,680 local capture bytes.
 The next Source needs 288,251,773 bytes. Repeated captures account for
 169,263,416 bytes and owner resolution writes zero. Separate capture metering
 in the probe exposed the crate hub's custom selector message. [Selector evidence][selector-error]
@@ -134,6 +135,19 @@ reaches the BCR write cap with stock history accounting. Five pinned repeated
 TARs contain 812,870,696 regular payload bytes before filtering. The host tmpfs
 refuses reflinks, so rooted reuse needs a backing design.
 
+Bazel's `CompressedTarFunction` creates outputs after prefix selection.
+Both Slug TAR readers consume and validate discarded entries on the decode
+budget. Only a selected file destination debits WrittenBytes. The pinned O3
+rerun avoided 885,474 bytes of false write charges and still hit WrittenBytes
+in BCR Source bootstrap after locked Query and Generate. [Prefix proof][prefix-writes]
+
+In a private namespace, two overlays read one sealed lower through rooted
+`openat2` with separate 32 KiB uppers. Opening a 128 KiB lower file writable
+before truncation triggered ENOSPC. Staging a fresh upper file and renaming it
+over the lower succeeded with one page. A whiteout and replacement stayed
+private. Use this distinction when designing rooted reuse. Qualify same-root
+identity, exact quota and lease retirement before integrating a layered writer.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -149,6 +163,7 @@ refuses reflinks, so rooted reuse needs a backing design.
 [self-crate-closure]: wp1225-self-query-crate-closure-2026-11-30.json
 [verify-xz-replay]: wp1225-verify-xz-replay-2026-11-30.json
 [content-history]: wp1225-content-history-2026-11-30.json
+[prefix-writes]: wp1225-prefix-write-accounting-2026-11-30.json
 
 ## Compatibility and semantic owner
 

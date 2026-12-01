@@ -150,8 +150,35 @@ fn rooted_archives_replace_on_retained_backing_without_touching_foreign_display_
 
 #[test]
 fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    let scope = || {
+        let work = Instant::now() + Duration::from_secs(3);
+        SourceServiceScope::new_for_test(
+            NormalizedAbsolutePath::new("/workspace").unwrap(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits {
+                written_bytes: b"script".len() as u64,
+                ..SourceServiceLimits::default()
+            },
+        )
+        .unwrap()
+    };
     let format = GeneratedRepositoryArchiveFormat::TarXz;
     let capture = archive_with_format(format, |tar| {
+        append_entry(
+            tar,
+            "discarded",
+            tar::EntryType::Regular,
+            0o644,
+            &[b'x'; 1024],
+        );
         append_entry(
             tar,
             "prefix/file",
@@ -165,6 +192,7 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
     let ordinary_io = RootIo::new(&fd, limits()).unwrap();
     let mut bytes = Vec::new();
     let mut decoded = 0;
+    let ordinary_scope = scope();
     extract_generated_archive_at(
         capture.as_file(),
         &ordinary_io,
@@ -172,28 +200,35 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
         format,
         &|| true,
         &mut decoded,
-        None,
+        Some(&ordinary_scope),
         None,
         Some(&mut |slice| bytes.extend_from_slice(slice)),
     )
     .unwrap();
     assert_eq!(decoded, bytes.len() as u64);
+    assert_eq!(ordinary_scope.snapshot().decoded_bytes, decoded);
+    assert_eq!(ordinary_scope.snapshot().written_bytes, 6);
+    assert!(!ordinary.path().join("discarded").exists());
 
     let replayed = tempfile::tempdir().unwrap();
     let fd = File::open(replayed.path()).unwrap();
     let replayed_io = RootIo::new(&fd, limits()).unwrap();
     let mut replayed_bytes = AGGREGATE_DECODED_LIMIT - decoded;
+    let replayed_scope = scope();
     extract_replayed_archive_at(
         bytes.as_slice(),
         &replayed_io,
         "prefix",
         &|| true,
         &mut replayed_bytes,
-        None,
+        Some(&replayed_scope),
         None,
     )
     .unwrap();
     assert_eq!(replayed_bytes, AGGREGATE_DECODED_LIMIT);
+    assert_eq!(replayed_scope.snapshot().decoded_bytes, decoded);
+    assert_eq!(replayed_scope.snapshot().written_bytes, 6);
+    assert!(!replayed.path().join("discarded").exists());
     assert_eq!(fs::read(replayed.path().join("file")).unwrap(), b"script");
     assert_eq!(
         fs::metadata(replayed.path().join("file")).unwrap().mode() & 0o777,

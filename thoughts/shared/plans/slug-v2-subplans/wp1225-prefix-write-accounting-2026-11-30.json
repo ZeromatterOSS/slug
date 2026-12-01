@@ -1,0 +1,75 @@
+{
+  "base": "a7f2cd071",
+  "class": "Slug-native TAR write accounting with Bazel 9.2 prefix selection",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "tests": {
+    "generated_archive": 21,
+    "bcr_archive": 23,
+    "native_archive": 2
+  },
+  "invariants": "Discarded payload still consumes decode budgets and receives TAR validation. Limits, archive format and selected outputs retain existing semantics.",
+  "configured_diagnostic": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "scope": "Local fixture enables decoded replay and stage reporting. The rerun instrumented helper failure reporting. Stock history, work clock and Source limits apply.",
+    "first_stop": "Selected repository helper stage 21 errno 1",
+    "rerun": "Locked Query and Generate passed. Configured self-query stopped in BCR Source bootstrap at WrittenBytes.",
+    "write_limit": 2147483648,
+    "written_bytes": 2147482911,
+    "decoded_bytes": 1800885172,
+    "excluded_payload_bytes": {
+      "generated": 822919,
+      "bcr": 62555
+    },
+    "additional_bcr_payload_decoded_bytes": 851968
+  },
+  "private_overlay_probe": {
+    "delete_isolated": true,
+    "lower_bytes": 131072,
+    "pre_truncate_copy_up": "ENOSPC",
+    "private_upper_bytes": 32768,
+    "replacement_allocated_bytes": 4096,
+    "rooted_openat2": true,
+    "same_device_view": true,
+    "staged_replacement": true
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-write-counters.kbMWnp/generated-archive.stdout": [
+      2918,
+      "47bb77bf841858fb05e7a8aca95f000ad05a634fa8446c4fc151989460e338ed"
+    ],
+    "archive-write-counters.kbMWnp/bcr-archive.stdout": [
+      3414,
+      "f95fe45dfab817c873775a0fadff607bee5c0ad6d4c225bf2e2849c6cbe2860e"
+    ],
+    "archive-write-counters.kbMWnp/native-archive.stdout": [
+      485,
+      "42858d22cb7c75dc99b77b9dc55b74e6c8417af25e424f13999c31d239d7cbad"
+    ],
+    "archive-write-counters.kbMWnp/layer-proof.stdout": [
+      228,
+      "dec334a32226f132d3c2dbbbe7ec5d46290b19b10a6d24b87951101da9c76861"
+    ],
+    "archive-write-counters.kbMWnp/prefix-and-zero-census.json": [
+      932,
+      "714f58040ccdf9cf85300e3b63d6a8464b9ed9bbdfab9cf5522bd2b0b60d8922"
+    ],
+    "pinned/configured-prefix-write-counters.stderr": [
+      752,
+      "397c58bee06f309ea2c19fcdfbb92e300b7af18e86f7dbdd9ae9e9e855fdc167"
+    ],
+    "pinned/configured-prefix-with-trace-attribution.stdout": [
+      809,
+      "725a9b6ebb850eb52e787247eb56c16f644f8b8436112acfd2e321a519e51121"
+    ],
+    "pinned/configured-prefix-with-trace-attribution.stderr": [
+      2287,
+      "f5c428ac97024e985e2824cbe90512ad6e3d8334754599f9dea80a8913d1ba91"
+    ],
+    "pinned/configured-prefix-with-trace-attribution.json": [
+      750,
+      "2cb9eef8199a2fbaf8f4872da6298ba99d0bce23b8676646487a5376cec9d3c0"
+    ]
+  }
+}

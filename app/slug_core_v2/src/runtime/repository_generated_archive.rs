@@ -474,7 +474,7 @@ fn extract_tar(
                 EntryKind::Regular => {
                     root.admit_file_size(size)?;
                     let mut output = root.open_regular(path)?;
-                    tar.copy_exact(size, &mut output, path, &mut payload_buffer)?;
+                    tar.read_payload(size, Some((&mut output, path)), &mut payload_buffer)?;
                     output.flush().map_err(|error| {
                         materialization(format!("flushing generated file {path}: {error}"))
                     })?;
@@ -484,12 +484,7 @@ fn extract_tar(
                 }
             }
         } else if kind == EntryKind::Regular {
-            tar.copy_exact(
-                size,
-                &mut std::io::sink(),
-                "discarded prefix entry",
-                &mut payload_buffer,
-            )?;
+            tar.read_payload(size, None, &mut payload_buffer)?;
         }
         tar.padding(size)?;
     }
@@ -676,20 +671,21 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         Ok(())
     }
 
-    fn copy_exact(
+    fn read_payload(
         &mut self,
         mut remaining: u64,
-        output: &mut impl Write,
-        subject: &str,
+        mut destination: Option<(&mut File, &str)>,
         buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
     ) -> Result<(), ArchiveMaterializationError> {
         while remaining != 0 {
             let length = buffer.len().min(remaining as usize);
             self.read_exact(&mut buffer[..length], "reading generated tar payload")?;
-            source_service::write_counted(output, &buffer[..length], self.active, self.scope)
-                .map_err(|error| {
-                    materialization(format!("writing generated file {subject}: {error}"))
-                })?;
+            if let Some((output, path)) = destination.as_mut() {
+                source_service::write_counted(*output, &buffer[..length], self.active, self.scope)
+                    .map_err(|error| {
+                        materialization(format!("writing generated file {path}: {error}"))
+                    })?;
+            }
             remaining -= length as u64;
         }
         Ok(())

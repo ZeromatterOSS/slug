@@ -1258,12 +1258,12 @@ fn scoped_bcr_counts_headers_overlay_patch_and_final_module_replacements() {
     use crate::runtime::dice::source_service::SourceServiceLimits;
     use crate::runtime::dice::source_service::SourceServiceScope;
     let mut raw = Vec::new();
-    append(&mut raw, b"file", b'0', 0o644, 1, b"old\n");
+    append(&mut raw, b"discarded", b'0', 0o644, 1, &[b'x'; 1024]);
+    append(&mut raw, b"pkg/file", b'0', 0o644, 1, b"old\n");
     finish(&mut raw);
     let patch = b"--- a/file\n+++ b/file\n@@ -1,1 +1,1 @@\n-one\n+two\n";
     let module = b"module\n";
-    let mut plan = transform_plan("", &[[2; 32]], &[("file", [3; 32])], 1);
-    plan.strip_prefix = None;
+    let plan = transform_plan("pkg", &[[2; 32]], &[("file", [3; 32])], 1);
     for cap in [19, 18] {
         let work = Instant::now() + Duration::from_secs(2);
         let scope = SourceServiceScope::new_for_test(
@@ -1292,6 +1292,7 @@ fn scoped_bcr_counts_headers_overlay_patch_and_final_module_replacements() {
             "headers/padding/end blocks all count"
         );
         if let Ok(Materialized::AssociatedImmutable { root, .. }) = result {
+            assert!(!root.path().join("discarded").exists());
             assert_eq!(std::fs::read(root.path().join("file")).unwrap(), b"two\n");
             assert_eq!(
                 std::fs::read(root.path().join("MODULE.bazel")).unwrap(),
