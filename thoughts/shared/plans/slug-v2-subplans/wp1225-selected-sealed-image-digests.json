@@ -1,0 +1,117 @@
+{
+  "base": "31ccdc5db1f2b71f8032e7c2b9906b8391107493",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "columns": [
+    "before_check",
+    "tool_image",
+    "scratch",
+    "runtime",
+    "label_data",
+    "after_check",
+    "finish"
+  ],
+  "row_order": [
+    "locked Query",
+    "Generate"
+  ],
+  "baseline": {
+    "wall_us": [
+      [
+        891663,
+        1520250,
+        20626,
+        50214,
+        11431,
+        903703,
+        67555
+      ],
+      [
+        954424,
+        70,
+        18391,
+        62238,
+        17810,
+        951486,
+        151965
+      ]
+    ],
+    "physical_digest_bytes": [
+      [
+        1681316082,
+        1639678234,
+        0,
+        0,
+        0,
+        1681316082,
+        0
+      ],
+      [
+        1681316082,
+        0,
+        0,
+        0,
+        0,
+        1681316082,
+        0
+      ]
+    ],
+    "named_digest_bytes": [
+      [
+        5966724,
+        0,
+        0,
+        10307630,
+        1625818,
+        5966724,
+        0
+      ],
+      [
+        6087144,
+        0,
+        0,
+        10307630,
+        1866658,
+        6087144,
+        0
+      ]
+    ],
+    "terminal": "Configured graph WorkDeadline"
+  },
+  "basis": "The same pinned source, tool inputs and deadline. Counts actual payload bytes hashed in successful bounded image digest observations.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned-selected-capture.a33MHw/selected-capture-observer.patch": [
+      2677,
+      "2700cebe84f06b2c303e08157a269627b5650aefa0f31ed8026390269d92eb62"
+    ],
+    "pinned-selected-capture.a33MHw/stage16/phase-target-16.json": [
+      750,
+      "3464ec3dcbd0be872329e154ce39872dd8fb73917db5b7912365928f535a29a4"
+    ],
+    "pinned-selected-capture.a33MHw/stage16/phase-target-16.stdout": [
+      809,
+      "65fdeab71237780a48a5f21f67e95ef4c1085182164cab345ddc4bd3853904c9"
+    ],
+    "pinned-selected-capture.a33MHw/stage16/phase-target-16.stderr": [
+      11387,
+      "378980dd2d453567c9c405ef4a5d79227abc406d09c2a61ecee74c512da4f42a"
+    ],
+    "pinned-selected-image-digests.Dhiuyk/selected-image-digest-observer.patch": [
+      5002,
+      "986f34b6672faf2831d03c6beb4f993917cdc02d390bc3378510a4004df365d6"
+    ],
+    "pinned-selected-image-digests.Dhiuyk/stage16/phase-target-16.json": [
+      750,
+      "fa75f38f38f98bbf5412eb31aafd129ec2eccae9a63a8d60cdf3dd54ee05152f"
+    ],
+    "pinned-selected-image-digests.Dhiuyk/stage16/phase-target-16.stdout": [
+      809,
+      "5d23aa1566c3da8dda0544b56db1098f632816c53d88dd7173fe080a9e595946"
+    ],
+    "pinned-selected-image-digests.Dhiuyk/stage16/phase-target-16.stderr": [
+      12098,
+      "e44bfb86f13195f1ffb6038c59ea254718196f0fcfb6cc0470c8a92b5f0a15fb"
+    ]
+  }
+}
