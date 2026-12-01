@@ -1,0 +1,38 @@
+{
+  "base": "56ee9e9c1",
+  "class": "Slug-native public read-only repository cache input",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "tests": {
+    "commands": 3,
+    "daemon": 3,
+    "cli": 4
+  },
+  "proof": [
+    "Build, cquery and aquery accept --repository_cache=<directory>. The last value selects the read-only cache root. An empty value disables the root. Relative paths resolve in the requesting workspace.",
+    "The one-shot and daemon paths pass identical typed cache policy into Core. The cquery decoder preserves the optional wire field, defaults older requests, and rejects NUL before observation. Existing configured command outputs and distdir order pass."
+  ],
+  "scope": "Public route and source policy validation. The full configured self-query still reaches its graph deadline.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "public-offline-archive-cache.2wi9B4/profiles.json": [
+      484,
+      "a314abcd513b81d7450c48f793813df8b477f4dc85bfae6ea8a1d17d880bc089"
+    ],
+    "public-offline-archive-cache.2wi9B4/passed.json": [
+      55,
+      "c8027d6ebeb34a405e1be99e9eb6730c3654e5dd9a8153eddf2cdc13b9cbd79d"
+    ],
+    "public-offline-archive-cache.2wi9B4/slug_commands_v2.stdout": [
+      358,
+      "6fcc05c0af48db0233f497b1bcdc5331357b60bb645a82ac56196411e0258343"
+    ],
+    "public-offline-archive-cache.2wi9B4/slug_server_v2.stdout": [
+      380,
+      "464ab5a4c28b4a1d712698395bfb80c68fd971fa49c827c4fb4b83588e91eaaa"
+    ],
+    "public-offline-archive-cache.2wi9B4/cli.stdout": [
+      399,
+      "298c47a7d9e06dd61c05f4fbdbf2422368d49abfd550438a9cff698c879de2d2"
+    ]
+  }
+}

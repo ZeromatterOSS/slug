@@ -21,6 +21,7 @@ use crate::common::CommandPlaceholderError;
 use crate::common::ParsedFlag;
 use crate::common::RepositoryEnvironmentOverride;
 use crate::common::archive_distdir_value;
+use crate::common::archive_repository_cache_value;
 use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
@@ -40,6 +41,7 @@ pub struct BuildRequest {
     pub registry_urls: Vec<String>,
     pub repository_environment_overrides: Vec<RepositoryEnvironmentOverride>,
     pub distdirs: Vec<String>,
+    pub repository_cache: Option<String>,
 }
 
 impl BuildRequest {
@@ -66,7 +68,8 @@ impl BuildRequest {
         let lockfile_mode = bzlmod_lockfile_mode(&parsed.flags)?;
         let registry_urls = bzlmod_registry_urls(&parsed.flags)?;
         let repository_environment_overrides = repository_environment_overrides(&parsed.flags)?;
-        let (configuration_overlay, distdirs) = build_flag_admission(&parsed.flags)?;
+        let (configuration_overlay, distdirs, repository_cache) =
+            build_flag_admission(&parsed.flags)?;
         Ok(Self {
             targets: parse_target_patterns(CommandKind::Build, &parsed.positionals)?,
             flags: parsed.flags,
@@ -76,6 +79,7 @@ impl BuildRequest {
             registry_urls,
             repository_environment_overrides,
             distdirs,
+            repository_cache,
         })
     }
 
@@ -93,9 +97,10 @@ impl BuildRequest {
 /// daemon mode, so neither path can silently discard a configuration input.
 fn build_flag_admission(
     flags: &[ParsedFlag],
-) -> Result<(CommandConfigurationOverlay, Vec<String>), CommandParseError> {
+) -> Result<(CommandConfigurationOverlay, Vec<String>, Option<String>), CommandParseError> {
     let mut configuration = Vec::new();
     let mut distdirs = Vec::new();
+    let mut repository_cache = None;
     for flag in flags {
         if let Some(occurrence) = command_configuration_occurrence(flag)? {
             configuration.push(occurrence);
@@ -103,6 +108,7 @@ fn build_flag_admission(
         }
         match flag.name.as_str() {
             "distdir" => distdirs.push(archive_distdir_value(flag)?),
+            "repository_cache" => repository_cache = archive_repository_cache_value(flag)?,
             "config" => {
                 return Err(unsupported_build_flag(flag));
             }
@@ -110,12 +116,43 @@ fn build_flag_admission(
             _ => return Err(unsupported_build_flag(flag)),
         }
     }
-    Ok((configuration.into(), distdirs))
+    Ok((configuration.into(), distdirs, repository_cache))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn configured_commands_admit_read_only_repository_cache_input() {
+        use crate::aquery::AqueryRequest;
+        use crate::cquery::CqueryRequest;
+
+        let args = [
+            "//pkg:probe",
+            "--repository_cache=older",
+            "--repository_cache=cache",
+        ];
+        let build = BuildRequest::parse(&args).unwrap();
+        let cquery = CqueryRequest::parse(&args).unwrap();
+        let aquery = AqueryRequest::parse(&args).unwrap();
+        for cache in [
+            build.repository_cache,
+            cquery.repository_cache,
+            aquery.repository_cache,
+        ] {
+            assert_eq!(cache.as_deref(), Some("cache"));
+        }
+        let disabled = CqueryRequest::parse(&[
+            "//pkg:probe",
+            "--repository_cache=cache",
+            "--repository_cache=",
+        ])
+        .unwrap();
+        assert!(disabled.repository_cache.is_none());
+        assert!(BuildRequest::parse(&["//pkg:probe", "--repository_cache=bad\0path"]).is_err());
+    }
 
     #[test]
     fn build_distdirs_keep_raw_order_outside_configuration() {

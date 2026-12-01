@@ -24,6 +24,7 @@ use crate::common::CommandParseError;
 use crate::common::ParsedFlag;
 use crate::common::RepositoryEnvironmentOverride;
 use crate::common::archive_distdir_value;
+use crate::common::archive_repository_cache_value;
 use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
@@ -43,6 +44,7 @@ pub struct AqueryRequest {
     pub output_base: Option<String>,
     pub configuration_overlay: CommandConfigurationOverlay,
     pub distdirs: Vec<String>,
+    pub repository_cache: Option<String>,
     pub bzlmod_policy: BzlmodCommandPolicyKey,
     pub lockfile_mode: LockfileMode,
     pub registry_urls: Vec<String>,
@@ -104,6 +106,7 @@ impl AqueryRequest {
         let mut output_base = None;
         let mut configuration = Vec::new();
         let mut distdirs = Vec::new();
+        let mut repository_cache = None;
         for flag in &parsed.flags {
             if let Some(occurrence) = starlark_configuration_occurrence(flag)? {
                 configuration.push(occurrence);
@@ -125,6 +128,7 @@ impl AqueryRequest {
                 "output_base" => set_once(&mut output_base, flag, "--output_base")?,
                 "noshow_progress" => validate_bare_boolean_flag(flag)?,
                 "distdir" => distdirs.push(archive_distdir_value(flag)?),
+                "repository_cache" => repository_cache = archive_repository_cache_value(flag)?,
                 "allow_yanked_versions"
                 | "ignore_dev_dependency"
                 | "noignore_dev_dependency"
@@ -150,6 +154,7 @@ impl AqueryRequest {
             output_base,
             configuration_overlay: configuration.into(),
             distdirs,
+            repository_cache,
             bzlmod_policy: match workspace {
                 Some(workspace) => bzlmod_command_policy_for_workspace(&parsed.flags, workspace)?,
                 None => bzlmod_command_policy(&parsed.flags)?,

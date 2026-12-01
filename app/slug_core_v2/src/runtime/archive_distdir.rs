@@ -41,6 +41,18 @@ impl ArchiveDistdirPolicy {
         })
     }
 
+    pub fn from_request_with_cache(
+        workspace: &Path,
+        distdirs: &[String],
+        repository_cache: Option<&str>,
+    ) -> Result<Self, String> {
+        let policy = Self::from_request(workspace, distdirs)?;
+        match repository_cache.filter(|path| !path.is_empty()) {
+            Some(path) => policy.with_repository_cache(workspace, path),
+            None => Ok(policy),
+        }
+    }
+
     /// Add a read-only import of pinned SHA-256 blobs in a Bazel cache layout.
     pub fn with_repository_cache(mut self, workspace: &Path, path: &str) -> Result<Self, String> {
         if !cfg!(target_os = "linux") {
@@ -55,6 +67,10 @@ impl ArchiveDistdirPolicy {
 
     pub fn paths(&self) -> &[NormalizedAbsolutePath] {
         self.paths.as_deref().unwrap_or(&[])
+    }
+
+    pub fn repository_cache(&self) -> Option<&NormalizedAbsolutePath> {
+        self.repository_cache.as_ref()
     }
 
     #[cfg(all(test, target_os = "linux"))]

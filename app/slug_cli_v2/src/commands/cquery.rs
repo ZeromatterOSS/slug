@@ -85,7 +85,11 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             startup,
         );
     }
-    let archive_distdirs = match ArchiveDistdirPolicy::from_request(&workspace, &request.distdirs) {
+    let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace,
+        &request.distdirs,
+        request.repository_cache.as_deref(),
+    ) {
         Ok(policy) => policy,
         Err(error) => return emit_error(&error, "one-shot"),
     };
@@ -185,6 +189,7 @@ fn run_daemon(
             output,
             configuration_overlay: request.configuration_overlay,
             distdirs: request.distdirs,
+            repository_cache: request.repository_cache,
             bzlmod,
             repository_environment,
         },

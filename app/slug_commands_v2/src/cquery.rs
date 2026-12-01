@@ -21,6 +21,7 @@ use crate::common::CommandKind;
 use crate::common::CommandParseError;
 use crate::common::RepositoryEnvironmentOverride;
 use crate::common::archive_distdir_value;
+use crate::common::archive_repository_cache_value;
 use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
@@ -54,6 +55,7 @@ pub struct CqueryRequest {
     pub lockfile_mode: LockfileMode,
     pub registry_urls: Vec<String>,
     pub distdirs: Vec<String>,
+    pub repository_cache: Option<String>,
     pub repository_environment_overrides: Vec<RepositoryEnvironmentOverride>,
 }
 
@@ -118,6 +120,7 @@ impl CqueryRequest {
         let mut starlark_file = None;
         let mut output_base = None;
         let mut distdirs = Vec::new();
+        let mut repository_cache = None;
         let mut configuration = Vec::new();
         let mut include_implicit = true;
         let mut include_tool = true;
@@ -135,6 +138,7 @@ impl CqueryRequest {
                 "starlark:file" => set_once(&mut starlark_file, flag, "--starlark:file")?,
                 "output_base" => set_once(&mut output_base, flag, "--output_base")?,
                 "distdir" => distdirs.push(archive_distdir_value(flag)?),
+                "repository_cache" => repository_cache = archive_repository_cache_value(flag)?,
                 "implicit_deps" => include_implicit = parse_bool_flag(flag, false)?,
                 "noimplicit_deps" => {
                     include_implicit = parse_bool_flag(flag, true)?;
@@ -228,6 +232,7 @@ impl CqueryRequest {
             lockfile_mode,
             registry_urls,
             distdirs,
+            repository_cache,
             repository_environment_overrides,
         })
     }

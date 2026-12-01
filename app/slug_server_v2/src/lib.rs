@@ -672,6 +672,7 @@ impl Daemon {
             repository_environment,
             configuration_overlay,
             &[],
+            None,
         )
     }
 
@@ -688,17 +689,21 @@ impl Daemon {
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
         configuration_overlay: CommandConfigurationOverlay,
         raw_distdirs: &[String],
+        repository_cache: Option<&str>,
     ) -> QueryResult {
         if let crate::server::CqueryOutput::StarlarkFile { name, source } = &output {
             if let Err(error) = validate_cquery_starlark_source(name, source) {
                 return cquery_error_result(&error, 0);
             }
         }
-        let archive_distdirs =
-            match ArchiveDistdirPolicy::from_request(&self.workspace, raw_distdirs) {
-                Ok(policy) => policy,
-                Err(error) => return cquery_error_result(&error, 0),
-            };
+        let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+            &self.workspace,
+            raw_distdirs,
+            repository_cache,
+        ) {
+            Ok(policy) => policy,
+            Err(error) => return cquery_error_result(&error, 0),
+        };
         #[cfg(test)]
         self.forwarded_archive_distdirs
             .push(archive_distdirs.clone());
@@ -823,6 +828,7 @@ impl Daemon {
             repository_environment,
             CommandConfigurationOverlay::default(),
             &[],
+            None,
         )
     }
 
@@ -838,6 +844,7 @@ impl Daemon {
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
         configuration_overlay: CommandConfigurationOverlay,
         raw_distdirs: &[String],
+        repository_cache: Option<&str>,
     ) -> QueryResult {
         for occurrence in configuration_overlay.iter() {
             let CommandConfigurationOccurrence::Starlark {
@@ -860,11 +867,14 @@ impl Daemon {
                 return aquery_error_result(2, &error, 0);
             }
         }
-        let archive_distdirs =
-            match ArchiveDistdirPolicy::from_request(&self.workspace, raw_distdirs) {
-                Ok(policy) => policy,
-                Err(error) => return aquery_error_result(2, &error, 0),
-            };
+        let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+            &self.workspace,
+            raw_distdirs,
+            repository_cache,
+        ) {
+            Ok(policy) => policy,
+            Err(error) => return aquery_error_result(2, &error, 0),
+        };
         #[cfg(test)]
         self.forwarded_archive_distdirs
             .push(archive_distdirs.clone());

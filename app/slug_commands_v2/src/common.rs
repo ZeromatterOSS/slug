@@ -625,6 +625,22 @@ pub(crate) fn archive_distdir_value(flag: &ParsedFlag) -> Result<String, Command
         })
 }
 
+pub(crate) fn archive_repository_cache_value(
+    flag: &ParsedFlag,
+) -> Result<Option<String>, CommandParseError> {
+    let value = required_joined_value(flag, "--repository_cache=<directory>")?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.contains('\0') || !cfg!(target_os = "linux") {
+        return Err(CommandParseError::InvalidFlagValue {
+            flag: flag.raw.clone(),
+            message: "--repository_cache requires a directory without NUL on Linux".to_owned(),
+        });
+    }
+    Ok(Some(value.to_owned()))
+}
+
 fn required_joined_value<'a>(
     flag: &'a ParsedFlag,
     expected: &str,
@@ -681,6 +697,7 @@ fn classify_flag(name: &str) -> FlagDisposition {
         | "override_module"
         | "registry"
         | "distdir"
+        | "repository_cache"
         | "repo_env" => FlagDisposition::ParseOnly,
         "color" | "show_progress" | "noshow_progress" | "keep_going" => {
             FlagDisposition::IgnoredCompatible

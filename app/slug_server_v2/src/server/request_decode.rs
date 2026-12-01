@@ -39,6 +39,8 @@ struct IncomingCquery<'a> {
     repository_environment: RepositoryEnvironmentRequestInputs,
     #[serde(default)]
     distdirs: Vec<String>,
+    #[serde(default)]
+    repository_cache: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,6 +258,7 @@ pub(super) fn decode_request(input: &str) -> Result<DaemonRequest, RequestDecode
             bzlmod: request.bzlmod,
             repository_environment: request.repository_environment,
             distdirs: request.distdirs,
+            repository_cache: request.repository_cache,
         })),
     }
 }

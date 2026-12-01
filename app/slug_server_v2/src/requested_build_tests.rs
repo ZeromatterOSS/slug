@@ -46,6 +46,7 @@ impl Workspace {
         BuildRequest {
             targets: targets.iter().map(|value| (*value).to_owned()).collect(),
             distdirs: Vec::new(),
+            repository_cache: None,
             configuration_overlay: Default::default(),
             remote: remote.into(),
             bzlmod: BzlmodRequestInputs {

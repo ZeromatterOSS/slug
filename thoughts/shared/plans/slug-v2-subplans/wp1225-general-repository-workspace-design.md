@@ -193,8 +193,9 @@ uses the existing verified capture cache and retires its registration with the
 command. The pinned O3 self-query reaches the first Archive of
 `anyhow-1.0.104`. The [read-only cache route][offline-archive-cache] checks
 pinned blobs by SHA-256 under the selected Bazel cache. The configured probe
-advances to its graph deadline. Route the cache input through public commands
-and identify the remaining configured work.
+advances to its graph deadline. [Public commands][offline-cache-command] accept
+`--repository_cache=<directory>` as a read-only input. Identify the remaining
+configured work against the pinned crate closure.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -230,6 +231,7 @@ and identify the remaining configured work.
 [layered-write-receipts]: wp1225-layered-write-receipts-2026-11-30.json
 [command-owned-replay]: wp1225-command-owned-archive-replay-2026-11-30.json
 [offline-archive-cache]: wp1225-offline-archive-cache-2026-11-30.json
+[offline-cache-command]: wp1225-offline-cache-command-2026-11-30.json
 
 ## Compatibility and semantic owner
 

@@ -1014,6 +1014,7 @@ fn requested_build_rejects_loading_only_native_filegroups() {
             .current_dir(&workspace)
             .args(args)
             .args(cfg!(target_os = "linux").then_some("--distdir=./offline/archives"))
+            .args(cfg!(target_os = "linux").then_some("--repository_cache=./offline/cache"))
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -2312,6 +2313,7 @@ fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
     let one_shot = slug()
         .current_dir(&workspace)
         .args(["cquery", "//pkg:probe"])
+        .args(cfg!(target_os = "linux").then_some("--repository_cache=./offline/cache"))
         .arg(&registry)
         .output()
         .unwrap();
@@ -2329,6 +2331,7 @@ fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
             .arg("cquery")
             .arg("//pkg:probe")
             .args(extra)
+            .args(cfg!(target_os = "linux").then_some("--repository_cache=./offline/cache"))
             .arg(&registry)
             .output()
             .unwrap()
@@ -5629,6 +5632,7 @@ fn aquery_spawn_text_matches_one_shot_and_daemon() {
             .current_dir(&workspace)
             .args(base)
             .args(["aquery", "//:one", "--output=text"])
+            .args(cfg!(target_os = "linux").then_some("--repository_cache=./offline/cache"))
             .arg(&registry)
             .output()
             .unwrap();

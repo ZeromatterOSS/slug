@@ -42,6 +42,8 @@ pub struct BuildRequest {
     pub targets: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distdirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_cache: Option<String>,
     #[serde(default)]
     pub configuration_overlay: CommandConfigurationOverlay,
     #[serde(default)]
@@ -131,6 +133,8 @@ pub struct AqueryRequest {
     pub configuration_overlay: CommandConfigurationOverlay,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distdirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_cache: Option<String>,
     #[serde(default)]
     pub bzlmod: BzlmodRequestInputs,
     #[serde(default)]
@@ -153,6 +157,8 @@ pub struct CqueryRequest {
     pub repository_environment: RepositoryEnvironmentRequestInputs,
     #[serde(default)]
     pub distdirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_cache: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,13 +552,15 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 Ok(inputs) => inputs,
                 Err(error) => return malformed_repository_environment_response(error),
             };
-            let archive_distdirs = match slug_core_v2::runtime::ArchiveDistdirPolicy::from_request(
-                daemon.workspace(),
-                &request.distdirs,
-            ) {
-                Ok(policy) => policy,
-                Err(error) => return build_request_error(&error),
-            };
+            let archive_distdirs =
+                match slug_core_v2::runtime::ArchiveDistdirPolicy::from_request_with_cache(
+                    daemon.workspace(),
+                    &request.distdirs,
+                    request.repository_cache.as_deref(),
+                ) {
+                    Ok(policy) => policy,
+                    Err(error) => return build_request_error(&error),
+                };
             let remote = build_remote_config(&request);
             let result = daemon.build_with_repository_environment_and_distdirs(
                 &targets,
@@ -598,6 +606,13 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
             }
             if !request.distdirs.is_empty() {
                 return run_request_error("run does not support --distdir");
+            }
+            if request
+                .repository_cache
+                .as_ref()
+                .is_some_and(|path| !path.is_empty())
+            {
+                return run_request_error("run does not support --repository_cache");
             }
             let remote = build_remote_config(&request);
             let (result, executable) = daemon.run_with_repository_environment(
@@ -711,6 +726,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 repository_environment,
                 request.configuration_overlay,
                 &request.distdirs,
+                request.repository_cache.as_deref(),
             );
             DaemonResponse {
                 exit_code: result.exit_code,
@@ -759,6 +775,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 repository_environment,
                 request.configuration_overlay.clone(),
                 &request.distdirs,
+                request.repository_cache.as_deref(),
             );
             DaemonResponse {
                 exit_code: result.exit_code,
@@ -952,6 +969,7 @@ pub fn send_aquery_request(
             expression: request.expression.clone(),
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),
+            repository_cache: request.repository_cache.clone(),
             bzlmod: request.bzlmod.clone(),
             repository_environment: request.repository_environment.clone(),
         }),
@@ -979,6 +997,7 @@ pub fn send_cquery_request(
             output: request.output.clone(),
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),
+            repository_cache: request.repository_cache.clone(),
             bzlmod: request.bzlmod.clone(),
             repository_environment: request.repository_environment.clone(),
         }),

@@ -39,7 +39,11 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         Ok(request) => request,
         Err(error) => return emit_parse_error(&argv, error),
     };
-    let archive_distdirs = match ArchiveDistdirPolicy::from_request(&workspace, &request.distdirs) {
+    let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace,
+        &request.distdirs,
+        request.repository_cache.as_deref(),
+    ) {
         Ok(policy) => policy,
         Err(message) => {
             return emit_parse_error(
@@ -356,6 +360,7 @@ fn run_daemon_build(
     let daemon_request = slug_server_v2::BuildRequest {
         targets: request.targets.iter().map(|t| t.to_string()).collect(),
         distdirs: request.distdirs,
+        repository_cache: request.repository_cache,
         configuration_overlay: request.configuration_overlay,
         remote: remote.into(),
         bzlmod,

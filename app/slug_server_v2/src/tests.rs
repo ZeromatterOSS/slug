@@ -95,6 +95,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
         DaemonRequest::Build(BuildRequest {
             targets: vec!["//:probe".to_owned()],
             distdirs: Vec::new(),
+            repository_cache: None,
             configuration_overlay: Default::default(),
             remote: Default::default(),
             bzlmod: Default::default(),
@@ -115,6 +116,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
     let build = BuildRequest {
         targets: vec!["//:probe".to_owned()],
         distdirs: Vec::new(),
+        repository_cache: None,
         configuration_overlay: Default::default(),
         remote: Default::default(),
         bzlmod: Default::default(),
@@ -145,6 +147,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
                 expression: "//:probe".to_owned(),
                 configuration_overlay: Default::default(),
                 distdirs: Vec::new(),
+                repository_cache: None,
                 bzlmod: Default::default(),
                 repository_environment: RepositoryEnvironmentRequestInputs {
                     entries: entries.clone(),
@@ -159,6 +162,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
                 include_tool: true,
                 output: CqueryOutput::Label,
                 distdirs: Vec::new(),
+                repository_cache: None,
                 configuration_overlay: Default::default(),
                 bzlmod: Default::default(),
                 repository_environment: RepositoryEnvironmentRequestInputs { entries },
@@ -401,6 +405,7 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
             expression: expression.to_owned(),
             configuration_overlay: Default::default(),
             distdirs: Vec::new(),
+            repository_cache: None,
             bzlmod: BzlmodRequestInputs::default(),
             repository_environment: Default::default(),
         }))
@@ -455,6 +460,7 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
             expression: "mnemonic(\"(FileWrite|Missing)\", //pkg:probe)".to_owned(),
             configuration_overlay,
             distdirs,
+            repository_cache: None,
             bzlmod: BzlmodRequestInputs {
                 registry_urls: vec![registry.clone()],
                 ..Default::default()
@@ -723,6 +729,7 @@ fn retained_daemon_native_fdo_overlay_restores_a_b_a_without_source_invalidation
             include_tool: true,
             output: CqueryOutput::Label,
             distdirs: Vec::new(),
+            repository_cache: None,
             configuration_overlay,
             bzlmod: BzlmodRequestInputs::default(),
             repository_environment: RepositoryEnvironmentRequestInputs::default(),
@@ -910,6 +917,7 @@ unprovided = rule(implementation = _unprovided)
             include_tool: true,
             output: CqueryOutput::Label,
             distdirs: Vec::new(),
+            repository_cache: None,
             configuration_overlay,
             bzlmod: BzlmodRequestInputs::default(),
             repository_environment: RepositoryEnvironmentRequestInputs::default(),
@@ -1494,6 +1502,7 @@ fn tagged_build_protocol_preserves_existing_fields_and_common_response() {
     let request = DaemonRequest::Build(BuildRequest {
         targets: vec!["//pkg:one".to_owned(), "//pkg:two".to_owned()],
         distdirs: Vec::new(),
+        repository_cache: None,
         configuration_overlay: root_setting_overlay(Some("Gr\u{00fc}\u{00df}e")),
         remote: crate::RemoteRequest {
             executor: Some("grpc://executor".to_owned()),
@@ -1554,6 +1563,7 @@ fn run_wire_carries_only_build_inputs_and_bounded_launch_authorization() {
     let request = DaemonRequest::Run(BuildRequest {
         targets: vec!["//pkg:hello".to_owned()],
         distdirs: Vec::new(),
+        repository_cache: None,
         configuration_overlay: CommandConfigurationOverlay::default(),
         remote: crate::RemoteRequest {
             executor: Some("grpc://executor".to_owned()),
@@ -1629,6 +1639,7 @@ fn tagged_cquery_protocol_is_narrow_and_round_trips() {
             include_tool: false,
             output: output.clone(),
             distdirs: Vec::new(),
+            repository_cache: None,
             configuration_overlay: root_setting_overlay(Some("Gr\u{00fc}\u{00df}e")),
             bzlmod: BzlmodRequestInputs::default(),
             repository_environment: Default::default(),
@@ -1960,6 +1971,7 @@ fn cquery_starlark_file_uses_supplied_source_on_the_retained_daemon() {
             },
             repository_environment: Default::default(),
             distdirs: Vec::new(),
+            repository_cache: None,
         });
         let wire = serde_json::to_value(&request).unwrap();
         assert_eq!(
@@ -3803,7 +3815,7 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
             "filegroup(name = 'probe')\n",
         );
     }
-    let wire = |distdirs: Vec<String>| {
+    let wire = |distdirs: Vec<String>, repository_cache: Option<&str>| {
         serde_json::to_string(&DaemonRequest::Cquery(CqueryRequest {
             expression: "//:probe".to_owned(),
             include_implicit: true,
@@ -3813,6 +3825,7 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
             bzlmod: Default::default(),
             repository_environment: Default::default(),
             distdirs,
+            repository_cache: repository_cache.map(str::to_owned),
         }))
         .unwrap()
     };
@@ -3821,25 +3834,31 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
         "/absolute".to_owned(),
         "archives".to_owned(),
     ];
-    let json = wire(ordered.clone());
+    let json = wire(ordered.clone(), Some("cache"));
     let DaemonRequest::Cquery(decoded) = serde_json::from_str(&json).unwrap() else {
         panic!("cquery")
     };
     assert_eq!(decoded.distdirs, ordered);
+    assert_eq!(decoded.repository_cache.as_deref(), Some("cache"));
     assert_eq!(
         decoded.configuration_overlay,
         CommandConfigurationOverlay::default()
     );
     let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
     old["request"].as_object_mut().unwrap().remove("distdirs");
+    old["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("repository_cache");
     let old_json = old.to_string();
     let DaemonRequest::Cquery(defaulted) = serde_json::from_str(&old_json).unwrap() else {
         panic!("cquery")
     };
     assert!(defaulted.distdirs.is_empty());
+    assert!(defaulted.repository_cache.is_none());
 
     let mut daemon = Daemon::new(&first).unwrap();
-    for (request, expected) in [
+    for (request, expected, cache) in [
         (
             json,
             vec![
@@ -3847,9 +3866,14 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
                 PathBuf::from("/absolute"),
                 first.join("archives"),
             ],
+            Some(first.join("cache")),
         ),
-        (old_json, Vec::new()),
-        (wire(vec!["other".to_owned()]), vec![first.join("other")]),
+        (old_json, Vec::new(), None),
+        (
+            wire(vec!["other".to_owned()], Some("")),
+            vec![first.join("other")],
+            None,
+        ),
     ] {
         let _response = handle_request(&mut daemon, &request);
         let policies = daemon.take_forwarded_archive_distdirs_for_test();
@@ -3862,26 +3886,41 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
                 .collect::<Vec<_>>(),
             expected
         );
+        assert_eq!(
+            policies[0].repository_cache().map(|path| path.as_path()),
+            cache.as_deref(),
+        );
     }
     let mut other_daemon = Daemon::new(&second).unwrap();
-    let _response = handle_request(&mut other_daemon, &wire(vec!["archives".to_owned()]));
+    let _response = handle_request(
+        &mut other_daemon,
+        &wire(vec!["archives".to_owned()], Some("cache")),
+    );
     let policies = other_daemon.take_forwarded_archive_distdirs_for_test();
     assert_eq!(policies.len(), 1);
     assert_eq!(policies[0].paths()[0].as_path(), second.join("archives"));
+    assert_eq!(
+        policies[0].repository_cache().unwrap().as_path(),
+        second.join("cache")
+    );
 
     for raw in ["", "bad\0path"] {
-        let response = handle_request(&mut daemon, &wire(vec![raw.to_owned()]));
+        let response = handle_request(&mut daemon, &wire(vec![raw.to_owned()], None));
         assert_ne!(response.exit_code, 0);
         assert!(response.stdout.is_empty());
         assert_eq!(response.invalidated_files, 0);
         assert!(daemon.take_forwarded_archive_distdirs_for_test().is_empty());
     }
+    let invalid_cache = handle_request(&mut daemon, &wire(Vec::new(), Some("bad\0path")));
+    assert_eq!(invalid_cache.exit_code, 2);
+    assert_eq!(invalid_cache.invalidated_files, 0);
+    assert!(daemon.take_forwarded_archive_distdirs_for_test().is_empty());
     let malformed = r#"{"kind":"cquery","request":{"expression":"//:probe","output":"label","distdirs":"archives"}}"#;
     let response = handle_request(&mut daemon, malformed);
     assert_eq!(response.exit_code, 2);
     assert!(stderr_text(&response.stderr).contains("daemon_parse_error"));
     assert!(daemon.take_forwarded_archive_distdirs_for_test().is_empty());
-    let _response = handle_request(&mut daemon, &wire(Vec::new()));
+    let _response = handle_request(&mut daemon, &wire(Vec::new(), None));
     assert!(
         daemon.take_forwarded_archive_distdirs_for_test()[0]
             .paths()
