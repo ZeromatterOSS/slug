@@ -49,8 +49,10 @@ of an exact sealed Archive member while copying all bytes. The pinned Git
 An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
 retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
 clears that refusal on the focused query. The latest full runs reach the graph
-deadline at 41 of 76 required crates by default and 50 with 16 diagnostic workers.
-The first 16-worker attempt reproduced the intermittent helper stage 21 EPERM.
+deadline at 41 of 76 required crates by default and 48 with 16 diagnostic workers.
+[Configured dependency preparation][dependency-preparation] borrows requested keys
+and retains only changed normalizations. The intermittent helper stage 21 EPERM
+remains open after successful first-process diagnostics.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
@@ -223,6 +225,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
+[dependency-preparation]: wp1225-configured-dependency-preparation.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

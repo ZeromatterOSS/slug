@@ -1,0 +1,152 @@
+{
+  "base": "e4b841c00",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Locked nightly-2025-09-14 O3. Original 27-second work and 3-second cleanup, native caps and serial Archive. Sixteen DICE workers diagnose the gate.",
+  "preparation": "Borrow distinct requested keys in first-occurrence order. Union duplicated source admission flags. Record only structural key changes, then rewrite edges after all terminal outcomes are checked.",
+  "ordinary": {
+    "slug_analysis_v2": 7,
+    "starlark_rule": 6,
+    "subrule": 2,
+    "slug_core_v2": 4
+  },
+  "integration": {
+    "starlark_rule": {
+      "count": 312,
+      "summary": "test result: FAILED. 308 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.39s",
+      "exit": 101,
+      "stdout": [
+        4449,
+        "9a5fc399dccd3e0476dcff16e62b78d45951888cd697108ec53162fd3a367fb0"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "subrule": {
+      "count": 25,
+      "summary": "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s",
+      "exit": 0,
+      "stdout": [
+        140,
+        "5799a6213bd14a64c776a51aef4f7bd7da4c20b778d02c3d58830670dcb6a2de"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "integration_baseline": {
+    "base": "e4b841c00",
+    "exit": 101,
+    "summary": "test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.26s",
+    "same_failures": {
+      "analysis_event_capture_is_target_local_empty_replacing_and_failure_prefix_preserving": true,
+      "directory_args::unexpanded_directory_vectors_retain_literal_paths_and_reject_expansion": true,
+      "output_group_info::configured_output_groups_preserve_artifacts_sharing_forwarding_and_a_b_a": true,
+      "template_variable::template_payload_order_and_cross_provider_aliases_invalidate_and_restore": true
+    },
+    "stdout": [
+      4095,
+      "6137e464672bdfed5f8b55e6dd3d96f769030141ca29f9f4bebda5608b163bfd"
+    ],
+    "stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+  },
+  "installed": [
+    {
+      "test": "installed_selected_replay_survives_configured_writer_handoff",
+      "exit": 0,
+      "elapsed_ms": 155,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.15s"
+    },
+    {
+      "test": "configured_completed_process_replays_with_source_dependencies",
+      "exit": 0,
+      "elapsed_ms": 214,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.21s"
+    },
+    {
+      "test": "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+      "exit": 0,
+      "elapsed_ms": 73,
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1431 filtered out; finished in 0.07s"
+    }
+  ],
+  "original": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27386,
+      "raw": {
+        "stdout": [
+          809,
+          "9f14f434ce6ab88a5df0a69aadb05b39513ce5e5c9285d1feb7550292081e58d"
+        ],
+        "stderr": [
+          8929,
+          "ad0e4c1e529ecc47d52f0be8eb3a2196aa37c94fbef575b46faa6d50ed5b032a"
+        ]
+      },
+      "configured_us": [
+        13521657,
+        27262444
+      ],
+      "required_crates_adopted": [
+        41,
+        76
+      ],
+      "stage": "graph",
+      "refusal": "accept pinned Git crate through the original command: SourceService(WorkDeadline)"
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27412,
+      "raw": {
+        "stdout": [
+          809,
+          "7f5f4c82b0f18348ede54dfaa17fc7d44d89edbb9e9f1a26657fa857c5508ba3"
+        ],
+        "stderr": [
+          14054,
+          "11703c37acdfc47821c9aca414633d97f65f1826dde44bf59bade54d8fd7e105"
+        ]
+      },
+      "configured_us": [
+        13675943,
+        27289677
+      ],
+      "required_crates_adopted": [
+        48,
+        76
+      ],
+      "stage": "graph",
+      "refusal": "accept pinned Git crate through the original command: SourceService(WorkDeadline)"
+    }
+  },
+  "helper_diagnostic": {
+    "first_process": {
+      "stock": [
+        0,
+        0
+      ],
+      "failure_origin_image": [
+        0,
+        0,
+        0
+      ]
+    },
+    "full_failure_origin_runs": [
+      "graph",
+      "finalization",
+      "trusted_operation"
+    ],
+    "calibration": "Installed vfork/pipe fixture passed with stock helper. The known foreign ioctl refusal recorded the descriptor policy origin with errno 1 in the diagnostic image.",
+    "conclusion": "The intermittent genuine stage 21 EPERM did not recur. Keep the stock confinement policy and leave the cause open.",
+    "local_capture": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/stage21-failure-origin.GfoGqV"
+  }
+}

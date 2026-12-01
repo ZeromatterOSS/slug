@@ -2089,16 +2089,12 @@ async fn prepare_declared_dependency_keys(
 ) -> AnalysisSemanticOutcome<SmallMap<ConfiguredNodeKey, ConfiguredNodeAnalysisKey>> {
     let mut unique = SmallMap::with_capacity(dependencies.len());
     for dependency in dependencies.iter() {
-        if let Some(source_admitted) = unique.get_mut(&dependency.node) {
-            *source_admitted |= dependency.source_admitted;
-        } else {
-            unique.insert(dependency.node.clone(), dependency.source_admitted);
-        }
+        *unique.entry(&dependency.node).or_default() |= dependency.source_admitted;
     }
     let preparations = ctx
         .compute_join(unique, |ctx, (node, source_admitted)| {
             Box::pin(async move {
-                let prepared = match &node {
+                let prepared = match node {
                     ConfiguredNodeKey::Configured(configured_target) => {
                         prepare_configured_node_analysis_driver_with_source_admission(
                             ctx,
@@ -2121,7 +2117,7 @@ async fn prepare_declared_dependency_keys(
     let mut all_need: Option<LoadingPreparationNeeds> = None;
     let mut first_outer = None;
     let mut first_error = None;
-    let mut normalizations = SmallMap::with_capacity(preparations.len());
+    let mut normalizations = SmallMap::new();
     let mut prepared = SmallMap::with_capacity(preparations.len());
     for (requested, outcome) in preparations {
         match outcome {
@@ -2143,9 +2139,10 @@ async fn prepare_declared_dependency_keys(
             }
             LoadingPreparationOutcome::Complete(Ok(value)) => match value {
                 Ok(key) => {
-                    let normalized = key.node.clone();
-                    normalizations.insert(requested, normalized.clone());
-                    prepared.insert(normalized, key);
+                    if requested != &key.node {
+                        normalizations.insert(requested.clone(), key.node.clone());
+                    }
+                    prepared.insert(key.node.clone(), key);
                 }
                 Err(error) => {
                     if first_error.is_none() {
@@ -2164,9 +2161,11 @@ async fn prepare_declared_dependency_keys(
     if let Some(error) = first_error {
         return analysis_semantic_complete(Err(error));
     }
-    for dependency in dependencies {
-        if let Some(normalized) = normalizations.get(&dependency.node) {
-            dependency.node = normalized.clone();
+    if !normalizations.is_empty() {
+        for dependency in dependencies {
+            if let Some(normalized) = normalizations.get(&dependency.node) {
+                dependency.node = normalized.clone();
+            }
         }
     }
     analysis_semantic_complete(Ok(prepared))

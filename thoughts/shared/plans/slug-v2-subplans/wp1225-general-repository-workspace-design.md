@@ -483,6 +483,13 @@ use the shared accumulator, preserving sorted conflicts and terminal prefixes.
 The default and 16-worker graph runs reach the deadline before the provider.
 The stock helper's intermittent stage 21 EPERM remains open.
 
+[Configured dependency preparation][dependency-preparation] borrows the
+deduplication keys and records replacements only for structural changes.
+The O3 exact provider gate still stops at the original deadline. Failure-only
+helper markers classify a known descriptor refusal. The genuine intermittent
+refusal did not recur under that diagnostic. All four failures in the broader
+Analysis sweep reproduce on the baseline under the same harness.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -574,6 +581,7 @@ The stock helper's intermittent stage 21 EPERM remains open.
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
+[dependency-preparation]: wp1225-configured-dependency-preparation.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
