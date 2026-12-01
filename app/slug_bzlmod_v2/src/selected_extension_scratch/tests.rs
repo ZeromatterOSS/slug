@@ -230,6 +230,7 @@ fn shared_download_pin_counts_occurrences_but_payload_once() {
         writes[1].bytes().as_ptr()
     ));
     assert!(writes[0].download().unwrap().shares_payload(&v));
+    assert_eq!(writes[0], writes[1]);
     assert_eq!(
         prefix
             .entries()
@@ -246,6 +247,34 @@ fn shared_download_pin_counts_occurrences_but_payload_once() {
     assert_eq!(r.payload_budget().used_bytes(), 8);
     drop(held);
     assert_eq!(r.payload_budget().used_bytes(), 0);
+
+    let download_blob = |body: &[u8], executable: bool| {
+        let mut b = builder(&r, SelectedScratchPolicy::plain());
+        let p = b.path("generator").unwrap();
+        b.download(&p, &verified(&r, "generator", body, executable))
+            .unwrap();
+        finish(b)
+            .unwrap()
+            .entries()
+            .iter()
+            .find_map(|entry| entry.blob())
+            .unwrap()
+            .dupe()
+    };
+    let first = download_blob(b"x", true);
+    let equal = download_blob(b"x", true);
+    assert!(
+        !first
+            .download()
+            .unwrap()
+            .shares_payload(equal.download().unwrap())
+    );
+    assert_eq!(first, equal);
+    assert_ne!(first, download_blob(b"x", false));
+    assert_ne!(first, download_blob(b"y", true));
+    let owned = SelectedScratchBlob::copy(b"x", &r).unwrap();
+    assert_ne!(first, owned);
+    assert_ne!(owned, SelectedScratchBlob::copy(b"y", &r).unwrap());
 
     let mut b = builder(&r, SelectedScratchPolicy::plain());
     let p = b.path("a").unwrap();

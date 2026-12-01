@@ -426,6 +426,12 @@ byte zero with positioned reads. Both paths keep scoped decode limits, codec
 EOF checks and rooted TAR writes. The interleaved decoder test verifies
 complete bytes and the original file position.
 
+[Selected scratch equality][scratch-equality] recognizes shared immutable
+owners. Independently owned values still compare the complete request and
+bytes. The O3 trace attributes 1.73 seconds of summed comparison time to the
+same payloads before configured evaluation. Both traced runs hit the original
+deadline before publishing the provider.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -509,6 +515,7 @@ complete bytes and the original file position.
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
+[scratch-equality]: wp1225-selected-scratch-equality.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

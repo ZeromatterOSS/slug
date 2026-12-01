@@ -1,0 +1,242 @@
+{
+  "base": "1482a4cc8a23b5e8682e45c08c4b8fc36119d680",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-archive-input-offsets.json",
+  "scope": "Exact Git crate configured target. Locked nightly-2025-09-14 O3. Original 27-second work and 3-second cleanup. Native Archive work stays serial. Sixteen DICE workers are diagnostic.",
+  "mechanism": "Frozen shared request and body owners compare by allocation identity. Distinct verified owners compare the entire request and bytes. Owned scratch bodies compare all bytes. Mixed owned and verified provenance differs.",
+  "diagnostic": {
+    "method": "One sequential pinned run per mode from the same instrumented binary with comparison timing and the optional stage observer off. Sums include timer overhead and may overlap across threads. Logical bytes count repeated eligible comparison lengths.",
+    "row_order": [
+      "verified download payload",
+      "scratch blob"
+    ],
+    "columns": [
+      "comparisons at least 1 MiB",
+      "shared-owner comparisons",
+      "logical eligible bytes",
+      "summed comparison ns"
+    ],
+    "control": {
+      "exit": 101,
+      "elapsed_ms": 27368,
+      "terminal": "WorkDeadline",
+      "stage": "stage=graph observer=off",
+      "provider_rows": 0,
+      "configured_start_us": 15798920,
+      "stdout": [
+        809,
+        "713c713d0bc2142013f0b651d05e6f84cab29ca18553e10fc7c1e998fe5c5ef4"
+      ],
+      "stderr": [
+        10480,
+        "0bfa684a2eea6e88dedc7eecf7ae3a56a6f6cc3d4c5fa102b3481719e33ce8fb"
+      ],
+      "adopted_crates": 14,
+      "comparison_rows": {
+        "prepare_query": [
+          [
+            1044,
+            1044,
+            20080646784,
+            205470027
+          ],
+          [
+            5024,
+            5024,
+            96633304064,
+            793667893
+          ]
+        ],
+        "prepare_generate": [
+          [
+            1250,
+            1250,
+            24042920000,
+            250334199
+          ],
+          [
+            8986,
+            8986,
+            172839743296,
+            1481090943
+          ]
+        ],
+        "finish_configured_query": [
+          [
+            2196,
+            2196,
+            42238601856,
+            616186191
+          ],
+          [
+            11335,
+            11335,
+            218021198560,
+            1877081355
+          ]
+        ]
+      }
+    },
+    "shared": {
+      "exit": 101,
+      "elapsed_ms": 27356,
+      "terminal": "WorkDeadline",
+      "stage": "stage=graph observer=off",
+      "provider_rows": 0,
+      "configured_start_us": 13825292,
+      "stdout": [
+        809,
+        "360a846db63cd28b77adfc7547a81c11daab1462a8caf9fa6e6c30f4334cf9a5"
+      ],
+      "stderr": [
+        9101,
+        "10a17a050eda41203c4451733e511aededbbbf1cc561d314a2c0cb7ff5993543"
+      ],
+      "adopted_crates": 41,
+      "comparison_rows": {
+        "prepare_query": [
+          [
+            1044,
+            1044,
+            20080646784,
+            38170
+          ],
+          [
+            5024,
+            5024,
+            96633304064,
+            130661
+          ]
+        ],
+        "prepare_generate": [
+          [
+            1250,
+            1250,
+            24042920000,
+            46110
+          ],
+          [
+            8986,
+            8986,
+            172839743296,
+            224182
+          ]
+        ],
+        "finish_configured_query": [
+          [
+            2302,
+            2302,
+            44277441472,
+            105430
+          ],
+          [
+            11335,
+            11335,
+            218021198560,
+            278413
+          ]
+        ]
+      }
+    },
+    "first_tool_image_checks_and_copy_us": [
+      912176,
+      868042
+    ]
+  },
+  "preparation_phase_sample": {
+    "exit": 101,
+    "elapsed_ms": 27346,
+    "terminal": "WorkDeadline",
+    "stage": "stage=source_bootstrap observer=off",
+    "provider_rows": 0,
+    "configured_start_us": 16151112,
+    "stdout": [
+      809,
+      "f182330d9ecca223b482322e0ec48b890a6b2a70d054fc801c690f63f6297ee5"
+    ],
+    "stderr": [
+      10638,
+      "534fbf80c26b06fef9f44759801fda5a40089b5c161ad573ee738a1f68b6ceec"
+    ],
+    "adopted_crates": 7,
+    "tool_image_checks_and_copy_us": 863035,
+    "source_progress_calls": 60,
+    "source_progress_us": 763869
+  },
+  "ordinary_o3": {
+    "slug_bzlmod_v2": {
+      "selected": 18,
+      "passed": 18,
+      "selection_sha256": "7eeda55166730e407227f7b590d0a74dcbbd99894b6cb1728830d5aa789186bc",
+      "stdout": [
+        2149,
+        "43b917526ce8a1c16ead88ce2640b3aacaecd88cb96b995d432ef1ecc5ea9314"
+      ]
+    },
+    "slug_loading_v2": {
+      "selected": 10,
+      "passed": 10,
+      "selection_sha256": "161f46096d9014c62b5a74f692f92f32da55ac61bd1adc27cb5118b5a2d184a6",
+      "stdout": [
+        1214,
+        "473ed424659b35b1d04b5af33562628c058688838a2af1df2d5ef7321e391dc0"
+      ]
+    }
+  },
+  "installed_o3": {
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_core_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "sha256": "9883a6410d6e8a741bf8e4c5c22358e22032820aa680fc4ad11c0350ee72302a",
+    "checks": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies"
+    ]
+  },
+  "pinned_o3": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27367,
+      "terminal": "WorkDeadline",
+      "stage": "stage=graph observer=off",
+      "provider_rows": 0,
+      "configured_start_us": 13432570,
+      "stdout": [
+        809,
+        "7eef1765814786dd4645a731839297866fd1dda2ec6621864bc0fc0b50ac71c5"
+      ],
+      "stderr": [
+        9308,
+        "515a8f4d16763aa6a536f21531c950e1a4a17d5e16eec41e4adaaf09a71f7e4a"
+      ],
+      "adopted_crates": 30
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27342,
+      "terminal": "WorkDeadline",
+      "stage": "stage=graph observer=off",
+      "provider_rows": 0,
+      "configured_start_us": 13816781,
+      "stdout": [
+        809,
+        "af5fef5894365a6c44cab0c574547d8a7a00ca569c990bb7448c4eb1afb28af5"
+      ],
+      "stderr": [
+        8844,
+        "dc68b302a84f7b074d8bd7ab9bc9b751d48eaae7b585862f9b1dc75e5ed2b225"
+      ],
+      "adopted_crates": 41
+    }
+  },
+  "raw_roots": [
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-tool-preparation-phases.5ykyF8",
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-scratch-payload-equality.0yWMZW",
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/verified-scratch-equality.OjCA6V"
+  ]
+}
