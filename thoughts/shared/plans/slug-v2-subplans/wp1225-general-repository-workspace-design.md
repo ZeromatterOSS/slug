@@ -420,6 +420,12 @@ deadline while reading the `rules_rust+` TAR payload. The selected helper's
 intermittent stage 21 refusal recurs once with the stock image. Subsequent
 traced replays pass helper setup.
 
+[Archive decoder offsets][archive-offsets] are private to each BCR or generated
+decoder on Unix. The decoder borrows its verified descriptor and reads from
+byte zero with positioned reads. Both paths keep scoped decode limits, codec
+EOF checks and rooted TAR writes. The interleaved decoder test verifies
+complete bytes and the original file position.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -502,6 +508,7 @@ traced replays pass helper setup.
 [remaining-frontier]: wp1225-configured-remaining-frontier.json
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json
+[archive-offsets]: wp1225-archive-input-offsets.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

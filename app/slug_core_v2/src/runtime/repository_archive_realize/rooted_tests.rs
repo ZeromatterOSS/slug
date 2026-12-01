@@ -13,6 +13,32 @@ fn limits() -> RootIoLimits {
         max_link_bytes: 256,
     }
 }
+
+#[test]
+fn bcr_decoders_keep_independent_positions_on_one_capture() {
+    let input = (0u32..1024)
+        .flat_map(|index| Sha256::digest(index.to_le_bytes()))
+        .collect::<Vec<_>>();
+    let compressed = gzip(&input);
+    assert!(compressed.len() > 8 * 1024);
+    let captured = capture(&compressed);
+    let mut file = captured.as_file();
+    file.seek(SeekFrom::Start(7)).unwrap();
+
+    let mut first = open_bcr_decoder(file, None).unwrap();
+    let mut prefix = [0; 103];
+    first.read_exact(&mut prefix).unwrap();
+    assert_eq!(prefix, input[..prefix.len()]);
+    let mut second = open_bcr_decoder(file, None).unwrap();
+    let mut tail = Vec::new();
+    first.read_to_end(&mut tail).unwrap();
+    assert_eq!(tail, input[prefix.len()..]);
+    let mut complete = Vec::new();
+    second.read_to_end(&mut complete).unwrap();
+    assert_eq!(complete, input);
+    assert_eq!(file.stream_position().unwrap(), 7);
+}
+
 #[test]
 fn bcr_rooted_destination_preserves_parser_bytes_modes_mtime_and_literal_links() {
     use std::os::unix::fs::MetadataExt;

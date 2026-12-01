@@ -1,0 +1,72 @@
+{
+  "base": "1ca3b4c83c92f086a93a6846dc0a9afe844a6f5b",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-source-population-cutoff.json",
+  "class": "Slug-native archive capture I/O on Unix. Keep existing BCR and generated TAR grammar, mode, identity, Source limits and publication checks.",
+  "mechanism": "Borrow the verified regular capture. Each decoder reads with its own offset, so interleaving two decoders preserves both byte streams and the owner file position.",
+  "profile": "Locked nightly-2025-09-14 release opt-level 3 for the test and installed CLI/helper builds.",
+  "regression_control": {
+    "selected": 1,
+    "passed": 0,
+    "exit": 101,
+    "observed": "UnexpectedEof while resuming the first decoder",
+    "log": [
+      871,
+      "7e445bc2dba0dc2123cfd1473a6ac2276410f3826a55717d1f3a4f38cc9dc878"
+    ]
+  },
+  "ordinary_checks": {
+    "selected": 52,
+    "passed": 52,
+    "exit": 0,
+    "log": [
+      7377,
+      "716f57a21df4d5044803883370f41e6ea725a793612ac0634d20a0902772bf77"
+    ]
+  },
+  "installed_checks_passed": 4,
+  "installed_check_elapsed_ms": {
+    "configured_completed_process_replays_with_source_dependencies": 232,
+    "configured_original_archives_replay_across_acquisition_stages": 136,
+    "native_original_immutable_archive_source_is_verified_and_fresh_across_commands": 156,
+    "native_original_mixed_source_set_is_visible_to_one_process": 140
+  },
+  "installed_cli_sha256": "2385ccdfc909a40c79b0e2bb518493e1c5771549b6168e8a716c494496674038",
+  "pinned_scope": "Exact configured target with a freshly installed helper under the original 27-second work and 3-second cleanup scope. Sixteen DICE workers are diagnostic.",
+  "pinned": {
+    "1": {
+      "terminal_only": "stage=graph observer=off",
+      "adopted_crate_repositories": 7,
+      "terminal": "WorkDeadline",
+      "provider_rows": 0,
+      "exit": 101,
+      "elapsed_ms": 27348,
+      "stdout": [
+        809,
+        "d282d1569a313075da348bfbfd33931713573a355c91b3921a882a8e4ac43639"
+      ],
+      "stderr": [
+        10100,
+        "18c0eba9127203718d17a85abb28cd9bafe7874537576e7ec209d884278cdbdf"
+      ]
+    },
+    "16": {
+      "terminal_only": "stage=graph observer=off",
+      "adopted_crate_repositories": 7,
+      "terminal": "WorkDeadline",
+      "provider_rows": 0,
+      "exit": 101,
+      "elapsed_ms": 27360,
+      "stdout": [
+        809,
+        "55d7cab900cfd15e64f07be78a166189e0e98e3bf059c16fb9feda4759d83a64"
+      ],
+      "stderr": [
+        10094,
+        "1416e013e19a88c84bd06b2b1e0dce2c643821645523f7eaea7946d485f10e05"
+      ]
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/archive-input-offsets.9cnJnc"
+}
