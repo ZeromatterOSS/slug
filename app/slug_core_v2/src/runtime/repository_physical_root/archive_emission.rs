@@ -53,6 +53,19 @@ fn pinned_archive<'a>(
 }
 
 impl ArchiveEmissionOrigins {
+    pub(super) fn input(
+        &self,
+        archive: &GeneratedRepositoryArchiveEffect,
+        digest: [u8; 32],
+    ) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(
+            self.inputs
+                .iter()
+                .position(|input| input.matches(archive, digest))?
+                + 1,
+        )
+    }
+
     pub(super) fn from_sealed(
         realization: &RepositoryWorkspaceRealization,
         resources: &Arc<RepositoryRootResources>,
@@ -162,13 +175,7 @@ impl ArchiveEmissions {
             return None;
         }
         let origins = prior.archive_emission_origins.as_ref()?;
-        let input = NonZeroUsize::new(
-            origins
-                .inputs
-                .iter()
-                .position(|key| key.matches(archive, digest))?
-                + 1,
-        )?;
+        let input = origins.input(archive, digest)?;
         let count = origins.members.len();
         let bytes = count
             .checked_mul(size_of::<Cell<Option<libc::stat>>>())?

@@ -1,0 +1,70 @@
+{
+  "base": "8e06e732b",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "native_archive": 1,
+    "archive_origins_and_core_command": 5,
+    "proof": "Separate native roots share the identical pinned input's body. A distinct pin with identical member bytes keeps a separate allocation. Both charge full logical bytes and perform their actual operations. All credits return to baseline."
+  },
+  "native_memory_census": {
+    "retained_limit_bytes": 536870912,
+    "settled_retained_bytes": 534210278,
+    "unique_payload_bytes": 508632240,
+    "sealed_rust_host_tools_bytes": 311524008,
+    "nightly_tools_after_record_zero_bytes": 196537536,
+    "body_table_bytes": 91062,
+    "epoch_bytes": 8147536,
+    "in_progress_transcript_bytes": 275746
+  },
+  "pinned_configured_cquery": {
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "image_sha256": "749546e3bf0194a1abc7daabe07cc2f4bb8a9d9e40bae853e51cc2aa2dbb76a7",
+    "attribution_image_sha256": "2ff757a7186112b8d7bd295dbcf93548fd71d302e403576f57dc57e9450be5b3",
+    "fixture_only": "General enabled with the local wakeup candidate. Query and Generate pass. Configured self-query remains open.",
+    "frontier": "RepositoryWorkspace(Protocol(RetentionLimit))",
+    "repository": "rules_rust++rust+rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools",
+    "archive_record": 2,
+    "written_bytes": 1677643558,
+    "decoded_bytes": 1301608681,
+    "projected_logical_body_bytes": 1082116382,
+    "logical_body_limit_bytes": 1073741824,
+    "projected_metadata_bytes": 8238528,
+    "metadata_limit_bytes": 16777216,
+    "projected_state_versions": 401
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned-archive-sharing.QtP4ut/native-archive-final.log": [
+      299,
+      "4abe124c07cc7ec039f8325c317cf5d5fd9fd312ea0a1dcaa38c8df3d4b8e6c7"
+    ],
+    "pinned-archive-sharing.QtP4ut/core-command-final.log": [
+      3972,
+      "1c849fb5b906ea67957e1609996ece6f5c4c6518fc3c0bc8b83de44235714a68"
+    ],
+    "pinned/configured-retained-body-census.stdout": [
+      809,
+      "068616c449e5a9b1f776782401f29524a484148350a8eb69a936e45e0f3d7fda"
+    ],
+    "pinned/configured-retained-body-census.stderr": [
+      937,
+      "2b1923c6fe1e75ba315f7d4fb9d4a023c803e0a27239d37895970f6f0c92d104"
+    ],
+    "pinned/configured-pinned-archive-protocol-frontier.stdout": [
+      809,
+      "b5132c7226160b30ca0ac3935b3af79b08390845e70d886fbaa4691339b53b7f"
+    ],
+    "pinned/configured-pinned-archive-protocol-frontier.stderr": [
+      734,
+      "1109f89ed7b7c0e167fab33f52aea4d9d6f21142420e888f8b17b63b2a7d9877"
+    ],
+    "pinned/configured-pinned-archive-final.stdout": [
+      809,
+      "882270420ad93573e0456b1776e0d539485a59827b0bd29214e582cd1e367697"
+    ],
+    "pinned/configured-pinned-archive-final.stderr": [
+      411,
+      "3f81b86078d41d407fc7e713297d02f3053e1143354ba085a98ae4405ac31880"
+    ]
+  }
+}

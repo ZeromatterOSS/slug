@@ -134,6 +134,96 @@ fn command_scope(
     )
 }
 
+#[test]
+#[ignore = "actual compiled CLI and independent native Archive roots"]
+fn native_repeated_pinned_archive_shares_only_proved_bodies() {
+    use slug_identity_v2::CanonicalRepoName;
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let (_temporary, selected, bank, baseline, scope, runtime, command, _, original) =
+        command_scope(2425);
+    let repeated = ArchiveInput::new("member", 4096, 5632, b'a');
+    // The member is byte-for-byte equal, but the extra tar padding changes
+    // the pinned input and must prevent cross-repository body sharing.
+    let different = ArchiveInput::new("member", 4096, 6144, b'a');
+    assert_ne!(repeated.digest, different.digest);
+    let command = apply(
+        command,
+        &selected,
+        repeated.operation.clone(),
+        &runtime,
+        &scope,
+    );
+    let request = final_request(&command, &selected);
+    let (mut command, sealed) = runtime
+        .block_on(command.finalize_workspace(request, &scope, &|| true))
+        .unwrap();
+    let first = &sealed.root().state();
+    let RepositoryWorkspaceNode::File(prior) = first.entry("member").unwrap().node() else {
+        panic!("expected archive member");
+    };
+
+    for (ordinal, name, input, shares) in [
+        (1, "repeated", &repeated, true),
+        (2, "different", &different, false),
+    ] {
+        let reservation = Arc::new(
+            RepositoryWorkspaceReservation::new(
+                selected.workspace().clone(),
+                selected.owner().clone(),
+                CanonicalRepoName::new(name).unwrap(),
+                ordinal,
+                selected.expected_repo_spec().clone(),
+                NormalizedAbsolutePath::new(selected.display_root().as_path().with_extension(name))
+                    .unwrap(),
+                PathObservationInstanceId::new(2425 + ordinal as u64),
+                selected.lease(),
+                selected.limits(),
+            )
+            .unwrap(),
+        );
+        let launch = BootstrapLaunch::new_in_domain(
+            reservation.clone(),
+            bank.clone(),
+            scope.clone(),
+            command.mount_domain().cloned(),
+            &|| true,
+        )
+        .unwrap();
+        let (builder, seed) = runtime
+            .block_on(process_owner::run(launch, platform(), &|| true))
+            .unwrap();
+        assert_ne!(builder.identity, original);
+        command = command
+            .reserve_root(builder, seed, &scope, &|| true)
+            .unwrap();
+        command = apply(
+            command,
+            &reservation,
+            input.operation.clone(),
+            &runtime,
+            &scope,
+        );
+        let transcript = &command.epoch().transcripts().unwrap()[ordinal];
+        assert_eq!(transcript.reservation(), &reservation);
+        assert_eq!(transcript.retention().body_bytes(), 4096);
+        let entry = transcript.current().entry("member").unwrap();
+        let RepositoryWorkspaceNode::File(body) = entry.node() else {
+            panic!("expected independent archive member");
+        };
+        assert_eq!(entry.mode(), 0o644);
+        assert!(body.equals_slice(&[b'a'; 4096]));
+        assert_eq!(body.ptr_eq(prior), shares, "{name}");
+    }
+    assert_eq!(scope.snapshot().source_attempts, 3);
+    assert_eq!(
+        scope.snapshot().decoded_bytes,
+        2 * repeated.decoded + different.decoded
+    );
+    drop((command, sealed, scope));
+    release(&bank, baseline);
+}
+
 fn run_case(id: u64, inputs: &[&ArchiveInput], overflow: Option<&str>) {
     let (_temporary, selected, bank, baseline, scope, runtime, mut command, fd, identity) =
         command_scope(id);

@@ -73,11 +73,16 @@ admits growth and overlapping allocations before construction. Unchanged
 slots share their histories. A replacement shares its prefix only when the
 reservation, initial state and record pointers match. Rebuilt history pays
 its own overlap. The original semantic retention ceilings still apply.
-Pinned replay passes that refusal with the local wakeup candidate. The next
-XZ allocation requests 28,432 charged bytes with 4,839 available. The
-installed daemon's decoded replay policy hits both repeated archives and
-still reaches a Source allocation refusal. Attribute the settled owners
-before changing archive memory admission.
+Pinned replay clears epoch publication and hits XZ allocation with 4,839 bytes
+available. Decoded replay also refuses. The [body census][archive-body-sharing]
+attributes 508,632,240 unique charged payload bytes, including 508,061,544
+across the two Rust repositories that repeat pinned archives. The same command
+can share a credited body from a sealed Archive root after verifying the
+pinned input, extraction transform, rooted write frame and complete fresh
+read. Files, transcripts and logical body charges stay separate. Configured
+self-query now refuses when nightly Archive record 2 reaches 1,082,116,382
+logical body bytes against the 1 GiB command limit. Work to resolve that
+semantic admission conflict precedes broader performance checks.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -85,6 +90,7 @@ before changing archive memory admission.
 [runtime-placement]: wp1225-selected-native-tool-placement-2026-11-30.json
 [runtime-payload]: wp1225-selected-native-tool-payload-2026-11-30.json
 [epoch-credit]: wp1225-native-epoch-transition-2026-11-30.json
+[archive-body-sharing]: wp1225-pinned-archive-body-sharing-2026-11-30.json
 
 ## Compatibility and semantic owner
 

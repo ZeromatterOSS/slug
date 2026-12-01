@@ -1,7 +1,8 @@
-//! Compare final data from an accepted generation with a fresh rooted file.
-//! Reuse is limited to credited immutable bodies and their verified content identity.
+//! Reuse a credited immutable body after verifying a fresh rooted file.
+//! A different repository can contribute only a proved pinned archive emission.
 use std::path::Path;
 
+use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
@@ -10,10 +11,10 @@ use super::*;
 const COMPARISON_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Internal snapshot hint. It exposes no reader, path or origin-scope method.
-/// The materializer obtains it from its previous accepted selection.
 pub(in crate::runtime) struct AcceptedFinalBodySource {
     prior: Arc<RepositoryPhysicalRoot>,
     current: Arc<RepositoryWorkspaceReservation>,
+    archive_only: bool,
 }
 
 impl RepositoryPhysicalRoot {
@@ -26,7 +27,37 @@ impl RepositoryPhysicalRoot {
             .then(|| AcceptedFinalBodySource {
                 prior: self,
                 current: current.clone(),
+                archive_only: false,
             })
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn pinned_archive_body_source(
+        self: &Arc<Self>,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        archive: &GeneratedRepositoryArchiveEffect,
+    ) -> Option<AcceptedFinalBodySource> {
+        let prior = self.reservation();
+        let digest = archive.expected_sha256()?;
+        if self._body_coverage.is_none()
+            || !Arc::ptr_eq(&self.resources, resources)
+            || !Arc::ptr_eq(&self.origin_scope, scope)
+            || prior.workspace() != current.workspace()
+            || prior.lease() != current.lease()
+            || prior.repository() == current.repository()
+            || prior.instance() == current.instance()
+        {
+            return None;
+        }
+        self.archive_emission_origins
+            .as_ref()?
+            .input(archive, digest)?;
+        Some(AcceptedFinalBodySource {
+            prior: self.clone(),
+            current: current.clone(),
+            archive_only: true,
+        })
     }
 
     pub(in crate::runtime::repository_physical_root) fn is_accepted_body_predecessor(
@@ -74,7 +105,7 @@ impl AcceptedFinalBodySource {
 impl AcceptedBodyComparison<'_> {
     pub(in crate::runtime::repository_physical_root) fn archive_emissions(
         &self,
-        archive: &slug_bzlmod_v2::GeneratedRepositoryArchiveEffect,
+        archive: &GeneratedRepositoryArchiveEffect,
         digest: [u8; 32],
     ) -> Option<archive_emission::ArchiveEmissions> {
         archive_emission::ArchiveEmissions::new(&self.source.prior, archive, digest)
@@ -84,7 +115,8 @@ impl AcceptedBodyComparison<'_> {
         &self,
         transcript: &mut RepositoryWorkspaceTranscript,
     ) {
-        if self.source.current.as_ref() == transcript.reservation().as_ref()
+        if !self.source.archive_only
+            && self.source.current.as_ref() == transcript.reservation().as_ref()
             && let Some(prior) = &self.source.prior.pinned_archive_content_identity
         {
             transcript.reuse_pinned_archive_identity(prior);
@@ -107,6 +139,10 @@ impl AcceptedBodyComparison<'_> {
         let Some(text) = path.to_str() else {
             return Ok(None);
         };
+        let proved_emission = emissions.is_some_and(|proof| proof.covers(prior, text, framed));
+        if self.source.archive_only && !proved_emission {
+            return Ok(None);
+        }
         let Some(entry) = prior.state().entry(text) else {
             return Ok(None);
         };
@@ -136,7 +172,7 @@ impl AcceptedBodyComparison<'_> {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        if emissions.is_some_and(|proof| proof.covers(prior, text, framed)) {
+        if proved_emission {
             snapshot::body_recovery::verify_framed_contents(
                 io, path, framed, length, scope, active,
             )?;

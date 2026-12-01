@@ -1053,7 +1053,23 @@ impl RepositoryWorkspaceCommand {
         let initial = &self.roots[slot];
         let builder = progress.builder();
         let prior = progress.transcript().current();
-        let accepted = accepted_source(request.reservation())?;
+        let accepted = accepted_source(request.reservation())?.or_else(|| {
+            let RepositoryWorkspaceOperation::Archive(archive) = request.operation() else {
+                return None;
+            };
+            self.source_dependencies
+                .owners()
+                .iter()
+                .filter_map(|data| data.root())
+                .find_map(|root| {
+                    root.pinned_archive_body_source(
+                        request.reservation(),
+                        &self.resources,
+                        scope,
+                        archive,
+                    )
+                })
+        });
         let needs_emissions = matches!(request.operation(), RepositoryWorkspaceOperation::Archive(archive) if archive.expected_sha256().is_some())
             && accepted
                 .as_ref()
