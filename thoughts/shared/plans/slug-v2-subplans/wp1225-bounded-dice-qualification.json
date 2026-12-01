@@ -1,0 +1,158 @@
+{
+  "base": "30f16e3ab2568d3bdae74bc615979d7f386eaafd",
+  "prior": "wp1225-configured-remaining-frontier.json",
+  "detached_base": "2f4a31e792f9e1f52f68bac5eb5454a3809d2e1c",
+  "detached_tracked_diff_sha256": "5d170a2d0e07cb2d749c794d8e1a8a40c090773d5f8d982a493cdf9a78f78b2a",
+  "profile": "Cargo release, rustc opt-level 3 for Core and Loading, nightly-2025-09-14",
+  "scope": "Detached fixture with a test-only WorkspaceRuntime initializer switch. Serial native Archive progress and the original 27-second work plus 3-second cleanup scope. Optional stage observer off for both pinned runs.",
+  "installed_helper_sha256": "8c779ce05494b30110834ae6df6310fddca845428d3dabb7d9e33768f33ee70b",
+  "focused_method": "One exact test per process, isolated TMPDIR, native tests select --ignored and the installed helper, 20-second harness deadline per test. Tests using another initializer are baseline checks in both lanes.",
+  "focused_columns": [
+    "test",
+    "uses_workspace_runtime",
+    "requires_installed_helper",
+    "elapsed_ms_workers_1",
+    "elapsed_ms_workers_16"
+  ],
+  "focused": [
+    [
+      "configured_original_archives_replay_across_acquisition_stages",
+      true,
+      true,
+      114,
+      100
+    ],
+    [
+      "cquery_configuration_c0_c1_c0_projection_and_topology",
+      true,
+      false,
+      8677,
+      8621
+    ],
+    [
+      "cquery_observed_cold_warm_events_and_epoch_reuse",
+      true,
+      false,
+      38,
+      38
+    ],
+    [
+      "cquery_observed_compute_cancellation_discards_child_events_and_recovers",
+      false,
+      false,
+      12,
+      11
+    ],
+    [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      true,
+      true,
+      114,
+      112
+    ],
+    [
+      "native_original_starlark_uses_general_needs_normal_records_and_same_root_adoption",
+      true,
+      true,
+      132,
+      136
+    ],
+    [
+      "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup",
+      false,
+      true,
+      60,
+      63
+    ],
+    [
+      "registration_error_completed_core_identity_and_output_envelope",
+      false,
+      false,
+      5,
+      5
+    ],
+    [
+      "registry_request_inputs_restore_a_b_a_and_malformed_input_consumes_nothing",
+      true,
+      false,
+      7,
+      7
+    ],
+    [
+      "synthetic_compute_cancellation_restores_before_explicit_abort_and_reopens",
+      true,
+      false,
+      6,
+      5
+    ],
+    [
+      "synthetic_driver_unwind_restores_the_complete_accepted_input_snapshot",
+      true,
+      false,
+      5,
+      5
+    ]
+  ],
+  "pinned_method": "Sample Linux smaps_rollup PSS every 125 ms plus sampling time. Discover descendants through every thread's children list. A complete sample has a readable PSS for each discovered process. Transient descendants and short peaks may fall between samples. Process-family PSS is separate from native credit and from the matched completed-command RSS gate.",
+  "native_peak_columns": [
+    "retained_bytes",
+    "fds",
+    "backing_bytes"
+  ],
+  "pinned": [
+    {
+      "workspace_workers": 1,
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_row": false,
+      "adopted_crate_repositories": 47,
+      "required_crate_repositories": 76,
+      "native_peaks": [
+        393436889,
+        427,
+        7930855424
+      ],
+      "memory": {
+        "address_spaces_peak": 7,
+        "complete_family_peak_pss_kib": 779325,
+        "complete_samples": 206,
+        "core_peak_pss_kib": 779325,
+        "departed_reads": 13,
+        "max_child_rss_kib": 790992,
+        "readable_family_peak_pss_kib": 779325,
+        "samples": 213
+      },
+      "stdout_sha256": "b32510e8e5130fc26d31454c90c5c6ba5dac729bbf02a4bf69a9596c0c4374b1",
+      "stderr_sha256": "fe923d0f02b8e0934796f8152606ad1eae81cde6b31127f834c24a793c0ec3a4"
+    },
+    {
+      "workspace_workers": 16,
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_row": false,
+      "adopted_crate_repositories": 75,
+      "required_crate_repositories": 76,
+      "native_peaks": [
+        393436928,
+        464,
+        7956291584
+      ],
+      "memory": {
+        "address_spaces_peak": 4,
+        "complete_family_peak_pss_kib": 1001081,
+        "complete_samples": 205,
+        "core_peak_pss_kib": 1001081,
+        "departed_reads": 19,
+        "max_child_rss_kib": 1002208,
+        "readable_family_peak_pss_kib": 1001081,
+        "samples": 215
+      },
+      "stdout_sha256": "8c6961b8008ee9ff1693951b6c306c50a6321668244ccfceb911688371b9987b",
+      "stderr_sha256": "0d9662cb84324acb2a8963646ea138df383c7180b7e6ace4fdf5c00b2434224e",
+      "remaining_offered_crate_repository": "rules_rust++i2+rrc__synstructure-0.13.1"
+    }
+  ],
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "decision": "Retain the current-thread production runtime. Require the pinned configured provider comparison before comparative timing or the matched memory gate."
+}
