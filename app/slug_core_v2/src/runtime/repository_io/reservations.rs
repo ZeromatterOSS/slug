@@ -387,6 +387,78 @@ impl RepositoryMaterializer {
         });
         Ok(lease)
     }
+    /// Advance write-side acquisition within the same materializer request.
+    /// Nonempty stages spend the existing request-wide publication slots.
+    /// Holding the same bank or naming the same workspace grants no handoff.
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn advance_archive_stage(
+        &self,
+        token: RepositorySessionToken,
+        retired: crate::runtime::repository_physical_root::RetiredArchiveStage,
+    ) -> Result<(Arc<SourceServiceScope>, u64), RepositorySessionError> {
+        let previous = retired.scope();
+        self.check_command_scope(token, previous)?;
+        if self.source_scope.is_some() {
+            return Err(refusal());
+        }
+        let resources = previous.command_resources().ok_or_else(refusal)?;
+        let next = SourceServiceScope::new_command(
+            self.workspace.clone(),
+            previous.work_deadline(),
+            previous.cleanup_deadline(),
+            previous.limits(),
+            resources.clone(),
+        )
+        .map_err(RepositorySessionError::SourceService)?;
+        let lease = crate::runtime::native_identity::next_workspace_lease()
+            .map_err(|_| RepositorySessionError::TokenExhausted)?;
+        let (slots, credit) = {
+            let mut state = self
+                .state
+                .lock()
+                .expect("repository materializer mutex poisoned");
+            let active = matching_validated_active_mut(&mut state, token)?;
+            let general = active.general.as_mut().ok_or_else(refusal)?;
+            if active.workspace_lease != retired.lease()
+                || general.lease != retired.lease()
+                || !Arc::ptr_eq(&general.scope, previous)
+                || !active
+                    .command_scope
+                    .as_ref()
+                    .is_some_and(|scope| Arc::ptr_eq(scope, previous))
+                || !Arc::ptr_eq(resources, &general.resources)
+                || !active.source_snapshots.is_empty()
+                || general.slots.len() != retired.roots().len()
+                || general.slots.iter().any(|slot| !slot.adopted)
+            {
+                return Err(refusal());
+            }
+            for root in retired.roots() {
+                if !general.slots.iter().any(|slot| root.reservation() == &slot.reservation)
+                    || !active.provisional_roots.iter().any(|row| {
+                        matches!(&row.root, RetainedRootOwner::Physical(owner) if Arc::ptr_eq(root, owner))
+                            && active.entries.iter().any(|entry| Arc::ptr_eq(&entry.request, &row.request))
+                    })
+                {
+                    return Err(refusal());
+                }
+            }
+            previous
+                .retire_acquisition_stage()
+                .map_err(RepositorySessionError::SourceService)?;
+            let slots = std::mem::take(&mut general.slots);
+            let credit = general.capacity_credit.take();
+            general.scope = next.clone();
+            general.lease = lease;
+            active.command_scope = Some(next.clone());
+            active.workspace_lease = lease;
+            (slots, credit)
+        };
+        drop(slots);
+        drop(credit);
+        Ok((next, lease))
+    }
+
     pub(in crate::runtime) fn reserve_workspace(
         &self,
         token: RepositorySessionToken,

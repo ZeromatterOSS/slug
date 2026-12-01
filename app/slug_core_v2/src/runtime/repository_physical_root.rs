@@ -70,6 +70,8 @@ mod progress;
 pub(in crate::runtime) use progress::command::RepositoryProcessJobDrain;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use progress::command::RetiredArchiveStage;
 mod image;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod initialize;
@@ -551,13 +553,45 @@ impl RepositoryPhysicalRoot {
     pub fn anchor(&self) -> &MaterializationPathAnchor {
         &self.anchor
     }
+    pub(in crate::runtime) fn check_staged_archive(&self) -> Result<(), PhysicalRootError> {
+        if self.mode != RepositoryWorkspaceMode::Archive
+            || self.frozen_archive_quota.is_none()
+            || !self.state.source_bindings().is_empty()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        self.validate_backing()?;
+        mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn check_observation_scope(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
+    ) -> Result<(), PhysicalRootError> {
+        if let Some(stage) = stage {
+            if !stage.authorizes(self, scope) || scope.workspace() != self.reservation.workspace() {
+                return Err(PhysicalRootError::SourceService(
+                    SourceServiceError::ForeignScope,
+                ));
+            }
+            check_bank(scope, &self.resources)?;
+            check(scope, active)?;
+            self.check_staged_archive()
+        } else {
+            self.check_origin(scope, active)
+        }
+    }
+
     pub fn observe(
         &self,
         demands: &[PathObservationDemand],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.observe_inner(demands, scope, active, None, None)
+        self.observe_inner(demands, scope, active, None, None, None)
     }
 
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
@@ -567,6 +601,7 @@ impl RepositoryPhysicalRoot {
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
         prior: Option<&RepositoryPhysicalRoot>,
+        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
@@ -576,6 +611,7 @@ impl RepositoryPhysicalRoot {
             active,
             Some((&mut pending, certificate)),
             prior,
+            stage,
         )?;
         Ok((observations, pending))
     }
@@ -597,8 +633,9 @@ impl RepositoryPhysicalRoot {
             Option<&PathObservationEpoch>,
         )>,
         prior: Option<&RepositoryPhysicalRoot>,
+        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.check_origin(scope, active)?;
+        self.check_observation_scope(scope, active, stage)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
         self.validate_backing()?;
         // The frozen backing is authenticated above. A read-only detached
@@ -609,7 +646,8 @@ impl RepositoryPhysicalRoot {
                 && mount_lease::readonly::check_readonly(&self.file).is_ok()
         });
         let tracked = tracking.is_some();
-        let owner = SealedGeneralObservation::new(self, scope, active, prior.filter(|_| tracked))?;
+        let owner =
+            SealedGeneralObservation::new(self, scope, active, prior.filter(|_| tracked), stage)?;
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;
@@ -617,7 +655,7 @@ impl RepositoryPhysicalRoot {
         if tracked {
             mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
         }
-        self.check_origin(scope, active)?;
+        self.check_observation_scope(scope, active, stage)?;
         Ok(result)
     }
     pub fn open_member(

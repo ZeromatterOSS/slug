@@ -246,11 +246,17 @@ Two layered archives reuse one writable slot and remain readable at their
 original paths. The O3 pinned query reaches 62 finalized slots before its graph
 deadline. This handoff runs within one acquisition scope.
 
-Next bind the sealed read owner to a later authenticated stage of the same
-request. Prove two unrelated original archive rules share one configured graph
-across acquisition scopes. Check edited input, foreign root, mutation,
-cancellation and failed second stage against the accepted generation. Then
-qualify the pinned cold self-query before comparing execution times.
+[Staged archive reads][archive-stage-reads] prove a native handoff in the
+installed O3 test. The first writer retires and its Source scope closes.
+The same materializer request uses a new lease on the original deadlines and
+bank. It reads both sealed roots at their original paths. Direct observation
+still requires the originating scope.
+
+Wire the handoff into configured realization and separate the stage admission
+limit from the retained publication limit. Prove two original archive rules
+share one configured graph across scopes and preserve the accepted generation
+after edited input, foreign root, mutation, cancellation and second-stage
+failure. Then qualify the pinned cold self-query before comparing times.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -291,6 +297,7 @@ qualify the pinned cold self-query before comparing execution times.
 [anchored-file-reads]: wp1225-anchored-file-reads-2026-11-30.json
 [configured-archive-floor]: wp1225-configured-archive-floor-2026-11-30.json
 [finalized-workspace-slots]: wp1225-finalized-workspace-slots-2026-11-30.json
+[archive-stage-reads]: wp1225-archive-stage-reads-2026-11-30.json
 
 ## Compatibility and semantic owner
 

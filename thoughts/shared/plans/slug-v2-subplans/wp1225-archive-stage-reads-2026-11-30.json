@@ -1,0 +1,49 @@
+{
+  "base": "6efed6a06",
+  "class": "Slug-native sealed archive stage handoff",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "Two verified local archives seal under distinct acquisition scopes and writer leases under one materializer token. The first writer retires, its scope cancels, and the successor inherits the original deadlines and bank. Direct observation rejects the successor scope. The actor reads both exact original paths, selects both entries and rejects observation after discard.",
+  "boundary": "Rotation is enabled in the installed qualification test. Configured orchestration, request-wide publication admission and the pinned cold self-query remain open.",
+  "tests": {
+    "ordinary_regressions": 92,
+    "ordinary_ownership": 7,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-stage-read",
+      "original-general-rule",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "bd3ff5ea95611f072d9c82b668f917283fc5ec5e8fb5af1d062028d636f62669",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-stage-reads.BbArbi/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "archive-stage-reads.BbArbi/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "archive-stage-reads.BbArbi/archive-stage-read.stdout": [
+      245,
+      "682a909e4d57f4f852dc569aed882342f5cee7d37cbf9fe3d1ec967197c3d830"
+    ],
+    "archive-stage-reads.BbArbi/archive-stage-read.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "archive-stage-reads.BbArbi/passed-slots.json": [
+      68,
+      "03b48fe6da09c762599e672034c38fd12a753b2b89af21a23a5ae834a723187a"
+    ],
+    "archive-stage-reads.BbArbi/ownership.stdout": [
+      1132,
+      "3269caa1ba990ad10a132594ccf73ab6b180a632354c34625088db84a12f89c5"
+    ],
+    "archive-stage-reads.BbArbi/passed.json": [
+      149,
+      "7dbc583f96b1c4bd000284ba2a5d85f97ce134fce1d630b384047891b42a26a4"
+    ]
+  }
+}

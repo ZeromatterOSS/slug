@@ -636,6 +636,26 @@ impl SourceServiceScope {
         self.poison(SourceServiceError::Cancelled);
         self.cancelled.send_replace(true);
     }
+
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) fn retire_acquisition_stage(&self) -> Result<(), SourceServiceError> {
+        {
+            let mut state = self.state();
+            self.check_locked(&mut state, false)?;
+            Self::poison_locked(
+                &mut state,
+                SourceServiceError::Cancelled,
+                SourceTimeoutOrigin::unattributed(),
+            );
+        }
+        self.cancelled.send_replace(true);
+        Ok(())
+    }
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::runtime) fn arm_copy_counts_for_test(&self) {
         self.state().copy_counts.armed = true;

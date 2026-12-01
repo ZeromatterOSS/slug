@@ -778,10 +778,37 @@ pub(super) fn association_current(
         })
 }
 
+/// Only the materializer can borrow the current stage's read permission
+/// for an exact sealed owner carried by this same active request.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct StagedArchiveRead<'a> {
+    root: &'a RepositoryPhysicalRoot,
+    scope: &'a Arc<SourceServiceScope>,
+}
+
+#[cfg(target_os = "linux")]
+impl StagedArchiveRead<'_> {
+    pub(in crate::runtime) fn authorizes(
+        self,
+        root: &RepositoryPhysicalRoot,
+        scope: &Arc<SourceServiceScope>,
+    ) -> bool {
+        std::ptr::eq(self.root, root) && Arc::ptr_eq(self.scope, scope)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct PhysicalObservationRoot {
+    row: RetainedRepositoryRoot,
+    demands: Vec<PathObservationDemand>,
+    staged: bool,
+}
+
 #[cfg(target_os = "linux")]
 pub(super) struct PhysicalObservationBatch {
     pub(super) legacy: Vec<PathObservationDemand>,
-    physical: Vec<(RetainedRepositoryRoot, Vec<PathObservationDemand>)>,
+    physical: Vec<PhysicalObservationRoot>,
     scope: Option<Arc<SourceServiceScope>>,
     _credit: Option<crate::runtime::repository_physical_root::ResourceCredit>,
 }
@@ -809,8 +836,8 @@ impl PhysicalObservationBatch {
         let mut epochs = Vec::with_capacity(self.physical.len() + 1);
         epochs.push(legacy);
         let mut pending = Vec::with_capacity(self.physical.len());
-        for (row, demands) in &self.physical {
-            let RetainedRootOwner::Physical(root) = &row.root else {
+        for physical in &self.physical {
+            let RetainedRootOwner::Physical(root) = &physical.row.root else {
                 unreachable!()
             };
             let scope = self.scope.as_ref().ok_or_else(|| {
@@ -819,7 +846,8 @@ impl PhysicalObservationBatch {
                 )
             })?;
             let prior = if certificate.is_none()
-                && demands
+                && physical
+                    .demands
                     .iter()
                     .any(|demand| demand.operation() == PathObservationOperation::FileDigest)
             {
@@ -833,11 +861,12 @@ impl PhysicalObservationBatch {
             };
             let (epoch, receipts) = root
                 .observe_with_archive_digests(
-                    demands,
+                    &physical.demands,
                     scope,
                     &|| actor.session_is_active(token),
                     certificate,
                     prior.as_deref(),
+                    physical.staged.then_some(StagedArchiveRead { root, scope }),
                 )
                 .map_err(|error| {
                     #[cfg(any(test, feature = "repository-workspace-test-support"))]
@@ -884,7 +913,8 @@ impl PhysicalObservationBatch {
                 "physical command scope changed".into(),
             ));
         }
-        for (row, _) in &self.physical {
+        for physical in &self.physical {
+            let row = &physical.row;
             if !association_current(state, active, row)
                 || !active.entries.iter().any(|entry| {
                     Arc::ptr_eq(&entry.request, &row.request)
@@ -900,8 +930,8 @@ impl PhysicalObservationBatch {
     }
 
     pub(super) fn publish_archive_digests(&self, pending: Vec<PendingArchiveDigestReceipts<'_>>) {
-        for ((row, _), receipts) in self.physical.iter().zip(pending) {
-            let RetainedRootOwner::Physical(root) = &row.root else {
+        for (physical, receipts) in self.physical.iter().zip(pending) {
+            let RetainedRootOwner::Physical(root) = &physical.row.root else {
                 unreachable!();
             };
             root.publish_archive_digests(receipts);
@@ -1043,6 +1073,11 @@ impl RepositoryMaterializer {
                 .lock()
                 .expect("repository materializer mutex poisoned");
             let active = matching_active(&state, token)?;
+            if !super::command_scope::scope_is_current(active, scope.as_ref()) {
+                return Err(RepositorySessionError::SourceService(
+                    SourceServiceError::ForeignScope,
+                ));
+            }
             let count = state
                 .accepted_roots
                 .iter()
@@ -1086,20 +1121,27 @@ impl RepositoryMaterializer {
             let rows = state
                 .accepted_roots
                 .iter()
-                .chain(&active.provisional_roots)
-                .filter(|row| {
+                .map(|row| (row, false))
+                .chain(active.provisional_roots.iter().map(|row| {
+                    // Adoption minted the row with the then-current writer
+                    // lease. Only a checked rotation can advance that lease.
+                    let staged = matches!(&row.root, RetainedRootOwner::Physical(root)
+                        if root.reservation().lease() != active.workspace_lease);
+                    (row, staged)
+                }))
+                .filter(|(row, _)| {
                     row.root.is_physical()
                         && active.entries.iter().any(|entry| {
                             Arc::ptr_eq(&entry.request, &row.request)
                                 && row_matches_result(row, &entry.result)
                         })
                 })
-                .cloned()
+                .map(|(row, staged)| (row.clone(), staged))
                 .collect::<Vec<_>>();
             (credit, rows)
         };
         let mut physical = Vec::with_capacity(rows.len());
-        for row in rows {
+        for (row, staged) in rows {
             let RetainedRootOwner::Physical(root) = &row.root else {
                 unreachable!()
             };
@@ -1108,8 +1150,15 @@ impl RepositoryMaterializer {
                     "physical observation lacks command scope".into(),
                 )
             })?;
-            root.check_origin(original, &|| self.session_is_active(token))
-                .map_err(native_comparison_error)?;
+            root.check_observation_scope(
+                original,
+                &|| self.session_is_active(token),
+                staged.then_some(StagedArchiveRead {
+                    root,
+                    scope: original,
+                }),
+            )
+            .map_err(native_comparison_error)?;
             if !matches!(&row.request.kind,RepositoryMaterializationKind::GeneralWorkspace(realization)
                 if realization.reservation()==root.reservation()&&root.matches_state(realization.final_state()).map_err(native_comparison_error)?)
                 || row.observation_instance != root.reservation().instance()
@@ -1121,16 +1170,21 @@ impl RepositoryMaterializer {
                     "physical observation association differs".into(),
                 ));
             }
-            physical.push((row, Vec::new()));
+            physical.push(PhysicalObservationRoot {
+                row,
+                demands: Vec::new(),
+                staged,
+            });
         }
         let mut legacy = Vec::new();
         let mut paths = 0usize;
         let mut seen = starlark_map::small_set::SmallSet::new();
         for demand in demands {
-            if let Some((row, batch)) = physical.iter_mut().find(|(row, _)| {
-                PathObservationNamespace::Materialization(row.observation_instance)
+            if let Some(owner) = physical.iter_mut().find(|physical| {
+                PathObservationNamespace::Materialization(physical.row.observation_instance)
                     == demand.namespace()
             }) {
+                let row = &owner.row;
                 let path = demand.path().as_path();
                 paths = paths
                     .checked_add(path.as_os_str().len())
@@ -1156,14 +1210,15 @@ impl RepositoryMaterializer {
                         "physical demand refused before IO".into(),
                     ));
                 }
-                batch.push(demand);
+                owner.demands.push(demand);
             } else {
                 legacy.push(demand);
             }
         }
-        physical.retain(|(_, batch)| !batch.is_empty());
-        for (row, batch) in &physical {
-            let RetainedRootOwner::Physical(root) = &row.root else {
+        physical.retain(|physical| !physical.demands.is_empty());
+        for physical in &physical {
+            let batch = &physical.demands;
+            let RetainedRootOwner::Physical(root) = &physical.row.root else {
                 unreachable!()
             };
             crate::runtime::path_observation::rooted::validate_rooted_demands(root.anchor(), batch)

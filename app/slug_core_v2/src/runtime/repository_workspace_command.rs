@@ -332,6 +332,32 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     _retirement: RepositoryWorkspaceRetirementGuard,
 }
 
+/// Proof that a completed archive writer and all its native jobs retired.
+/// The retained root list binds the exact accepted native owners, not just
+/// their names or materialization instance numbers.
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) struct RetiredArchiveStage {
+    scope: Arc<SourceServiceScope>,
+    lease: u64,
+    roots: Vec<Arc<RepositoryPhysicalRoot>>,
+    _control: ResourceCredit,
+}
+
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+impl RetiredArchiveStage {
+    pub(in crate::runtime) fn scope(&self) -> &Arc<SourceServiceScope> {
+        &self.scope
+    }
+
+    pub(in crate::runtime) fn lease(&self) -> u64 {
+        self.lease
+    }
+
+    pub(in crate::runtime) fn roots(&self) -> &[Arc<RepositoryPhysicalRoot>] {
+        &self.roots
+    }
+}
+
 impl RepositoryWorkspaceCommand {
     #[cfg(test)]
     pub(in crate::runtime) fn new(
@@ -435,6 +461,61 @@ impl RepositoryWorkspaceCommand {
             _retirement: retirement,
         })
     }
+    /// Close the native writer before allowing the materializer to advance its
+    /// acquisition stage. Only completed, independently readable archives can
+    /// cross this boundary.
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn retire_archive_stage(
+        self,
+        active: &dyn Fn() -> bool,
+    ) -> Result<RetiredArchiveStage, PhysicalRootError> {
+        self.check_scope(&self.scope, active)?;
+        if self.finalized.is_empty() || !self.roots.is_empty() || !self.source_slots.is_empty() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;
+        let control = self.resources.reserve(
+            add(
+                self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>(),
+                std::mem::size_of::<RetiredArchiveStage>(),
+            )?,
+            0,
+            0,
+        )?;
+        let mut roots = Vec::with_capacity(self.finalized.len());
+        for slot in &self.finalized {
+            let root = slot
+                .process_view
+                .as_ref()
+                .and_then(|view| view.data.root())
+                .ok_or(PhysicalRootError::Reservation)?;
+            root.check_staged_archive()?;
+            roots.push(root.clone());
+        }
+        let scope = self.scope.clone();
+        let retirement = self.retirement_observer();
+        {
+            let mut counts = retirement.state.counts();
+            if counts.process_jobs_closed {
+                return Err(PhysicalRootError::Reservation);
+            }
+            counts.process_jobs_closed = true;
+        }
+        drop(self);
+        if !retirement.wait_until(scope.cleanup_deadline()) {
+            return Err(PhysicalRootError::SourceService(
+                SourceServiceError::CleanupDeadline,
+            ));
+        }
+        check(&scope, active)?;
+        Ok(RetiredArchiveStage {
+            scope,
+            lease,
+            roots,
+            _control: control,
+        })
+    }
+
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime::repository_physical_root) fn launcher(
         &self,

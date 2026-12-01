@@ -460,6 +460,172 @@ fn native_finalized_archive_slots_keep_both_original_paths_readable() {
 }
 
 #[test]
+#[ignore = "actual sealed archive backing and two command-owned acquisition scopes"]
+fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(128 * 1024 * 1024, 512, 4 * ARCHIVE).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(26);
+    let scope = SourceServiceScope::new_command(
+        normalized.clone(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        SourceServiceLimits {
+            allow_network: false,
+            ..SourceServiceLimits::default()
+        },
+        bank.clone(),
+    )
+    .unwrap();
+    let actor = RepositoryMaterializer::new(normalized.clone());
+    let token = actor.begin_with_command_scope(Some(scope.clone())).unwrap();
+    actor.preflight_native(token, []).unwrap();
+    let limits = RepositoryWorkspaceRetentionLimits::new(2, 16 * 1024 * 1024, ARCHIVE).unwrap();
+    let lease = actor
+        .begin_general_workspace(token, bank.clone(), limits, &scope)
+        .unwrap();
+    let owner = crate::runtime::dice::physical_root_owner_for_test();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let active = || actor.session_is_active(token);
+    let distdirs = crate::runtime::ArchiveDistdirPolicy::default();
+    let initialize = |name: &str, ordinal, stage_scope: &Arc<SourceServiceScope>, stage_lease| {
+        let key = Arc::new(
+            slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey::new(
+                normalized.clone(),
+                owner.clone(),
+                CanonicalRepoName::new(name).unwrap(),
+                ordinal,
+            )
+            .unwrap(),
+        );
+        let spec = spec();
+        let ticket = actor
+            .reserve_workspace(token, key, spec.clone(), stage_scope)
+            .unwrap();
+        let reservation = ticket.reservation();
+        let archive = RepositoryWorkspaceCommand::new(
+            normalized.clone(),
+            stage_lease,
+            limits,
+            bank.clone(),
+            stage_scope.clone(),
+            &active,
+        )
+        .unwrap();
+        let archive = runtime
+            .block_on(archive.initialize_claimed_root(
+                reservation.clone(),
+                ticket.claim().clone(),
+                bank.clone(),
+                stage_scope.clone(),
+                &active,
+            ))
+            .unwrap();
+        assert_eq!(archive.stage_slots_for_test(), (1, 0));
+        let operation = archive
+            .request(
+                reservation,
+                overlay_archive(workspace.path()),
+                stage_scope,
+                &active,
+            )
+            .unwrap();
+        let archive = archive
+            .apply(operation, &runtime, &distdirs, stage_scope, &active)
+            .unwrap();
+        let path = reservation.display_root().as_path().to_str().unwrap();
+        let file = archive
+            .request(
+                reservation,
+                RepositoryWorkspaceOperation::File {
+                    path: "original-path".into(),
+                    body: slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(
+                        path.as_bytes(),
+                    )),
+                    mode: 0o644,
+                },
+                stage_scope,
+                &active,
+            )
+            .unwrap();
+        let archive = archive
+            .apply(file, &runtime, &distdirs, stage_scope, &active)
+            .unwrap();
+        let request = materialization(&archive, reservation, &spec);
+        let (archive, seal) = runtime
+            .block_on(archive.finalize_workspace(request.clone(), stage_scope, &active))
+            .unwrap();
+        assert_eq!(archive.stage_slots_for_test(), (0, 1));
+        let access = seal.root().clone();
+        actor
+            .adopt_workspace(
+                token,
+                &ticket,
+                RepositoryMaterializationGeneration(1),
+                seal,
+                stage_scope,
+            )
+            .unwrap();
+        let demand = PathObservationDemand::new(
+            PathObservationNamespace::Materialization(reservation.instance()),
+            NormalizedAbsolutePath::new(reservation.display_root().as_path().join("original-path"))
+                .unwrap(),
+            PathObservationOperation::FileBytes,
+        );
+        (archive, request, access, demand, path.to_owned())
+    };
+
+    let (first, first_request, first_root, first_demand, first_path) =
+        initialize("first", 0, &scope, lease);
+    let retired = first.retire_archive_stage(&active).unwrap();
+    let (second_scope, second_lease) = actor.advance_archive_stage(token, retired).unwrap();
+    assert_ne!(lease, second_lease);
+    assert_eq!(scope.work_deadline(), second_scope.work_deadline());
+    assert_eq!(
+        scope.check(),
+        Err(crate::runtime::dice::source_service::SourceServiceError::Cancelled)
+    );
+    assert_eq!(second_scope.snapshot().source_attempts, 0);
+    assert!(matches!(
+        first_root.observe(std::slice::from_ref(&first_demand), &second_scope, &active),
+        Err(PhysicalRootError::SourceService(
+            crate::runtime::dice::source_service::SourceServiceError::ForeignScope
+        )),
+    ));
+
+    let (second, second_request, _, second_demand, second_path) =
+        initialize("second", 1, &second_scope, second_lease);
+    let demands = [first_demand, second_demand];
+    assert_ne!(first_path, second_path);
+    let graph = actor
+        .selected_epoch(token, &[first_request, second_request])
+        .unwrap();
+    assert_eq!(graph.borrowed_entries(&normalized, 2).unwrap().len(), 2);
+    let observed = actor.observe_native(token, demands.clone()).unwrap();
+    for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
+        assert!(matches!(
+            observed.get(demand).map(AsRef::as_ref),
+            Some(PathObservationResult::FileBytes(PathOperationResult::Present(body)))
+                if body.as_ref() == path.as_bytes()
+        ));
+    }
+    drop(second);
+    actor.discard(token).unwrap();
+    assert!(actor.observe_native(token, demands).is_err());
+}
+
+#[test]
 #[ignore = "actual installed helper, layered source and registry-selected Execute"]
 fn native_selected_execute_renews_the_adopted_layered_read_view() {
     let mut fixture = Fixture::new_with_overlay(false, true);
