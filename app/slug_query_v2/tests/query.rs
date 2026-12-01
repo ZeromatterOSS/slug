@@ -187,6 +187,31 @@ fn parser_retains_bazel_left_associative_shape_and_source_spans() {
     assert_eq!(operations[1].1.span, SourceSpan { start: 17, end: 18 });
 }
 
+#[test]
+fn parser_keeps_plus_in_canonical_labels_and_preserves_union() {
+    const CRATE: &str =
+        "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map";
+    let source = format!("set({CRATE} @@rules_rust+//:root) + @foo+@bar");
+    let expression = QueryExpression::parse(&source).unwrap();
+    let QueryExpressionKind::BinaryOpSequence { left, operations } = expression.kind else {
+        panic!("expected a union sequence");
+    };
+    let QueryExpressionKind::Set(values) = left.kind else {
+        panic!("expected a set of canonical labels");
+    };
+    assert_eq!(values[0].value, CRATE);
+    assert_eq!(values[1].value, "@@rules_rust+//:root");
+    assert_eq!(operations.len(), 2);
+    for ((operator, operand), expected) in operations.iter().zip(["@foo", "@bar"]) {
+        assert_eq!(*operator, BinaryOperator::Union);
+        assert!(
+            matches!(&operand.kind, QueryExpressionKind::TargetLiteral(value) if value == expected)
+        );
+    }
+    let expression = QueryExpression::parse(CRATE).unwrap();
+    assert_eq!(cquery_literals(&expression), [CRATE]);
+}
+
 // Bazel 9.2 QueryParser.java grammar plus QueryParserTest target/set cases.
 #[test]
 fn parser_accepts_generic_calls_let_parentheses_and_space_separated_set() {

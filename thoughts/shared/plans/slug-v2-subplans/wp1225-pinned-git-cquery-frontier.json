@@ -1,0 +1,38 @@
+{
+  "base": "d7d1f7360d3376d2bf5dbeb8e7de63856fc61a22",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "git_commit": "84a82026bc1d1a89e7f6ec86e0e52d5479f12ccc",
+  "bazel_revision": "8220c6198837d5c13d53fea211cf3282aa12408a",
+  "source_anchors": [
+    "Lexer.scanWord",
+    "LexerTest.testUnquotedCanonicalLabels"
+  ],
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3 for test and default CLI builds",
+  "classification": "Exact Bazel plus-token handling in words starting with @@. Public canonical target selection remains deferred.",
+  "bazel": "Configured the unquoted target on the same pinned source.",
+  "baseline": "The installed-helper configured probe reaches locked Generate and rejects the label at parsing.",
+  "candidate": "Parses the label and reaches the unchanged git_worker.bzl invocation. repository_ctx.report_progress is absent. Git execution and configured graph parity remain open.",
+  "checks_passed": {
+    "slug_query_v2": 72,
+    "query": 15
+  },
+  "cli_oracle": "Public query filter with an unquoted canonical regex word and compact apparent-label union match Bazel.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-crate-archive-parity.tUG6Z9",
+  "raw": {
+    "git-target-probe.rs": [24992, "8f98711da5719937b21cb5c2991fabcd11df47e9296a79aed8fc2873d922a39d"],
+    "bazel-git-oracle.py": [2551, "023a191bcf947e6546edb068867a90bd2e04317b757f1e4ae38c25a462cbcea7"],
+    "bazel-git-oracle.stdout": [87, "a5a59d7d8285792ec88520702d77604f574bd30ea3abb589872ff1e1e235feb4"],
+    "bazel-git-oracle.stderr": [1242, "7453a584701b12083eb5af38f1119e128dba9b5030ba67baf4a6e9536c5624a9"],
+    "parser/query.patch": [2816, "55938c312f556a5139f3e6b4014ea99e34a2578581dac127924948a381360f06"],
+    "parser/compare-cli.py": [2456, "8a4dc9487c1ac7247dabbfcf89e474692678dcb072d2fb33eb02f04acd8373f6"],
+    "parser/cli-comparison.json": [55, "7c96775d8133f6969eec7134b790574c612a69b11e534aa1f5c72071f9969ce9"],
+    "parser/slug-canonical-target.stderr": [145, "bb4c972797f119ae7c2d07c4c8fecf902ff5f23e0f10b7fd77099309083cea6e"],
+    "parser/slug_query_v2.log": [7350, "ed74a14953f0ad94494a0cb95e12b91e3ca04ea3a5b0e4756c8ce059280edb5f"],
+    "parser/query.log": [1389, "c37b0e7708bac5ce51f7e29800f98fa3fdc22efd10487823c81b8a1de9e3cc8b"],
+    "git-target/stage16/phase-target-16.json": [750, "c421faaafb63d102de99251ca1dc79ede319441328bef7d4f594f0024f1b1540"],
+    "git-target/stage16/phase-target-16.stderr": [1130, "8214f7a630be6109381c3cbd33d0ba5358827b345826095eeafdee4f6883f849"],
+    "parser/stage16/phase-target-16.json": [750, "7811e937fe305eb4e4634cb164f2a236f157b0d77284e278e9b32cb92599d350"],
+    "parser/stage16/phase-target-16.stderr": [1975, "4c65aece1a6536e6819b4d05fa19311ac41627f7be26f31bc63efb7a9dec039f"]
+  }
+}
