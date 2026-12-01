@@ -289,11 +289,15 @@ impl<'a> ActiveSelectedExtension<'a> {
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
         let records = self.verify_replay(replay)?;
         Self::install_replay(&mut self.guard, records)?;
-        let runtime = self.guard.command().runtime;
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        // The immutable replay is installed on this command. An owned writer
+        // may now retire, so graph retries follow the command's current scope.
+        let borrowed_scope = (!command.owns_command_scope).then(|| replay.command_scope());
         match runtime.drive_guarded_command_attempts(
             root,
             self.guard,
-            Some(replay.command_scope()),
+            borrowed_scope,
             None,
             None,
         )? {
@@ -587,7 +591,33 @@ impl WorkspaceRuntime {
         scope: &Arc<source_service::SourceServiceScope>,
     ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
         self.validate_selected_command_scope(scope)?;
-        let (tools, mode) = self.selected_guest_namespace_mode(
+        let preflight = self.begin_native_demand_command_with_scope(request, Some(scope))?;
+        Self::prepare_selected_extension_in_command(
+            NativeDemandAbortGuard::new(preflight.into_command()),
+            root,
+            key,
+        )
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn prepare_selected_extension_in_command<'a, R: NativeCommandRoot>(
+        mut guard: NativeDemandAbortGuard<'a>,
+        root: R,
+        key: SelectedGuestNamespaceFactsKey,
+    ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
+        let command = guard.command();
+        let runtime = command.runtime;
+        let scope = command
+            .command_scope
+            .clone()
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        runtime.validate_selected_command_scope(&scope)?;
+        let request = &command.inputs.request;
+        let (tools, mode) = runtime.selected_guest_namespace_mode(
             key,
             request.runtime_sources.as_ref().map(Dupe::dupe),
             request.guest_namespace,
@@ -596,32 +626,33 @@ impl WorkspaceRuntime {
         if checkpoint.process_index() != 0 {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
-        let stage_parent = input_image::CaptureStageParent::new(&self.image_resources)
+        let stage_parent = input_image::CaptureStageParent::new(&runtime.image_resources)
             .map_err(NativeDemandSessionError::InputImage)?;
         let mut stages = selected_tool_source::prepare::setup::Stages::new(
-            self,
+            runtime,
             *checkpoint.policy(),
             request.runtime_sources.as_ref(),
             request.guest_namespace,
             Some(&stage_parent),
         )?;
-        stages.bind_namespace_scope(scope);
-        let input =
-            slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint.clone()));
+        stages.bind_namespace_scope(&scope);
+        guard.command.as_mut().unwrap().selected_extension_process = Some(
+            slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint.clone())),
+        );
         let mut preparation = FirstSelectedPreparation {
             work: Some((tools, mode, stages)),
             stage_parent,
             deadline: scope.work_deadline(),
         };
-        match self.drive_command_attempts(
-            request,
+        match runtime.drive_guarded_command_attempts(
             root,
-            Some((input, scope)),
+            guard,
+            Some(&scope),
             Some(&mut preparation),
             None,
         )? {
             NativeCommandOutcome::Prepared(view) => {
-                self.validate_selected_command_scope(scope)?;
+                runtime.validate_selected_command_scope(&scope)?;
                 Ok(view)
             }
             NativeCommandOutcome::Complete(_) => {

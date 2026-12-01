@@ -8,6 +8,9 @@ use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 
+#[path = "execute_probe/staged_replay.rs"]
+mod staged_replay;
+
 // The fixture uses raw syscalls so an independently changing libc startup
 // cannot mask which selected entry and descriptor permissions were exercised.
 const PROBE: &str = r#"

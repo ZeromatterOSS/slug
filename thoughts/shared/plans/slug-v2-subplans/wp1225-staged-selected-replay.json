@@ -1,0 +1,60 @@
+{
+  "base": "2e67b15d6",
+  "class": "Slug-native selected process replay across configured writer stages",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "The installed fixture executes Query and Generate under the original owned scope. A normal configured dependency query observes their exact 81:71 result and two checksum-verified Archive roots from separate writers. The original replay handle is unusable afterward. The independent borrowed-scope fixture retains existing replay, restoration and confinement behavior.",
+  "boundary": "The pinned cold configured graph remains unverified.",
+  "tests": {
+    "ordinary": 95,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "layered-adopted-reader",
+      "layered-process-quota",
+      "layered-seal-pair",
+      "original-general-rule",
+      "process-cancellation",
+      "selected-borrowed-regression",
+      "selected-writer-cquery",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "1524fa0580fb96adf8c3bb953543b6b04e2053ab0ee05980775df5d12f7e668e",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "selected-writer-cquery.WZYqBw/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "selected-writer-cquery.WZYqBw/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "selected-writer-cquery.WZYqBw/selected-writer-cquery.stdout": [
+      257,
+      "3bbce03c10c400d489d321801b8d18b017a86d84c67ae936dcf2a52240be1d95"
+    ],
+    "selected-writer-cquery.WZYqBw/selected-borrowed-regression.stdout": [
+      268,
+      "bcdfdbf5e386179e59550e19eab1849ea36650a6d36af3d8a9f580d12dd0fe56"
+    ],
+    "selected-writer-cquery.WZYqBw/configured-archive-stages.stdout": [
+      240,
+      "9f9cd58cf07fcc28310c022545823fea63ce56a4db992834e60fa917c5bb872d"
+    ],
+    "selected-writer-cquery.WZYqBw/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ],
+    "selected-writer-cquery.WZYqBw/passed-slots.json": [
+      370,
+      "252ba16a85c0a1a2707b0d611b4ad9db3c63e88f3e9a70205ad677bcda1b16b4"
+    ]
+  }
+}

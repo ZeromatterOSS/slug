@@ -7452,7 +7452,12 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
-                    let progress = guard.progress(&needs).and_then(|progress| {
+                    let progress = if prepares_first {
+                        guard.progress(&needs)
+                    } else {
+                        guard.progress_graph_retry(&needs)
+                    };
+                    let progress = progress.and_then(|progress| {
                         if prepares_first {
                             let scope = selected_scope
                                 .expect("selected preparation requires a command scope");
@@ -8711,12 +8716,13 @@ impl NativeDemandCommand<'_> {
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
     ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
-        self.progress_inner(needs)
+        self.progress_inner(needs, false)
     }
 
     fn progress_inner(
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+        allow_workspace_stage_handoff: bool,
     ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
         // Reject the complete legacy frontier before any source observation,
         // archive acquisition, root reservation or other progress I/O. The
@@ -8728,6 +8734,16 @@ impl NativeDemandCommand<'_> {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
         self.validate_source_progress(needs)?;
+        if allow_workspace_stage_handoff {
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            if self.advance_workspace_stage_on_retry(needs)? {
+                return Ok(NativeDemandProgress::Workspaces);
+            }
+        }
         if let Some(progress) = self.progress_general_workspace(needs)? {
             return Ok(progress);
         }
@@ -9551,6 +9567,16 @@ impl<'a> NativeDemandAbortGuard<'a> {
             .as_mut()
             .expect("native-demand command is armed")
             .progress(needs)
+    }
+
+    fn progress_graph_retry(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
+        self.command
+            .as_mut()
+            .expect("native-demand command is armed")
+            .progress_inner(needs, true)
     }
 
     fn associate_terminal_observations(

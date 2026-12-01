@@ -264,9 +264,12 @@ descriptor credit. Reads recheck the original mount and frozen filesystem facts.
 allowances across the exact retiring scope. Each successor must satisfy both
 its per-stage limits and the remaining request limits.
 
-Qualify the pinned cold query before measuring elapsed time. The selected
-Query/Generate replay must survive the writer handoff, and the full graph must
-fit the existing deadlines and native bank.
+[Selected replay][staged-selected-replay] stays on the command after
+Query/Generate finish. Preparation holds the original scope, and the final
+configured graph can advance through writer scopes with the exact records.
+
+Qualify the pinned cold graph within the existing deadlines and native bank
+before measuring elapsed time.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -315,6 +318,7 @@ fit the existing deadlines and native bank.
 [configured-publication-admission]: wp1225-configured-publication-admission.json
 [archive-view-ownership]: wp1225-archive-view-ownership.json
 [staged-request-work]: wp1225-staged-request-work.json
+[staged-selected-replay]: wp1225-staged-selected-replay.json
 
 ## Compatibility and semantic owner
 

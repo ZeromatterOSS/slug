@@ -82,6 +82,28 @@ impl WorkspaceRuntime {
         });
         Ok(())
     }
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn enable_repository_writer_stages_for_test(
+        &mut self,
+        target: std::num::NonZeroUsize,
+        publications: std::num::NonZeroUsize,
+        work: source_service::SourceWorkBudget,
+    ) {
+        self.general_workspaces
+            .as_mut()
+            .expect("enabled general workspaces")
+            .workspace_staging = Some(native::WorkspaceStaging {
+            target,
+            publications,
+            work,
+        });
+    }
+
     pub(super) fn new_command_source_scope(
         &self,
     ) -> Result<(Option<Arc<source_service::SourceServiceScope>>, bool), NativeDemandSessionError>
@@ -414,14 +436,6 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        if demanded && self.advance_workspace_stage_on_retry(needs)? {
-            return Ok(Some(NativeDemandProgress::Workspaces));
-        }
-        #[cfg(all(
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        ))]
         if let Some(progress) = &mut self.workspace_progress {
             if !needs.repository_executes().is_empty()
                 || !needs.repository_filesystem_operations().is_empty()
@@ -463,7 +477,7 @@ impl NativeDemandCommand<'_> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    fn advance_workspace_stage_on_retry(
+    pub(super) fn advance_workspace_stage_on_retry(
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
     ) -> Result<bool, NativeDemandSessionError> {

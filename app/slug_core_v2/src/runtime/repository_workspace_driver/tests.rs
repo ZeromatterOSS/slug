@@ -872,15 +872,11 @@ ext = module_extension(implementation=_extension)
             .unwrap(),
         )
         .unwrap();
-    runtime
-        .general_workspaces
-        .as_mut()
-        .unwrap()
-        .workspace_staging = Some(native::WorkspaceStaging {
-        target: NonZeroUsize::new(1).unwrap(),
-        publications: NonZeroUsize::new(2).unwrap(),
-        work: source_service::SourceServiceLimits::default().into(),
-    });
+    runtime.enable_repository_writer_stages_for_test(
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(2).unwrap(),
+        source_service::SourceServiceLimits::default().into(),
+    );
     let cquery = || {
         runtime.cquery_command_with_bzlmod_inputs(
             "deps(//:use)",
