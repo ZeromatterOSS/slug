@@ -268,8 +268,9 @@ its per-stage limits and the remaining request limits.
 Query/Generate finish. Preparation holds the original scope, and the final
 configured graph can advance through writer scopes with the exact records.
 
-Qualify the pinned cold graph within the existing deadlines and native bank
-before measuring elapsed time.
+The [staged pinned trial][staged-pinned-cquery] completes Query and Generate
+and crosses eleven writer handoffs. The configured graph hits the work
+deadline within the native ceilings. Full graph parity still gates timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -319,6 +320,7 @@ before measuring elapsed time.
 [archive-view-ownership]: wp1225-archive-view-ownership.json
 [staged-request-work]: wp1225-staged-request-work.json
 [staged-selected-replay]: wp1225-staged-selected-replay.json
+[staged-pinned-cquery]: wp1225-staged-pinned-cquery.json
 
 ## Compatibility and semantic owner
 

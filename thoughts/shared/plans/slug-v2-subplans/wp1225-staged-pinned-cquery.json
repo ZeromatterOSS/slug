@@ -1,0 +1,45 @@
+{
+  "driver": "c2b3f8dcf4a11607d4a9b4bddae4da4095e1bb5d",
+  "class": "Slug-native cold configured query correctness trial",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "cargo_bazel_lock_sha256": "4befcf0d3523d7918d7b2af2da50ca6aa2f0bf2454b4070924f4baae546d0b60",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "setup": "Fresh pinned workspace copy, verified blob cache, no network, command-owned Query/Generate and configured evaluation. Writer staging starts after one completed root. Qualification separately admits 512 publications and source attempts, 6 GiB decoded and 6 GiB written across the request. Per-stage caps and the 27-second work deadline are unchanged.",
+  "observed": {
+    "generator_entries": 903,
+    "generator_elapsed_ms": 18952,
+    "writer_handoffs": 11,
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 365372169,
+    "peak_native_fds": 295,
+    "peak_backing_bytes": 7048400896
+  },
+  "boundary": "Verified selected replay and multiple stage handoffs on the pinned source. The full configured graph and parity remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "staged-pinned-cquery.nsjGDc/configure-trial.py": [
+      4323,
+      "0a9d1eb6d0e9cdabef7d7be180b97fe2fc51bb23b43297058a287a62c709ded4"
+    ],
+    "staged-pinned-cquery.nsjGDc/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "staged-pinned-cquery.nsjGDc/pinned-run.py": [
+      3016,
+      "13fe3ac99f41eea016e717fd0a44b7ff6538aba0583badcfd0aae54fb7629ce3"
+    ],
+    "staged-pinned-cquery.nsjGDc/pinned/staged-cold-cquery-owned.stdout": [
+      809,
+      "ccc626257c0f7172c42eab41df954fdd0a458617279df339a03f1688fb09bb30"
+    ],
+    "staged-pinned-cquery.nsjGDc/pinned/staged-cold-cquery-owned.stderr": [
+      1796,
+      "9123a5a0c6cf2332907eeee09fb4f651cda5c17ccc2fd194cc98c507ab83fb9b"
+    ],
+    "staged-pinned-cquery.nsjGDc/pinned/staged-cold-cquery-owned.json": [
+      750,
+      "c46742cc08042e480e5adcdb973e464bc2003420c761e19fca14bc81cf343b1e"
+    ]
+  }
+}
