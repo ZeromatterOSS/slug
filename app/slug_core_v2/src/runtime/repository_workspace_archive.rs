@@ -21,6 +21,7 @@ use crate::runtime::probe_observer::capture;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::workspace_progress::Stage;
 use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
+use crate::runtime::repository_archive_http::verify_scoped_archive;
 
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
@@ -114,14 +115,43 @@ impl crate::runtime::repository_generated_archive::RootedArchiveWrites for Archi
     }
 }
 
-/// A capability minted only by the actual full-FD verifying producer below.
-/// No path/File/writer/unchecked digest constructor escapes this leaf. The
-/// capture closes before its FD/backing/control credits can retire.
+/// A current complete source proof attached to either its sealed compressed
+/// capture or the already verified conversion of those exact bytes.
 pub(super) struct VerifiedWorkspaceArchiveCapture<'request> {
-    capture: CompressedCapture,
+    capture: ArchiveInput,
     request: &'request RepositoryWorkspaceRequest,
     resources: Arc<RepositoryRootResources>,
     scope: Arc<SourceServiceScope>,
+}
+
+enum ArchiveInput {
+    Compressed(CompressedCapture),
+    Replayed {
+        digest: [u8; 32],
+        tar: Arc<replay::DecodedTar>,
+        _decode: resources::ResourceCredit,
+    },
+}
+
+impl ArchiveInput {
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::Compressed(capture) => capture.digest(),
+            Self::Replayed { digest, .. } => *digest,
+        }
+    }
+
+    #[cfg(test)]
+    fn verified_file(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<&File, PhysicalRootError> {
+        match self {
+            Self::Compressed(capture) => capture.verified_file(scope, active),
+            Self::Replayed { .. } => Err(PhysicalRootError::UnsupportedOperation),
+        }
+    }
 }
 impl std::fmt::Debug for VerifiedWorkspaceArchiveCapture<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -178,7 +208,6 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             8,
             0,
         )?;
-        let storage_credit = resources.reserve(0, 0, CAPTURE_BYTES)?;
         let mut urls = Vec::new();
         urls.try_reserve_exact(archive.urls().len())
             .map_err(|_| PhysicalRootError::Resource)?;
@@ -204,6 +233,49 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 .as_ref()
                 .and_then(|observer| observer.workspace_progress_span(stage))
         };
+
+        if let Some(digest) = archive.expected_sha256()
+            && let Some(tar) = replay_for(resources, archive).and_then(|owner| owner.get(&digest))
+            && let Ok(decode) = resources.reserve_optional(
+                add(
+                    add(IO_SCRATCH, DECODE_CONTROL)?,
+                    std::mem::size_of::<Self>(),
+                )?,
+                4,
+                0,
+            )
+        {
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let verification = span(Stage::ArchiveVerifyCapture);
+            let verified = verify_scoped_archive(
+                &urls,
+                digest,
+                "generated archive",
+                runtime,
+                active,
+                scope,
+                distdirs,
+            );
+            if let Err(error) = verified {
+                check(scope, active)?;
+                return Err(PhysicalRootError::Mutation(error));
+            }
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if let Some(verification) = verification {
+                verification.finish();
+            }
+            return Ok(Self {
+                capture: ArchiveInput::Replayed {
+                    digest,
+                    tar,
+                    _decode: decode,
+                },
+                request,
+                resources: resources.clone(),
+                scope: scope.clone(),
+            });
+        }
+        let storage_credit = resources.reserve(0, 0, CAPTURE_BYTES)?;
         let captured = {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let acquisition = span(Stage::ArchiveAcquire);
@@ -239,7 +311,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         };
         let capture = capture.into_capture(active, credit, storage_credit)?;
         Ok(Self {
-            capture,
+            capture: ArchiveInput::Compressed(capture),
             request,
             resources: resources.clone(),
             scope: scope.clone(),
@@ -269,9 +341,14 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if !Arc::ptr_eq(&self.resources, &builder.resources) {
             return Err(PhysicalRootError::Resource);
         }
-        let _decode = builder
-            .resources
-            .reserve(add(IO_SCRATCH, DECODE_CONTROL)?, 4, 0)?;
+        let _decode = match &self.capture {
+            ArchiveInput::Compressed(_) => Some(builder.resources.reserve(
+                add(IO_SCRATCH, DECODE_CONTROL)?,
+                4,
+                0,
+            )?),
+            ArchiveInput::Replayed { .. } => None,
+        };
         if backing_identity(&builder.file, builder.mode)? != builder.identity {
             return Err(PhysicalRootError::RootIdentity);
         }
@@ -314,13 +391,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
     }
 
     fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {
-        let archive = self.archive();
-        if archive.format() == slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarXz
-            && archive.expected_sha256().is_some()
-        {
-            return self.resources.archive_replay();
-        }
-        None
+        replay_for(&self.resources, self.archive())
     }
 
     fn archive(&self) -> &GeneratedRepositoryArchiveEffect {
@@ -355,11 +426,17 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
         }
-        let file = self.capture.verified_file(scope, active)?;
+        let (file, tar) = match &self.capture {
+            ArchiveInput::Compressed(capture) => (
+                Some(capture.verified_file(scope, active)?),
+                replay.and_then(|owner| owner.get(&capture.digest())),
+            ),
+            ArchiveInput::Replayed { tar, .. } => (None, Some(tar.clone())),
+        };
         let running = || active() && scope.check().is_ok();
         use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
-        let result = if let Some(tar) = replay.and_then(|owner| owner.get(&self.capture.digest())) {
+        let result = if let Some(tar) = tar {
             generated::extract_replayed_archive_at(
                 tar.reader(),
                 root,
@@ -378,7 +455,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 }
             };
             generated::extract_generated_archive_at(
-                file,
+                file.expect("the decoder requires a verified compressed capture"),
                 root,
                 self.archive().strip_prefix(),
                 self.archive().format(),
@@ -391,12 +468,26 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         };
         result.map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
         self.check_scope(scope, active)?;
-        self.capture.verified_file(scope, active)?;
+        if let ArchiveInput::Compressed(capture) = &self.capture {
+            capture.verified_file(scope, active)?;
+        }
         Ok((
             RepositoryWorkspaceResult::Archive(self.capture.digest()),
             writer,
         ))
     }
+}
+
+fn replay_for(
+    resources: &Arc<RepositoryRootResources>,
+    archive: &GeneratedRepositoryArchiveEffect,
+) -> Option<Arc<ArchiveReplay>> {
+    if archive.format() == slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarXz
+        && archive.expected_sha256().is_some()
+    {
+        return resources.archive_replay();
+    }
+    None
 }
 
 #[cfg(test)]

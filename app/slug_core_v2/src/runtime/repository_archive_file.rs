@@ -260,8 +260,10 @@ pub(super) fn capture_path_with_checksum<C: std::io::Write>(
             .checked_add(count as u64)
             .filter(|total| *total <= limit)
             .ok_or_else(oversized)?;
-        source_service::write_counted(&mut capture, &buffer[..count], active, scope)
-            .map_err(|error| FileCaptureError::Fatal(format!("writing capture: {error}")))?;
+        if policy.stores_bytes() {
+            source_service::write_counted(&mut capture, &buffer[..count], active, scope)
+                .map_err(|error| FileCaptureError::Fatal(format!("writing capture: {error}")))?;
+        }
         checksum.update(&buffer[..count]);
     }
     check_active()?;
@@ -289,9 +291,11 @@ pub(super) fn capture_path_with_checksum<C: std::io::Write>(
             ));
         }
     }
-    capture
-        .flush()
-        .map_err(|error| FileCaptureError::Fatal(format!("flushing capture: {error}")))?;
+    if policy.stores_bytes() {
+        capture
+            .flush()
+            .map_err(|error| FileCaptureError::Fatal(format!("flushing capture: {error}")))?;
+    }
     check_active()?;
     Ok(capture)
 }

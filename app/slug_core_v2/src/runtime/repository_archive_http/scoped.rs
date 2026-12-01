@@ -105,8 +105,10 @@ pub(super) fn capture_urls_into<W: Write, T, E: From<ArchiveMaterializationError
             Ok(capture) => {
                 if let Some(capture) = (destination.accept)(capture)? {
                     #[cfg(all(target_os = "linux", feature = "native-probe-observer"))]
-                    if matches!(destination.checksum, ArchiveChecksum::Sealed(_))
-                        && is_file_url(url)
+                    if matches!(
+                        destination.checksum,
+                        ArchiveChecksum::Sealed(_) | ArchiveChecksum::VerifyOnly(_)
+                    ) && is_file_url(url)
                     {
                         crate::runtime::probe_observer::record_source_admission(
                             crate::runtime::probe_observer::SourceAdmission::ArchiveFile,
@@ -324,13 +326,17 @@ fn capture_one_with_checksum<C: Write>(
                             ))
                             .to_string()
                     })?;
-                source_service::write_counted(&mut capture, &bytes, active, Some(scope))
-                    .map_err(|e| e.to_string())?;
+                if policy.stores_bytes() {
+                    source_service::write_counted(&mut capture, &bytes, active, Some(scope))
+                        .map_err(|e| e.to_string())?;
+                }
                 checksum.update(&bytes);
             }
-            capture
-                .flush()
-                .map_err(|_| "flushing source capture failed")?;
+            if policy.stores_bytes() {
+                capture
+                    .flush()
+                    .map_err(|_| "flushing source capture failed")?;
+            }
             if !checksum.matches_expected() {
                 return Err(format!("BCR {subject} SHA-256 SRI mismatch"));
             }

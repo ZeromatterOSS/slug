@@ -474,6 +474,31 @@ pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializ
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn verify_scoped_archive(
+    urls: &[String],
+    expected: [u8; 32],
+    subject: &'static str,
+    runtime: &tokio::runtime::Runtime,
+    active: &dyn Fn() -> bool,
+    scope: &Arc<SourceServiceScope>,
+    distdirs: &super::ArchiveDistdirPolicy,
+) -> Result<(), ArchiveMaterializationError> {
+    capture_scoped_archive_into(
+        urls,
+        subject,
+        runtime,
+        active,
+        scope,
+        distdirs,
+        &ArchiveDestination {
+            checksum: ArchiveChecksum::VerifyOnly(expected),
+            open: || Ok(io::sink()),
+            accept: &|_| Ok(Some(())),
+        },
+    )
+}
+
 fn capture_selected_bcr_with(
     plan: &SelectedBcrArchive,
     runtime: &tokio::runtime::Runtime,

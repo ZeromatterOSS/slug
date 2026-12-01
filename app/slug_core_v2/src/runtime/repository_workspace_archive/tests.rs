@@ -170,7 +170,7 @@ fn pinned_candidates_hash_only_sealed_bytes_and_continue_after_checksum_misses()
 }
 
 #[test]
-fn pinned_xz_replay_still_requires_a_fresh_matching_capture() {
+fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.tar.xz");
     let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
@@ -219,11 +219,33 @@ fn pinned_xz_replay_still_requires_a_fresh_matching_capture() {
     let first = scope();
     let (decoded, recorded) = write(&acquire(&first).unwrap(), &first);
     assert!(recorded && replay.get(&digest).is_some());
-    fs::write(&source, b"modified capture").unwrap();
-    assert!(acquire(&scope()).is_err());
+    assert_eq!(
+        first.snapshot().written_bytes,
+        original.len() as u64 + b"expected body".len() as u64
+    );
+    let changed = b"modified capture";
+    fs::write(&source, changed).unwrap();
+    let mismatch = scope();
+    assert!(acquire(&mismatch).is_err());
+    assert_eq!(mismatch.snapshot().source_attempts, 1);
+    assert_eq!(mismatch.snapshot().transferred_bytes, changed.len() as u64);
+    assert_eq!(mismatch.snapshot().written_bytes, 0);
     fs::write(&source, &original).unwrap();
     let next = scope();
-    assert_eq!(write(&acquire(&next).unwrap(), &next), (decoded, false));
+    let parked = bank.snapshot().backing_bytes;
+    let capture = acquire(&next).unwrap();
+    assert_eq!(next.snapshot().source_attempts, 1);
+    assert_eq!(next.snapshot().transferred_bytes, original.len() as u64);
+    assert_eq!(next.snapshot().written_bytes, 0);
+    assert_eq!(bank.snapshot().backing_bytes, parked);
+    assert!(replay.evict());
+    assert_eq!(bank.snapshot().backing_bytes, parked);
+    assert_eq!(write(&capture, &next), (decoded, false));
+    assert_eq!(next.snapshot().decoded_bytes, decoded);
+    assert_eq!(next.snapshot().written_bytes, b"expected body".len() as u64);
+    drop(capture);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
 }
 struct CaptureDescriptor {
     fd: i32,

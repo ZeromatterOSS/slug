@@ -7,6 +7,8 @@ pub(super) enum ArchiveChecksum {
     Streamed([u8; 32]),
     #[cfg(target_os = "linux")]
     Sealed([u8; 32]),
+    #[cfg(target_os = "linux")]
+    VerifyOnly([u8; 32]),
     Omitted,
 }
 
@@ -15,22 +17,40 @@ impl ArchiveChecksum {
         match self {
             Self::Streamed(digest) => Some(digest),
             #[cfg(target_os = "linux")]
-            Self::Sealed(digest) => Some(digest),
+            Self::Sealed(digest) | Self::VerifyOnly(digest) => Some(digest),
             Self::Omitted => None,
         }
     }
 
     pub(super) fn streaming(self) -> ExpectedArchiveChecksum {
-        ExpectedArchiveChecksum::new(match self {
+        let checksum = ExpectedArchiveChecksum::new(match self {
             Self::Streamed(digest) => Some(digest),
+            #[cfg(target_os = "linux")]
+            Self::VerifyOnly(digest) => Some(digest),
             _ => None,
-        })
+        });
+        #[cfg(test)]
+        let checksum = ExpectedArchiveChecksum {
+            stores_bytes: self.stores_bytes(),
+            ..checksum
+        };
+        checksum
+    }
+
+    pub(super) fn stores_bytes(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::VerifyOnly(_) => false,
+            _ => true,
+        }
     }
 }
 
 pub(super) struct ExpectedArchiveChecksum {
     expected: Option<[u8; 32]>,
     state: Option<Sha256>,
+    #[cfg(test)]
+    stores_bytes: bool,
 }
 
 impl ExpectedArchiveChecksum {
@@ -38,12 +58,14 @@ impl ExpectedArchiveChecksum {
         Self {
             expected,
             state: expected.map(|_| Sha256::new()),
+            #[cfg(test)]
+            stores_bytes: true,
         }
     }
 
     pub(super) fn update(&mut self, bytes: &[u8]) {
         #[cfg(test)]
-        work_for_test::record_update(bytes.len(), self.state.is_some());
+        work_for_test::record_update(bytes.len(), self.stores_bytes, self.state.is_some());
         if let Some(state) = &mut self.state {
             state.update(bytes);
         }
@@ -110,10 +132,12 @@ pub(crate) mod work_for_test {
             .expect("test archive work count fits u64");
     }
 
-    pub(super) fn record_update(bytes: usize, hashed: bool) {
+    pub(super) fn record_update(bytes: usize, copied: bool, hashed: bool) {
         WORK.with(|work| {
             if let Some(mut counts) = work.get() {
-                add(&mut counts.copied, bytes);
+                if copied {
+                    add(&mut counts.copied, bytes);
+                }
                 if hashed {
                     add(&mut counts.hashed, bytes);
                 }
@@ -192,6 +216,7 @@ mod tests {
             !ExpectedArchiveChecksum {
                 expected: Some(empty),
                 state: None,
+                stores_bytes: true,
             }
             .matches_expected()
         );

@@ -1,0 +1,68 @@
+{
+  "base": "4c6f62d20",
+  "class": "Slug-native verify-only acquisition for a sealed pinned XZ replay",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "focused_tests": {
+    "transport_and_replay": 49,
+    "native_archive": 2
+  },
+  "control_invariants": "Read the same current source through full SHA and EOF. Reject drift before mutation. Escrow the decoded owner and scratch, keep TAR parser, ordered fallback, source counters and rooted output charges.",
+  "configured_diagnostic": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "image_sha256": "38f0483684714cfc817151e38b5cfcf67c3b8d19c11e2d23e89942e1fc303dcb",
+    "scope": "Same fixture with temporary body alias accounting and decoded replay enabled. An unchanged Source 2 GiB write cap applies throughout.",
+    "baseline": "Source capture of rules_rust+ at WrittenBytes",
+    "elapsed_ms": 25457,
+    "exit": 101,
+    "replay_records": [
+      0,
+      1,
+      2,
+      4,
+      5
+    ],
+    "verified_source_bytes": 169263416,
+    "compressed_replay_writes": 0,
+    "stage": "Source bootstrap in repository_archive_realize.rs at WrittenBytes",
+    "admitted_written_bytes": 2147453862,
+    "rooted_bcr_bytes": 154353425,
+    "decoded_bytes": 1800033204,
+    "source_attempts": 37
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "verify-xz-replay.qki7We/native-archive.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "verify-xz-replay.qki7We/native-archive.stdout": [
+      485,
+      "42858d22cb7c75dc99b77b9dc55b74e6c8417af25e424f13999c31d239d7cbad"
+    ],
+    "verify-xz-replay.qki7We/transport-and-replay.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "verify-xz-replay.qki7We/transport-and-replay.stdout": [
+      6232,
+      "2f24fcc21aaa959878db1aadba78189fa6ae473dd9eb9bd56de6a6d609669a27"
+    ],
+    "pinned/configured-source-write-census.stderr": [
+      4059,
+      "c8e77a9f2e048ea010ca29f8f97a4527271bc981c1d9a72aa38e0ef191aa81c8"
+    ],
+    "pinned/configured-source-write-census.stdout": [
+      809,
+      "40e0b63f6c5d20d3c4aad0ddfb2429dcf7720a19ae83aa96eed85dcda1fab9e8"
+    ],
+    "pinned/configured-verify-xz-replay.stderr": [
+      3712,
+      "36df68f27246b49f4e28674cbcb05599fe6d84ca15f5eaa080b486d49b411543"
+    ],
+    "pinned/configured-verify-xz-replay.stdout": [
+      809,
+      "2f7cc9bff86c8626df781f4651b3ba96ad56eb31ffe9be4a2333b5f0b0223aa7"
+    ]
+  }
+}

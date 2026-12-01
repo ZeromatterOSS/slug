@@ -108,6 +108,20 @@ Source64 and 128 roots. Their 241,693,692 payload and 252,284,928 decoded TAR
 bytes also exceed the measured prefix's remaining write and decode budgets.
 Resolve verified offline input, terminal-root ownership and history admission.
 
+For an admitted sealed XZ replay, verify the current ordered source through its
+normal transport, SHA and EOF before extraction. The proof needs no second
+compressed file. Reserve decode scratch before committing to the replay and
+hold the charged sealed TAR through extraction. Feed it to the same parser and
+rooted writer, charging reads, attempts, decoded bytes and actual writes.
+Keep the sealed capture on a replay miss or unavailable scratch. This is
+Slug-native capture storage. Bazel `DownloadCache.findCacheValue` and Zabel
+`persisted_verified_download_cache.zig` are references for verification
+boundaries. The current source still determines authorization and freshness.
+The [XZ verification receipt][verify-xz-replay] counts five replays with
+169,263,416 source bytes read and zero compressed writes. With diagnostic
+history accounting and the original Source caps, the self-query now reaches
+rooted BCR Source writes before hitting 2 GiB.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -121,6 +135,7 @@ Resolve verified offline input, terminal-root ownership and history admission.
 [selector-error]: wp1225-select-no-match-error-2026-11-30.json
 [bootstrap-order]: wp1225-self-query-bootstrap-order-2026-11-30.json
 [self-crate-closure]: wp1225-self-query-crate-closure-2026-11-30.json
+[verify-xz-replay]: wp1225-verify-xz-replay-2026-11-30.json
 
 ## Compatibility and semantic owner
 
