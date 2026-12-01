@@ -1,0 +1,133 @@
+{
+  "base": "25295552e138a35b5b2998102dd964db2a1b97a2",
+  "prior": "wp1225-configured-detector-profile.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native detector retirement. Original pinned Git crate, nightly-2025-09-14 O3, 27-second work and 3-second cleanup. Native Archive progress stays serial. Sixteen workers are diagnostic.",
+  "contract": "One shared full structural key per live slot. Retire outgoing edges at a state transition and retain inactive targets while any incoming edge remains. Reuse free slots without renumbering surviving nodes. The ordered dirty roots and edges drive cycle reporting. Drop spare capacity on an empty idle check.",
+  "control": {
+    "exit": 101,
+    "failure": "An unrelated finished key renumbered the surviving parent from slot 1 to slot 0.",
+    "stdout": [
+      818,
+      "1c9c1fcb13667868397c9bcaa026d2a174ce8aa083dd72ce3ca0dde797761e64"
+    ]
+  },
+  "ordinary_o3": {
+    "slug_analysis_v2": {
+      "tests": [
+        "configured_analysis_cycle_detector::lifecycle_tests::compaction_preserves_live_cycles_and_replacement_is_not_poisoned",
+        "configured_analysis_cycle_detector::lifecycle_tests::finishing_one_node_preserves_other_live_slots",
+        "configured_analysis_cycle_detector::lifecycle_tests::overlapping_completed_requests_do_not_retain_history",
+        "configured_analysis_cycle_detector::lifecycle_tests::pending_replacement_keeps_incoming_dependency_but_retires_old_outgoing_edges"
+      ],
+      "exit": 0,
+      "stdout": [
+        616,
+        "3988f50c43014e6807d8de9ec7c86f3a6a37c730e599df61f5ae705f211b9b28"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "root_analysis": {
+      "tests": [
+        "combined_detector_preserves_bzl_cycle_diagnostics",
+        "legacy_alias_cycle_fails_and_same_graph_repair_recovers",
+        "observed_alias_cycle_repair_and_recurrence_use_the_same_graph",
+        "observed_analysis_preserves_typed_configuration_and_restore_lifecycle"
+      ],
+      "exit": 0,
+      "stdout": [
+        399,
+        "8c04433217037ebd59a703a1ab0a957d966daa9094b6b93bfc6ddbc9deac464e"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    },
+    "slug_core_v2": {
+      "tests": [
+        "runtime::dice::tests::cquery_command_tests::cquery_configuration_c0_c1_c0_projection_and_topology",
+        "runtime::dice::tests::cquery_command_tests::cquery_observed_cold_warm_events_and_epoch_reuse",
+        "runtime::dice::tests::cquery_command_tests::cquery_observed_compute_cancellation_discards_child_events_and_recovers"
+      ],
+      "exit": 0,
+      "stdout": [
+        459,
+        "6eab0b849fc2211d741ef9358fc126569f87acd75eb7a42dd63dab9630d7f012"
+      ],
+      "stderr": [
+        0,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ]
+    }
+  },
+  "subrule_fixture": {
+    "baseline": [
+      680,
+      "f2c350ecbe58cbff6cdd849b20cdeb3de913e3e26fdb654323d4ee69fe55fa6e"
+    ],
+    "candidate": [
+      680,
+      "9682492f8693d206da930454a0af8aa319bd913c9b6c066b7b8e06ea5532553b"
+    ],
+    "failure": "Both stop before the cycle check. The local bazel_tools override is rejected as the wrong builtin route kind."
+  },
+  "installed_o3": {
+    "profiles": {
+      "installed_repository_qualification": "3",
+      "slug": "3",
+      "slug_analysis_v2": "3",
+      "slug_core_v2": "3",
+      "slug_loading_v2": "3",
+      "slug_repository_helper_v2": "3",
+      "slug_workspace_v2": "3"
+    },
+    "sha256": "c63e1fc66f60af838f2727b013d357a75119510c0206091bf0b8ebd0c2cc9dd0",
+    "checks": [
+      "installed_selected_replay_survives_configured_writer_handoff",
+      "configured_completed_process_replays_with_source_dependencies",
+      "native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_cleanup"
+    ]
+  },
+  "pinned": {
+    "1": {
+      "exit": 101,
+      "elapsed_ms": 27365,
+      "configured_start_us": 12422346,
+      "adopted_crates": 47,
+      "provider_rows": 0,
+      "stage": "graph",
+      "stdout": [
+        809,
+        "46f939ef783dff55b180237cc8023e862b35426564d2abca5c021da8b4e530a8"
+      ],
+      "stderr": [
+        8719,
+        "5aaa700a134982d7ed976563e4a1e508d3264b36f4c0336c4408ddb34f97a004"
+      ],
+      "error": "SourceService(WorkDeadline)"
+    },
+    "16": {
+      "exit": 101,
+      "elapsed_ms": 27363,
+      "configured_start_us": 12532304,
+      "adopted_crates": 64,
+      "provider_rows": 0,
+      "stage": "graph",
+      "stdout": [
+        809,
+        "6a88ffea385d08777c991f3f7ce9e1f9dde370a759d667e18d54f38c4aed9886"
+      ],
+      "stderr": [
+        7886,
+        "4fa1b1e9e054541e985d2511a4440d120f5494027b497f4b141e8b3c0f906916"
+      ],
+      "error": "SourceService(WorkDeadline)"
+    }
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-detector-retirement.nZXEM3"
+}

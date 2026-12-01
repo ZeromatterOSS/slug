@@ -32,8 +32,9 @@ grows for distinct allocations. [Reference tables][reference-tables] admit
 scratch on first use of each descriptor and retain every ordinal. The [configured
 census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
 DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
-[configured detector profile][detector-profile] locates repeated node
-retirement work. A [stopped-prefix trace][source-cutoff]
+[configured detector profile][detector-profile] led to [stable slot
+retirement][detector-retirement], qualified through both key families.
+A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
 [Launch deadline][launch-deadline] records a typed Source refusal when less
@@ -42,7 +43,9 @@ than one whole wire millisecond remains.
 single frozen owner. [Image capture][sealed-image-copy] reuses the digest
 of an exact sealed Archive member while copying all bytes. The pinned Git
 `CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
-Complete it before timing cold startup and retained-daemon commands separately.
+The latest O3 replays reach the graph deadline with 47 of 76 required crates
+by default and 64 with 16 diagnostic workers. Complete parity before timing
+cold startup and retained-daemon commands separately.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -210,6 +213,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [archive-offsets]: wp1225-archive-input-offsets.json
 [launch-deadline]: wp1225-native-launch-deadline.json
 [detector-profile]: wp1225-configured-detector-profile.json
+[detector-retirement]: wp1225-configured-detector-retirement.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

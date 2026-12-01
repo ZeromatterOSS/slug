@@ -19,8 +19,8 @@ use dice::UserCycleDetector;
 use dice::UserCycleDetectorGuard;
 use dupe::Dupe;
 use slug_loading_v2::bzl_load_cycle_detector;
-use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
+use starlark_map::unordered_map::UnorderedMap;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -88,7 +88,7 @@ impl fmt::Display for ConfiguredAnalysisCycle {
 }
 
 pub(crate) struct ConfiguredAnalysisCycleGuard {
-    key: CycleNode,
+    key: Arc<CycleNode>,
     sender: mpsc::UnboundedSender<Event>,
     receiver: Mutex<Option<oneshot::Receiver<DetectedCycle>>>,
 }
@@ -117,7 +117,7 @@ impl ConfiguredAnalysisCycleGuard {
 impl UserCycleDetectorGuard for ConfiguredAnalysisCycleGuard {
     fn add_edge(&self, key: &DynKey) {
         if let Some(child) = cycle_node(key) {
-            let _ignored = self.sender.send(Event::Edge(self.key.clone(), child));
+            let _ignored = self.sender.send(Event::Edge(self.key.dupe(), child));
         }
     }
 
@@ -165,8 +165,9 @@ impl ConfiguredAnalysisCycleDetector {
     }
 
     fn start(&self, key: CycleNode) -> Arc<ConfiguredAnalysisCycleGuard> {
+        let key = Arc::new(key);
         let (sender, receiver) = oneshot::channel();
-        let _ignored = self.sender.send(Event::Started(key.clone(), sender));
+        let _ignored = self.sender.send(Event::Started(key.dupe(), sender));
         Arc::new(ConfiguredAnalysisCycleGuard {
             key,
             sender: self.sender.clone(),
@@ -212,14 +213,13 @@ fn cycle_node(key: &DynKey) -> Option<CycleNode> {
 }
 
 enum Event {
-    Started(CycleNode, oneshot::Sender<DetectedCycle>),
+    Started(Arc<CycleNode>, oneshot::Sender<DetectedCycle>),
     Finished(CycleNode),
-    Edge(CycleNode, CycleNode),
+    Edge(Arc<CycleNode>, CycleNode),
 }
 
 enum NodeState {
     Known,
-    Finished,
     Cycle(DetectedCycle),
     Working {
         edges: SmallSet<u32>,
@@ -232,107 +232,173 @@ struct DetectedCycle {
     keys: Arc<[CycleNode]>,
 }
 
+struct Node {
+    key: Arc<CycleNode>,
+    state: NodeState,
+    incoming: u32,
+}
+
+enum Slot {
+    Live(Node),
+    Free(Option<u32>),
+}
+
 #[derive(Default)]
 struct DetectorState {
-    ids: SmallMap<CycleNode, u32>,
-    nodes: Vec<(CycleNode, NodeState)>,
+    // This table only resolves identities. Edges and dirty roots retain their
+    // insertion order for the cycle walk.
+    ids: UnorderedMap<Arc<CycleNode>, u32>,
+    nodes: Vec<Slot>,
+    free: Option<u32>,
     dirty: SmallSet<u32>,
 }
 
 impl DetectorState {
-    fn id(&mut self, key: &CycleNode) -> u32 {
-        if let Some(id) = self.ids.get(key) {
-            return *id;
-        }
-        let id = u32::try_from(self.nodes.len()).expect("too many configured cycle nodes");
-        self.ids.insert(key.clone(), id);
-        self.nodes.push((key.clone(), NodeState::Known));
+    fn insert_node(&mut self, key: Arc<CycleNode>) -> u32 {
+        let node = Slot::Live(Node {
+            key: key.dupe(),
+            state: NodeState::Known,
+            incoming: 0,
+        });
+        let id = if let Some(id) = self.free {
+            let Slot::Free(next) = std::mem::replace(&mut self.nodes[id as usize], node) else {
+                unreachable!("free list points to a live configured node");
+            };
+            self.free = next;
+            id
+        } else {
+            let id = u32::try_from(self.nodes.len()).expect("too many configured cycle nodes");
+            self.nodes.push(node);
+            id
+        };
+        self.ids.insert(key, id);
         id
+    }
+
+    fn node(&self, id: u32) -> &Node {
+        match &self.nodes[id as usize] {
+            Slot::Live(node) => node,
+            Slot::Free(_) => unreachable!("live configured edge points to a free slot"),
+        }
+    }
+
+    fn node_mut(&mut self, id: u32) -> &mut Node {
+        match &mut self.nodes[id as usize] {
+            Slot::Live(node) => node,
+            Slot::Free(_) => unreachable!("live configured edge points to a free slot"),
+        }
     }
 
     fn handle(&mut self, event: Event) {
         match event {
             Event::Started(key, sender) => {
-                let id = self.id(&key);
-                if let NodeState::Cycle(cycle) = &self.nodes[id as usize].1 {
+                let id = self
+                    .ids
+                    .get(key.as_ref())
+                    .copied()
+                    .unwrap_or_else(|| self.insert_node(key));
+                let node = self.node_mut(id);
+                if let NodeState::Cycle(cycle) = &node.state {
                     let _ignored = sender.send(cycle.clone());
                 } else {
-                    self.nodes[id as usize].1 = NodeState::Working {
-                        edges: SmallSet::new(),
-                        sender,
-                    };
+                    let previous = std::mem::replace(
+                        &mut node.state,
+                        NodeState::Working {
+                            edges: SmallSet::new(),
+                            sender,
+                        },
+                    );
+                    if let NodeState::Working { edges, .. } = previous {
+                        self.detach_edges(edges);
+                    }
                 }
             }
             Event::Finished(key) => {
                 if let Some(id) = self.ids.get(&key).copied() {
-                    self.nodes[id as usize].1 = NodeState::Finished;
-                    self.prune_finished();
+                    let previous =
+                        std::mem::replace(&mut self.node_mut(id).state, NodeState::Known);
+                    if let NodeState::Working { edges, .. } = previous {
+                        self.detach_edges(edges);
+                    }
+                    // Incoming edges still belong to the active parents. They
+                    // can already await a replacement of this computation.
+                    self.retire_if_unreferenced(id);
                 }
             }
             Event::Edge(from, to) => {
-                let from = self.id(&from);
-                let to = self.id(&to);
-                if let NodeState::Working { edges, .. } = &mut self.nodes[from as usize].1 {
-                    edges.insert(to);
-                    self.dirty.insert(from);
+                let Some(from) = self
+                    .ids
+                    .get(from.as_ref())
+                    .copied()
+                    .filter(|&id| self.working(id))
+                else {
+                    return;
+                };
+                let to = self
+                    .ids
+                    .get(&to)
+                    .copied()
+                    .unwrap_or_else(|| self.insert_node(Arc::new(to)));
+                let NodeState::Working { edges, .. } = &mut self.node_mut(from).state else {
+                    unreachable!("edge source is working");
+                };
+                if edges.insert(to) {
+                    let target = self.node_mut(to);
+                    target.incoming = target
+                        .incoming
+                        .checked_add(1)
+                        .expect("too many incoming edges");
                 }
+                self.dirty.insert(from);
             }
         }
     }
 
-    // A live-cache coordinator can serve continuously overlapping requests.
-    // Keep only active computations and their unresolved immediate targets;
-    // compaction also bounds storage when the graph never becomes fully idle.
-    fn prune_finished(&mut self) {
-        let mut referenced = SmallSet::new();
-        for (_, state) in &self.nodes {
-            if let NodeState::Working { edges, .. } = state {
-                referenced.extend(edges.iter().copied());
-            }
+    fn detach_edges(&mut self, edges: SmallSet<u32>) {
+        for child in edges {
+            let node = self.node_mut(child);
+            node.incoming = node
+                .incoming
+                .checked_sub(1)
+                .expect("edge owns one incoming count");
+            self.retire_if_unreferenced(child);
         }
-        let mut remap = SmallMap::new();
-        for (old, (_, state)) in self.nodes.iter().enumerate() {
-            let retain = match state {
-                NodeState::Working { .. } | NodeState::Cycle(_) => true,
-                NodeState::Known => referenced.contains(&(old as u32)),
-                NodeState::Finished => referenced.contains(&(old as u32)),
+    }
+
+    fn retire_if_unreferenced(&mut self, id: u32) {
+        let slot = &mut self.nodes[id as usize];
+        if matches!(
+            slot,
+            Slot::Live(Node {
+                state: NodeState::Known,
+                incoming: 0,
+                ..
+            })
+        ) {
+            let Slot::Live(node) = std::mem::replace(slot, Slot::Free(self.free)) else {
+                unreachable!("retiring a live configured slot");
             };
-            if retain {
-                remap.insert(old as u32, remap.len() as u32);
-            }
+            self.ids.remove(node.key.as_ref());
+            self.dirty.shift_remove(&id);
+            self.free = Some(id);
         }
-        let old_nodes = std::mem::take(&mut self.nodes);
-        self.ids.clear();
-        for (old, (key, mut state)) in old_nodes.into_iter().enumerate() {
-            let Some(new) = remap.get(&(old as u32)).copied() else {
-                continue;
-            };
-            if matches!(state, NodeState::Finished) {
-                // This placeholder belongs to a still-active parent's logical
-                // dependency, which may already await a cancelled replacement.
-                state = NodeState::Known;
-            }
-            if let NodeState::Working { edges, .. } = &mut state {
-                *edges = edges
-                    .iter()
-                    .filter_map(|id| remap.get(id).copied())
-                    .collect();
-            }
-            self.ids.insert(key.clone(), new);
-            self.nodes.push((key, state));
-        }
-        self.dirty = self
-            .dirty
-            .iter()
-            .filter_map(|id| remap.get(id).copied())
-            .collect();
     }
 
     fn working(&self, id: u32) -> bool {
-        matches!(self.nodes[id as usize].1, NodeState::Working { .. })
+        matches!(
+            self.nodes[id as usize],
+            Slot::Live(Node {
+                state: NodeState::Working { .. },
+                ..
+            })
+        )
     }
 
     fn check(&mut self) {
+        if self.ids.is_empty() {
+            *self = Self::default();
+            return;
+        }
         let roots = std::mem::take(&mut self.dirty);
         let mut visited = SmallSet::new();
         for root in roots {
@@ -364,11 +430,10 @@ impl DetectorState {
         }
         active.insert(node);
         stack.push(node);
-        let edges = match &self.nodes[node as usize].1 {
-            NodeState::Working { edges, .. } => edges.iter().copied().collect::<Vec<_>>(),
-            _ => Vec::new(),
+        let NodeState::Working { edges, .. } = &self.node(node).state else {
+            unreachable!("cycle walk visits a working node");
         };
-        for child in edges {
+        for &child in edges {
             if let Some(cycle) = self.find(child, visited, active, stack) {
                 return Some(cycle);
             }
@@ -382,15 +447,16 @@ impl DetectorState {
         let cycle = DetectedCycle {
             keys: ids
                 .iter()
-                .map(|id| self.nodes[*id as usize].0.clone())
+                .map(|id| self.node(*id).key.as_ref().clone())
                 .collect(),
         };
         for id in ids {
             let state = std::mem::replace(
-                &mut self.nodes[id as usize].1,
+                &mut self.node_mut(id).state,
                 NodeState::Cycle(cycle.clone()),
             );
-            if let NodeState::Working { sender, .. } = state {
+            if let NodeState::Working { edges, sender } = state {
+                self.detach_edges(edges);
                 let _ignored = sender.send(cycle.clone());
             }
         }
@@ -416,26 +482,64 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn finishing_one_node_preserves_other_live_slots() {
+        let mut state = DetectorState::default();
+        let retired = node("retired");
+        let parent = node("parent");
+        let child = node("child");
+        let (sender, _retired_receiver) = oneshot::channel();
+        state.handle(Event::Started(Arc::new(retired.clone()), sender));
+        let (sender, _parent_receiver) = oneshot::channel();
+        state.handle(Event::Started(Arc::new(parent.clone()), sender));
+        state.handle(Event::Edge(Arc::new(parent.clone()), child.clone()));
+        state.handle(Event::Edge(Arc::new(parent.clone()), child.clone()));
+        state.handle(Event::Edge(Arc::new(retired.clone()), retired.clone()));
+        state.handle(Event::Edge(Arc::new(retired.clone()), child.clone()));
+        let parent_id = state.ids[&parent];
+        let child_id = state.ids[&child];
+        let retired_id = state.ids[&retired];
+        let queued = Arc::new(retired.clone());
+        state.handle(Event::Finished(retired));
+        assert_eq!(state.ids.get(&parent), Some(&parent_id));
+        assert_eq!(state.ids.get(&child), Some(&child_id));
+        assert_eq!(state.node(child_id).incoming, 1);
+        assert!(!state.dirty.contains(&retired_id));
+
+        let replacement = node("replacement");
+        let (sender, _receiver) = oneshot::channel();
+        state.handle(Event::Started(Arc::new(replacement.clone()), sender));
+        assert_eq!(state.ids[&replacement], retired_id);
+        let ignored = node("ignored");
+        state.handle(Event::Edge(queued, ignored.clone()));
+        assert!(!state.ids.contains_key(&ignored));
+        state.handle(Event::Finished(parent));
+        assert_eq!(state.ids.len(), 1);
+        state.handle(Event::Finished(replacement));
+        assert!(state.ids.is_empty());
+    }
+
+    #[test]
     fn overlapping_completed_requests_do_not_retain_history() {
         let mut state = DetectorState::default();
         let anchor = node("anchor");
         let (sender, _anchor_receiver) = oneshot::channel();
-        state.handle(Event::Started(anchor.clone(), sender));
+        state.handle(Event::Started(Arc::new(anchor.clone()), sender));
         for index in 0..1000 {
             let current = node(&format!("request{index}"));
             let missing = node(&format!("target{index}"));
             let (sender, _receiver) = oneshot::channel();
-            state.handle(Event::Started(current.clone(), sender));
-            state.handle(Event::Edge(current.clone(), missing));
+            state.handle(Event::Started(Arc::new(current.clone()), sender));
+            state.handle(Event::Edge(Arc::new(current.clone()), missing));
             state.handle(Event::Finished(current));
-            assert_eq!(state.nodes.len(), 1);
+            assert_eq!(state.nodes.len(), 3);
             assert_eq!(state.ids.len(), 1);
             assert!(state.dirty.len() <= 1);
         }
         state.handle(Event::Finished(anchor));
-        assert!(state.nodes.is_empty());
         assert!(state.ids.is_empty());
         assert!(state.dirty.is_empty());
+        state.check();
+        assert_eq!(state.nodes.capacity(), 0);
     }
 
     #[tokio::test]
@@ -445,30 +549,32 @@ mod lifecycle_tests {
         let target = node("target");
         let retired_dependency = node("retired_dependency");
         let (sender, mut parent_receiver) = oneshot::channel();
-        state.handle(Event::Started(parent.clone(), sender));
+        state.handle(Event::Started(Arc::new(parent.clone()), sender));
         let (sender, _old_receiver) = oneshot::channel();
-        state.handle(Event::Started(target.clone(), sender));
-        state.handle(Event::Edge(parent.clone(), target.clone()));
-        state.handle(Event::Edge(target.clone(), retired_dependency));
+        state.handle(Event::Started(Arc::new(target.clone()), sender));
+        state.handle(Event::Edge(Arc::new(parent.clone()), target.clone()));
+        state.handle(Event::Edge(Arc::new(target.clone()), retired_dependency));
         state.handle(Event::Finished(target.clone()));
-        assert_eq!(state.nodes.len(), 2);
+        assert_eq!(state.ids.len(), 2);
         state.check();
         assert!(matches!(
             parent_receiver.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
         let (sender, replacement_receiver) = oneshot::channel();
-        state.handle(Event::Started(target.clone(), sender));
-        state.handle(Event::Edge(target.clone(), parent.clone()));
+        state.handle(Event::Started(Arc::new(target.clone()), sender));
+        state.handle(Event::Edge(Arc::new(target.clone()), parent.clone()));
         state.check();
         for receiver in [parent_receiver, replacement_receiver] {
             let cycle = receiver.await.unwrap();
             assert_eq!(cycle.keys.len(), 2);
-            assert!(cycle.keys.contains(&parent) && cycle.keys.contains(&target));
+            // The intervening check consumed the earlier roots. The replacement
+            // supplies the next dirty root and anchors this cycle at target.
+            assert_eq!(cycle.keys.as_ref(), &[target.clone(), parent.clone()]);
         }
         state.handle(Event::Finished(target));
         state.handle(Event::Finished(parent));
-        assert!(state.nodes.is_empty());
+        assert!(state.ids.is_empty());
     }
 
     #[tokio::test]
@@ -478,13 +584,13 @@ mod lifecycle_tests {
         let b = node("b");
         let removed = node("removed");
         let (sender, _receiver) = oneshot::channel();
-        state.handle(Event::Started(removed.clone(), sender));
+        state.handle(Event::Started(Arc::new(removed.clone()), sender));
         let (sender, receiver_a) = oneshot::channel();
-        state.handle(Event::Started(a.clone(), sender));
-        state.handle(Event::Edge(a.clone(), b.clone()));
+        state.handle(Event::Started(Arc::new(a.clone()), sender));
+        state.handle(Event::Edge(Arc::new(a.clone()), b.clone()));
         let (sender, receiver_b) = oneshot::channel();
-        state.handle(Event::Started(b.clone(), sender));
-        state.handle(Event::Edge(b.clone(), a.clone()));
+        state.handle(Event::Started(Arc::new(b.clone()), sender));
+        state.handle(Event::Edge(Arc::new(b.clone()), a.clone()));
         state.handle(Event::Finished(removed));
         state.check();
         for receiver in [receiver_a, receiver_b] {
@@ -494,15 +600,15 @@ mod lifecycle_tests {
         }
         state.handle(Event::Finished(a.clone()));
         state.handle(Event::Finished(b));
-        assert!(state.nodes.is_empty());
+        assert!(state.ids.is_empty());
         let (sender, mut replacement) = oneshot::channel();
-        state.handle(Event::Started(a.clone(), sender));
+        state.handle(Event::Started(Arc::new(a.clone()), sender));
         state.check();
         assert!(matches!(
             replacement.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
         state.handle(Event::Finished(a));
-        assert!(state.nodes.is_empty());
+        assert!(state.ids.is_empty());
     }
 }

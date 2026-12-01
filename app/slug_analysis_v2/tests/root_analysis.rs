@@ -1096,18 +1096,29 @@ async fn combined_detector_preserves_bzl_cycle_diagnostics() {
     assert!(error.contains("//rules:other.bzl"), "{error}");
 }
 
+fn alias_cycle_epoch(repaired: bool) -> PathObservationEpoch {
+    let (source, generation) = if repaired {
+        (
+            "load(\"//rules:defs.bzl\", \"leaf\")\nleaf(name = \"good\")\nalias(name = \"a\", actual = \":good\")\n",
+            43,
+        )
+    } else {
+        (
+            "alias(name = \"a\", actual = \":b\")\nalias(name = \"b\", actual = \":a\")\n",
+            42,
+        )
+    };
+    let mut epoch = EpochBuilder::base("cycle-", &[], generation);
+    epoch.file("/workspace/BUILD.bazel", source, generation);
+    epoch.build()
+}
+
 #[tokio::test]
 async fn legacy_alias_cycle_fails_and_same_graph_repair_recovers() {
     let dice = fixture_dice();
     let tracker = Arc::new(AnalysisTracker::default());
-    let mut cycle = EpochBuilder::base("cycle-", &[], 42);
-    cycle.file(
-        "/workspace/BUILD.bazel",
-        "alias(name = \"a\", actual = \":b\")\nalias(name = \"b\", actual = \":a\")\n",
-        42,
-    );
     let key = ConfiguredNodeAnalysisKey::new(workspace(), configured("@@//:a")).unwrap();
-    let cycle = cycle.build();
+    let cycle = alias_cycle_epoch(false);
     let mut cancelled = transaction(&dice, cycle.dupe(), tracker.dupe()).await;
     let mut future = Box::pin(cancelled.compute(&key));
     std::future::poll_fn(|context| {
@@ -1131,13 +1142,7 @@ async fn legacy_alias_cycle_fails_and_same_graph_repair_recovers() {
             .contains("configured alias cycle")
     );
 
-    let mut repaired = EpochBuilder::base("cycle-", &[], 43);
-    repaired.file(
-        "/workspace/BUILD.bazel",
-        "load(\"//rules:defs.bzl\", \"leaf\")\nleaf(name = \"good\")\nalias(name = \"a\", actual = \":good\")\n",
-        43,
-    );
-    let mut repaired_transaction = transaction(&dice, repaired.build(), tracker).await;
+    let mut repaired_transaction = transaction(&dice, alias_cycle_epoch(true), tracker).await;
     let result = repaired_transaction.compute(&key).await.unwrap();
     let AnalysisPreparationOutcome::Complete(result) = result else {
         panic!("repaired alias returned Need");
@@ -1146,6 +1151,35 @@ async fn legacy_alias_cycle_fails_and_same_graph_repair_recovers() {
         result.as_ref().as_ref().unwrap().kind(),
         &ConfiguredNodeKind::Alias
     );
+}
+
+#[tokio::test]
+async fn observed_alias_cycle_repair_and_recurrence_use_the_same_graph() {
+    let dice = fixture_dice();
+    let tracker = Arc::new(AnalysisTracker::default());
+    for repaired in [false, true, false] {
+        let mut transaction = transaction(&dice, alias_cycle_epoch(repaired), tracker.dupe()).await;
+        let key = observed_key(&mut transaction, "@@//:a").await;
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_secs(5), transaction.compute(&key))
+                .await
+                .expect("observed alias analysis must complete")
+                .unwrap();
+        let AnalysisPreparationOutcome::Complete(Ok(result)) = outcome else {
+            panic!("expected semantic alias analysis: {outcome:?}");
+        };
+        let result = result.as_ref().as_ref();
+        if repaired {
+            assert_eq!(result.unwrap().kind(), &ConfiguredNodeKind::Alias);
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("configured alias cycle"), "{error}");
+            assert!(
+                error.contains("@@//:a") && error.contains("@@//:b"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
