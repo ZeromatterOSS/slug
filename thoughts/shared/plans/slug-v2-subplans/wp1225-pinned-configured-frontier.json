@@ -1,0 +1,110 @@
+{
+  "base": "29a6ce0c3fab77952b799902dbf4938be82674bb",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "prior": "wp1225-pinned-operation-upper-growth.json",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Stage 16 local Git mirror. Original source, 27-second work clock, 3-second cleanup and native banks. Record a stopped prefix and a Bazel provider reference.",
+  "slug": {
+    "profile": "Locked nightly-2025-09-14 release opt_level 3 with test-only counters",
+    "columns": [
+      "attempts",
+      "wall_ns"
+    ],
+    "measurement": "From root computation entry through result classification and retry sealing. The last row includes a dropped root at the work deadline.",
+    "rows": {
+      "lstat": [
+        268,
+        596991188
+      ],
+      "other_single_path": [
+        108,
+        269899772
+      ],
+      "multiple_path": [
+        296,
+        2957735027
+      ],
+      "materialization": [
+        87,
+        1059799509
+      ],
+      "workspace_operation": [
+        207,
+        2377176984
+      ],
+      "workspace_reservation": [
+        72,
+        1284606070
+      ],
+      "selected_process": [
+        0,
+        0
+      ],
+      "mixed_path": [
+        5,
+        14774965
+      ],
+      "other": [
+        13,
+        22659427
+      ],
+      "terminal": [
+        0,
+        0
+      ],
+      "aborted_or_internal_error": [
+        1,
+        60292106
+      ]
+    },
+    "terminal": "SourceService(WorkDeadline)",
+    "backing_refusal": null,
+    "retained_refusal": null
+  },
+  "bazel_reference": {
+    "version": "9.2.0",
+    "owner": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+    "name": "sorted_vector_map",
+    "type": "rlib",
+    "edition": "2024",
+    "root_short_path": "../rules_rust++crate+slug_crates__sorted_vector_map-0.2.1/src/lib.rs",
+    "output_short_path": "../rules_rust++crate+slug_crates__sorted_vector_map-0.2.1/libsorted_vector_map-1993384163.rlib",
+    "direct_crate_owners": [
+      "@@rules_rust++crate+slug_crates__itertools-0.15.0//:itertools",
+      "@@rules_rust++crate+slug_crates__quickcheck-1.1.0//:quickcheck"
+    ],
+    "data_short_paths": []
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-graph-frontier.rWPZkU",
+  "raw": {
+    "trace/stage16/phase-target-16.json": [
+      750,
+      "e3d097bb6472e75deedd91593b30da11c6d46955e450c73fba7996f0fafff8d9"
+    ],
+    "trace/stage16/phase-target-16.stderr": [
+      3766,
+      "28c876c01ef8ba191d6fef6aad746c95d136c59b83561e440eca1951b5315ae7"
+    ],
+    "trace/build.tail": [
+      1309,
+      "838a033cdf560a58121c2c91da1543fb110a670b479a0d4cf7ddde5b36a78ef7"
+    ],
+    "bazel-provider.stdout": [
+      533,
+      "e3a3300134658c9b2a7b978483b0a382f96a3872f5f4aa6a4a615b046bb94b25"
+    ],
+    "bazel-provider.stderr": [
+      1222,
+      "67d7fbb9f3beb67bf68c8d456bda878eb7bf7f0bcc620b72c5b0f28317f353e3"
+    ],
+    "cquery-format.bzl": [
+      877,
+      "55a02be9e72fe3ce20739888ef7157db6f7d995463e5fee2d4456942390c0818"
+    ],
+    "instrument.py": [
+      4351,
+      "509fe713e3f8a6b3fa4dea06d4cd0ef6b8c7ff74edf9fbeb01f3c0bf704c31d8"
+    ]
+  }
+}
