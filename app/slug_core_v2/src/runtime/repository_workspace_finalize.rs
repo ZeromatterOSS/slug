@@ -8,6 +8,7 @@ use super::super::super::mount_lease::launch::FinalizeLaunch;
 use super::super::super::mount_lease::readonly::FinalizedRepositoryView;
 use super::super::super::mount_lease::readonly::ReadOnlyMountClone;
 use super::super::super::mount_lease::readonly_quota::PendingReadOnlyCompaction;
+use super::super::super::mount_lease::selected_runtime_volume::archive_overlay::commit_layered_archive;
 use super::super::super::mount_lease::selected_runtime_volume::archive_overlay::seal_bound_archive;
 use super::super::super::process_owner;
 use super::super::super::process_owner::ReapedCapture;
@@ -149,7 +150,9 @@ impl RepositoryWorkspaceCommand {
                 active,
             )
             .await?;
-            return admission.complete_seal(pending, active, |_, _| Ok(()));
+            return admission.complete_seal(pending, active, |sealed, pending| {
+                commit_layered_archive(sealed.root(), pending, scope, active)
+            });
         }
         let launch = FinalizeLaunch::new(admission, active)?;
         let finalized = process_owner::run(launch, launcher.platform()?, active).await?;

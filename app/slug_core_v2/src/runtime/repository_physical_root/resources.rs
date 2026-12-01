@@ -476,17 +476,37 @@ impl RepositoryRootBacking {
         &self,
         proof: &super::mount_lease::readonly_quota::VerifiedReadOnlyCompaction<'_>,
     ) -> Result<(), PhysicalRootError> {
+        self.freeze_bound_archive(proof.class(), false, |identity, reservation| {
+            proof.matches_binding(self, identity, reservation)
+        })
+    }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn freeze_layered_archive(
+        &self,
+        proof: &super::mount_lease::selected_runtime_volume::archive_overlay::VerifiedLayeredArchiveFreeze<'_>,
+    ) -> Result<(), PhysicalRootError> {
+        self.freeze_bound_archive(proof.class(), true, |identity, reservation| {
+            proof.matches_binding(self, identity, reservation)
+        })
+    }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn freeze_bound_archive(
+        &self,
+        class: FrozenArchiveQuota,
+        layered: bool,
+        matches: impl FnOnce(RootIdentity, &Arc<RepositoryWorkspaceReservation>) -> bool,
+    ) -> Result<(), PhysicalRootError> {
         let mut state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
         let (identity, reservation) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
         if state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
             || state.source_binding.is_some()
             || state.credit.slots.backing != ARCHIVE_BYTES
-            || !proof.matches_binding(self, *identity, reservation)
+            || self._archive_lower.is_some() != layered
+            || !matches(*identity, reservation)
         {
             return Err(PhysicalRootError::Backing);
         }
-        let class = proof.class();
         let delta = ARCHIVE_BYTES
             .checked_sub(class.bytes())
             .ok_or(PhysicalRootError::Resource)?;

@@ -182,6 +182,7 @@ fn selected_runtime_setup_cannot_request_a_payload_or_mirror_its_root() {
     for mode in [
         RunMode::InitializeSelectedRuntime,
         RunMode::FinalizeSelectedRuntime,
+        RunMode::FinalizeProjectedArchiveLower,
         RunMode::AttachSelectedWorkspace,
     ] {
         let mut p = plan();

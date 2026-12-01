@@ -330,9 +330,7 @@ impl Fixture {
             bank,
             retained_baseline,
             runtime,
-            source_quota: if overlay {
-                ARCHIVE
-            } else if large {
+            source_quota: if !overlay && large {
                 SEALED_MEDIUM_ARCHIVE
             } else {
                 SEALED_TINY_ARCHIVE

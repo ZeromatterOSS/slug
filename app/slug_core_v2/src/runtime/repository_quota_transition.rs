@@ -11,6 +11,20 @@ pub(in crate::runtime::repository_physical_root) struct QuotaFacts {
     pub allocated: u64,
     pub used_inodes: u64,
 }
+impl QuotaFacts {
+    pub(super) fn transition_words(self, after: Self) -> [u64; 8] {
+        [
+            self.bytes,
+            self.inodes,
+            self.allocated,
+            self.used_inodes,
+            after.bytes,
+            after.inodes,
+            after.allocated,
+            after.used_inodes,
+        ]
+    }
+}
 fn facts(file: &File, mode: RepositoryWorkspaceMode) -> Result<QuotaFacts, PhysicalRootError> {
     facts_for_quota(file, quota(mode))
 }
@@ -82,18 +96,7 @@ impl LayeredProcessQuota {
         (self.after.bytes, self.after.inodes)
     }
     pub(super) fn attestation(&self) -> [u64; 8] {
-        let before = self.before;
-        let after = self.after;
-        [
-            before.bytes,
-            before.inodes,
-            before.allocated,
-            before.used_inodes,
-            after.bytes,
-            after.inodes,
-            after.allocated,
-            after.used_inodes,
-        ]
+        self.before.transition_words(self.after)
     }
 
     pub(super) fn admit(

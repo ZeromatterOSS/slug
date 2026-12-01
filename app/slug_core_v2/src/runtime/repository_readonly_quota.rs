@@ -91,6 +91,15 @@ impl FrozenArchiveQuota {
             wide_inodes: facts.used_inodes > COMPACT_INODES,
         }
     }
+
+    pub(super) fn compact_facts(before: QuotaFacts) -> QuotaFacts {
+        let class = Self::select(before);
+        QuotaFacts {
+            bytes: class.bytes().min(before.bytes),
+            inodes: class.inodes().min(before.inodes),
+            ..before
+        }
+    }
 }
 
 /// Kernel setup only, with the same owning-namespace/attached-root checks as
@@ -102,15 +111,33 @@ pub(super) fn compact_attached(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    compact_attached_from(
+        root,
+        display,
+        quota(RepositoryWorkspaceMode::Archive),
+        resources,
+        scope,
+        active,
+    )
+}
+
+pub(super) fn compact_attached_from(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    expected: (u64, u64),
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
     check(scope, active)?;
     let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;
     check_writable(&root.file)?;
-    let before = facts_for_quota(&root.file, quota(RepositoryWorkspaceMode::Archive))?;
-    let class = FrozenArchiveQuota::select(before);
-    let (bytes, inodes) = class.quota();
+    let before = facts_for_quota(&root.file, expected)?;
+    let target = FrozenArchiveQuota::compact_facts(before);
+    let (bytes, inodes) = (target.bytes, target.inodes);
     // Even a full-size class must freeze the backing.
     let path = std::ffi::CString::new(display.as_os_str().as_bytes())
         .map_err(|_| MountLeaseError::AttachedRoot)?;
@@ -128,7 +155,7 @@ pub(super) fn compact_attached(
     {
         return Err(io::Error::last_os_error().into());
     }
-    let after = facts_for_quota(&root.file, class.quota())?;
+    let after = facts_for_quota(&root.file, (bytes, inodes))?;
     if identity(&root.file)? != before_id
         || before.allocated != after.allocated
         || before.used_inodes != after.used_inodes

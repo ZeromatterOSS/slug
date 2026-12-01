@@ -15,6 +15,7 @@ pub(in crate::runtime::repository_physical_root) struct ArchiveOverlay {
     outcome: Option<archive::ArchiveProjectionOutcome>,
     lower_usage: quota::QuotaFacts,
     upper_quota: (u64, u64),
+    frozen_upper: Option<FrozenArchiveQuota>,
     retirement: RepositoryWorkspaceRetirementObserver,
     backing: Arc<RepositoryRootBacking>,
     mount_credit: Arc<ResourceCredit>,
@@ -175,6 +176,7 @@ impl SealedArchiveBacking {
 pub(in crate::runtime::repository_physical_root) struct SealedArchiveLower {
     projection: archive::FirstArchiveProjection,
     mount: SealedLower,
+    usage: quota::QuotaFacts,
     retirement: RepositoryWorkspaceRetirementObserver,
 }
 
@@ -205,6 +207,7 @@ impl SealedArchiveLower {
         let mut projection = None;
         let mut base = runtime.block_on(seal_layer(
             domain.borrow_namespace(),
+            true,
             scope,
             resources,
             retirement.clone(),
@@ -230,6 +233,7 @@ impl SealedArchiveLower {
                 _root_credit: Some(descriptors),
                 _retirement: base.retirement,
             },
+            usage: base.archive_lower_usage.ok_or(PhysicalRootError::Backing)?,
             retirement,
         };
         runtime.block_on(lower.compose(request.reservation().clone(), launcher, active))
@@ -431,6 +435,7 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
         outcome: None,
         lower_usage: pair.lower_usage,
         upper_quota: pair.upper_quota,
+        frozen_upper: None,
         retirement: retirement.clone(),
         backing: builder.backing.clone(),
         mount_credit: pair._credit,
@@ -454,7 +459,62 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     let pending = readonly::ReadOnlyMountClone::from_received_archive_overlay(mount)
         .map_err(PhysicalRootError::mount)?;
     builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(backing));
+    builder.frozen_archive_quota = sealed.frozen_upper;
     Ok(pending)
+}
+
+/// The closed sealed data root and its paired token are the only witnesses
+/// capable of reducing a layered upper's Archive debit.
+pub(in crate::runtime::repository_physical_root) struct VerifiedLayeredArchiveFreeze<'a> {
+    root: &'a RepositoryPhysicalRoot,
+    class: FrozenArchiveQuota,
+}
+
+impl VerifiedLayeredArchiveFreeze<'_> {
+    pub(in crate::runtime::repository_physical_root) fn class(&self) -> FrozenArchiveQuota {
+        self.class
+    }
+    pub(in crate::runtime::repository_physical_root) fn matches_binding(
+        &self,
+        backing: &RepositoryRootBacking,
+        identity: RootIdentity,
+        reservation: &Arc<RepositoryWorkspaceReservation>,
+    ) -> bool {
+        std::ptr::eq(backing, self.root.backing.as_ref())
+            && identity == self.root.identity
+            && Arc::ptr_eq(reservation, &self.root.reservation)
+    }
+}
+
+pub(in crate::runtime::repository_physical_root) fn commit_layered_archive(
+    root: &RepositoryPhysicalRoot,
+    pending: &readonly::ReadOnlyMountClone,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(), PhysicalRootError> {
+    let Some(class) = root.frozen_archive_quota else {
+        return Ok(());
+    };
+    root.check_origin(scope, active)?;
+    let upper = root
+        .archive_overlay
+        .as_ref()
+        .ok_or(PhysicalRootError::Mode)?;
+    if root.mode != RepositoryWorkspaceMode::Archive
+        || upper.quota != class.quota()
+        || upper.checked_view(&root.file)?.0 != root.identity
+        || !same_backing(pending.clone.detached, root.identity)
+        || upper.checked_view(&pending.clone.token)?.0 != pending.clone.detached
+        || !pending
+            .clone
+            .backing
+            .as_ref()
+            .is_some_and(|backing| Arc::ptr_eq(backing, &root.backing))
+    {
+        return Err(PhysicalRootError::Backing);
+    }
+    root.backing
+        .freeze_layered_archive(&VerifiedLayeredArchiveFreeze { root, class })
 }
 
 enum Transition {
@@ -502,6 +562,7 @@ struct ArchiveSetup {
     transition: Transition,
     upper: Option<Root>,
     view: Option<Root>,
+    seal: Option<(quota::QuotaFacts, quota::QuotaFacts)>,
     reservation: Arc<RepositoryWorkspaceReservation>,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
@@ -548,10 +609,26 @@ impl ArchiveSetup {
         // Two new attached descriptors can overlap the still-live old pair.
         // Detached clones have separate admission in attest_successor_mount.
         let overlap = resources.reserve(std::mem::size_of::<Self>(), 2, 0)?;
+        let seal = match &transition {
+            Transition::Existing {
+                prior,
+                process: None,
+            } => {
+                let before = quota::facts_for_quota(&prior.upper.file, prior.upper_quota)?;
+                let after = if prior.upper_quota == quota(RepositoryWorkspaceMode::Archive) {
+                    FrozenArchiveQuota::compact_facts(before)
+                } else {
+                    before
+                };
+                Some((before, after))
+            }
+            _ => None,
+        };
         Ok(Self {
             transition,
             upper: None,
             view: None,
+            seal,
             reservation,
             scope,
             resources,
@@ -564,6 +641,12 @@ impl ArchiveSetup {
 
     fn namespace_mount(&self) -> &AttachedMountClone {
         &self.transition.input().mount
+    }
+    fn upper_quota(&self) -> (u64, u64) {
+        self.seal.map_or_else(
+            || self.transition.upper_quota(),
+            |(_, after)| (after.bytes, after.inodes),
+        )
     }
 }
 
@@ -622,7 +705,12 @@ impl ProcessLaunch for ArchiveSetup {
             .map_err(PhysicalRootError::mount)
         };
         match &self.transition {
-            Transition::Compose { lower, .. } => send(wire::Kind::ArchiveLower, &lower.mount.root),
+            Transition::Compose { lower, .. } => {
+                let mut quota = wire::Frame::new(wire::Kind::ArchiveLowerQuota, *nonce, 0);
+                quota.words[..2].copy_from_slice(&[lower.usage.bytes, lower.usage.inodes]);
+                wire::send(socket, &quota, &[])?;
+                send(wire::Kind::ArchiveLower, &lower.mount.root)
+            }
             Transition::Existing { prior, process } => {
                 send(wire::Kind::Incoming, &prior.view)?;
                 if process.is_none() {
@@ -655,18 +743,22 @@ impl ProcessLaunch for ArchiveSetup {
         }
         let readonly =
             |file: &File| readonly::check_readonly(file).map_err(PhysicalRootError::mount);
-        let upper_quota = self.transition.upper_quota();
+        let upper_quota = self.upper_quota();
         match (&mut self.transition, kind) {
             (Transition::Compose { lower, renewed }, wire::Kind::ArchiveLower) if !*renewed => {
                 let root = &mut lower.mount.root;
+                let expected = (lower.usage.bytes, lower.usage.inodes);
                 if !same_backing(root.mount.attached, mount.attached)
-                    || backing_identity_for_quota(&file, SELECTED_RUNTIME_QUOTA)? != mount.attached
+                    || backing_identity_for_quota(&file, expected)? != mount.attached
                 {
                     return Err(PhysicalRootError::Backing);
                 }
-                readonly(&root.file)?;
-                readonly(&file)?;
-                readonly(&mount.token)?;
+                for descriptor in [&root.file, &file, &mount.token] {
+                    readonly(descriptor)?;
+                    if quota::facts_for_quota(descriptor, expected)? != lower.usage {
+                        return Err(PhysicalRootError::Backing);
+                    }
+                }
                 *root = Root { file, mount };
                 *renewed = true;
             }
@@ -700,6 +792,10 @@ impl ProcessLaunch for ArchiveSetup {
                                     .map_err(PhysicalRootError::mount)?;
                             } else {
                                 readonly(descriptor)?;
+                                let (_, after) = self.seal.ok_or(PhysicalRootError::Mode)?;
+                                if quota::facts_for_quota(descriptor, upper_quota)? != after {
+                                    return Err(PhysicalRootError::Backing);
+                                }
                             }
                         }
                     }
@@ -721,9 +817,11 @@ impl ProcessLaunch for ArchiveSetup {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError> {
-        if self.view.is_some()
-            || quota != self.transition.process().map(|facts| facts.attestation())
-        {
+        let expected = self
+            .seal
+            .map(|(before, after)| before.transition_words(after))
+            .or_else(|| self.transition.process().map(|facts| facts.attestation()));
+        if self.view.is_some() || quota != expected {
             return Err(PhysicalRootError::Mode);
         }
         let upper = self.upper.as_ref().ok_or(PhysicalRootError::Mode)?;
@@ -739,7 +837,7 @@ impl ProcessLaunch for ArchiveSetup {
             return Err(PhysicalRootError::Backing);
         }
         let sealed = self.mode() == RunMode::SealArchiveOverlay;
-        let upper_quota = self.transition.upper_quota();
+        let upper_quota = self.upper_quota();
         check_archive_overlay_quota(&file, &upper.file, upper_quota, sealed)
             .map_err(PhysicalRootError::mount)?;
         match &self.transition {
@@ -778,14 +876,27 @@ impl ProcessLaunch for ArchiveSetup {
         {
             return Err(PhysicalRootError::Snapshot);
         }
-        let upper_quota = self.transition.upper_quota();
+        let upper_quota = self.upper_quota();
+        if let Some((_, after)) = self.seal {
+            let upper = self.upper.as_ref().ok_or(PhysicalRootError::Mode)?;
+            let view = self.view.as_ref().ok_or(PhysicalRootError::Mode)?;
+            if quota::facts_for_quota(&upper.file, upper_quota)? != after {
+                return Err(PhysicalRootError::Backing);
+            }
+            check_archive_overlay_quota(&view.file, &upper.file, upper_quota, true)
+                .map_err(PhysicalRootError::mount)?;
+        }
+        let frozen_upper = self.seal.and_then(|(before, _)| {
+            ((before.bytes, before.inodes) == quota(RepositoryWorkspaceMode::Archive))
+                .then(|| FrozenArchiveQuota::select(before))
+        });
         let (lower, outcome, lower_usage, alias) = match self.transition {
             Transition::Compose {
                 lower,
                 renewed: true,
             } => {
                 let outcome = lower.projection.outcome();
-                let usage = quota::facts_for_quota(&lower.mount.root.file, SELECTED_RUNTIME_QUOTA)?;
+                let usage = lower.usage;
                 (Some(lower), Some(outcome), usage, None)
             }
             Transition::Compose { renewed: false, .. } => return Err(PhysicalRootError::Mode),
@@ -803,6 +914,7 @@ impl ProcessLaunch for ArchiveSetup {
                 outcome,
                 lower_usage,
                 upper_quota,
+                frozen_upper,
                 retirement: self.retirement,
                 backing: self.backing,
                 mount_credit: self.mount_credit,

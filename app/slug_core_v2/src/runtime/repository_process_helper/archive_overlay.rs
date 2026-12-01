@@ -19,14 +19,29 @@ pub(super) fn compose(
     scope: &Arc<SourceServiceScope>,
     deadline: Instant,
 ) -> Result<File> {
+    let (frame, _) = receive_frame(plan, Kind::ArchiveLowerQuota, 0, deadline)?;
+    let [bytes, inodes, 0, 0, 0, 0, 0, 0] = frame.words else {
+        return Err(invalid(STAGE));
+    };
+    let expected = (bytes, inodes);
     let lower = attach(
         receive(plan, Kind::ArchiveLower, 3, deadline)?,
         LOWER,
-        wire::SELECTED_RUNTIME_QUOTA,
+        expected,
         true,
         resources,
         scope,
     )?;
+    let facts = quota::facts_for_quota(&lower.file, expected).map_err(|_| invalid(STAGE))?;
+    let (bytes, inodes) = wire::SELECTED_RUNTIME_QUOTA;
+    if FrozenArchiveQuota::compact_facts(quota::QuotaFacts {
+        bytes,
+        inodes,
+        ..facts
+    }) != facts
+    {
+        return Err(invalid(STAGE));
+    }
     create(UPPER)?;
     checked(STAGE, unsafe {
         libc::mount(
@@ -98,7 +113,7 @@ pub(super) fn seal(
     )?;
     check_archive_overlay_quota(view, &upper.file, expected, false)
         .map_err(|e| native(STAGE, e))?;
-    for path in [&*plan.display, UPPER] {
+    let freeze = |path: &CStr| {
         scope.check().map_err(|_| invalid(STAGE))?;
         checked(STAGE, unsafe {
             libc::mount(
@@ -108,9 +123,23 @@ pub(super) fn seal(
                 FLAGS | libc::MS_REMOUNT | libc::MS_RDONLY,
                 std::ptr::null(),
             )
-        })?;
-    }
-    check_archive_overlay_quota(view, &upper.file, expected, true).map_err(|e| native(STAGE, e))?;
+        })
+    };
+    freeze(&plan.display)?;
+    let (before, after) = if expected == quota(RepositoryWorkspaceMode::Archive) {
+        readonly_quota::compact_attached(&upper, path(UPPER), resources, scope, &|| true)
+            .map_err(|e| native(STAGE, e))?
+    } else {
+        let before = quota::facts_for_quota(&upper.file, expected).map_err(|_| invalid(STAGE))?;
+        freeze(UPPER)?;
+        let after = quota::facts_for_quota(&upper.file, expected).map_err(|_| invalid(STAGE))?;
+        if before != after {
+            return Err(invalid(STAGE));
+        }
+        (before, after)
+    };
+    check_archive_overlay_quota(view, &upper.file, (after.bytes, after.inodes), true)
+        .map_err(|e| native(STAGE, e))?;
     send_layer(
         plan,
         Kind::ArchiveUpper,
@@ -118,7 +147,8 @@ pub(super) fn seal(
         UPPER,
         resources,
         scope,
-    )
+    )?;
+    send(plan, Kind::Quota, before.transition_words(after), &[])
 }
 
 pub(super) fn prepare_process(

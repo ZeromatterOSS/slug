@@ -286,11 +286,18 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     }
     let compact_quota = if matches!(
         plan.mode,
-        RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive
+        RunMode::FinalizeArchive
+            | RunMode::FinalizeSourceArchive
+            | RunMode::FinalizeProjectedArchiveLower
     ) {
-        let (before, after) = readonly_quota::compact_attached(
+        let (before, after) = readonly_quota::compact_attached_from(
             attached.as_ref().ok_or_else(|| invalid(6))?,
             Path::new(plan.display.to_str().map_err(|_| invalid(6))?),
+            if plan.mode == RunMode::FinalizeProjectedArchiveLower {
+                wire::SELECTED_RUNTIME_QUOTA
+            } else {
+                quota(RepositoryWorkspaceMode::Archive)
+            },
             &resources,
             &scope,
             &|| true,

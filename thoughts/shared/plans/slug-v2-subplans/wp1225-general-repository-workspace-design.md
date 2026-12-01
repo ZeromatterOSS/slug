@@ -173,8 +173,9 @@ read-only view across two Executes. The [Process backing proof][layered-process-
 charges the sealed lower first and contracts the same writable upper to the
 remaining bytes and inodes. The [rolling Execute proof][layered-rolling-execute]
 binds the contraction to full Process64 admission and accepts later effects on
-the same root. Verify backing fit before selecting the route and rerunning the
-configured self-query.
+the same root. [Layered compaction][layered-backing-fit] fits two pinned Rustc
+views within a 5.25 GiB bank. The sealed lower uses 1 GiB and the small sealed
+upper uses 8 MiB. Select the route and verify the configured workload's fit.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -202,6 +203,7 @@ configured self-query.
 [layered-terminal]: wp1225-layered-terminal-2026-11-30.json
 [layered-process-quota]: wp1225-layered-process-quota-2026-11-30.json
 [layered-rolling-execute]: wp1225-layered-rolling-execute-2026-11-30.json
+[layered-backing-fit]: wp1225-layered-backing-fit-2026-11-30.json
 
 ## Compatibility and semantic owner
 

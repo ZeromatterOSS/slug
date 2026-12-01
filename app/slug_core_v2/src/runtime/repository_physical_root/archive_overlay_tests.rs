@@ -272,6 +272,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         prefix,
         format,
     );
+    let lower_debit = if rustc.is_some() { 1 << 30 } else { 8 << 20 };
+    assert_eq!(lower.usage.bytes, lower_debit);
     let sealed_io = RootIo::new(&lower.mount.root.file, limits).unwrap();
     let metadata = sealed_io.lstat(entry).unwrap();
     assert!(metadata.st_size > 0 && metadata.st_size <= 1024 * 1024);
@@ -303,7 +305,10 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         );
         // The blank uppers still have the same capacity and usage.
         assert!(check_archive_overlay_backing(&first.view.file, &peer.upper.file, false).is_err());
-        assert_eq!(resources.snapshot().backing_bytes, 3 * ARCHIVE_BYTES);
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            lower_debit + 2 * ARCHIVE_BYTES
+        );
         let file = entry;
         RootIo::new(&first.view.file, limits)
             .unwrap()
@@ -342,7 +347,10 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             assert_eq!(error.raw_os_error(), Some(libc::EROFS));
         }
         drop((old_view, old_upper, aliases, sealed));
-        assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            lower_debit + ARCHIVE_BYTES
+        );
         readonly::check_writable(&peer.view.file).unwrap();
         assert_eq!(read(&peer.view.file), body);
 
@@ -357,7 +365,10 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let result = peer.seal(launcher, &|| true).await;
         assert!(matches!(result, Err(PhysicalRootError::Io(error))
             if error.to_string() == format!("repository helper stage 24 errno {}", libc::EBUSY)));
-        assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            lower_debit + ARCHIVE_BYTES
+        );
         drop((writer, writer_credit, backing));
     });
     let _drained = runtime
@@ -395,7 +406,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+        RepositoryRootResourceLimits::new(512 << 20, 512, (5 << 30) + (256 << 20)).unwrap(),
     )
     .unwrap();
     let work = Instant::now() + Duration::from_secs(27);
@@ -617,6 +628,10 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .unwrap();
     assert_eq!(sealed.request().as_ref(), terminal.as_ref());
     assert_eq!(sealed.root().reservation(), first.reservation());
+    assert_eq!(
+        sealed.root().frozen_archive_quota(),
+        Some(FrozenArchiveQuota::TINY)
+    );
     let mut reader = sealed.root().open_member(entry, &scope, &|| true).unwrap();
     materializer
         .adopt_workspace(
@@ -651,7 +666,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     drop((seed, first, peer, rejected));
     materializer.discard(token).unwrap();
     drop((retirement, materializer));
-    assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+    let lower_debit = if rustc.is_some() { 1 << 30 } else { 8 << 20 };
+    assert_eq!(resources.snapshot().backing_bytes, lower_debit + (8 << 20));
     assert_eq!(resources.snapshot().native_fds, 3);
     let mut content = Vec::new();
     reader.read_to_end(&mut content).unwrap();
@@ -661,7 +677,9 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(after.backing_bytes, baseline.backing_bytes);
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
-    println!("ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private");
+    println!(
+        "ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit=8388608"
+    );
 }
 
 #[test]
@@ -796,7 +814,10 @@ fn installed_archive_overlay_partitions_process_quota_on_same_view() {
             .read_to_end(&mut bytes)
             .unwrap();
         assert_eq!(bytes, b"layered process");
-        assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
+        assert_eq!(
+            resources.snapshot().backing_bytes,
+            lower_usage.bytes + ARCHIVE_BYTES
+        );
         println!("ARCHIVE_PROCESS same_root=1 bytes_exact=1 extra_page=ENOSPC");
     }
     drop((view, upper, aliases, backing, lower, domain));

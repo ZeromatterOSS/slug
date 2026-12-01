@@ -56,6 +56,7 @@ pub(super) enum RunMode {
     PrepareArchiveOverlayProcess = 17,
     FirstExecuteLayered = 18,
     ContinueExecuteLayered = 19,
+    FinalizeProjectedArchiveLower = 20,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -113,6 +114,7 @@ impl RunMode {
                 | Self::ComposeArchiveOverlay
                 | Self::SealArchiveOverlay
                 | Self::PrepareArchiveOverlayProcess
+                | Self::FinalizeProjectedArchiveLower
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -123,6 +125,8 @@ impl RunMode {
                 | Self::FinalizeSourceArchive
                 | Self::PrepareArchiveOverlayProcess
                 | Self::FirstExecuteLayered
+                | Self::SealArchiveOverlay
+                | Self::FinalizeProjectedArchiveLower
         )
     }
     pub fn selected_root(self) -> Option<&'static str> {
@@ -130,6 +134,7 @@ impl RunMode {
             Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
             Self::InitializeSelectedRuntime
             | Self::FinalizeSelectedRuntime
+            | Self::FinalizeProjectedArchiveLower
             | Self::ComposeSelectedRuntime
             | Self::AttachSelectedWorkspace
             | Self::ExecuteSelectedWorkspaceWithBase
@@ -162,6 +167,7 @@ impl TryFrom<u8> for RunMode {
             17 => Ok(Self::PrepareArchiveOverlayProcess),
             18 => Ok(Self::FirstExecuteLayered),
             19 => Ok(Self::ContinueExecuteLayered),
+            20 => Ok(Self::FinalizeProjectedArchiveLower),
             _ => Err(invalid()),
         }
     }
@@ -659,6 +665,7 @@ pub(super) enum Kind {
     ArchiveUpper = 20,
     ArchiveProcessBudget = 21,
     ArchiveSealQuota = 22,
+    ArchiveLowerQuota = 23,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -686,6 +693,7 @@ impl TryFrom<u8> for Kind {
             20 => Ok(Self::ArchiveUpper),
             21 => Ok(Self::ArchiveProcessBudget),
             22 => Ok(Self::ArchiveSealQuota),
+            23 => Ok(Self::ArchiveLowerQuota),
             _ => Err(invalid()),
         }
     }

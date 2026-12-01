@@ -64,6 +64,7 @@ struct Root {
 }
 
 struct Volume {
+    archive_lower_usage: Option<quota::QuotaFacts>,
     root: Root,
     scratch: Option<SelectedScratchVolume>,
     lower: Option<SealedLower>,
@@ -219,6 +220,7 @@ async fn install_with_base(
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
     let volume = seal_layer(
         namespace,
+        false,
         scope,
         resources,
         retirement.clone(),
@@ -254,6 +256,7 @@ async fn install_with_base(
 
 async fn seal_layer(
     namespace: impl AsFd,
+    compact_archive_lower: bool,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -275,6 +278,7 @@ async fn seal_layer(
         SELECTED_RUNTIME_QUOTA.0,
     )?);
     let setup = Setup {
+        archive_lower_before: None,
         mode: RunMode::InitializeSelectedRuntime,
         prior: None,
         initial_namespace: Some(namespace),
@@ -300,8 +304,16 @@ async fn seal_layer(
         let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
         seed(&volume.root.file)?;
     }
+    let archive_lower_before = compact_archive_lower
+        .then(|| quota::facts_for_quota(&volume.root.file, SELECTED_RUNTIME_QUOTA))
+        .transpose()?;
     let setup = Setup {
-        mode: RunMode::FinalizeSelectedRuntime,
+        archive_lower_before,
+        mode: if compact_archive_lower {
+            RunMode::FinalizeProjectedArchiveLower
+        } else {
+            RunMode::FinalizeSelectedRuntime
+        },
         prior: Some(volume.root),
         initial_namespace: None,
         candidate: None,
@@ -346,6 +358,7 @@ async fn compose_layers(
         return Err(PhysicalRootError::Reservation);
     }
     let setup = Setup {
+        archive_lower_before: None,
         mode: RunMode::ComposeSelectedRuntime,
         prior: Some(delta.root),
         initial_namespace: None,
@@ -673,6 +686,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach(
         paths.push(CString::new(path).map_err(|_| PhysicalRootError::Snapshot)?);
     }
     let setup = Setup {
+        archive_lower_before: None,
         mode,
         prior: Some(runtime.volume.root),
         initial_namespace: None,
@@ -844,6 +858,7 @@ fn check_label_executable(
 }
 
 struct Setup {
+    archive_lower_before: Option<quota::QuotaFacts>,
     mode: RunMode,
     prior: Option<Root>,
     initial_namespace: Option<PinnedNamespace>,
@@ -1080,8 +1095,11 @@ impl ProcessLaunch for Setup {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError> {
+        let compact = self
+            .archive_lower_before
+            .map(|before| (before, FrozenArchiveQuota::compact_facts(before)));
         if self.candidate.is_some()
-            || quota.is_some()
+            || quota != compact.map(|(before, after)| before.transition_words(after))
             || self.received_base != self.mode.returns_selected_base()
         {
             return Err(PhysicalRootError::Mode);
@@ -1131,8 +1149,10 @@ impl ProcessLaunch for Setup {
             return Ok(());
         }
         let mount = attest_successor(&file, token, owner, words, &self.resources)?;
-        let (identity, flags) =
-            backing_identity_and_flags_for_quota(&file, SELECTED_RUNTIME_QUOTA)?;
+        let expected = compact.map_or(SELECTED_RUNTIME_QUOTA, |(_, after)| {
+            (after.bytes, after.inodes)
+        });
+        let (identity, flags) = backing_identity_and_flags_for_quota(&file, expected)?;
         let required = (libc::ST_NOSUID | libc::ST_NODEV) as u64;
         if identity != mount.attached || flags & (required | libc::ST_NOEXEC as u64) != required {
             return Err(PhysicalRootError::Backing);
@@ -1142,6 +1162,16 @@ impl ProcessLaunch for Setup {
                 || prior.mount.namespace != mount.namespace
             {
                 return Err(PhysicalRootError::Backing);
+            }
+            if let Some((_, after)) = compact {
+                if backing_identity_for_quota(&prior.file, expected)? != prior.mount.attached {
+                    return Err(PhysicalRootError::Backing);
+                }
+                for descriptor in [&prior.file, &file, &mount.token] {
+                    if quota::facts_for_quota(descriptor, expected)? != after {
+                        return Err(PhysicalRootError::Backing);
+                    }
+                }
             }
             // The prior root FD still names its original mount. Its readonly
             // transition discriminates a filesystem seal from a readonly clone.
@@ -1259,8 +1289,29 @@ impl ProcessLaunch for Setup {
             .as_mut()
             .map(|views| views.complete(&capture))
             .transpose()?;
+        let root = self.candidate.ok_or(PhysicalRootError::RootIdentity)?;
+        let archive_lower_usage = self
+            .archive_lower_before
+            .map(FrozenArchiveQuota::compact_facts);
+        if let Some(after) = archive_lower_usage {
+            let expected = (after.bytes, after.inodes);
+            for file in [
+                &root.file,
+                &root.mount.token,
+                &self.prior.as_ref().ok_or(PhysicalRootError::Mode)?.file,
+            ] {
+                readonly::check_readonly(file).map_err(PhysicalRootError::mount)?;
+                if quota::facts_for_quota(file, expected)? != after {
+                    return Err(PhysicalRootError::Backing);
+                }
+            }
+            Arc::get_mut(&mut self.credit)
+                .ok_or(PhysicalRootError::Resource)?
+                .refund_backing_above(after.bytes)?;
+        }
         Ok(Volume {
-            root: self.candidate.ok_or(PhysicalRootError::RootIdentity)?,
+            archive_lower_usage,
+            root,
             scratch: self.scratch,
             lower: self.lower,
             scope: self.scope,
@@ -1345,6 +1396,7 @@ mod tests {
             };
             let base = seal_layer(
                 &namespace.clone.owner,
+                false,
                 &scope,
                 &resources,
                 command.retirement_observer(),
@@ -1356,6 +1408,7 @@ mod tests {
             .unwrap();
             let delta = seal_layer(
                 &namespace.clone.owner,
+                false,
                 &scope,
                 &resources,
                 command.retirement_observer(),

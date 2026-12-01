@@ -1,0 +1,69 @@
+{
+  "base": "964b53d0f",
+  "class": "Slug-native layered Archive backing compaction",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "aa8c4802107592c0766581847030cd285582deef0d4c01bd5fac38a324f806d5",
+  "tests": {
+    "ordinary": {
+      "layered-quota": 1,
+      "wire": 10,
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 17,
+    "mount_pair": 2,
+    "command_adoption": 2,
+    "layered_process_backing": 2
+  },
+  "proof": [
+    "The complete projected lower contracts in place after seal. Both the original and successor report the same occupancy and readonly flags after reap, before reducing the shared debit.",
+    "Terminal Archive contracts its upper using the existing frozen quota class. Parent checks both mutations to readonly and physical occupancy. A verified full history and matching detached token precede the debit reduction.",
+    "The pinned Rustc fixture composes two writable views inside 5637144576 backing bytes. Last adopted reader retains a 1073741824-byte lower and an 8388608-byte upper.",
+    "Tiny compaction uses an 8388608-byte class for each backing. Process sealing preserves its partitioned quota. Busy upper refusal, last-owner release and plain quota boundaries pass."
+  ],
+  "scope": "Installed layered backing and command validation. The runtime driver and configured self-query still need qualification.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-backing-fit.jZdYqb/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "layered-backing-fit.jZdYqb/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-backing-fit.jZdYqb/preflight.stdout": [
+      57,
+      "949d79b9080c89a56e5b735ac6b8bebaedb935cb13f54be8519e58f5a826c8d6"
+    ],
+    "layered-backing-fit.jZdYqb/passed.json": [
+      128,
+      "061c41b4e6c5c550c7bff666d6d7fb7e1e7a62511d96f51930f909903ba8be46"
+    ],
+    "layered-backing-fit.jZdYqb/command-tiny.stdout": [
+      409,
+      "c745c562be023e153da8b5ede02cca081f152382fda7d8f83445db45fe7f03b6"
+    ],
+    "layered-backing-fit.jZdYqb/command-pinned-rustc.stdout": [
+      412,
+      "fe29c56dcd98a481b40f2a6aaa82dfd88a7033838a71b5e52b5c0459ddfeeb19"
+    ],
+    "layered-backing-fit.jZdYqb/native-plain-compaction.stdout": [
+      311,
+      "a1e06987354d3932917f66f22cbfa327010e962c2ee1e126f88145eb841eb72f"
+    ],
+    "layered-backing-fit.jZdYqb/native-compaction-inodes.stdout": [
+      323,
+      "0af6ef4b4b1d27c567a319e46b95ff069773228d9de0ad089e66842ebfe211a9"
+    ],
+    "layered-backing-fit.jZdYqb/native-layered-executor.stdout": [
+      233,
+      "8493f20539b1427a9f6fa529103b0f541860b9b9899c073336a18e1ca598d758"
+    ],
+    "layered-backing-fit.jZdYqb/native-layered-views.stdout": [
+      234,
+      "4e169762e528568d06d09097ab9c60c12471337fe9335c83d9717334fa53a9dd"
+    ]
+  }
+}
