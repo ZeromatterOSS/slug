@@ -22,7 +22,8 @@ The [archive floor][archive-floor] requires staged realization for the cold
 self-query. [Operation-sized Archive uppers][operation-upper-growth] clear the
 Semver backing refusal. [Projected upper composition][writable-inodes] clears
 the later `smallvec` write. The [configured frontier][configured-frontier]
-has a Bazel provider reference. The Slug graph still reaches the work deadline.
+has a Bazel provider reference. [Physical path batches][physical-demand-roots]
+check only requested root associations. Configured graph parity remains open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -176,6 +177,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [configured-frontier]: wp1225-pinned-configured-frontier.json
 [writable-inodes]: wp1225-projected-archive-writable-inodes.json
+[physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json

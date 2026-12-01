@@ -1,0 +1,66 @@
+{
+  "base": "242982571a42bef87fa80fa4466d887145099a0c",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-projected-archive-writable-inodes.json",
+  "profile": "Locked nightly-2025-09-14 release opt_level 3",
+  "scope": "Count sealed physical root preflight checks from configured query entry. Match requested namespaces, preserve full mixed-batch admission and check current association after I/O. Stopped prefixes do not establish configured parity.",
+  "stock": {
+    "roots_checked": 27221,
+    "requested_roots_checked": 945,
+    "completed_graph_attempts": 1056,
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 393436499,
+    "peak_native_fds": 427,
+    "peak_backing_bytes": 7930855424
+  },
+  "candidate": {
+    "roots_checked": 903,
+    "requested_roots_checked": 903,
+    "completed_graph_attempts": 1050,
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 393436767,
+    "peak_native_fds": 427,
+    "peak_backing_bytes": 7930855424
+  },
+  "checks_passed": {
+    "core_ordinary": 171,
+    "installed": 25
+  },
+  "installed_candidate_sha256": "16c7948730034dba2542edb4860fe2b42893904eabf8eb9b8d5f9c01d7eafba5",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/physical-demand-root-selection.eTF3XK",
+  "raw": {
+    "stock/stage16/phase-target-16.json": [
+      750,
+      "b3ce3d6226ec4e4c552b5fb17f919f2f0c915d32266b84f5bfc1b329253948e9"
+    ],
+    "stock/stage16/phase-target-16.stderr": [
+      4312,
+      "b8bc0bcdd8c0f986731b092998ccbbdcd992145c1eeb27e5fdb80f74e54d932c"
+    ],
+    "candidate/stage16/phase-target-16.json": [
+      750,
+      "39b5916fd2cfe2f6e4fba2a8e028ebeb013168cab1e83fe111afcebb58964c65"
+    ],
+    "candidate/stage16/phase-target-16.stderr": [
+      4241,
+      "c1278ccac3f6166bbdb230b901b634322b48bb094d3c46fd79dac8e457ee0d0f"
+    ],
+    "checked/build.tail": [
+      6750,
+      "f7139e61385d62f9cb5f7afa2e050bba0cddf6ef1e55c9c330cb814508694ddc"
+    ],
+    "checked/ordinary.log": [
+      16384,
+      "96a11fd39cc735794f066e7344bc6f656ab7d498aadd209276c8a3dcfe8ebabb"
+    ],
+    "checked/installed.log": [
+      3870,
+      "f9ce2eef8f668e05c32b89bbedde11048740afcc738342dd0bec0b4cc569a65d"
+    ],
+    "instrument.py": [
+      2374,
+      "af6482147f4211f8da9d2734b176bb100f9779b2739ef165f4551cdf0dd441c2"
+    ]
+  }
+}

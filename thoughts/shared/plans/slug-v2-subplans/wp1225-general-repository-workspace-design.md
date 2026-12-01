@@ -377,7 +377,11 @@ account for the largest measured intervals. The receipt pins the Bazel 9.2
 sets the writable Archive inode ceiling once. Remounts require a larger byte
 class. Process admission and readonly compaction still use measured inode use.
 The pinned run publishes the `smallvec` File record before the graph deadline.
-Full graph parity remains open.
+[Physical observation selection][physical-demand-roots] snapshots roots by
+requested namespace. The stock pinned trace checked 27,221 roots, including
+945 requested roots. All 903 checks in the rerun were for requested roots.
+Mixed batches keep whole-batch preflight and the post-I/O association check.
+The rerun stops at the work deadline before a configured graph.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -452,6 +456,7 @@ Full graph parity remains open.
 [operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [configured-frontier]: wp1225-pinned-configured-frontier.json
 [writable-inodes]: wp1225-projected-archive-writable-inodes.json
+[physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

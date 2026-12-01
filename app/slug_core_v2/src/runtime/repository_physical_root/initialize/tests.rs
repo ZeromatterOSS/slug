@@ -938,12 +938,12 @@ fn native_claimed_registry_sources_keep_same_display_instances_separate_and_read
     let refused = materializer.observe_with_recheck_hook_for_test(
         token_c,
         vec![
-            host_demand,
             PathObservationDemand::new(
                 c.source.namespace(),
                 c.source.real_path().clone(),
                 PathObservationOperation::FileBytes,
             ),
+            host_demand,
         ],
         || {
             assert!(materializer.session_is_active(token_c));
