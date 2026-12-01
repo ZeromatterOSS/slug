@@ -542,10 +542,7 @@ impl RepositoryWorkspaceTranscript {
                 return Err(RepositoryWorkspaceError::StateLimit);
             }
         }
-        if matches!(&operation, RepositoryWorkspaceOperation::Execute(_)) {
-            let RepositoryWorkspaceOperation::Execute(execute) = &operation else {
-                unreachable!()
-            };
+        if let RepositoryWorkspaceOperation::Execute(execute) = &operation {
             execute.read_views().validate_for(&self.reservation)?;
             let cwd = execute.working_directory();
             if cwd.namespace()
@@ -584,10 +581,18 @@ impl RepositoryWorkspaceTranscript {
             {
                 return Err(RepositoryWorkspaceError::StateLimit);
             }
-            // Process successors already passed Process admission and source
-            // binding selection when this transcript completed their records.
-            // Crossing from Archive still requires the stricter Process check.
-            if predecessor.mode() != RepositoryWorkspaceMode::Process {
+            // A completed Execute at this index also proves Process admission
+            // for its exact Archive predecessor. Replay still compares the
+            // entire request. New transitions must check the stricter limits.
+            if predecessor.mode() == RepositoryWorkspaceMode::Archive
+                && !self.records.get(index).is_some_and(|record| {
+                    Arc::ptr_eq(&record.request.predecessor, predecessor)
+                        && matches!(
+                            &record.request.operation,
+                            RepositoryWorkspaceOperation::Execute(_)
+                        )
+                })
+            {
                 RepositoryWorkspaceState::validate_base(
                     &self.reservation,
                     RepositoryWorkspaceMode::Process,

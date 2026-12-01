@@ -1,0 +1,80 @@
+{
+  "base": "33f48143a",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. Original 27-second work plus 3-second cleanup, native caps and serial Archive. The 16-worker lane is diagnostic.",
+  "proof": "Same-index completed Execute owns the exact Archive predecessor. New transitions and non-Execute rows still require Process admission. Manifest, current retention and exact Replay checks remain in force.",
+  "ordinary": {
+    "repository_workspace": 95,
+    "core": 37,
+    "installed": 3
+  },
+  "protected_image_sha256": "a63fc0d7bb2243242e88e95b02b2e4705923a2d36cfb4ba480ad6a1d5acca4d3",
+  "pinned": {
+    "1": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_rows": 0,
+      "raw": {
+        "stdout": [
+          809,
+          "8eab95c80cdd9369ebc6ff8f76b453f4bd71d2159b674a59a103385b0ba18a44"
+        ],
+        "stderr": [
+          4624,
+          "99db9382ca0490513b2572dc0654255d62c5328dd4f0d106765c1e76b476a4e5"
+        ]
+      }
+    },
+    "16": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "provider_rows": 0,
+      "raw": {
+        "stdout": [
+          809,
+          "77a4845b5fe70c47d2c56f2b338f625a49d9932f7c1dcf6207b0ce2fe11640a1"
+        ],
+        "stderr": [
+          4622,
+          "9411bf2f19fc79cc65fd27dd20cc99a908033d34edbeb150453fc46db2bc00d5"
+        ]
+      }
+    }
+  },
+  "default_census": {
+    "columns": [
+      "skipped_scans",
+      "skipped_entries",
+      "completed_scans",
+      "scanned_entries",
+      "scan_nanoseconds"
+    ],
+    "before_configured": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "configured": [
+      1489,
+      8844,
+      6,
+      21,
+      10320
+    ],
+    "raw": {
+      "stdout": [
+        809,
+        "a6dbc0706cd47a83b5d271374c0c24d0f0664bdb47e8f752df645b86851d1f39"
+      ],
+      "stderr": [
+        4624,
+        "aa552d24da12ca37808b89c7336fad820baa0877b8766fff248cd125b6e380fc"
+      ]
+    }
+  },
+  "gate": "Both pinned lanes pass locked Query and Generate. Exact Bazel CrateInfo comparison remains open."
+}

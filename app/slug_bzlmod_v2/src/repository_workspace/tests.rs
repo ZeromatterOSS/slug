@@ -764,6 +764,20 @@ fn archive_deeper_than_256_preserves_lane_while_delete_and_process_keep_own_limi
         archived.request(execute()).unwrap_err(),
         RepositoryWorkspaceError::StateLimit
     );
+    let inspected = archived
+        .complete(
+            archived
+                .request(RepositoryWorkspaceOperation::Exists("".into()))
+                .unwrap(),
+            RepositoryWorkspaceResult::Exists(true),
+            RepositoryWorkspaceMode::Archive,
+            archived.current().entries().to_vec(),
+        )
+        .unwrap();
+    assert_eq!(
+        inspected.request_at(1, execute()).unwrap_err(),
+        RepositoryWorkspaceError::StateLimit
+    );
 }
 
 #[test]
