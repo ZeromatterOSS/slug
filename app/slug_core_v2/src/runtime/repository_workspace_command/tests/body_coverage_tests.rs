@@ -445,8 +445,8 @@ fn native_archive_filesystem_rereads_survivors_and_compares_only_written_packed_
         (
             "Read through link",
             RepositoryWorkspaceOperation::Read("sub/link".into()),
-            whole,
-            after.len(),
+            whole + after.len(),
+            0,
             0,
         ),
         (
