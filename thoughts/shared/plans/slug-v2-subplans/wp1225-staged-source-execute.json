@@ -44,6 +44,37 @@
     "owner-profiles.log": [
       55,
       "7aac2fe2ebdddc2724b22446ca776e6eed8e1dbadfb81a33af0b5e4971d83da0"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      3322,
+      "79d6a3c142bcdeadb584de82a33af0707ad14f16d8ed20ba481abf5de646b7a2"
+    ],
+    "pinned/stage16/phase-target-16.stdout": [
+      809,
+      "78a4cd0c314b071b2c6b3ffd3bbde6d2ccaffa91efb057fa6fd98eed436f4423"
+    ],
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "d3ff2026b789cf8a013a7ae33d50cc4dca741e6007f9ecc68a3316f4eb4c6404"
     ]
+  },
+  "pinned_probe": {
+    "driver": "5b2429e3381c5cf97bb2fe94da59aff3a65e970f",
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "stage_target": 16,
+    "execute_writer": 64,
+    "source_writer": 2,
+    "record_indices": [
+      3,
+      4
+    ],
+    "record_exit_codes": [
+      0,
+      0
+    ],
+    "peak_retained_bytes": 397303162,
+    "peak_native_fds": 348,
+    "peak_backing_bytes": 7459049472,
+    "terminal": "SourceService(WorkDeadline) before configured self-query acceptance"
   }
 }

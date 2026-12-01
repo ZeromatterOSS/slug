@@ -295,13 +295,14 @@ run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
 [Staged Source symlinks][staged-source-symlinks] bind the exact sealed Source
 to the request across writer handoffs. Native links and routed reads recheck
-that data in the current scope. The pinned rerun reaches the first `rules_cc`
-Execute manifest. [Staged Execute][staged-source-execute] retains just the
-detached read-only token in bounded request custody across writer retirement.
-The successor checks the exact actor row and its current manifest before its
-helper attaches the token. The configured fixture verifies original bytes
-and the actual exit after handoff. Request teardown releases custody. Full
-graph parity gates comparative timing.
+that data in the current scope. [Staged Execute][staged-source-execute] retains
+the detached read-only token in bounded request custody across writer
+retirement. The successor checks the exact actor row and current manifest
+before helper attachment. The configured fixture verifies original bytes and
+the actual exit after handoff. The pinned run publishes two `rules_cc` Execute
+records from an earlier Source writer and reaches the work deadline before
+query acceptance. Request teardown releases custody. Full graph parity
+gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
