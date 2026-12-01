@@ -35,6 +35,8 @@ DICE workers. [Focused
 lifecycle checks][dice-qualification] pass. A [stopped-prefix trace][source-cutoff]
 locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
+[Launch deadline][launch-deadline] records a typed Source refusal when less
+than one whole wire millisecond remains.
 [Shared scratch payloads][scratch-equality] bypass repeat comparisons of a
 single frozen owner. [Image capture][sealed-image-copy] reuses the digest
 of an exact sealed Archive member while copying all bytes. The pinned Git
@@ -205,6 +207,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
+[launch-deadline]: wp1225-native-launch-deadline.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md

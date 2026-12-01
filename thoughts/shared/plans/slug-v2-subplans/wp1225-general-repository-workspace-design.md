@@ -450,6 +450,12 @@ admit Kotlin registration with 2 MB of joint forecast headroom. The sampled
 run reaches the graph deadline, with copying, path hashing and table growth
 among the leading CPU samples. The pinned provider comparison remains open.
 
+[Native launch admission][launch-deadline] floors the original scope to
+whole milliseconds. Below one millisecond it records `WorkDeadline` on that
+scope. Both O3 configured runs report the typed refusal during the trusted
+operation stage. One millisecond and earlier cancellation pass the boundary
+checks.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -535,6 +541,7 @@ among the leading CPU samples. The pinned provider comparison remains open.
 [dice-qualification]: wp1225-bounded-dice-qualification.json
 [source-cutoff]: wp1225-source-population-cutoff.json
 [archive-offsets]: wp1225-archive-input-offsets.json
+[launch-deadline]: wp1225-native-launch-deadline.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

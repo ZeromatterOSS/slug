@@ -20,6 +20,7 @@ pub(super) const SELECTED_RUNTIME_ROOT: &str = "/__slug_runtime";
 pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 65_536);
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MAX_ITEMS: usize = 8192;
+pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
 // Native callers must reserve this allowance before invoking the codec/worker.
 pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
@@ -269,7 +270,7 @@ impl RunPlan {
                     display
                 },
             )
-            || !(1..=27000).contains(&self.timeout_millis)
+            || !(1..=MAX_TIMEOUT_MILLIS).contains(&self.timeout_millis)
             || self.argv.len() > MAX_ITEMS
             || self.env.len() > MAX_ITEMS
             || (!self.mode.has_payload()
