@@ -177,20 +177,27 @@ fn finish<E>(
     Ok(None)
 }
 
+pub(super) enum ResolutionFailure {
+    Path(ResolutionCause),
+    Allocation,
+}
+
 pub(super) fn resolve<E>(
-    key: &AnchoredResolvedPathKey,
+    namespace: PathObservationNamespace,
+    logical_path: &NormalizedAbsolutePath,
+    anchor: Option<&MaterializationPathAnchor>,
     mut observe: impl FnMut(&PathObservationDemand) -> Result<PathObservationResult, E>,
     mut check: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Result<ResolvedPath, AnchoredPathResolutionError>, E> {
+) -> Result<Result<ResolvedPath, ResolutionFailure>, E> {
     let mut budget = Budget { live: 0, peak: 0 };
     budget.check(
         array::<ResolverFrame>(1)
-            .saturating_add(path_bytes(key.logical_path()).saturating_mul(4))
+            .saturating_add(path_bytes(logical_path).saturating_mul(4))
             .saturating_add(1024),
         &mut check,
     )?;
-    let mut machine = ResolutionMachine::new(key.anchor().namespace(), key.logical_path().dupe());
-    machine.set_anchor(Some(key.anchor().dupe()));
+    let mut machine = ResolutionMachine::new(namespace, logical_path.dupe());
+    machine.set_anchor(anchor.cloned());
     budget.live = array::<ResolverFrame>(machine.frames.capacity())
         .saturating_add(frame_bytes(&machine.frames[0]));
     let mut next = None;
@@ -281,7 +288,7 @@ pub(super) fn resolve<E>(
                     Ok(step) => step,
                     Err(Failure::Guard(error)) => return Err(error),
                     Err(Failure::Allocation) => {
-                        return Ok(Err(AnchoredPathResolutionError::WorkingStorageRefused));
+                        return Ok(Err(ResolutionFailure::Allocation));
                     }
                 };
                 budget.replace(
@@ -296,12 +303,10 @@ pub(super) fn resolve<E>(
                         };
                         return Ok(result
                             .map(|mut resolved| {
-                                resolved.anchor = Some(key.anchor().dupe());
+                                resolved.anchor = anchor.cloned();
                                 resolved
                             })
-                            .map_err(|cause| {
-                                anchor::anchored_error(key.anchor(), key.logical_path(), cause)
-                            }));
+                            .map_err(ResolutionFailure::Path));
                     }
                     next = Some(step);
                 }

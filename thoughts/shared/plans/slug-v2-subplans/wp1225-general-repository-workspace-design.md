@@ -204,13 +204,13 @@ demands to the anchored resolver. Of 320 materialized Lstat singletons,
 224 are final path facts and 96 are parents. The earlier selected helper
 stage 21 EPERM did not recur in three runs with failure-site markers.
 
-The [anchored file read][anchored-file-reads] can extend one leading file-source
-Need after its first missing fact. Core uses the current General root, guarded
-resolver and checked content reader. Up to 32 facts supplement a path-only
-frontier. Resolver scratch and the terminal regular file each have a 256 KiB
-bound. Source links and unavailable scratch follow ordinary retries. DICE
-replays the individual facts. The O3 pinned query obtains 61 additional
-observations, including 7 file reads, and reaches the graph deadline.
+[File-read continuation][materialized-file-reads] replays the leading file
+route after its first missing fact. It covers the [anchored General read][anchored-file-reads]
+and the exact current immutable materialization on the legacy route. New facts
+stay within that generation and namespace. The window keeps 32 facts and 256
+KiB each for resolver scratch and terminal file bytes. DICE consumes each fact
+through its existing keys. Escaping links and unavailable scratch use ordinary
+progress.
 
 ### Cold repository realization across bounded stages
 
@@ -342,6 +342,7 @@ gates comparative timing.
 [offline-cache-command]: wp1225-offline-cache-command-2026-11-30.json
 [offline-retry-census]: wp1225-offline-retry-census-2026-11-30.json
 [anchored-file-reads]: wp1225-anchored-file-reads-2026-11-30.json
+[materialized-file-reads]: wp1225-materialized-file-reads.json
 [configured-archive-floor]: wp1225-configured-archive-floor-2026-11-30.json
 [finalized-workspace-slots]: wp1225-finalized-workspace-slots-2026-11-30.json
 [archive-stage-reads]: wp1225-archive-stage-reads-2026-11-30.json

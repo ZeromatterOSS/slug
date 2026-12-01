@@ -30,6 +30,7 @@ use dupe::Dupe;
 
 use crate::DirectoryTraversalCapability;
 use crate::DirectoryTraversalObservation;
+use crate::NeedPathObservations;
 use crate::NormalizedAbsolutePath;
 use crate::PathDirectoryEntries;
 use crate::PathLstat;
@@ -281,6 +282,12 @@ impl ResolvedPathKey {
         }
     }
 
+    /// Carry an explicit file reader's missing fact to bounded native progress.
+    #[doc(hidden)]
+    pub fn prepare_file_read(&self, need: NeedPathObservations) -> NeedPathObservations {
+        need.with_materialized_file_read(self.namespace, &self.logical_path)
+    }
+
     pub const fn namespace(&self) -> PathObservationNamespace {
         self.namespace
     }
@@ -316,6 +323,12 @@ impl ResolvedPathObservationKey {
             logical_path,
         }
     }
+
+    /// Carry an explicit file reader's missing fact to bounded native progress.
+    #[doc(hidden)]
+    pub fn prepare_file_read(&self, need: NeedPathObservations) -> NeedPathObservations {
+        need.with_materialized_file_read(self.namespace, &self.logical_path)
+    }
 }
 
 impl fmt::Display for ResolvedPathObservationKey {
@@ -326,6 +339,29 @@ impl fmt::Display for ResolvedPathObservationKey {
             self.namespace,
             self.logical_path.as_path()
         )
+    }
+}
+
+impl crate::FileReadProgress {
+    /// Replays the resolver for scheduling only. The original DICE key still
+    /// consumes each observation and owns the semantic result or path error.
+    pub fn resolve_with_work<E>(
+        &self,
+        observe: impl FnMut(&PathObservationDemand) -> Result<PathObservationResult, E>,
+        before_work: impl FnMut(usize) -> Result<(), E>,
+        allocation_refused: impl FnOnce() -> E,
+    ) -> Result<Option<ResolvedPath>, E> {
+        match work::resolve(
+            self.namespace(),
+            self.logical_path(),
+            self.anchor(),
+            observe,
+            before_work,
+        )? {
+            Ok(path) => Ok(Some(path)),
+            Err(work::ResolutionFailure::Path(_)) => Ok(None),
+            Err(work::ResolutionFailure::Allocation) => Err(allocation_refused()),
+        }
     }
 }
 

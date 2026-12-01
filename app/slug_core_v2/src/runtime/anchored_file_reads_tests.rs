@@ -10,6 +10,7 @@ use slug_workspace_v2::PathObservationInstanceId;
 use slug_workspace_v2::PathObservationKey;
 use slug_workspace_v2::PathOperationResult;
 use slug_workspace_v2::PathOutcome;
+use slug_workspace_v2::ResolvedPathObservationKey;
 
 use super::*;
 
@@ -58,7 +59,7 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     let root = demand("/repo", Lstat);
     assert_eq!(resolution.demands(), &[root.clone()]);
     let need = key.prepare_file_read(resolution);
-    let request = need.anchored_file_read().unwrap();
+    let request = need.file_read().unwrap();
     let base = PathObservationEpoch::new([(root, stat(Directory))]).unwrap();
     let file = demand("/repo/actual", FileBytes);
     let bytes = Arc::new(PathObservationResult::FileBytes(
@@ -78,6 +79,7 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     .into_iter();
     let extra = continue_read(
         request,
+        Path::new("/repo"),
         &PathObservationEpoch::empty(),
         &base,
         |next| {
@@ -117,7 +119,8 @@ fn missing_target_and_unreached_frontier_do_not_read_content() {
     let pending = key.prepare_file_read(NeedPathObservations::singleton(root.clone()));
     let base = PathObservationEpoch::new([(root, stat(PathNodeKind::Directory))]).unwrap();
     let collected = continue_read(
-        pending.anchored_file_read().unwrap(),
+        pending.file_read().unwrap(),
+        Path::new("/repo"),
         &PathObservationEpoch::empty(),
         &base,
         |next| {
@@ -136,7 +139,8 @@ fn missing_target_and_unreached_frontier_do_not_read_content() {
     )));
     assert!(
         continue_read(
-            unrelated.anchored_file_read().unwrap(),
+            unrelated.file_read().unwrap(),
+            Path::new("/repo"),
             &PathObservationEpoch::empty(),
             &base,
             |_| panic!("the exact supplied frontier must be reached first"),
@@ -146,7 +150,7 @@ fn missing_target_and_unreached_frontier_do_not_read_content() {
         .is_empty()
     );
     let foreign = key.prepare_file_read(NeedPathObservations::singleton(demand("/foreign", Lstat)));
-    assert!(foreign.anchored_file_read().is_none());
+    assert!(foreign.file_read().is_none());
 }
 
 #[test]
@@ -160,11 +164,107 @@ fn foreign_namespace_does_not_create_a_continuation_and_union_preserves_live_fro
     );
     let key = route("/repo/leaf");
     let plain = key.prepare_file_read(NeedPathObservations::singleton(foreign.clone()));
-    assert!(plain.anchored_file_read().is_none());
+    assert!(plain.file_read().is_none());
     let file = key.prepare_file_read(NeedPathObservations::singleton(root.clone()));
-    assert!(plain.union(&file).anchored_file_read().is_none());
+    assert!(plain.union(&file).file_read().is_none());
     let merged = file.union(&plain);
     assert_eq!(merged.demands().len(), 2);
     assert!(merged.demands().contains(&foreign));
-    assert_eq!(merged.anchored_file_read().unwrap().first_missing(), &root);
+    assert_eq!(merged.file_read().unwrap().first_missing(), &root);
+}
+
+#[tokio::test]
+async fn materialized_file_read_keeps_each_dice_fact_and_stops_at_generation_boundary() {
+    use PathNodeKind::Directory;
+    use PathNodeKind::RegularFile;
+    use PathNodeKind::Symlink;
+    use PathObservationOperation::FileBytes;
+    use PathObservationOperation::Lstat;
+    use PathObservationOperation::ReadLink;
+
+    let leaf = demand("/repo/dir/file", Lstat);
+    let checked = ResolvedPathObservationKey::new(leaf.namespace(), leaf.path().clone());
+    let prior = PathObservationEpoch::new([
+        (demand("/", Lstat), stat(Directory)),
+        (demand("/repo", Lstat), stat(Directory)),
+    ])
+    .unwrap();
+    let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
+    let mut updater = dice.updater();
+    updater
+        .changed_to([(PathObservationEpochKey, prior.clone())])
+        .unwrap();
+    let mut tx = updater.commit().await;
+    let PathOutcome::Need(missing) = tx.compute(&checked).await.unwrap() else {
+        panic!("the unanchored route needs its package directory");
+    };
+    let directory = demand("/repo/dir", Lstat);
+    assert_eq!(missing.demands(), std::slice::from_ref(&directory));
+    let request = checked.prepare_file_read(missing);
+    let request = request.file_read().unwrap();
+    assert!(request.anchor().is_none());
+    let first = PathObservationEpoch::new([(directory, stat(Directory))]).unwrap();
+    let file = demand("/repo/dir/file", FileBytes);
+    let body = Arc::new(PathObservationResult::FileBytes(
+        PathOperationResult::Present(Arc::from(&b"legacy source"[..])),
+    ));
+    let mut expected = [
+        (leaf.clone(), Arc::new(stat(RegularFile))),
+        (file.clone(), body.clone()),
+    ]
+    .into_iter();
+    let extra = continue_read(
+        request,
+        Path::new("/repo"),
+        &prior,
+        &first,
+        |demand| {
+            let (key, result) = expected.next().expect("only the missing file facts");
+            assert_eq!(demand, &key);
+            Ok(result)
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(expected.next().is_none());
+    let joined = prior
+        .try_union(&first)
+        .unwrap()
+        .try_union(&PathObservationEpoch::from_shared(extra).unwrap())
+        .unwrap();
+    let mut updater = tx.into_updater();
+    updater
+        .changed_to([(PathObservationEpochKey, joined)])
+        .unwrap();
+    let mut tx = updater.commit().await;
+    let PathOutcome::Complete(Ok(resolved)) = tx.compute(&checked).await.unwrap() else {
+        panic!("the original DICE route receives each collected fact");
+    };
+    assert_eq!(resolved.result().as_ref().unwrap().real_path(), file.path());
+    let PathOutcome::Complete(bytes) = tx.compute(&PathObservationKey::new(file)).await.unwrap()
+    else {
+        panic!("the terminal file observation is already available");
+    };
+    assert_eq!(bytes, body);
+
+    let link = demand("/repo/dir/file", ReadLink);
+    let link_result = Arc::new(PathObservationResult::ReadLink(
+        PathOperationResult::Present(Arc::new(PathBuf::from("/repo-other/body"))),
+    ));
+    let mut expected = [(leaf, Arc::new(stat(Symlink))), (link, link_result)].into_iter();
+    let extra = continue_read(
+        request,
+        Path::new("/repo"),
+        &prior,
+        &first,
+        |demand| {
+            let (key, result) = expected.next().expect("no new fact outside the generation");
+            assert_eq!(demand, &key);
+            Ok(result)
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(expected.next().is_none());
+    assert_eq!(extra.len(), 2);
 }

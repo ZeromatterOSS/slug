@@ -1,0 +1,67 @@
+{
+  "base": "f5efeab4426989ad3b36ea143698716f657442c8",
+  "class": "Slug-native scheduling of materialized file observations",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "core": 16,
+    "workspace": 45,
+    "bzlmod": 202,
+    "loading": 68,
+    "installed": 16,
+    "image_sha256": "30d3f41f80b56d8bf0890d764e615fecd23bbddc69bbaaf38075658c428bf821"
+  },
+  "proof": "An unanchored file source starts from a real DICE Need and returns individual metadata and body facts for the existing DICE route. The same continuation stops at an escaping absolute symlink before acquiring any outside fact.",
+  "boundary": "Core admits the exact current immutable materialization, generation path and namespace. Existing guarded observations, Source scope, fact count, terminal file limit and resolver reserve still apply.",
+  "baseline_findings": "Two Bzlmod assertions reproduced before the change and now check the typed file dependency and per-owner event batches. The broader Loading slice has the same five failure causes in both runs with 363 passes each.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/materialized-file-reads.QYOksL",
+  "raw": {
+    "ordinary.log": [
+      2330,
+      "1e85e4e826a187ac9d8ddf71531fd6391c3319175f5221c52c0e55c7e15150b6"
+    ],
+    "slug_workspace_v2.log": [
+      4948,
+      "cf8b5ef8e3c0ea89c16b06033f5a5b176dbc6be462e411ef91e5da3d0cdf9200"
+    ],
+    "slug_bzlmod_v2.log": [
+      16384,
+      "663cc6d79d243b7c294466bcd5dc16ba310106db30f0d6fa3b41fa45f9275dd4"
+    ],
+    "slug_loading_v2.log": [
+      8528,
+      "114cfebc726e19b2ead54220354d462dec257ae57b0b2a481eff583565fcaa07"
+    ],
+    "installed.log": [
+      2541,
+      "364d6c8001292492cae749cdefbb575a18ca3809b00285fd022850dc7e70b4e1"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "owner-profiles.log": [
+      85,
+      "0e199127e29111d6969647acc92d8923621c5f38912a3b2c3f0f9cf5ed48fc26"
+    ],
+    "bzlmod-baseline-file-route.log": [
+      943,
+      "58a060ab7d7dd509fe31ca76122159add4f3320a56ec42bdf25e5c16c79972c3"
+    ],
+    "bzlmod-baseline-mixed-suite.log": [
+      16384,
+      "358244372b488e1562169c07ad3399d596ccb82d7aecea99e128521408553eda"
+    ],
+    "loading-candidate-broad.log": [
+      16384,
+      "254293984fef3c4b0e31edbf0a817c82363493f70170d11a679a1f8b267bfdbd"
+    ],
+    "loading-baseline-broad.log": [
+      16384,
+      "767e57e9db4dd3570fce5289d3efd264e01b58d073a445e682e92c166d09f104"
+    ]
+  }
+}
