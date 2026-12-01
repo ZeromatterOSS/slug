@@ -1,0 +1,78 @@
+{
+  "base": "0a8be04400d8940d2a75e4ad3f512f1e4c29e46e",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "pinned_policy": "Stage target 16, 27 s of work, 3 s of cleanup, 8 GiB native backing. Both diagnostic lanes use the same installed helper image.",
+  "pinned_helper_sha256": "302d9a9b0fb2a196593c395d9521d1a16d395f4b9176102d534a4cff687bc748",
+  "checks": {
+    "ordinary": 153,
+    "installed": 24
+  },
+  "qualified_cli_sha256": "14ed33b4cdcdf5b5896924bf594c8839914b66f18894bf522f9749141d5df6e1",
+  "classification": "Logical reservation admission within the preflighted frontier. Native operation order and exact result transcripts stay with the original owners.",
+  "columns": [
+    "completed_root_computes",
+    "offered_items_including_retries",
+    "wall_ns"
+  ],
+  "grouping": "Any reservation takes the reservation class, including mixed frontiers. Pure path classes separate singleton and multiple observation demands.",
+  "control": {
+    "reservation": [116, 386, 4524606156],
+    "many_paths": [234, 4590, 2354288808],
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 397317002,
+    "peak_native_fds": 379,
+    "peak_backing_bytes": 6329602048
+  },
+  "candidate": {
+    "reservation": [61, 102, 1634756585],
+    "many_paths": [234, 4590, 2321398448],
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 397339044,
+    "peak_native_fds": 379,
+    "peak_backing_bytes": 7857704960,
+    "frontier": "Adoption began for pin-project-lite. tracing first Archive and following File completed."
+  },
+  "sampling": {
+    "event": "cpu-clock:u",
+    "frequency_hz": 199,
+    "reservation": [883, 200, 100],
+    "reservation_columns": [
+      "total_leaves",
+      "sha256_block_leaves",
+      "workspace_body_decode_leaves"
+    ],
+    "multiple_path": [438, 61],
+    "multiple_path_columns": [
+      "total_leaves",
+      "path_compare_components_leaves"
+    ]
+  },
+  "sampling_input": [746556, "1834be865d5e75695386df1b5f3c9a61d8585ec94e59703b20651f3dfa7b2689"],
+  "parity": "Pending",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-reservation-key-census.BE13r5",
+  "raw": {
+    "instrument.py": [5697, "c4a2afec027462201d68e9920a3a1aebdd5ef7cd1e30b40430500b1a3154e94c"],
+    "windows.py": [2715, "da3639688c71938d6fcdb92e0bdc1198f289d607aed9a3697593976c3c733997"],
+    "reduce-samples.py": [2006, "430cc135d70ef43e5c745bf1661cebf0c4a1bf864690417a6091d63fc88ffd30"],
+    "samples.json": [4373, "f7c8c9e8f1865aef7cac08d516ab06aa72be02584b0017352c0ef41bd0c63eab"],
+    "reservations.patch": [3503, "7f374459f87c0fad2cc584069cf752059b93a3b40f67d515e45377cdbc8bb1f9"],
+    "pinned/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "batch/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "batch/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"],
+    "batch/ordinary.log": [16384, "7bc8db3e766109d3e39c40d19a0b1cf08ee5ffd74d6ff0a2a4a6fa7e4aedaf6b"],
+    "batch/ordinary.selection.gz": [6961, "ee723757426af5f093a29567dbb8192f9e35ebccdc22a823c07e191a3b54b627"],
+    "batch/installed.log": [3717, "347c07dc8844d001783702ad138b20f7576ee559bacf196f74f412f5050627bd"],
+    "batch/installed.selection": [3311, "31d4b7aa8b9766966c343cfe1cc7d8af4109c4c7629da84feb99e04eb8817ce9"],
+    "pinned/stage16/phase-target-16.stderr": [14613, "ca41177c21aafc55d806512af09488a3af5101cdcff3563139cc5f85d38f6c8c"],
+    "pinned/stage16/phase-target-16.stdout": [809, "dfb0fdd7d1e22ee0b167c7432dcebf74c1553614cf0db2a783c92d20c34c3266"],
+    "pinned/stage16/phase-target-16.json": [750, "9529c9903fcfe0acfe4ac0a0f1da5c92a6869a3099eb33cf172e2e97da05e6b4"],
+    "pinned/stage16/sampled-target-16.stderr": [14660, "eadc614295de6500b69caecc4e792beb41aa3feda4df6ce116fb58d0fe8516c7"],
+    "pinned/stage16/sampled-target-16.stdout": [809, "199cc104b2bddb40d29cdff894342e8bc850a59b01ca416539cfccc0946c784f"],
+    "pinned/stage16/sampled-target-16.json": [750, "12dd2cca81d3933b56751a4193dde849936100b8bf1380fa7094e33e6721dcf0"],
+    "batch/stage16/phase-target-16.stderr": [15046, "7e1f9a7de99d2af051bc517f8ca8803fb39c89a1e581fe6add9c37506dc1efec"],
+    "batch/stage16/phase-target-16.stdout": [809, "3058632d49120f0a8794d8f89a729a87e8d71077a720c8d62ed861eb95db967c"],
+    "batch/stage16/phase-target-16.json": [750, "b48ab046a02e6286e82bbd0fe82824fbed0e567f59c6a7cfdc1586ab8411cc0c"],
+    "pinned/stage16/sampled-target-16.windows": [12564, "7dd59f5519619e347c1693cade625cab45e7132a7d867fb14f03b16754568ed5"]
+  }
+}

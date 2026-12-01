@@ -157,9 +157,10 @@ Generated Archive and File use [the same staging on overlays][layered-writes].
 The target frame is checked under the rename FD. Native proof covers exact
 decode and write charges, permissions, mtime and peer isolation.
 
-Logical reservations publish empty history and paths without mounts. Bound
-effects and ready terminals take priority over one pending writable root per
-frontier. An authenticated empty terminal can bind directly. The
+Logical reservations publish empty histories and paths without mounts. Admit
+the full validated reservation frontier after ready work. Bound effects and
+ready terminals retain priority over one pending writable root per frontier.
+An authenticated empty terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.
 The [installed archive projection proof][archive-lower] seals 388,931,931
 selected bytes from the pinned first Rustc Archive. A second view pays for a
@@ -347,7 +348,11 @@ comparative timing.
 The [frontier census][retry-frontier-cost] retires metadata-only continuation
 after it adds two facts. Reservation and multi-demand path frontiers account
 for 2.21 s and 2.33 s of root computation. Existing File lookahead supplies
-242 tail operands. Attribute the expensive frontiers to their DICE owners.
+242 tail operands. [Reservation batching][reservation-key-census] reduces
+reservation-bearing retries and reaches the first `tracing` File record at
+7.32 GiB peak backing. O3 CPU samples in reservation windows include 200 SHA-256
+block leaves and 100 packed-body decode leaves. Attribute their call sites
+before changing identity handling. Full graph parity remains open.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -413,6 +418,7 @@ for 2.21 s and 2.33 s of root computation. Existing File lookahead supplies
 [pinned-archive-backing-census]: wp1225-pinned-archive-backing-census.json
 [projected-archive-upper]: wp1225-projected-archive-upper.json
 [retry-frontier-cost]: wp1225-pinned-root-frontier-cost.json
+[reservation-key-census]: wp1225-pinned-reservation-batch.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

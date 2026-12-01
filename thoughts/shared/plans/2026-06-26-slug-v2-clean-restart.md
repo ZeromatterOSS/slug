@@ -56,8 +56,8 @@ refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 The layered Archive route passes locked Query and Generate under General.
 Verified local cache input clears the first offline Archive refusal. The
-pinned configured self-query reaches `mio` adoption and the graph deadline
-within the native caps. [Projected Archive proof](./slug-v2-subplans/wp1225-projected-archive-upper.json).
+pinned configured self-query reaches the first `tracing` File record before
+the graph deadline within the native caps. [Reservation proof](./slug-v2-subplans/wp1225-pinned-reservation-batch.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)

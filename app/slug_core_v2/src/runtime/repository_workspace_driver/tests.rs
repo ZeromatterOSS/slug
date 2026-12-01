@@ -1302,21 +1302,15 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         .current_workspace_epoch()
         .transcripts()
         .unwrap();
-    assert_eq!(transcripts.len(), 1);
-    assert_eq!(transcripts[0].reservation().repository().as_str(), "first");
-    assert_eq!(resources.snapshot().backing_bytes, 0);
-
-    assert!(matches!(
-        guard.progress(&second).unwrap(),
-        NativeDemandProgress::Workspaces
-    ));
-    let transcripts = guard
-        .command()
-        .current_workspace_epoch()
-        .transcripts()
-        .unwrap();
     assert_eq!(transcripts.len(), 2);
+    assert_eq!(transcripts[0].reservation().repository().as_str(), "first");
     assert_eq!(transcripts[1].reservation().repository().as_str(), "second");
+    assert!(
+        transcripts
+            .iter()
+            .all(|transcript| transcript.records().is_empty())
+    );
+    assert_eq!(resources.snapshot().native_fds, 0);
     assert_eq!(resources.snapshot().backing_bytes, 0);
     let first_request = transcripts[0]
         .request(RepositoryWorkspaceOperation::File {
