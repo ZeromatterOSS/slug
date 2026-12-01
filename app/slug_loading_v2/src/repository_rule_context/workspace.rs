@@ -46,7 +46,6 @@ impl WorkspaceInput {
             .ok_or(RepositoryRuleInvocationError::WorkspaceReplay)?;
         if !demand.matches(transcript.reservation())
             || observed.context().workspace() != transcript.reservation().workspace()
-            || observed.context().lease() != transcript.reservation().lease()
             || observed.context().limits() != transcript.reservation().limits()
         {
             return Err(RepositoryRuleInvocationError::WorkspaceReplay);

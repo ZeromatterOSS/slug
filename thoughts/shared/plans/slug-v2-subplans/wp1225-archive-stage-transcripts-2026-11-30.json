@@ -1,0 +1,47 @@
+{
+  "base": "98976bf57",
+  "class": "Slug-native repository stage replay",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "A successor writer revision reads its current transcript and the exact archived transcript and materialization entry from its own request. A changed history, wrong originating writer and fresh request are refused. Installed original Starlark and native sealed-root checks passed.",
+  "boundary": "Core configured retry publication, request-wide retention admission and pinned cold self-query remain open.",
+  "tests": {
+    "ordinary": {
+      "slug_bzlmod_v2": 9,
+      "slug_core_v2": 2,
+      "slug_loading_v2": 2
+    },
+    "installed": [
+      "archive-stage-read",
+      "original-general-rule",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "7fb5d34ff303b5aaba018279b8a03260ec70f954e489657128eaa5c24a5fc7f1",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-stage-transcripts.Tuch67/profiles.json": [
+      500,
+      "8ac6c1f24adc306a2e0607703f91d4f53634e1a0afbdf323794cebfbc21af582"
+    ],
+    "archive-stage-transcripts.Tuch67/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "archive-stage-transcripts.Tuch67/passed-owners.json": [
+      63,
+      "a97faa25957cfb698f5e9d958debda59e5d19cb75bed808394a1f484cf2ed5cb"
+    ],
+    "archive-stage-transcripts.Tuch67/passed-slots.json": [
+      68,
+      "03b48fe6da09c762599e672034c38fd12a753b2b89af21a23a5ae834a723187a"
+    ],
+    "archive-stage-transcripts.Tuch67/slug_bzlmod_v2.stdout": [
+      1311,
+      "1cd1c1a72516ff6bd9997cce07acafa96db82ecf53cc57c797fa177047a74ade"
+    ],
+    "archive-stage-transcripts.Tuch67/original-general-rule.stdout": [
+      260,
+      "b15c161e576a93ccfb92537aa40fb61b61e318332a58ed273bc167d82b001d9d"
+    ]
+  }
+}

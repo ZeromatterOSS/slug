@@ -252,11 +252,17 @@ The same materializer request uses a new lease on the original deadlines and
 bank. It reads both sealed roots at their original paths. Direct observation
 still requires the originating scope.
 
-Wire the handoff into configured realization and separate the stage admission
-limit from the retained publication limit. Prove two original archive rules
-share one configured graph across scopes and preserve the accepted generation
-after edited input, foreign root, mutation, cancellation and second-stage
-failure. Then qualify the pinned cold self-query before comparing times.
+[Request-bound replay][archive-stage-transcripts] keeps the live writer lease
+and the initial request lease distinct. Scoped DICE transcript and
+materialization lookups use the same exact publication. A fresh request or a
+changed history fails the association check.
+
+Have Core publish the sealed replay inputs at a drained configured retry
+boundary. Separate stage admission from the retained publication limit. Prove
+two original archive rules share one configured graph across scopes. Check
+edited input, foreign root, mutation, cancellation and a failed second stage
+against the accepted generation. Qualify the pinned cold self-query before
+comparing times.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -298,6 +304,7 @@ failure. Then qualify the pinned cold self-query before comparing times.
 [configured-archive-floor]: wp1225-configured-archive-floor-2026-11-30.json
 [finalized-workspace-slots]: wp1225-finalized-workspace-slots-2026-11-30.json
 [archive-stage-reads]: wp1225-archive-stage-reads-2026-11-30.json
+[archive-stage-transcripts]: wp1225-archive-stage-transcripts-2026-11-30.json
 
 ## Compatibility and semantic owner
 

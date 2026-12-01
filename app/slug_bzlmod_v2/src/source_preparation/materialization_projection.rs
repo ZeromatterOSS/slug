@@ -7,21 +7,33 @@ use super::materialization_inputs::RepositoryMaterializationResultInputModeKey;
 use super::*;
 use crate::RepositoryWorkspaceContext;
 use crate::RepositoryWorkspaceError;
+use crate::RepositoryWorkspaceTranscriptInputKey;
 
-fn validate_request(
+fn validate_request<'a>(
     context: &RepositoryWorkspaceContext,
-    request: &RepositoryMaterializationRequest,
-) -> Result<(), RepositoryWorkspaceError> {
+    request: &'a RepositoryMaterializationRequest,
+) -> Result<Option<&'a crate::RepositoryWorkspaceRealization>, RepositoryWorkspaceError> {
     if context.workspace() != &request.id.workspace {
         return Err(RepositoryWorkspaceError::ForeignReservation);
     }
     if let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind {
         request.validate_general_workspace_binding()?;
-        if realization.reservation().lease() != context.lease()
-            || realization.reservation().limits() != context.limits()
-        {
+        if realization.reservation().limits() != context.limits() {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
+        return Ok(Some(realization));
+    }
+    Ok(None)
+}
+
+fn validate_current_request(
+    context: &RepositoryWorkspaceContext,
+    request: &RepositoryMaterializationRequest,
+) -> Result<(), RepositoryWorkspaceError> {
+    if validate_request(context, request)?
+        .is_some_and(|realization| realization.reservation().lease() != context.lease())
+    {
+        return Err(RepositoryWorkspaceError::ForeignReservation);
     }
     Ok(())
 }
@@ -40,7 +52,16 @@ impl RepositoryMaterializationObservation {
         request: Arc<RepositoryMaterializationRequest>,
     ) -> anyhow::Result<Arc<Self>> {
         if RepositoryMaterializationResultInputModeKey::scoped(ctx, context.workspace()).await? {
-            validate_request(&context, &request)?;
+            if let Some(realization) = validate_request(&context, &request)? {
+                if realization.reservation().lease() != context.lease() {
+                    RepositoryWorkspaceTranscriptInputKey::check_published_archive(
+                        ctx,
+                        &context,
+                        realization,
+                    )
+                    .await?;
+                }
+            }
             let entry = RepositoryMaterializationResultInputKey::observe(ctx, &request.id).await?;
             return Ok(Self::from_entry(context, request, entry)?);
         }
@@ -58,7 +79,7 @@ impl RepositoryMaterializationObservation {
         context: Arc<RepositoryWorkspaceContext>,
         request: Arc<RepositoryMaterializationRequest>,
     ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
-        validate_request(&context, &request)?;
+        validate_current_request(&context, &request)?;
         if epoch.workspace() != context.workspace() {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
@@ -78,7 +99,6 @@ impl RepositoryMaterializationObservation {
             {
                 return Err(RepositoryWorkspaceError::ReplayConflict);
             }
-            validate_request(&context, &entry.request)?;
         }
         Ok(Arc::new(Self {
             context,
@@ -117,7 +137,7 @@ impl RepositoryMaterializationProjection {
         context: Arc<RepositoryWorkspaceContext>,
         request: Arc<RepositoryMaterializationRequest>,
     ) -> Result<Self, RepositoryWorkspaceError> {
-        validate_request(&context, &request)?;
+        validate_current_request(&context, &request)?;
         Ok(Self { context, request })
     }
 }

@@ -1,4 +1,6 @@
 //! Exact command context and transcript observations for DICE consumers.
+use std::num::NonZeroU64;
+
 use async_trait::async_trait;
 use dice::DiceComputations;
 use dice::DiceProjectionComputations;
@@ -16,6 +18,7 @@ use crate::versioned_input;
 pub struct RepositoryWorkspaceContext {
     workspace: NormalizedAbsolutePath,
     lease: u64,
+    request_lease: NonZeroU64,
     limits: RepositoryWorkspaceRetentionLimits,
 }
 impl RepositoryWorkspaceContext {
@@ -25,14 +28,36 @@ impl RepositoryWorkspaceContext {
         epoch: &RepositoryWorkspaceEpoch,
         workspace: &NormalizedAbsolutePath,
     ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
+        Self::bound_context(epoch, workspace, None)
+    }
+
+    /// Bind a fresh writer epoch to the initial lease of the same request.
+    pub fn from_stage(
+        epoch: &RepositoryWorkspaceEpoch,
+        previous: &Self,
+    ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
+        Self::bound_context(epoch, previous.workspace(), Some(previous))
+    }
+
+    fn bound_context(
+        epoch: &RepositoryWorkspaceEpoch,
+        workspace: &NormalizedAbsolutePath,
+        previous: Option<&Self>,
+    ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
         let actual = epoch.workspace().ok_or(RepositoryWorkspaceError::Revoked)?;
-        if actual != workspace {
+        let lease = epoch
+            .lease()
+            .and_then(NonZeroU64::new)
+            .ok_or(RepositoryWorkspaceError::Revoked)?;
+        let limits = epoch.limits().ok_or(RepositoryWorkspaceError::Revoked)?;
+        if actual != workspace || previous.is_some_and(|context| context.limits() != limits) {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
         Ok(Arc::new(Self {
             workspace: actual.clone(),
-            lease: epoch.lease().ok_or(RepositoryWorkspaceError::Revoked)?,
-            limits: epoch.limits().ok_or(RepositoryWorkspaceError::Revoked)?,
+            lease: lease.get(),
+            request_lease: previous.map_or(lease, |context| context.request_lease),
+            limits,
         }))
     }
     pub fn workspace(&self) -> &NormalizedAbsolutePath {
@@ -161,6 +186,57 @@ impl RepositoryWorkspaceContextObservation {
     }
 }
 
+/// A versioned replay input. Native mutation still requires the live writer
+/// epoch. The request lease binds immutable publications to their request even
+/// after it advances to another writer lease.
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq, Allocative, dupe::Dupe)]
+pub struct RepositoryWorkspaceTranscriptInput {
+    transcript: RepositoryWorkspaceTranscript,
+    archive_request: Option<NonZeroU64>,
+}
+
+impl RepositoryWorkspaceTranscriptInput {
+    pub fn current(transcript: RepositoryWorkspaceTranscript) -> Self {
+        Self {
+            transcript,
+            archive_request: None,
+        }
+    }
+
+    pub fn published_archive(
+        realization: &RepositoryWorkspaceRealization,
+        origin: &RepositoryWorkspaceContext,
+    ) -> Result<Self, RepositoryWorkspaceError> {
+        let state = realization.final_state();
+        if state.mode() != RepositoryWorkspaceMode::Archive || !state.source_bindings().is_empty() {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        let mut input = Self::current(realization.transcript().clone());
+        input.check_context(origin)?;
+        input.archive_request = Some(origin.request_lease);
+        Ok(input)
+    }
+
+    fn check_context(
+        &self,
+        context: &RepositoryWorkspaceContext,
+    ) -> Result<(), RepositoryWorkspaceError> {
+        let reservation = self.transcript.reservation();
+        let bound = match self.archive_request {
+            Some(request) => request == context.request_lease,
+            None => reservation.lease() == context.lease(),
+        };
+        if !bound
+            || reservation.workspace() != context.workspace()
+            || reservation.limits() != context.limits()
+        {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        Ok(())
+    }
+}
+
 /// One structural slot. Its value retains the exact reservation, including the
 /// lease and RepoSpec, so a conflicting demand can be refused.
 #[doc(hidden)]
@@ -187,7 +263,38 @@ impl RepositoryWorkspaceTranscriptInputKey {
         updater: &mut DiceTransactionUpdater,
         updates: impl IntoIterator<Item = (Self, Option<RepositoryWorkspaceTranscript>)>,
     ) -> anyhow::Result<()> {
+        Self::stage_inputs(
+            updater,
+            updates.into_iter().map(|(key, transcript)| {
+                (
+                    key,
+                    transcript.map(RepositoryWorkspaceTranscriptInput::current),
+                )
+            }),
+        )
+    }
+
+    pub fn stage_inputs(
+        updater: &mut DiceTransactionUpdater,
+        updates: impl IntoIterator<Item = (Self, Option<RepositoryWorkspaceTranscriptInput>)>,
+    ) -> anyhow::Result<()> {
         versioned_input::stage(updater, updates)
+    }
+
+    pub(crate) async fn check_published_archive(
+        ctx: &mut DiceComputations<'_>,
+        context: &RepositoryWorkspaceContext,
+        realization: &RepositoryWorkspaceRealization,
+    ) -> anyhow::Result<()> {
+        let key = Self::from_reservation(realization.reservation())?;
+        let input = versioned_input::observe(&key, ctx)
+            .await?
+            .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
+        input.check_context(context)?;
+        if input.archive_request.is_none() || &input.transcript != realization.transcript() {
+            return Err(RepositoryWorkspaceError::ForeignReservation.into());
+        }
+        Ok(())
     }
 }
 
@@ -203,7 +310,7 @@ impl fmt::Display for RepositoryWorkspaceTranscriptInputKey {
 
 #[async_trait]
 impl Key for RepositoryWorkspaceTranscriptInputKey {
-    type Value = versioned_input::VersionedInput<Option<RepositoryWorkspaceTranscript>>;
+    type Value = versioned_input::VersionedInput<Option<RepositoryWorkspaceTranscriptInput>>;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
         versioned_input::historical(self, ctx, None).await
@@ -272,19 +379,20 @@ impl RepositoryWorkspaceTranscriptObservation {
     fn from_input(
         context: Arc<RepositoryWorkspaceContext>,
         demand: &RepositoryWorkspaceReservationDemand,
-        transcript: Option<RepositoryWorkspaceTranscript>,
+        input: Option<RepositoryWorkspaceTranscriptInput>,
     ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
-        if context.workspace() != demand.key().workspace()
-            || transcript.as_ref().is_some_and(|transcript| {
-                let reservation = transcript.reservation();
-                reservation.lease() != context.lease() || !demand.matches(reservation)
-            })
-        {
+        if context.workspace() != demand.key().workspace() {
             return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        if let Some(input) = &input {
+            input.check_context(&context)?;
+            if !demand.matches(input.transcript.reservation()) {
+                return Err(RepositoryWorkspaceError::ForeignReservation);
+            }
         }
         Ok(Arc::new(Self {
             context,
-            transcript,
+            transcript: input.map(|input| input.transcript),
         }))
     }
     pub fn context(&self) -> &Arc<RepositoryWorkspaceContext> {

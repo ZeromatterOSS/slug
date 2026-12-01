@@ -278,7 +278,8 @@ async fn scoped_workspace_first_reads_survive_revocation() {
         .await
         .unwrap()
         .unwrap()
-        .expect("held transcript");
+        .expect("held transcript")
+        .transcript;
     assert_eq!(transcript.records().len(), 1);
     let historical_context = context_key.observe(&mut historical).await.unwrap();
     assert!(matches!(
@@ -329,7 +330,9 @@ fn observation_factories_reject_foreign_spec_and_keep_full_context_identity() {
             RepositoryWorkspaceTranscriptObservation::from_input(
                 context,
                 &demand,
-                Some(transcript.clone())
+                Some(RepositoryWorkspaceTranscriptInput::current(
+                    transcript.clone()
+                ))
             ),
             Err(RepositoryWorkspaceError::ForeignReservation)
         );
@@ -358,4 +361,150 @@ fn observation_factories_reject_foreign_spec_and_keep_full_context_identity() {
     assert!(!RepositoryWorkspaceTranscriptProjection::validity(&Err(
         RepositoryWorkspaceError::Revoked
     )));
+}
+
+#[tokio::test]
+async fn staged_archive_replay_binds_transcript_and_materialization_to_one_request() {
+    use starlark_map::small_set::SmallSet;
+
+    use crate::source_preparation::*;
+
+    let first = reservation(1, 7);
+    let second = reservation(2, 8);
+    let original = append(&epoch(7).reserve(first.clone(), 0o755).unwrap(), &first);
+    let first_transcript = &original.transcripts().unwrap()[0];
+    let successor = epoch(8).reserve(second.clone(), 0o755).unwrap();
+    let realization = first_transcript.realize(1).unwrap();
+    let request = Arc::new(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: workspace(),
+            canonical_repo: first.repository().clone(),
+        },
+        repo_spec: first.expected_repo_spec().as_ref().clone(),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(realization.clone()),
+    });
+    let result =
+        RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            source_identity: realization.source_identity().clone(),
+            generation_root: first.display_root().as_path().to_path_buf(),
+            observation_instance: first.instance(),
+            path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+        });
+    let results = RepositoryMaterializationResultEpoch::new(
+        workspace(),
+        [RepositoryMaterializationEpochEntry {
+            request: request.clone(),
+            result,
+        }],
+    )
+    .unwrap();
+    let context_key = RepositoryWorkspaceContextInputKey::new(workspace());
+    let first_slot = RepositoryWorkspaceTranscriptInputKey::from_reservation(&first).unwrap();
+    let second_slot = RepositoryWorkspaceTranscriptInputKey::from_reservation(&second).unwrap();
+    let origin = RepositoryWorkspaceContext::from_epoch(&original, &workspace()).unwrap();
+    let successor_context = RepositoryWorkspaceContext::from_stage(&successor, &origin).unwrap();
+    assert!(matches!(
+        RepositoryWorkspaceTranscriptInput::published_archive(&realization, &successor_context),
+        Err(RepositoryWorkspaceError::ForeignReservation)
+    ));
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let mut update = dice.updater();
+    context_key
+        .clone()
+        .stage(
+            &mut update,
+            RepositoryWorkspaceContextInput::Scoped(Ok(successor_context)),
+        )
+        .unwrap();
+    RepositoryWorkspaceTranscriptInputKey::stage_inputs(
+        &mut update,
+        [
+            (
+                first_slot,
+                Some(
+                    RepositoryWorkspaceTranscriptInput::published_archive(&realization, &origin)
+                        .unwrap(),
+                ),
+            ),
+            (
+                second_slot,
+                Some(RepositoryWorkspaceTranscriptInput::current(
+                    successor.transcripts().unwrap()[0].clone(),
+                )),
+            ),
+        ],
+    )
+    .unwrap();
+    results
+        .inject_active_inputs(&mut update, &mut SmallSet::new())
+        .unwrap();
+    let mut transaction = update.commit().await;
+    let context = context_key.observe(&mut transaction).await.unwrap();
+    for (reservation, transcript) in [
+        (&first, first_transcript),
+        (&second, &successor.transcripts().unwrap()[0]),
+    ] {
+        let observed = context
+            .transcript(&mut transaction, &demand(reservation))
+            .await
+            .unwrap();
+        assert_eq!(observed.context().lease(), 8);
+        assert_eq!(observed.transcript(), Some(transcript));
+    }
+    let observation = RepositoryMaterializationObservation::observe(
+        &mut transaction,
+        context.context().clone(),
+        request.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(Arc::ptr_eq(&observation.entry().unwrap().request, &request));
+
+    let changed = append(&original, &first);
+    let changed = Arc::new(RepositoryMaterializationRequest {
+        kind: RepositoryMaterializationKind::GeneralWorkspace(
+            changed.transcripts().unwrap()[0].realize(2).unwrap(),
+        ),
+        ..request.as_ref().clone()
+    });
+    assert_eq!(
+        RepositoryMaterializationObservation::observe(
+            &mut transaction,
+            context.context().clone(),
+            changed,
+        )
+        .await
+        .unwrap_err()
+        .downcast_ref(),
+        Some(&RepositoryWorkspaceError::ForeignReservation),
+    );
+
+    let mut update = transaction.into_updater();
+    context_key
+        .clone()
+        .stage(
+            &mut update,
+            RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_epoch(
+                &epoch(9),
+                &workspace(),
+            )),
+        )
+        .unwrap();
+    let mut transaction = update.commit().await;
+    let context = context_key.observe(&mut transaction).await.unwrap();
+    assert!(matches!(
+        context.transcript(&mut transaction, &demand(&first)).await,
+        Err(error) if error.downcast_ref() == Some(&RepositoryWorkspaceError::ForeignReservation)
+    ));
+    assert_eq!(
+        RepositoryMaterializationObservation::observe(
+            &mut transaction,
+            context.context().clone(),
+            request,
+        )
+        .await
+        .unwrap_err()
+        .downcast_ref(),
+        Some(&RepositoryWorkspaceError::ForeignReservation),
+    );
 }
