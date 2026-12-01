@@ -39,10 +39,10 @@ impl RepositoryPhysicalRoot {
             .map_err(|_| InputImageCaptureError::Cancelled)?;
         self.validate_backing()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
-        if backing_identity_for_quota(file, self.native_quota())
-            .map_err(|_| InputImageCaptureError::StaleSource)?
-            != self.identity
-        {
+        let (identity, _) = self
+            .backing_for_view(file)
+            .map_err(|_| InputImageCaptureError::StaleSource)?;
+        if identity != self.identity {
             return Err(InputImageCaptureError::StaleSource);
         }
         self.check_origin(scope, active)

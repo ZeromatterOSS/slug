@@ -1,0 +1,63 @@
+{
+  "base": "cd405d8e4",
+  "class": "Slug-native installed image authority for sealed repository backings",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "f9e7e87bcb018f808602ee37e81c0fa059f30b1c76601ae157c4aaa69f5583ac",
+  "tests": {
+    "ordinary": 71,
+    "installed": 20,
+    "layered_image_pair": 2
+  },
+  "proof": [
+    "Tiny and pinned Rustc sealed overlays authorize their exact image descriptor and refuse a foreign directory. Existing scope, root identity, upper binding and read-only checks hold.",
+    "The genuine configured diagnostic on workspace fb7ee35d3 first refused image authority. With the shared validator it reaches the prepared locked Query with label data. The installed selected-execute helper then reports stage 21 errno 22. The exact failing operation is open."
+  ],
+  "scope": "The local test-only self-query harness remains outside this change. Full configured correctness and default activation remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-image-source.jVgxIJ/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "layered-image-source.jVgxIJ/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-image-source.jVgxIJ/passed.json": [
+      128,
+      "5afd0dd52d738886d611b70c6892f10608e7cbb1fdea1299282be1aaf66cbf96"
+    ],
+    "layered-image-source.jVgxIJ/command-tiny.stdout": [
+      409,
+      "ab8fd06b26ac019d540b5f137484fcc54897bea79ca19c7249794437fde13126"
+    ],
+    "layered-image-source.jVgxIJ/command-pinned-rustc.stdout": [
+      412,
+      "9e236825884ae4cfb98b111bdc1b8950fc9b17b83b2ca11cff5a37d033f7a136"
+    ],
+    "pinned/layered-live-dispatch-canonical.json": [
+      749,
+      "fe683f17451594bbd125104237bfae3129316a72d4e8af8e16be38cd739f45af"
+    ],
+    "pinned/layered-live-dispatch-canonical.stdout": [
+      444,
+      "b74ca76be6d993e17962b9c178c5556f47d92ab55e06e0566e2a924820b9637d"
+    ],
+    "pinned/layered-live-dispatch-canonical.stderr": [
+      396,
+      "6d93d08ef31a37cefa09c65c85abf29cddf5d493f0f8d1eab0efc3e12d1fa87e"
+    ],
+    "pinned/layered-image-source.json": [
+      750,
+      "b64cd444c845d21416b270f4ea9445c39394f2ca8080cbdc4ee6faed99feeeb0"
+    ],
+    "pinned/layered-image-source.stdout": [
+      570,
+      "91cde84c64698e0d33c868e21ee90e43c5e772d4783671200e8b0754cea67555"
+    ],
+    "pinned/layered-image-source.stderr": [
+      458,
+      "a93eb2d7600dbdaaaafcc3ad0768ccb3e28f9650017ef141f10252177ecdff6c"
+    ]
+  }
+}

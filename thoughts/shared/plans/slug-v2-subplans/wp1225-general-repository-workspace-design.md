@@ -177,8 +177,10 @@ the same root. [Layered compaction][layered-backing-fit] fits two pinned Rustc
 views within a 5.25 GiB bank. The sealed lower uses 1 GiB and the small sealed
 upper uses 8 MiB. [Configured dispatch][archive-dispatch] selects the route for a
 pending pinned first Archive in an established command mount domain. Frontier
-preflight and current Source checks still precede effects. Verify the full
-configured self-query's fit.
+preflight and current Source checks still precede effects. The shared
+[image authority][layered-image] validates sealed overlay descriptors. The
+genuine configured probe reaches the prepared locked Query, then refuses in
+selected execute at helper stage 21. Identify the failing operation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -208,6 +210,7 @@ configured self-query's fit.
 [layered-rolling-execute]: wp1225-layered-rolling-execute-2026-11-30.json
 [layered-backing-fit]: wp1225-layered-backing-fit-2026-11-30.json
 [archive-dispatch]: wp1225-layered-archive-dispatch-2026-11-30.json
+[layered-image]: wp1225-layered-image-authority-2026-11-30.json
 
 ## Compatibility and semantic owner
 

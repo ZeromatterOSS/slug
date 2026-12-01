@@ -632,6 +632,14 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         sealed.root().frozen_archive_quota(),
         Some(FrozenArchiveQuota::TINY)
     );
+    drop(sealed.root().image_source(&scope, &|| true).unwrap());
+    let foreign_directory = File::open(directory.path()).unwrap();
+    assert!(matches!(
+        sealed
+            .root()
+            .validate_image_directory(&foreign_directory, &scope, &|| true),
+        Err(crate::runtime::input_image::InputImageCaptureError::StaleSource)
+    ));
     let mut reader = sealed.root().open_member(entry, &scope, &|| true).unwrap();
     materializer
         .adopt_workspace(
