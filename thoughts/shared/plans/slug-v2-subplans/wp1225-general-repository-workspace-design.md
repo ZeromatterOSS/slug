@@ -277,7 +277,8 @@ threshold, and 3.14 s and 51 adoptions at sixteen roots. Handoffs take about
 request and exact published slot, so writer changes preserve the DICE result.
 Live work still depends on the current writer. [One-root
 reruns][staged-cold-retained-pressure] reach 51 configured-phase adoptions
-before a 67,109,520-byte Archive allocation refuses under the 512 MiB cap.
+before a 67,109,520-byte XZ allocation refuses in the nightly toolchain.
+The published host-tool root still owns 311,249,016 bytes of file storage.
 [Preparation retirement][preparation-retirement-probe] releases 192,520 bytes
 before configured evaluation. Live published and in-flight Archive storage
 still overlap at the same refusal. Full graph parity gates comparative timing.
