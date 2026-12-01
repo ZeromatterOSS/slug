@@ -45,7 +45,9 @@ than one whole wire millisecond remains.
 [Shared scratch payloads][scratch-equality] bypass repeat comparisons of a
 single frozen owner. [Image capture][sealed-image-copy] reuses the digest
 of an exact sealed Archive member while copying all bytes. The pinned Git
-`CrateInfo` comparison against the Bazel 9.2 batch reference remains open.
+query still needs to match the full
+[Bazel 9.2 batch `CrateInfo` projection][configured-frontier], including both
+artifact short paths, within the original command budget.
 An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
 retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
 clears that refusal on the focused query. [Configured dependency
@@ -55,7 +57,7 @@ reach terminal selection after adopting all 76 required crates with 16
 diagnostic workers. The default run stops at 41. Both hit the original
 deadline. The intermittent helper stage 21 EPERM remains open.
 [Core observation unions][core-observation-unions] reuse validated pairs.
-The latest runs stop before terminal selection at 47 and 75 of 76 crates.
+Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The four previously failing Analysis cases pass in the default-feature O3 sweep.
 Complete parity before timing cold startup and retained-daemon commands.
