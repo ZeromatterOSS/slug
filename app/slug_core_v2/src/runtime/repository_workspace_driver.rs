@@ -560,12 +560,14 @@ impl NativeDemandCommand<'_> {
         // Abort cleanup uses the same successor scope as the actor even when
         // construction of the successor writer fails.
         self.command_scope = Some(next);
+        let archive_replay = progress.command_archive_replay.take();
         drop(self.workspace_progress.take());
         self.workspace_progress = NativeWorkspaceProgress::new(
             runtime,
             token,
             self.command_scope.as_ref(),
             Some(source_epoch),
+            archive_replay,
         )?;
         Ok(true)
     }
@@ -701,6 +703,7 @@ mod native {
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_io::reservations::WorkspaceAdmissionLimits;
+    use crate::runtime::repository_physical_root::ArchiveReplay;
     use crate::runtime::repository_physical_root::PhysicalRootError;
     use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
@@ -719,8 +722,7 @@ mod native {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
         pub(super) workspace_staging: Option<WorkspaceStaging>,
-        pub(super) _archive_replay:
-            Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
+        pub(super) _archive_replay: Option<Arc<ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
         #[cfg(test)]
         pub(super) probe: Option<GeneralWorkspaceProbe>,
@@ -774,7 +776,9 @@ mod native {
         resources: Arc<RepositoryRootResources>,
         max_roots: usize,
         pub(super) source_epoch: Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>,
-        _archive_replay: Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
+        // Verified decoded bytes are owned by the request. Each writer still
+        // verifies its current pinned input against its own acquisition scope.
+        pub(super) command_archive_replay: Option<Arc<ArchiveReplay>>,
         _credit: ResourceCredit,
     }
     struct OperationSelection {
@@ -852,6 +856,7 @@ mod native {
             token: super::super::super::repository_io::RepositorySessionToken,
             command_scope: Option<&Arc<source_service::SourceServiceScope>>,
             source_epoch: Option<Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>>,
+            command_archive_replay: Option<Arc<ArchiveReplay>>,
         ) -> Result<Option<Self>, NativeDemandSessionError> {
             let Some(config) = &runtime.general_workspaces else {
                 return Ok(None);
@@ -910,8 +915,9 @@ mod native {
                 command
             };
             // A managed daemon may already own replay for this bank. A
-            // transient command keeps its own optional owner through teardown.
-            let archive_replay = config.resources.enable_archive_replay(max_roots).ok();
+            // transient command moves its optional owner between writers.
+            let command_archive_replay = command_archive_replay
+                .or_else(|| config.resources.enable_archive_replay(max_roots).ok());
             Ok(Some(Self {
                 command: Some(command),
                 retirement,
@@ -930,7 +936,7 @@ mod native {
                         .map_err(|_| refusal("invalid source snapshot epoch"))?,
                     )
                 },
-                _archive_replay: archive_replay,
+                command_archive_replay,
                 _credit: credit,
             }))
         }

@@ -6978,6 +6978,7 @@ impl WorkspaceRuntime {
             repository_session,
             command_scope.as_ref(),
             None,
+            None,
         ) {
             Ok(progress) => progress,
             Err(error) => {

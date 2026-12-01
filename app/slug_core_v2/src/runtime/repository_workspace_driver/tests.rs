@@ -900,7 +900,29 @@ ext = module_extension(implementation=_extension)
             CommandConfigurationOverlay::new(Arc::from([])),
         )
     };
+    let archive_bytes = fs::metadata(&second).unwrap().len();
+    let archive_work = crate::runtime::repository_archive_checksum::work_for_test::begin();
     let accepted = cquery().unwrap_or_else(|error| panic!("configured archive replay: {error:#?}"));
+    let archive_work = {
+        let snapshot = archive_work.snapshot();
+        drop(archive_work);
+        snapshot
+    };
+    if shared_archive {
+        assert_eq!(
+            archive_work.hashed + archive_work.verified,
+            2 * archive_bytes
+        );
+        assert_eq!(
+            archive_work.copied, archive_bytes,
+            "the successor must verify its input without copying it into a new capture"
+        );
+    }
+    drop(
+        resources
+            .enable_archive_replay(1)
+            .expect("request retired replay"),
+    );
     let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
     assert!(evaluation.analyses().count() >= 3);
     let prior = runtime
@@ -1038,6 +1060,11 @@ ext = module_extension(implementation=_extension)
         matches!(&error, CqueryCommandError::Infrastructure(message)
             if message.contains("generated archive") && message.contains("SHA-256 SRI mismatch")),
         "{error:?}"
+    );
+    drop(
+        resources
+            .enable_archive_replay(1)
+            .expect("rollback retired replay"),
     );
     let state = runtime.native_demand_sessions.state.lock().unwrap();
     assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));
