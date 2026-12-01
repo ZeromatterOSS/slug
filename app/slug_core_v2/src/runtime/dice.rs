@@ -1602,6 +1602,7 @@ trait NativeCommandRoot: Clone {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NativeDemandTestTrace {
+    FirstArchiveProjectionSelected,
     OrderedFileWriteAdvanced,
     SelectedInjectionCommitted,
     TerminalTransactionDropped,

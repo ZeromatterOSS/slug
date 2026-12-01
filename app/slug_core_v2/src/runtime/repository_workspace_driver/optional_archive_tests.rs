@@ -26,6 +26,113 @@ fn archive(payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "actual compiled CLI and original pinned Archive dispatch; finite native supervisor required"]
+fn native_original_pinned_first_archive_uses_layered_dispatch() {
+    let input = tempfile::tempdir().unwrap();
+    let input_path = input.path().join("source.tar.gz");
+    let payload = b"verified archive payload\n";
+    let compressed = archive(payload);
+    let digest = sha2::Sha256::digest(&compressed);
+    std::fs::write(&input_path, compressed).unwrap();
+    let source = format!(
+        r#"
+def _repository(ctx):
+    ctx.download_and_extract({url:?}, type="tar.gz", sha256="{digest}")
+    ctx.file("BUILD.bazel", "exports_files(['payload'])", executable=False)
+
+repository = repository_rule(implementation=_repository)
+
+def _extension(ctx):
+    repository(name="proof")
+    repository(name="peer")
+
+ext = module_extension(implementation=_extension)
+"#,
+        url = url::Url::from_file_path(input_path).unwrap().as_str(),
+        digest = hex::encode(digest),
+    );
+    let (workspace, policy) = original_workspace(&source, "payload");
+    let module_path = workspace.path().join("MODULE.bazel");
+    let module = std::fs::read_to_string(&module_path).unwrap();
+    std::fs::write(module_path, format!("{module}\nuse_repo(e, 'peer')\n")).unwrap();
+    std::fs::write(
+        workspace.path().join("BUILD.bazel"),
+        "filegroup(name='use', srcs=['@proof//:payload', '@peer//:payload'])\n",
+    )
+    .unwrap();
+    let resources = bank();
+    let baseline = resources.snapshot().retained_bytes;
+    let mut runtime =
+        WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
+            .unwrap();
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    let accepted = runtime
+        .cquery_command_with_bzlmod_inputs(
+            "//:use",
+            true,
+            true,
+            policy,
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Update,
+            &[],
+            CommandConfigurationOverlay::new(Arc::from([])),
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "pinned archive command failed at {}: {error}; bank={:?}",
+                runtime.native_demand_sessions.workspace_stage(),
+                resources.snapshot()
+            )
+        });
+    assert!(
+        accepted.terminal_for_test().as_ref().is_ok(),
+        "{:#?}",
+        accepted.terminal_for_test()
+    );
+    let trace = runtime.native_demand_sessions.take_trace();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|event| **event == NativeDemandTestTrace::FirstArchiveProjectionSelected)
+            .count(),
+        1
+    );
+    let state = runtime.native_demand_sessions.state.lock().unwrap();
+    let realizations = state
+        .accepted
+        .selected
+        .repository_requests()
+        .iter()
+        .filter_map(|request| match &request.kind {
+            RepositoryMaterializationKind::GeneralWorkspace(realization) => Some(realization),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(realizations.len(), 2);
+    for realization in realizations {
+        let first = &realization.transcript().records()[0];
+        assert_eq!(
+            first.result(),
+            &RepositoryWorkspaceResult::Archive(digest.into())
+        );
+        let RepositoryWorkspaceNode::File(body) =
+            realization.final_state().entry("payload").unwrap().node()
+        else {
+            panic!("actual extracted regular payload");
+        };
+        assert!(body.equals_slice(payload));
+    }
+    drop(state);
+    drop(accepted);
+    drop(runtime);
+    assert_eq!(resources.snapshot().native_fds, 0);
+    assert_eq!(resources.snapshot().backing_bytes, 0);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 #[ignore = "actual compiled CLI + original optional-checksum archive A/B/A; finite native supervisor required"]
 fn native_original_optional_archive_is_fresh_across_a_b_a() {
     let input = tempfile::tempdir().unwrap();

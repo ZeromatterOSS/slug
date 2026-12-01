@@ -794,6 +794,15 @@ impl RepositoryWorkspaceCommand {
             .pending_claim
             .is_some())
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn can_project_pending_archive(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+    ) -> Result<bool, PhysicalRootError> {
+        Ok(self.mount_domain.is_some()
+            && archive::first_pinned_archive(request).is_ok()
+            && self.root_binding_needed(request.reservation())?)
+    }
     pub(in crate::runtime) fn validate_pending_terminal(
         &self,
         realization: &slug_bzlmod_v2::RepositoryWorkspaceRealization,
@@ -1088,7 +1097,6 @@ impl RepositoryWorkspaceCommand {
     /// The pending slot owns no bootstrap mount before this operation. Terminal
     /// and Process admission for this backing are separate gates.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Qualify the command transaction before selecting it in the driver.
     pub(in crate::runtime) fn apply_projected_first_archive(
         mut self,
         request: RepositoryWorkspaceRequest,

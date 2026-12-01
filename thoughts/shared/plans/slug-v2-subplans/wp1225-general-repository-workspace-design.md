@@ -175,7 +175,10 @@ remaining bytes and inodes. The [rolling Execute proof][layered-rolling-execute]
 binds the contraction to full Process64 admission and accepts later effects on
 the same root. [Layered compaction][layered-backing-fit] fits two pinned Rustc
 views within a 5.25 GiB bank. The sealed lower uses 1 GiB and the small sealed
-upper uses 8 MiB. Select the route and verify the configured workload's fit.
+upper uses 8 MiB. [Configured dispatch][archive-dispatch] selects the route for a
+pending pinned first Archive in an established command mount domain. Frontier
+preflight and current Source checks still precede effects. Verify the full
+configured self-query's fit.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -204,6 +207,7 @@ upper uses 8 MiB. Select the route and verify the configured workload's fit.
 [layered-process-quota]: wp1225-layered-process-quota-2026-11-30.json
 [layered-rolling-execute]: wp1225-layered-rolling-execute-2026-11-30.json
 [layered-backing-fit]: wp1225-layered-backing-fit-2026-11-30.json
+[archive-dispatch]: wp1225-layered-archive-dispatch-2026-11-30.json
 
 ## Compatibility and semantic owner
 

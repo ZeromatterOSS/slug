@@ -1107,7 +1107,21 @@ mod native {
                         let Some(demand) = first_pending.take() else {
                             break;
                         };
-                        self.bind_pending_root(runtime, token, demand.request().reservation())?;
+                        let project_archive = self
+                            .command
+                            .as_ref()
+                            .ok_or_else(|| refusal("workspace command was consumed"))?
+                            .can_project_pending_archive(demand.request())
+                            .map_err(physical)?;
+                        if !project_archive {
+                            self.bind_pending_root(runtime, token, demand.request().reservation())?;
+                        }
+                        #[cfg(test)]
+                        if project_archive {
+                            runtime
+                                .native_demand_sessions
+                                .record_trace(NativeDemandTestTrace::FirstArchiveProjectionSelected);
+                        }
                         demand
                     }
                 };

@@ -1,0 +1,55 @@
+{
+  "base": "ea0777167",
+  "class": "Slug-native layered first Archive dispatch",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "6b163401109d0cc9050ef63729ff92be2e1bc96e3a8ab3e2390da40ac7e46901",
+  "tests": {
+    "ordinary": 70,
+    "installed": 20,
+    "installed_layered_pair_and_ownership": 6
+  },
+  "proof": [
+    "An original configured Starlark query demands two repositories with matching first pinned Archives. One projects in the established command mount domain. Both accepted transcripts report the pin, expose the verified payload and retire all native credits.",
+    "Frontier preflight still rejects foreign predecessors and future indices before root setup. Ready bound work still takes priority over fresh roots. Optional checksum freshness, terminal compaction and Process backing remain covered."
+  ],
+  "scope": "Installed configured fixture. The genuine Slug self-query and production activation remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-live-dispatch.ae4mKK/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "layered-live-dispatch.ae4mKK/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-live-dispatch.ae4mKK/passed.json": [
+      128,
+      "c4106e270547bb051ac7a5b1d2cdd872ee9c12902134253849ed51a35043ab10"
+    ],
+    "layered-live-dispatch.ae4mKK/native-pinned-dispatch.stdout": [
+      261,
+      "7828a3d85688ba5052d844fc92360ab7416d984dc7e8184f432c822461944e12"
+    ],
+    "layered-live-dispatch.ae4mKK/native-frontier-authentication.stdout": [
+      261,
+      "ab5c20c20f2677c1d282a93e881d15746033d3bb2abed1c77cc4d69bc9c329f4"
+    ],
+    "layered-live-dispatch.ae4mKK/native-frontier-order.stdout": [
+      243,
+      "8d18d1adb28054a8a4b92ac34c305da4b9c97245cfae1d016e0c73d5b655d4c8"
+    ],
+    "layered-live-dispatch.ae4mKK/command-pinned-rustc.stdout": [
+      412,
+      "ef6261388a421bd19c329f90830724880da38c38838223a05941de010f22e220"
+    ],
+    "layered-live-dispatch.ae4mKK/pinned-rustc.stdout": [
+      383,
+      "67f5fd0b47c208e3ed26d46cd0a3b0c286a6510811c645e31d89b962065e18e8"
+    ],
+    "layered-live-dispatch.ae4mKK/process-pinned-rustc.stdout": [
+      330,
+      "afc631bb1455cffb206112c6fc0386d9d513cc665d7e6c59998b82557b6ff061"
+    ]
+  }
+}

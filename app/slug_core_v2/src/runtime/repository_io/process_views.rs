@@ -470,7 +470,7 @@ impl RepositoryMaterializer {
         runtime: &tokio::runtime::Runtime,
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<RepositoryWorkspaceCommand, PhysicalRootError> {
         let current = super::source_snapshots::SelectedSourceSnapshots::new(
             self,
@@ -491,15 +491,20 @@ impl RepositoryMaterializer {
             command.source_links_for_declared(&snapshot, declared_sources, scope, active)?;
         snapshot.current_sources = Some(current);
         snapshot.recheck(self)?;
-        let command = command.apply_with_sources(
-            request,
-            sources,
-            runtime,
-            distdirs,
-            scope,
-            &|| active() && self.session_is_active(token),
-            |reservation| self.previous_final_bodies(token, reservation, &snapshot.resources),
-        )?;
+        let active = || active() && self.session_is_active(token);
+        let command = if command.can_project_pending_archive(&request)? {
+            command.apply_projected_first_archive(request, sources, runtime, distdirs, scope, &active)?
+        } else {
+            command.apply_with_sources(
+                request,
+                sources,
+                runtime,
+                distdirs,
+                scope,
+                &active,
+                |reservation| self.previous_final_bodies(token, reservation, &snapshot.resources),
+            )?
+        };
         snapshot.recheck(self)?;
         Ok(command)
     }
