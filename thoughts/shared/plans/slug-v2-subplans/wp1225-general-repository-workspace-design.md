@@ -337,9 +337,12 @@ each hold a 2 GiB writable upper after a first Archive projected from a sealed
 lower. [Projected uppers][projected-archive-upper] start at 256 KiB. Reads and
 terminal seals use that capacity. The first filesystem write prepays the full
 Archive quota delta and grows the paired upper through the installed helper.
-Execute prepays only its verified remaining Process capacity. Keep the view's
-identity, exact transcript and same-bank custody through reap. Rerun the pinned
-query on the original bank and clock. Full graph parity gates timing.
+Execute prepays only its verified remaining Process capacity. The view keeps
+its identity and same-bank custody through reap. The pinned rerun passes the
+`semver` backing refusal and reaches `mio` adoption. The graph reaches the work
+deadline with 5.89 GiB peak backing and no backing refusal. The configured
+phase has 971 root-compute intervals totaling 8.27 s. Full graph parity gates
+comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

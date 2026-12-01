@@ -48,6 +48,47 @@
     "installed-pinned-layer.log": [
       894,
       "1c77123a3043080d89a7e2c4239107a5f927ec5eb2ede6d060087cf9dcb522e4"
+    ],
+    "pinned/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned/stage16/phase-target-16.stdout": [
+      809,
+      "85c4c7a32f263a24ff88c605799de50e995a919fc33da7bc0a226d18a62bcd8c"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      12275,
+      "37a10f35c927bb835c4744ba8b2eb5586c50899ca4958113d07330b33370da70"
+    ],
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "9495b425110e72c489a5d89fee78c1dbdf5eca9aa2c85dd1d81144ad09cc0597"
+    ],
+    "pinned/stage16/status": [
+      4,
+      "39b8dc3fc8b44765c8e6f1adee04c5b465e555ab791cc42d0d9e810d5b64297c"
     ]
+  },
+  "pinned_configured_query": {
+    "implementation": "d4ef2e4ca2088949e6d1964274a52dd855178c3c",
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "writer_stage_target": 16,
+    "work_deadline_ms": 27000,
+    "cleanup_allowance_ms": 3000,
+    "configured_phase_us": [
+      13543004,
+      27211410
+    ],
+    "configured_root_compute_intervals": 971,
+    "configured_root_compute_wall_ns": 8269430529,
+    "peak_retained_bytes": 397316552,
+    "peak_native_fds": 381,
+    "peak_backing_bytes": 6329602048,
+    "backing_refusal": null,
+    "retained_refusal": null,
+    "frontier": "mio-1.2.2 adoption began before the graph deadline. The original semver backing refusal did not recur.",
+    "terminal": "SourceService(WorkDeadline) during configured graph evaluation",
+    "exact_bazel_graph_parity": "Pending"
   }
 }
