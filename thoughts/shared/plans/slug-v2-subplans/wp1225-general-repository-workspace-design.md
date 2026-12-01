@@ -350,9 +350,11 @@ after it adds two facts. Reservation and multi-demand path frontiers account
 for 2.21 s and 2.33 s of root computation. Existing File lookahead supplies
 242 tail operands. [Reservation batching][reservation-key-census] reduces
 reservation-bearing retries and reaches the first `tracing` File record at
-7.32 GiB peak backing. O3 CPU samples in reservation windows include 200 SHA-256
-block leaves and 100 packed-body decode leaves. Attribute their call sites
-before changing identity handling. Full graph parity remains open.
+7.32 GiB peak backing. The [source digest census][source-digest-cache] finds
+835 MB rehashed on the same immutable states. Realizations reuse the exact
+v2 digest from the state and still compare full transcripts. The pinned O3
+rerun starts `socket2` adoption and reaches a `tokio-macros` File record
+before the work deadline. The configured graph comparison is still pending.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -419,6 +421,7 @@ before changing identity handling. Full graph parity remains open.
 [projected-archive-upper]: wp1225-projected-archive-upper.json
 [retry-frontier-cost]: wp1225-pinned-root-frontier-cost.json
 [reservation-key-census]: wp1225-pinned-reservation-batch.json
+[source-digest-cache]: wp1225-pinned-source-digest-cache.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

@@ -127,8 +127,8 @@ fn pinned_archive_identity_requires_exact_complete_content() {
     let proof = previous.pinned_archive_content_identity().unwrap();
     let next =
         RepositoryWorkspaceTranscript::new(reservation_with(8, 12, limits()), 0o755).unwrap();
+    let unhinted = finish(&next, Some([2; 32]), entries()).realize(1).unwrap();
     let mut matched = finish(&next, Some([2; 32]), entries());
-    let unhinted = matched.realize(1).unwrap();
     let before = source_identity_derivation_count();
     matched.reuse_pinned_archive_identity(&proof);
     assert!(matched.realize(0).is_err());

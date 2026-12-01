@@ -1,0 +1,56 @@
+{
+  "base": "f4173482fdb1f4b312b092632b3bf2e0014fd505",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "scope": "Pinned configured query, stage target 16. Same installed helper, original 27 s of work, 3 s of cleanup and native bank. Census counts full digest computations on exact immutable states during the graph phase.",
+  "pinned_helper_sha256": "14ed33b4cdcdf5b5896924bf594c8839914b66f18894bf522f9749141d5df6e1",
+  "qualified_image_sha256": "09e75f7391ed68a8ab0cd054658779a6ab9810a031fb846cae41390e3cbbff39",
+  "checks_passed": {
+    "bzlmod-full": 883,
+    "slug_core_v2": 153,
+    "installed": 24
+  },
+  "columns": [
+    "state_count",
+    "digest_calls",
+    "logical_file_bytes",
+    "packed_logical_bytes",
+    "repeat_file_bytes",
+    "repeat_packed_bytes",
+    "digest_wall_ns"
+  ],
+  "control": {
+    "digest_census": [71, 135, 2491890915, 2490738168, 835336605, 834769123, 1563657154],
+    "peaks": {
+      "retained_bytes": 397338894,
+      "native_fds": 379,
+      "backing_bytes": 7841394688
+    },
+    "frontier": "Recorded the first tracing Archive."
+  },
+  "candidate": {
+    "digest_census": [70, 70, 846905115, 846322082, 0, 0, 534872093],
+    "peaks": {
+      "retained_bytes": 397332553,
+      "native_fds": 385,
+      "backing_bytes": 7860064256
+    },
+    "frontier": "Started socket2 adoption and recorded the first tokio-macros File."
+  },
+  "terminal": "Both stop at SourceService(WorkDeadline) before graph comparison.",
+  "classification": "Exact Slug v2 digest bytes, unchanged structural equality and consumption checks. Charge the inline cache with its owning state.",
+  "capture": "Candidate omits repetitive per-Archive, seal and rules_cc Execute events. Retained streams are capped at 16384 bytes.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-source-digest-census.ioyq2Z",
+  "raw": {
+    "stock/stage16/phase-target-16.stdout": [809, "8bda8cb1e666dd8d2c2700ef3a871930b577001757a11d5035920d4d2b94cce6"],
+    "stock/stage16/phase-target-16.stderr": [16119, "bb4fcbbe979b9bec080abbc5d945deb7940a2e44ec3e5f270f1b86e27557152b"],
+    "stock/stage16/phase-target-16.json": [750, "6ae03319c2daafa2e3a32326a5b1410c000011f08c235f9da3aae0b02642f270"],
+    "cached/stage16/phase-target-16.stdout": [809, "aba37eab2044edaa513b25cc2f91c6aa8c897d423d7263cddf56f9a48150c978"],
+    "cached/stage16/phase-target-16.stderr": [10343, "451f8957c071df310d60e7b90293f0ddbbd13bb6495d42db383c49140b25b2cd"],
+    "cached/stage16/phase-target-16.json": [750, "89fe640ae7b760d1d0d5727f16dddf80c27b10c95a2db1e52cc7256f834a27c8"],
+    "checked/bzlmod-full.log": [16384, "60dec7b211614c10a5651b3e5abcad6dc284b0165cdaf75f243e9c73c308936a"],
+    "checked/slug_core_v2.log": [16384, "dedb5190ccf6bb18ed36258ecb7b4fdb8b8d7fdd1897ba7326505ac963d55b1f"],
+    "checked/installed.log": [3717, "b2600d5209a8e6f135a94f50f48c7b42b083ad971b6d1cad784d8c18369ba156"],
+    "checked/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"]
+  }
+}

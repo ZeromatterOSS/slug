@@ -338,8 +338,6 @@ pub struct RepositoryWorkspaceTranscript {
     initial: Arc<RepositoryWorkspaceState>,
     records: Arc<[Arc<RepositoryWorkspaceRecord>]>,
     retention: RepositoryWorkspaceRetention,
-    // Derived solely from the immutable current state. Never part of history equality.
-    source_identity_hint: Option<[u8; 32]>,
 }
 impl PartialEq for RepositoryWorkspaceTranscript {
     fn eq(&self, other: &Self) -> bool {
@@ -469,7 +467,6 @@ impl RepositoryWorkspaceTranscript {
             initial,
             records: Arc::from([]),
             retention,
-            source_identity_hint: None,
         })
     }
     pub fn reservation(&self) -> &Arc<RepositoryWorkspaceReservation> {
@@ -989,7 +986,6 @@ impl RepositoryWorkspaceTranscript {
             initial: self.initial.clone(),
             records: records.into(),
             retention,
-            source_identity_hint: None,
         })
     }
     /// Complete retained realization plus fixed digest construction scratch.
@@ -1011,10 +1007,8 @@ impl RepositoryWorkspaceTranscript {
             return Err(RepositoryWorkspaceError::UnusedRecords);
         }
         use crate::source_preparation::workspace_identity as identity;
-        let source_identity = self.source_identity_hint.map_or_else(
-            || identity::derive_workspace_source_identity(self.current()),
-            identity::format_workspace_source_digest,
-        );
+        let source_identity =
+            identity::format_workspace_source_digest(self.current().source_digest());
         Ok(RepositoryWorkspaceRealization {
             transcript: self.clone(),
             source_identity,
@@ -1050,7 +1044,7 @@ impl RepositoryWorkspaceTranscript {
                 &prior.state,
             )
         {
-            self.source_identity_hint = Some(prior.digest);
+            self.current().remember_source_digest(prior.digest);
         }
     }
 }

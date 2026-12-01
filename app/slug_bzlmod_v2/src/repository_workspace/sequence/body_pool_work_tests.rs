@@ -356,6 +356,9 @@ fn closed_realization_rebinds_equal_packed_history_without_another_sha_traversal
     let before = sha_traversals();
     let realization = foreign.realize(1).unwrap();
     assert_eq!(sha_traversals(), before + 1);
+    assert_eq!(foreign.clone().realize(1).unwrap(), realization);
+    assert_eq!(sha_traversals(), before + 1);
+    assert_eq!(foreign, selected);
     let weak_foreign = body(foreign.current()).downgrade();
     let reused = realization.canonicalized_for(&selected).unwrap();
     assert_eq!(sha_traversals(), before + 1);
