@@ -90,9 +90,14 @@ Slug self-query fixture stages both observed rustfmt pins in ordered distdirs.
 With those inputs and diagnostic alias accounting, all six nightly Archive
 records publish before the command reaches its 27-second work deadline. The
 same diagnostic with verified decoded replay reaches digest-only Source capture
-with 2,147,457,560 bytes charged against the 2 GiB write cap. Attribute which
-capture and prior writes occupy that allowance. Settle a bounded, equality-stable
-history admission design using the resulting full-command evidence.
+at the 2 GiB write cap. The [write census][source-write-census] finds
+1,642,802,100 bytes of rooted Archive output and 412,808,680 local capture
+bytes. The next rules_rust Source needs 288,251,773 capture and regular-file
+bytes. The five repeated compressed inputs account for 169,263,416 bytes.
+Owner resolution writes zero bytes. A separate-capture diagnostic reaches
+Loading, where the genuine crate hub calls Bazel's `select(no_match_error=...)`.
+Implement that compatibility case while settling the command's write and
+history admission contracts.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -102,6 +107,7 @@ history admission design using the resulting full-command evidence.
 [epoch-credit]: wp1225-native-epoch-transition-2026-11-30.json
 [archive-body-sharing]: wp1225-pinned-archive-body-sharing-2026-11-30.json
 [self-distdir]: wp1225-self-query-archive-distdirs-2026-11-30.json
+[source-write-census]: wp1225-self-query-write-census-2026-11-30.json
 
 ## Compatibility and semantic owner
 

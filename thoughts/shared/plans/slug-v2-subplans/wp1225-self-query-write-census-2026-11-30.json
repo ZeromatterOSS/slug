@@ -1,0 +1,71 @@
+{
+  "base": "6d53e015c",
+  "profile": "Locked offline nightly-2025-09-14 release O3 with local wakeup, verified decoded replay and diagnostic archive-history accounting.",
+  "frontier": {
+    "owner": "rules_rust+",
+    "kind": "Immutable SourceRootInput acquisition",
+    "admitted_written_bytes": 2147457560,
+    "written_cap_bytes": 2147483648,
+    "refused_next_write_bytes": 65536,
+    "site_bytes": {
+      "generated_archive_root": 1642802100,
+      "bcr_archive_root": 28046758,
+      "local_archive_capture": 412808680,
+      "http_archive_capture": 0,
+      "source_tree": 0,
+      "source_input": 0,
+      "source_placement": 3388,
+      "guest_install": 25321480,
+      "selected_scratch": 38471766,
+      "other": 3388
+    }
+  },
+  "budget": {
+    "repeated_compressed_bytes": 169263416,
+    "rules_rust_compressed_sha256": "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2",
+    "rules_rust_compressed_bytes": 67196890,
+    "rules_rust_tar_regular_bytes": 221054883,
+    "rules_rust_tar_members": 4493,
+    "method": "Verified cached BCR source.json selects the SHA with empty strip prefix and no overlays or patches. Streamed the verified tar without extraction to count regular payload."
+  },
+  "controls": {
+    "carry_owner_command": "Owner resolution wrote zero bytes and acquired no Source attempts. Carrying its original lease into Query reached identical write charges.",
+    "separate_local_capture_diagnostic": "Local capture writes used their own 2 GiB counter. Other write charges and all actual IO continued. After an intermittent stage 21 EPERM in Query, a repeat reached a Loading error in the genuine crate-hub select(no_match_error=...) call.",
+    "policy": "Temporary instrumentation and diagnostic accounting retired. Production General remains Disabled."
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/configured-source-write-census.stdout": [
+      809,
+      "40e0b63f6c5d20d3c4aad0ddfb2429dcf7720a19ae83aa96eed85dcda1fab9e8"
+    ],
+    "pinned/configured-source-write-census.stderr": [
+      4059,
+      "c8e77a9f2e048ea010ca29f8f97a4527271bc981c1d9a72aa38e0ef191aa81c8"
+    ],
+    "pinned/configured-original-owner-command.stdout": [
+      908,
+      "89ea462c3fdf45a0feb61513ef88677978ffcfda1c9704232a80e2ad73049a18"
+    ],
+    "pinned/configured-original-owner-command.stderr": [
+      4059,
+      "5cc7b85200772b0f38a1199f66cc4a81d8f9652fb466e81a5a0ea91834ec705a"
+    ],
+    "pinned/configured-source-write-lower-bound.stdout": [
+      570,
+      "dcfca4793a483891b03ff6ea8a00e9985024c60b61b72447114b0c008c592ff1"
+    ],
+    "pinned/configured-source-write-lower-bound.stderr": [
+      457,
+      "17eb8ace295ad88c98bba45b3f369207c5b7d0e02ff0d7d9b030f2ef0a80c1d1"
+    ],
+    "pinned/configured-source-write-lower-bound-repeat.stdout": [
+      809,
+      "11a57effb657cf42f92ac0f3119602f8989df4dabc2a3dba0fa4a045edc794f9"
+    ],
+    "pinned/configured-source-write-lower-bound-repeat.stderr": [
+      4710,
+      "b618874232a788dff07b5d1d2dd425522582848e50aebe952ff647eab1db11a0"
+    ]
+  }
+}
