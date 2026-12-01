@@ -48,7 +48,7 @@ pub(super) struct SealedCompressedInput<'scope> {
 
 impl<'scope> SealedCompressedInput<'scope> {
     pub(super) fn acquire(
-        urls: &[String],
+        urls: &[impl AsRef<str>],
         expected: Option<[u8; 32]>,
         subject: &'static str,
         runtime: &tokio::runtime::Runtime,

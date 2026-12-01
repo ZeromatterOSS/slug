@@ -7,6 +7,8 @@ use std::cell::Cell;
 use std::fs::Metadata;
 
 use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
+#[cfg(test)]
+use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
@@ -161,6 +163,113 @@ impl std::fmt::Debug for VerifiedWorkspaceArchiveCapture<'_> {
     }
 }
 
+fn checked_archive(
+    request: &RepositoryWorkspaceRequest,
+) -> Result<&GeneratedRepositoryArchiveEffect, PhysicalRootError> {
+    let RepositoryWorkspaceOperation::Archive(archive) = request.operation() else {
+        return Err(PhysicalRootError::UnsupportedOperation);
+    };
+    if archive.urls().is_empty()
+        || archive.urls().len() > MAX_URLS
+        || archive.urls().iter().any(|url| url.len() > MAX_URL_BYTES)
+    {
+        return Err(PhysicalRootError::Resource);
+    }
+    Ok(archive)
+}
+
+/// Confirm the present ordered source through EOF without retaining a copy.
+/// A retained representation proves the transform, never current authorization.
+fn verify_pinned_input(
+    archive: &GeneratedRepositoryArchiveEffect,
+    digest: [u8; 32],
+    runtime: &tokio::runtime::Runtime,
+    distdirs: &ArchiveDistdirPolicy,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(), PhysicalRootError> {
+    if archive.expected_sha256() != Some(digest) {
+        return Err(PhysicalRootError::Reservation);
+    }
+    if let Err(error) = verify_scoped_archive(
+        archive.urls(),
+        digest,
+        "generated archive",
+        runtime,
+        active,
+        scope,
+        distdirs,
+    ) {
+        check(scope, active)?;
+        return Err(PhysicalRootError::Mutation(error));
+    }
+    check(scope, active)
+}
+
+#[cfg(test)]
+fn first_pinned_archive(
+    request: &RepositoryWorkspaceRequest,
+) -> Result<&GeneratedRepositoryArchiveEffect, PhysicalRootError> {
+    let archive = checked_archive(request)?;
+    let prior = request.predecessor();
+    if request.index() != 0
+        || prior.mode() != RepositoryWorkspaceMode::Archive
+        || prior.entries().len() != 1
+        || !prior.entry("").is_some_and(|root| {
+            root.mode() == 0o755 && matches!(root.node(), RepositoryWorkspaceNode::Directory)
+        })
+        || archive.expected_sha256().is_none()
+    {
+        return Err(PhysicalRootError::Reservation);
+    }
+    Ok(archive)
+}
+
+/// Result of writing a complete first Archive into a verified empty root.
+/// The physical owner must still seal the backing before authorizing reuse.
+#[cfg(test)]
+pub(super) struct FirstArchiveProjection {
+    input: archive_emission::PinnedArchiveInput,
+    command_lease: u64,
+    scope: Arc<SourceServiceScope>,
+    resources: Arc<RepositoryRootResources>,
+    _credit: resources::ResourceCredit,
+}
+
+#[cfg(test)]
+impl FirstArchiveProjection {
+    pub(super) fn verify_current(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+        runtime: &tokio::runtime::Runtime,
+        distdirs: &ArchiveDistdirPolicy,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<bool, PhysicalRootError> {
+        if !Arc::ptr_eq(&self.scope, scope) {
+            return Err(PhysicalRootError::SourceService(
+                SourceServiceError::ForeignScope,
+            ));
+        }
+        check(scope, active)?;
+        let archive = first_pinned_archive(request)?;
+        if request.reservation().workspace() != scope.workspace()
+            || request.reservation().lease() != self.command_lease
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let digest = archive
+            .expected_sha256()
+            .ok_or(PhysicalRootError::Reservation)?;
+        if !self.input.matches(archive, digest) {
+            return Ok(false);
+        }
+        let _transport = self.resources.reserve(CAPTURE_SCRATCH, 8, 0)?;
+        verify_pinned_input(archive, digest, runtime, distdirs, scope, active)?;
+        Ok(true)
+    }
+}
+
 impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
     /// Incoming request owners are producer-credited and stay borrowed. The
     /// Archive intent—not a tool/source/caller profile—selects capture semantics.
@@ -173,58 +282,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         check(scope, active)?;
-        let RepositoryWorkspaceOperation::Archive(archive) = request.operation() else {
-            return Err(PhysicalRootError::UnsupportedOperation);
-        };
-        if archive.urls().is_empty() || archive.urls().len() > MAX_URLS {
-            return Err(PhysicalRootError::Resource);
-        }
-        let mut url_storage = archive
-            .urls()
-            .len()
-            .checked_mul(2 * std::mem::size_of::<String>())
-            .ok_or(PhysicalRootError::Resource)?;
-        for url in archive.urls() {
-            if url.len() > MAX_URL_BYTES {
-                return Err(PhysicalRootError::Resource);
-            }
-            url_storage = add(
-                url_storage,
-                add(
-                    url.len()
-                        .checked_mul(2)
-                        .ok_or(PhysicalRootError::Resource)?,
-                    64,
-                )?,
-            )?;
-        }
+        let archive = checked_archive(request)?;
         // Eight conservative acquisition slots include capture/source/control
         // peaks. The 128 MiB compressed file is charged to the backing bank.
-        let credit = resources.reserve(
-            add(
-                std::mem::size_of::<Self>(),
-                add(CAPTURE_SCRATCH, url_storage)?,
-            )?,
-            8,
-            0,
-        )?;
-        let mut urls = Vec::new();
-        urls.try_reserve_exact(archive.urls().len())
-            .map_err(|_| PhysicalRootError::Resource)?;
-        if urls.capacity() > archive.urls().len() {
-            return Err(PhysicalRootError::Resource);
-        }
-        for url in archive.urls() {
-            let mut owned = String::new();
-            owned
-                .try_reserve_exact(url.len())
-                .map_err(|_| PhysicalRootError::Resource)?;
-            if owned.capacity() > url.len().saturating_mul(2).saturating_add(64) {
-                return Err(PhysicalRootError::Resource);
-            }
-            owned.push_str(url);
-            urls.push(owned);
-        }
+        let credit = resources.reserve(add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?, 8, 0)?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -247,19 +308,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let verification = span(Stage::ArchiveVerifyCapture);
-            let verified = verify_scoped_archive(
-                &urls,
-                digest,
-                "generated archive",
-                runtime,
-                active,
-                scope,
-                distdirs,
-            );
-            if let Err(error) = verified {
-                check(scope, active)?;
-                return Err(PhysicalRootError::Mutation(error));
-            }
+            verify_pinned_input(archive, digest, runtime, distdirs, scope, active)?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(verification) = verification {
                 verification.finish();
@@ -280,7 +329,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let acquisition = span(Stage::ArchiveAcquire);
             let captured = SealedCompressedInput::acquire(
-                &urls,
+                archive.urls(),
                 archive.expected_sha256(),
                 "generated archive",
                 runtime,
@@ -298,9 +347,6 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             }
             captured
         };
-        // Retire copied URL storage before the later owner's failure cleanup
-        // can return the control credit that paid for these allocations.
-        drop(urls);
         let capture = match captured {
             Ok(capture) => capture,
             Err(error @ PhysicalRootError::Mutation(_)) => {
@@ -341,14 +387,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if !Arc::ptr_eq(&self.resources, &builder.resources) {
             return Err(PhysicalRootError::Resource);
         }
-        let _decode = match &self.capture {
-            ArchiveInput::Compressed(_) => Some(builder.resources.reserve(
-                add(IO_SCRATCH, DECODE_CONTROL)?,
-                4,
-                0,
-            )?),
-            ArchiveInput::Replayed { .. } => None,
-        };
+        let _decode = self.reserve_decode()?;
         if backing_identity(&builder.file, builder.mode)? != builder.identity {
             return Err(PhysicalRootError::RootIdentity);
         }
@@ -388,6 +427,57 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             writer.publish(digest);
         }
         Ok((result, receipt))
+    }
+
+    fn reserve_decode(&self) -> Result<Option<resources::ResourceCredit>, PhysicalRootError> {
+        match &self.capture {
+            ArchiveInput::Compressed(_) => Ok(Some(self.resources.reserve(
+                add(IO_SCRATCH, DECODE_CONTROL)?,
+                4,
+                0,
+            )?)),
+            ArchiveInput::Replayed { .. } => Ok(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn project_first_archive(
+        self,
+        root: &File,
+        aggregate_decoded: &mut u64,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<FirstArchiveProjection, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        if self.request.reservation().workspace() != scope.workspace() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let archive = first_pinned_archive(self.request)?;
+        let digest = self.capture.digest();
+        let credit = self.resources.reserve(
+            add(
+                std::mem::size_of::<FirstArchiveProjection>(),
+                archive.strip_prefix().len(),
+            )?,
+            0,
+            0,
+        )?;
+        let input = archive_emission::PinnedArchiveInput::new(archive, digest)
+            .ok_or(PhysicalRootError::Reservation)?;
+        let _decode = self.reserve_decode()?;
+        let io = RootIo::new(
+            root,
+            io_limits(RepositoryWorkspaceMode::Archive, self.request.reservation()),
+        )?;
+        seal::verify(&io, self.request.predecessor(), scope, active)?;
+        self.extract_at(&io, aggregate_decoded, scope, active, None, None)?;
+        Ok(FirstArchiveProjection {
+            input,
+            command_lease: self.request.reservation().lease(),
+            scope: scope.clone(),
+            resources: self.resources.clone(),
+            _credit: credit,
+        })
     }
 
     fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {

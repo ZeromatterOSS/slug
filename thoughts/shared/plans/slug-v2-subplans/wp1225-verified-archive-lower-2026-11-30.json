@@ -1,0 +1,82 @@
+{
+  "base": "068e42394",
+  "class": "Slug-native sealed first Archive projection and current-source verification",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "f7010cc8908d7816d5a9d04a287121c06adba247a2a12fe67738fd83f0d88902",
+  "tests": {
+    "ordinary": {
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 5,
+    "installed_projection": 2
+  },
+  "pinned_rustc": {
+    "sha256": "0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7",
+    "compressed_bytes": 83872880,
+    "decoded_bytes": 389042688,
+    "projected_bytes": 388931931
+  },
+  "proof": [
+    "The installed helper seals a lower populated by the ordinary scoped decoder, then composes two isolated views.",
+    "The second view reads and checksums the complete current compressed source in one attempt, with zero additional decoded or written bytes.",
+    "Changed digest, codec, prefix, command lease and predecessor mode refuse reuse before acquisition. A current body contradiction fails checksum verification."
+  ],
+  "scope": "Installed mount qualification with a test-owned projection. Live first Archive dispatch, the layered Process64 transition and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "verified-archive-lower.6y9e8B/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "verified-archive-lower.6y9e8B/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "verified-archive-lower.6y9e8B/preflight.stdout": [
+      57,
+      "c9d2f0a30c969a5f1d623aa92078ce2b2b28451eef0ca0173c9058eb80b6d2d3"
+    ],
+    "verified-archive-lower.6y9e8B/transport.stdout": [
+      2933,
+      "ce9ddb35efdf9639ab7ab91834d7394ae91782a596ff2ff618cb9ed8c4a210e7"
+    ],
+    "verified-archive-lower.6y9e8B/workspace-capture.stdout": [
+      1989,
+      "af0d3600153141a7385f7ae97d01706c1599a95f36d52f40fd3a18f53761ed0e"
+    ],
+    "verified-archive-lower.6y9e8B/rooted-decoder.stdout": [
+      2918,
+      "e3f596a2c9068ed940526e8d9a8d8c47a374f9964cf15b9605f305209b75fe26"
+    ],
+    "verified-archive-lower.6y9e8B/native-file-source.stdout": [
+      257,
+      "5db6ba8bcace5dfa3ff1e90c888a76b04e2d8b42a2c240a851fe5503d6848289"
+    ],
+    "verified-archive-lower.6y9e8B/native-immutable.stdout": [
+      280,
+      "41ca8a7b4909e3719455ba0571376212c6326b73e843acd60d2c995b60012c4e"
+    ],
+    "verified-archive-lower.6y9e8B/native-decoded-limits.stdout": [
+      300,
+      "3bcdc3096f2862f46bc0a8ee3beb9d989545e89811e9ccbf404d64a3bc91cd56"
+    ],
+    "verified-archive-lower.6y9e8B/native-pinned-bodies.stdout": [
+      299,
+      "e8d08019c1d266d8c4513d375b124cdf3e50e629095d62ea973ff1a46464cb7b"
+    ],
+    "verified-archive-lower.6y9e8B/native-process-history.stdout": [
+      275,
+      "75848fd85e587e188cc474d0fdf9af3c06c75f141abfb79d36120213bec3d66e"
+    ],
+    "verified-archive-lower.6y9e8B/tiny.stdout": [
+      367,
+      "3eb3bd5e95096c4032ae6bcde3b07c9fbfefdfc4e449fdfc4d9adbfdd3f481f6"
+    ],
+    "verified-archive-lower.6y9e8B/pinned-rustc.stdout": [
+      382,
+      "8d8b4a05232cce6d04d6d78adbb5034ff8af0957972a76d4f2e80cf60cbf3479"
+    ]
+  }
+}

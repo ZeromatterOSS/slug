@@ -440,7 +440,7 @@ pub(super) fn capture_selected_generated_archive_with_distdirs(
 /// named capture, filling their own pre-admitted destination.
 #[cfg(target_os = "linux")]
 pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializationError>>(
-    urls: &[String],
+    urls: &[impl AsRef<str>],
     subject: &'static str,
     runtime: &tokio::runtime::Runtime,
     active: &dyn Fn() -> bool,
@@ -451,7 +451,7 @@ pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializ
     if destination.checksum.expected().is_some() {
         for original in urls {
             if let Some(capture) = distdirs.try_capture_into(
-                original,
+                original.as_ref(),
                 None,
                 CAPTURE_LIMIT,
                 subject,
@@ -476,7 +476,7 @@ pub(super) fn capture_scoped_archive_into<W: Write, T, E: From<ArchiveMaterializ
 
 #[cfg(target_os = "linux")]
 pub(super) fn verify_scoped_archive(
-    urls: &[String],
+    urls: &[impl AsRef<str>],
     expected: [u8; 32],
     subject: &'static str,
     runtime: &tokio::runtime::Runtime,

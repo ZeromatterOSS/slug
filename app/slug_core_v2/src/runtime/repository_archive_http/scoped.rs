@@ -64,7 +64,7 @@ pub(super) fn capture_urls(
 }
 
 pub(super) fn capture_urls_into<W: Write, T, E: From<ArchiveMaterializationError>>(
-    urls: &[String],
+    urls: &[impl AsRef<str>],
     limit: u64,
     subject: &'static str,
     runtime: &tokio::runtime::Runtime,
@@ -75,6 +75,7 @@ pub(super) fn capture_urls_into<W: Write, T, E: From<ArchiveMaterializationError
     let expected = destination.checksum.expected();
     let mut last = None;
     for url in urls {
+        let url = url.as_ref();
         scope
             .check()
             .map_err(|e| ArchiveMaterializationError::transport(e.to_string()))?;

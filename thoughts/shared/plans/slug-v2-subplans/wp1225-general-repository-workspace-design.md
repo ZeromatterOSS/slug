@@ -161,11 +161,12 @@ Logical reservations publish empty history and paths without mounts. Bound
 effects and ready terminals take priority over one pending writable root per
 frontier. An authenticated empty terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.
-The pinned rules_rust tools rule starts with rustc Archive
-(388,931,931 selected bytes). Its reusable lower needs a complete projection
-of digest, format, prefix and output. Verify the current input, successor and
-upper quota. Bind one view before publishing completion. Wire the verified
-lower owner and qualify Process64 before repository activation.
+The [installed archive projection proof][archive-lower] seals 388,931,931
+selected bytes from the pinned first Rustc Archive. A second view pays for a
+complete checksum of its current source. Digest, format, prefix, output and
+command binding govern reuse. Wire the sealed owner through first Archive
+dispatch, verify the successor and upper quota before publishing completion,
+then qualify Process64 and the configured self-query before activation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -187,6 +188,7 @@ lower owner and qualify Process64 before repository activation.
 [deferred-root]: wp1225-deferred-root-2026-11-30.json
 [layered-writes]: wp1225-layered-writes-2026-11-30.json
 [installed-archive-overlay]: wp1225-installed-archive-overlay-2026-11-30.json
+[archive-lower]: wp1225-verified-archive-lower-2026-11-30.json
 
 ## Compatibility and semantic owner
 

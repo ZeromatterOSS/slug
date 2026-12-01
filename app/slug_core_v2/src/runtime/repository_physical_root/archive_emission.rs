@@ -23,7 +23,7 @@ pub(super) struct ArchiveEmissionOrigins {
 }
 
 #[derive(Debug)]
-struct PinnedArchiveInput {
+pub(super) struct PinnedArchiveInput {
     digest: [u8; 32],
     format: GeneratedRepositoryArchiveFormat,
     output: GeneratedRepositoryArchiveOutput,
@@ -31,7 +31,26 @@ struct PinnedArchiveInput {
 }
 
 impl PinnedArchiveInput {
-    fn matches(&self, archive: &GeneratedRepositoryArchiveEffect, digest: [u8; 32]) -> bool {
+    pub(super) fn new(
+        archive: &GeneratedRepositoryArchiveEffect,
+        digest: [u8; 32],
+    ) -> Option<Self> {
+        if archive.expected_sha256()? != digest {
+            return None;
+        }
+        Some(Self {
+            digest,
+            format: archive.format(),
+            output: archive.output(),
+            strip_prefix: CompactString::try_new(archive.strip_prefix()).ok()?,
+        })
+    }
+
+    pub(super) fn matches(
+        &self,
+        archive: &GeneratedRepositoryArchiveEffect,
+        digest: [u8; 32],
+    ) -> bool {
         self.digest == digest
             && self.format == archive.format()
             && self.output == archive.output()
@@ -135,12 +154,7 @@ impl ArchiveEmissionOrigins {
                     Some(input) => input,
                     None => {
                         let next = inputs.len();
-                        inputs.push(PinnedArchiveInput {
-                            digest,
-                            format: archive.format(),
-                            output: archive.output(),
-                            strip_prefix: CompactString::try_new(archive.strip_prefix()).ok()?,
-                        });
+                        inputs.push(PinnedArchiveInput::new(archive, digest)?);
                         input = Some(next);
                         next
                     }
