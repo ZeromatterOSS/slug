@@ -235,6 +235,17 @@ def implementation(ctx):
         matches!(need.request().operation(), RepositoryWorkspaceOperation::Exists(path) if path == "b")
     );
     assert!(need.request().predecessor().entry("b").is_some());
+    for changed in [
+        r#"ctx.file("a", "Z", False)"#,
+        r#"ctx.file("elsewhere", "A", False)"#,
+        r#"ctx.file("a", "A", True)"#,
+    ] {
+        let changed = source.replace(r#"ctx.file("a", "A", False)"#, changed);
+        assert!(matches!(
+            attempt(&changed, &epoch, &reservation).result,
+            Err(RepositoryRuleInvocationError::WorkspaceReplay)
+        ));
+    }
 }
 
 #[tokio::test]

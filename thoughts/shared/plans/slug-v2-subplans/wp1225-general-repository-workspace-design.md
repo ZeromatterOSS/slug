@@ -381,7 +381,10 @@ The pinned run publishes the `smallvec` File record before the graph deadline.
 requested namespace. The stock pinned trace checked 27,221 roots, including
 945 requested roots. All 903 checks in the rerun were for requested roots.
 Mixed batches keep whole-batch preflight and the post-I/O association check.
-The rerun stops at the work deadline before a configured graph.
+[File replay][file-replay] compares path, mode and full bytes before sharing the
+recorded body. Request and predecessor checks still run. The pinned query
+reuses 1,927 bodies covering 835,763 bytes during configured evaluation and
+reaches the work deadline with the optional stage observer disabled.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -457,6 +460,7 @@ The rerun stops at the work deadline before a configured graph.
 [configured-frontier]: wp1225-pinned-configured-frontier.json
 [writable-inodes]: wp1225-projected-archive-writable-inodes.json
 [physical-demand-roots]: wp1225-physical-demand-root-selection.json
+[file-replay]: wp1225-file-replay-body-reuse.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

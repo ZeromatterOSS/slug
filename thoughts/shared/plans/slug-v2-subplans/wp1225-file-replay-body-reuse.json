@@ -1,0 +1,68 @@
+{
+  "base": "f7797ab91566f11abdc0148d9fa26e2ffeda11ff",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-physical-demand-root-selection.json",
+  "profile": "Locked nightly-2025-09-14 release opt_level 3",
+  "scope": "Exact File replays share the recorded body after checking path, mode and bytes. Ordinary request and predecessor validation remain. Both pinned runs omit the optional stage observer and keep the existing command clock and banks.",
+  "control_terminal": "SourceService(WorkDeadline)",
+  "candidate": {
+    "terminal": "SourceService(WorkDeadline)",
+    "matched_file_replay": {
+      "bytes": 835763,
+      "command_total_bytes": 845726,
+      "command_total_count": 1938,
+      "count": 1927
+    },
+    "peak_retained_bytes": 393436002,
+    "peak_native_fds": 427,
+    "peak_backing_bytes": 7930855424
+  },
+  "checks_passed": {
+    "loading": 95,
+    "core": 171,
+    "installed": 25
+  },
+  "installed_candidate_sha256": "b890424cef2a87038181426e1343a64536e76c156a3091bd32e2f79ee3987487",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/file-replay-body-reuse.bA48Px",
+  "raw": {
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "7536097c3c57bb699beb40663e137315b6d59acede52a03bdf31374b56d66e7d"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      3360,
+      "f2e8cd1799020082c256d1e0e825a25d36f1d8115e274383db0b24ebdd7d1687"
+    ],
+    "checked/build.tail": [
+      6454,
+      "91356ef2a59a036919156469881a4c8702143b953cfd9c9252329f4fbfef8d5c"
+    ],
+    "checked/loading.log": [
+      13147,
+      "08fd3546d49eedb8760e8e5758a405b19e1fa52d3ba0f788403b07f91b2f8a53"
+    ],
+    "checked/loading-recheck.log": [
+      12129,
+      "e0aafb7d7a3cbb905576479ab7d6d1d48cbdc82469c67c0aed43552b5ecdfe62"
+    ],
+    "checked/ordinary.log": [
+      16384,
+      "042d375d48cab958efd509f2ca52da255a0b6d34b09440517355271d03af9b3a"
+    ],
+    "checked/installed.log": [
+      3870,
+      "c8268764a8b8ed4e9c10fdb54ae99584db4f3d8adf8fc0fc2f14e3533193649c"
+    ],
+    "instrument.py": [
+      2047,
+      "d6634b2d057dc3a0e4655feb45703b40c582eb2d1b5ee8cfc43467991cd58a47"
+    ]
+  },
+  "control_trace": [
+    "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/configured-without-stage-observer.9vH0E5/pinned/stage16/phase-target-16.stderr",
+    3250,
+    "215e6e56e3b4255cc70052970c8d3427705b3d3b25ab9da0afd0d2f53f91a3b2"
+  ],
+  "loading_fixture": "The dependency trace now explicitly expects FileRead as introduced in 7b0fad825. The same 95 selected tests pass after that assertion is updated."
+}
