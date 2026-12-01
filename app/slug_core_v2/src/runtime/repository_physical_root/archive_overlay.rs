@@ -174,12 +174,10 @@ fn send_process_budget(
     Ok(())
 }
 
-/// Data readers retain the sealed upper and the exact view/upper pairing.
-/// Detached attachment tokens and namespace authority stay with setup.
+/// The pinned overlay mount keeps its globally frozen upper and lower alive.
 #[derive(Debug)]
 pub(in crate::runtime::repository_physical_root) struct SealedArchiveBacking {
-    upper: File,
-    identity: RootIdentity,
+    filesystem: ArchiveOverlayFilesystem,
     quota: (u64, u64),
     _credit: Arc<ResourceCredit>,
 }
@@ -188,18 +186,22 @@ impl SealedArchiveBacking {
     pub(in crate::runtime::repository_physical_root) fn upper_quota(&self) -> (u64, u64) {
         self.quota
     }
+
     pub(in crate::runtime::repository_physical_root) fn checked_view(
         &self,
         view: &File,
     ) -> Result<(RootIdentity, u64), PhysicalRootError> {
-        let (identity, upper) = check_archive_overlay_quota(view, &self.upper, self.quota, true)
-            .map_err(PhysicalRootError::mount)?;
-        if upper != self.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
-        let flags = readonly::check_readonly(view).map_err(PhysicalRootError::mount)?;
-        Ok((identity, flags))
+        self.filesystem
+            .checked_sealed_view(view)
+            .map_err(PhysicalRootError::mount)
     }
+}
+
+/// Reaped setup evidence held until the full native data seal commits.
+pub(in crate::runtime::repository_physical_root) struct ReapedArchiveUpper {
+    file: File,
+    identity: RootIdentity,
+    _credit: ResourceCredit,
 }
 
 /// Detached lower authority. A peer must obtain a fresh verification of its
@@ -427,7 +429,7 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     launcher: &RepositoryWorkspaceLauncher,
     scope: &Arc<SourceServiceScope>,
     active: &(dyn Fn() -> bool + Sync),
-) -> Result<readonly::ReadOnlyMountClone, PhysicalRootError> {
+) -> Result<(readonly::ReadOnlyMountClone, ReapedArchiveUpper), PhysicalRootError> {
     builder.check_origin(scope, active)?;
     builder.check_writable_backing()?;
     domain
@@ -477,22 +479,36 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     let SealedArchiveOverlay(sealed) = prior.reap_seal(launcher, active).await?;
     drop(sealed.view.file);
     drop(sealed._alias);
-    let backing = SealedArchiveBacking {
-        upper: sealed.upper.file,
-        identity: sealed.upper.mount.attached,
-        quota: sealed.upper_quota,
-        _credit: sealed.mount_credit,
-    };
-    if backing.checked_view(&builder.file)?.0 != builder.identity {
+    let (view, upper, filesystem) =
+        archive_overlay_pair(&builder.file, &sealed.upper.file, sealed.upper_quota, true)
+            .map_err(PhysicalRootError::mount)?;
+    if view != builder.identity || upper != sealed.upper.mount.attached {
         return Err(PhysicalRootError::RootIdentity);
     }
     let mut mount = sealed.view.mount;
     mount.backing = Some(builder.backing.clone());
     let pending = readonly::ReadOnlyMountClone::from_received_archive_overlay(mount)
         .map_err(PhysicalRootError::mount)?;
-    builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(backing));
+    builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(SealedArchiveBacking {
+        filesystem,
+        quota: sealed.upper_quota,
+        _credit: sealed.mount_credit,
+    }));
     builder.frozen_archive_quota = sealed.frozen_upper;
-    Ok(pending)
+    let RepositoryMount::SealedArchiveOverlay(backing) = &mut builder.mount else {
+        unreachable!("just installed the sealed backing");
+    };
+    let upper_credit = Arc::get_mut(&mut backing._credit)
+        .ok_or(PhysicalRootError::Resource)?
+        .split_descriptor_credit(1)?;
+    Ok((
+        pending,
+        ReapedArchiveUpper {
+            file: sealed.upper.file,
+            identity: upper,
+            _credit: upper_credit,
+        },
+    ))
 }
 
 /// The closed sealed data root and its paired token are the only witnesses
@@ -518,35 +534,51 @@ impl VerifiedLayeredArchiveFreeze<'_> {
     }
 }
 
-pub(in crate::runtime::repository_physical_root) fn commit_layered_archive(
-    root: &RepositoryPhysicalRoot,
-    pending: &readonly::ReadOnlyMountClone,
-    scope: &Arc<SourceServiceScope>,
-    active: &dyn Fn() -> bool,
-) -> Result<(), PhysicalRootError> {
-    let Some(class) = root.frozen_archive_quota else {
-        return Ok(());
-    };
-    root.check_origin(scope, active)?;
-    let upper = root
-        .archive_overlay
-        .as_ref()
-        .ok_or(PhysicalRootError::Mode)?;
-    if root.mode != RepositoryWorkspaceMode::Archive
-        || upper.quota != class.quota()
-        || upper.checked_view(&root.file)?.0 != root.identity
-        || !same_backing(pending.clone.detached, root.identity)
-        || upper.checked_view(&pending.clone.token)?.0 != pending.clone.detached
-        || !pending
-            .clone
-            .backing
+impl ReapedArchiveUpper {
+    pub(in crate::runtime::repository_physical_root) fn commit(
+        self,
+        root: &RepositoryPhysicalRoot,
+        pending: &readonly::ReadOnlyMountClone,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        root.check_origin(scope, active)?;
+        let sealed = root
+            .archive_overlay
             .as_ref()
-            .is_some_and(|backing| Arc::ptr_eq(backing, &root.backing))
-    {
-        return Err(PhysicalRootError::Backing);
+            .ok_or(PhysicalRootError::Mode)?;
+        if !same_backing(pending.clone.attached, root.identity)
+            || !same_backing(pending.clone.detached, root.identity)
+            || !pending
+                .clone
+                .backing
+                .as_ref()
+                .is_some_and(|backing| Arc::ptr_eq(backing, &root.backing))
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        for (file, expected) in [
+            (&root.file, root.identity),
+            (&pending.clone.token, pending.clone.detached),
+        ] {
+            let (view, upper, filesystem) =
+                archive_overlay_pair(file, &self.file, sealed.quota, true)
+                    .map_err(PhysicalRootError::mount)?;
+            if view != expected || upper != self.identity || filesystem != sealed.filesystem {
+                return Err(PhysicalRootError::Backing);
+            }
+        }
+        if let Some(class) = root.frozen_archive_quota {
+            if root.mode != RepositoryWorkspaceMode::Archive || sealed.quota != class.quota() {
+                return Err(PhysicalRootError::Backing);
+            }
+            root.backing
+                .freeze_layered_archive(&VerifiedLayeredArchiveFreeze { root, class })?;
+        }
+        // The attested view now supplies the live filesystem checks. The
+        // paired upper FD and its debit retire together on return.
+        Ok(())
     }
-    root.backing
-        .freeze_layered_archive(&VerifiedLayeredArchiveFreeze { root, class })
 }
 
 enum Transition {

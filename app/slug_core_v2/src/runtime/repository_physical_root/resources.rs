@@ -291,8 +291,22 @@ impl ResourceCredit {
     /// owners. This moves the existing debit without reserving another FD.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn take_descriptor_credit(&mut self) -> Result<Self, PhysicalRootError> {
+        self.split_descriptor_credit(self.slots.fds)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn split_descriptor_credit(
+        &mut self,
+        count: usize,
+    ) -> Result<Self, PhysicalRootError> {
+        let remaining = self
+            .slots
+            .fds
+            .checked_sub(count)
+            .ok_or(PhysicalRootError::Resource)?;
         let mut descriptors = self.slots.resources.reserve_optional(0, 0, 0)?;
-        descriptors.slots.fds = std::mem::take(&mut self.slots.fds);
+        descriptors.slots.fds = count;
+        self.slots.fds = remaining;
         Ok(descriptors)
     }
 

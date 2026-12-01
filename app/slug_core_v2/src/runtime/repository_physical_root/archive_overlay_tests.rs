@@ -713,7 +713,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     drop((retirement, materializer));
     let lower_debit = if rustc.is_some() { 1 << 30 } else { 8 << 20 };
     assert_eq!(resources.snapshot().backing_bytes, lower_debit + (8 << 20));
-    assert_eq!(resources.snapshot().native_fds, 3);
+    assert_eq!(resources.snapshot().native_fds, baseline.native_fds + 2);
     let mut content = Vec::new();
     reader.read_to_end(&mut content).unwrap();
     assert_eq!(content, b"private");

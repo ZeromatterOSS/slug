@@ -256,9 +256,13 @@ one slot per stage and reads both after rejecting a third reservation before
 resource use. The installed configured fixtures retain exact Source reads and
 rollback with two slots per writer. Production retains its existing stage policy.
 
+[Layered publication][archive-view-ownership] retains one view descriptor.
+The upper still participates in full seal verification and closes with its
+descriptor credit. Reads recheck the original mount and frozen filesystem facts.
+
 Qualify the pinned cold query and compare the configured graphs before measuring
-elapsed time. Retained native descriptors and request-wide work admission still
-need proof at the pinned graph size.
+elapsed time. Request-wide work admission and full-size resource fit still need
+proof.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -305,6 +309,7 @@ need proof at the pinned graph size.
 [configured-staged-source]: wp1225-configured-staged-source-2026-11-30.json
 [configured-staged-process]: wp1225-configured-staged-process-2026-11-30.json
 [configured-publication-admission]: wp1225-configured-publication-admission.json
+[archive-view-ownership]: wp1225-archive-view-ownership.json
 
 ## Compatibility and semantic owner
 

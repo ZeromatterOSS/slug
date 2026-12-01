@@ -1085,8 +1085,10 @@ fn native_layered_executor_retains_history_and_rolls_same_root() {
     std::io::Read::read_to_end(&mut reader, &mut value).unwrap();
     assert_eq!(value, b"private");
     fixture.actor.discard(fixture.token).unwrap();
-    drop((reader, sealed, command));
+    drop((sealed, command));
     assert!(retirement.wait_until(fixture.scope.cleanup_deadline()));
+    assert_eq!(fixture.bank.snapshot().native_fds, 2);
+    drop(reader);
     drop(retirement);
     let bank = fixture.bank.clone();
     let baseline = fixture.retained_baseline;

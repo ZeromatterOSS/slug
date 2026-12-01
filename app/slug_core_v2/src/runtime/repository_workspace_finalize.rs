@@ -8,7 +8,6 @@ use super::super::super::mount_lease::launch::FinalizeLaunch;
 use super::super::super::mount_lease::readonly::FinalizedRepositoryView;
 use super::super::super::mount_lease::readonly::ReadOnlyMountClone;
 use super::super::super::mount_lease::readonly_quota::PendingReadOnlyCompaction;
-use super::super::super::mount_lease::selected_runtime_volume::archive_overlay::commit_layered_archive;
 use super::super::super::mount_lease::selected_runtime_volume::archive_overlay::seal_bound_archive;
 use super::super::super::process_owner;
 use super::super::super::process_owner::ReapedCapture;
@@ -136,7 +135,7 @@ impl RepositoryWorkspaceCommand {
             } else {
                 None
             };
-            let pending = seal_bound_archive(
+            let (pending, upper) = seal_bound_archive(
                 &mut admission.command.roots[admission.slot]
                     .progress
                     .as_mut()
@@ -151,7 +150,7 @@ impl RepositoryWorkspaceCommand {
             )
             .await?;
             return admission.complete_seal(pending, active, |sealed, pending| {
-                commit_layered_archive(sealed.root(), pending, scope, active)
+                upper.commit(sealed.root(), pending, scope, active)
             });
         }
         let launch = FinalizeLaunch::new(admission, active)?;

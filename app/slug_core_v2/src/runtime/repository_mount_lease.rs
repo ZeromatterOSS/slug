@@ -176,36 +176,80 @@ fn check_archive_overlay_backing(
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Debug, Eq, PartialEq)]
+struct ArchiveOverlayFilesystem {
+    filesystem_id: u64,
+    fragment_size: u64,
+    block_size: u64,
+    blocks: u64,
+    blocks_free: u64,
+    files: u64,
+    files_free: u64,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl ArchiveOverlayFilesystem {
+    fn from_stat(stat: &nix::sys::statvfs::Statvfs) -> Self {
+        Self {
+            filesystem_id: stat.filesystem_id(),
+            fragment_size: stat.fragment_size(),
+            block_size: stat.block_size(),
+            blocks: stat.blocks(),
+            blocks_free: stat.blocks_free(),
+            files: stat.files(),
+            files_free: stat.files_free(),
+        }
+    }
+
+    fn checked_sealed_view(&self, view: &File) -> Result<(RootIdentity, u64), MountLeaseError> {
+        let identity = mount_identity(view, MountRootKind::ArchiveOverlay)?;
+        let stat = nix::sys::statvfs::fstatvfs(view).map_err(io::Error::from)?;
+        let flags = stat.flags().bits() as u64;
+        readonly::validate_flags(flags)?;
+        if Self::from_stat(&stat) != *self {
+            return Err(MountLeaseError::AttachedRoot);
+        }
+        Ok((identity, flags))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn check_archive_overlay_quota(
     view: &File,
     upper: &File,
     expected: (u64, u64),
     sealed: bool,
 ) -> Result<(RootIdentity, RootIdentity), MountLeaseError> {
+    archive_overlay_pair(view, upper, expected, sealed).map(|(view, upper, _)| (view, upper))
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn archive_overlay_pair(
+    view: &File,
+    upper: &File,
+    expected: (u64, u64),
+    sealed: bool,
+) -> Result<(RootIdentity, RootIdentity, ArchiveOverlayFilesystem), MountLeaseError> {
     use nix::sys::statvfs::fstatvfs;
 
     let overlay = mount_identity(view, MountRootKind::ArchiveOverlay)?;
     let backing = backing_identity_for_quota(upper, expected)?;
     let view_quota = fstatvfs(view).map_err(io::Error::from)?;
     let upper_quota = fstatvfs(upper).map_err(io::Error::from)?;
+    let filesystem = ArchiveOverlayFilesystem::from_stat(&view_quota);
     let required = (libc::ST_NOSUID | libc::ST_NODEV) as u64;
     let mask = required | (libc::ST_NOEXEC | libc::ST_RDONLY) as u64;
     let expected = required | if sealed { libc::ST_RDONLY as u64 } else { 0 };
     if overlay.device == backing.device
-        || view_quota.filesystem_id() != upper_quota.filesystem_id()
         || view_quota.flags().bits() as u64 & mask != expected
         || upper_quota.flags().bits() as u64 & mask != expected
-        || view_quota.fragment_size() != upper_quota.fragment_size()
-        || view_quota.block_size() != upper_quota.block_size()
-        || view_quota.blocks() != upper_quota.blocks()
-        || view_quota.blocks_free() != upper_quota.blocks_free()
-        || view_quota.files() != upper_quota.files()
-        || view_quota.files_free() != upper_quota.files_free()
+        || filesystem != ArchiveOverlayFilesystem::from_stat(&upper_quota)
     {
         return Err(MountLeaseError::AttachedRoot);
     }
-    Ok((overlay, backing))
+    Ok((overlay, backing, filesystem))
 }
+
 fn path_identity(path: &Path, expected: RootIdentity) -> Result<(), MountLeaseError> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| MountLeaseError::AttachedRoot)?;

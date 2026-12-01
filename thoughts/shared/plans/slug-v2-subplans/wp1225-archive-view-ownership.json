@@ -1,0 +1,66 @@
+{
+  "base": "99581abe3",
+  "class": "Slug-native lifetime for sealed layered Archive and Process data",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "The reaped upper participates in a paired check of the original overlay and exact detached token after the full native seal. Closing it releases its descriptor credit. The retained view rechecks mount identity, read-only flags and frozen filesystem facts. Actual Archive and Process readers retain one view descriptor and one member descriptor after controllers retire, and last drop restores the resource bank.",
+  "boundary": "The pinned cold configured graph and its aggregate work and backing fit remain open.",
+  "tests": {
+    "ordinary": 95,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "layered-adopted-reader",
+      "layered-process-quota",
+      "layered-seal-pair",
+      "original-general-rule",
+      "process-cancellation",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "2e814245b3476ffe753f4ab2b4ee6ef1b030056d2cc2522d09e584532f2be791",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-view-ownership.aTNo16/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "archive-view-ownership.aTNo16/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "archive-view-ownership.aTNo16/layered-adopted-reader.stdout": [
+      409,
+      "0b8174a08fbd491f3269f8a2b1dfadf6ba9f860cd4ed529240388ecb7430be31"
+    ],
+    "archive-view-ownership.aTNo16/layered-seal-pair.stdout": [
+      368,
+      "903e7d165a022014ca9749f47627601d70b7f5c891c4b5f9257dab189a67da90"
+    ],
+    "archive-view-ownership.aTNo16/native-layered-executor.stdout": [
+      233,
+      "5a08aa02b02ee2d0475e624c34da5871cb21f022b95ba729533c5314f881bed1"
+    ],
+    "archive-view-ownership.aTNo16/native-layered-views.stdout": [
+      234,
+      "5fe19bf5448a51a0ad75045bcb4c9fdd57ee6f69d63448364423b5b5da25d449"
+    ],
+    "archive-view-ownership.aTNo16/archive-stage-read.stdout": [
+      245,
+      "d817e734a2eedc0a8e9c20ba8bacb29aa917f76d88144bc855a77f992cb01b49"
+    ],
+    "archive-view-ownership.aTNo16/passed-slots.json": [
+      312,
+      "55e121d5c3710842dd047fa52f75bbe12ff6624e535e070abcc0feaed6c77d36"
+    ],
+    "archive-view-ownership.aTNo16/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ]
+  }
+}
