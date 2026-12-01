@@ -299,9 +299,10 @@ that data in the current scope. [Staged Execute][staged-source-execute] retains
 the detached read-only token in bounded request custody across writer
 retirement. The successor checks the exact actor row and current manifest
 before helper attachment. The configured fixture verifies original bytes and
-the actual exit after handoff. The pinned run publishes two `rules_cc` Execute
-records from an earlier Source writer and reaches the work deadline before
-query acceptance. Request teardown releases custody. Full graph parity
+the actual exit after handoff. The pinned rerun publishes 25 `rules_cc` Execute
+records and adopts the configuration repository. The work deadline falls
+in later configured graph computation after a 54-path Lstat Need led by
+`rules_rust+/ffi/cc`. Request teardown releases custody. Full graph parity
 gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json

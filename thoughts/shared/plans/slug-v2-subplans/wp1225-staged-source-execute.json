@@ -76,5 +76,57 @@
     "peak_native_fds": 348,
     "peak_backing_bytes": 7459049472,
     "terminal": "SourceService(WorkDeadline) before configured self-query acceptance"
+  },
+  "deadline_frontier": {
+    "driver": "5a0a6ac5ce5fdc55c878ff0689a72b0b9dd74e30",
+    "stage_target": 16,
+    "class": "Slug-native correctness frontier on the existing request clock",
+    "refined_execute_records": {
+      "total": 25,
+      "nonzero": 8,
+      "last_index": 31
+    },
+    "adopted": "rules_cc++cc_configure_extension+local_config_cc",
+    "last_path_need": "54 Lstat demands, first rules_rust+/ffi/cc; preceded by apple_support+ and local_config_xcode lookups",
+    "terminal": "SourceService(WorkDeadline) in configured graph computation before terminal selection",
+    "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/staged-deadline-frontier.cnABGu",
+    "raw": {
+      "frontier.patch": [
+        9109,
+        "1919a41c6d6ba4658fb7e980655520ca129b4e3c908d93e2776a9fa1a65ae3c4"
+      ],
+      "profiles.json": [
+        164,
+        "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+      ],
+      "refined/profiles.json": [
+        164,
+        "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+      ],
+      "stage16/phase-target-16.json": [
+        750,
+        "0d5692010a54579c5758a21f4670d2a3e4f3fa4aa2c3978233eb2c162bb7f61b"
+      ],
+      "stage16/phase-target-16.stdout": [
+        809,
+        "92da217bf9cf8eb0bc77d6411d0e7791d5bee3e18ab11e9820f84e5f093d94b4"
+      ],
+      "stage16/phase-target-16.stderr": [
+        5760,
+        "ec4dda6a75c357f963955fe8c346da1c64d694d8a86e195161ae9f2b75455e88"
+      ],
+      "refined/stage16/phase-target-16.json": [
+        750,
+        "c53683466f584db2725db30d2c0ef902dad170453838c824bfcba123defe3898"
+      ],
+      "refined/stage16/phase-target-16.stdout": [
+        809,
+        "451511c94dbdcdc8450fd0bcdf76f20fe579062d99219bc8e852151aca4af565"
+      ],
+      "refined/stage16/phase-target-16.stderr": [
+        6754,
+        "1fbe0f5bb846665672fea72e920770dded534d0264f4a44a845ae13421beb825"
+      ]
+    }
   }
 }
