@@ -295,7 +295,9 @@ run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
 [Staged Source symlinks][staged-source-symlinks] bind the exact sealed Source
 to the request across writer handoffs. Native links and routed reads recheck
-that data in the current scope. Execute mount admission stays writer-scoped.
+that data in the current scope. The pinned rerun completes both `rules_cc`
+links and reaches the first Execute manifest's writer check. Renew read-only
+Source mount authority for the current writer from the exact retained data.
 Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json

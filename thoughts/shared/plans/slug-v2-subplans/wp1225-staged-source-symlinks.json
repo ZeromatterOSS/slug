@@ -40,6 +40,35 @@
     "profiles.json": [
       164,
       "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "grouped/stage16/phase-target-16.stderr": [
+      3028,
+      "4ad5422f748f42a2f40cdb811e55b8a224629e70f25cce4639d4a6db6a1a720e"
+    ],
+    "repeat/stage16/phase-target-16.stderr": [
+      583,
+      "d7b5d0181a778b198879237005fd1270f7c915926877b67160d70d78473ab46c"
+    ],
+    "retry/stage16/phase-target-16.stderr": [
+      3479,
+      "922f7b41d1c5d5599cf707cd0375284184015fd63895b0cb06c88a866a5a2569"
+    ],
+    "retry/stage16/phase-target-16.json": [
+      750,
+      "06703ec03ee81e9fde04a7519e690bb0f2559aed29bbefa41fd252dcf5ee3a6e"
+    ]
+  },
+  "pinned_probe": {
+    "driver": "842d88580933192f02a1e9f37741e4ecb8d106aa",
+    "stage_target": 16,
+    "configured_adoptions": 52,
+    "configured_filesystem_operations": 331,
+    "peak_retained_bytes": 397304101,
+    "reached": "rules_cc local_config_cc Execute read-view manifest after both Source symlinks and the following file operation",
+    "terminal": "ForeignReservation at Execute manifest writer 64 versus Source writer 2",
+    "earlier_runs": [
+      "SourceService(WorkDeadline) before rules_cc",
+      "selected setup stage 21 EPERM"
     ]
   }
 }
