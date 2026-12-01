@@ -1,0 +1,43 @@
+{
+  "base": "27832e8622336b8a445ca831a5c619658fd15304",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "prior": "wp1225-pinned-repository-progress.json",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "source_input": "Explicit GIT_CONFIG_GLOBAL points the original HTTPS URL to a shallow local mirror of 84a82026bc1d1a89e7f6ec86e0e52d5479f12ccc. Git pack and index threads set to 1 after default thread creation refused. Both tools ran unchanged Starlark.",
+  "classification": "Own directory membership, path basename, and watch argument behavior follow Bazel. Slug orders children lexically from its accepted snapshot. External directory listing and hosted Git acquisition remain deferred.",
+  "comparison": "Slug adopts the Git checkout. Its 553 regular files match Bazel in path, mode and bytes, and the four root links match after normalizing the repository root. Both remove .git.",
+  "checkout_manifest_sha256": "68432c2a099115d4723064e06771c3277e1c4fc9e0ab5ff8061a01de11ef3e7a",
+  "configured_refusal": {
+    "backing": {
+      "limit_bytes": 8589934592,
+      "live_bytes": 6939738112,
+      "requested_bytes": 2147221504
+    },
+    "retained": null,
+    "stage": "trusted_operation"
+  },
+  "checks_passed": {
+    "loading": 68,
+    "core": 18,
+    "installed": 4
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-git-source.cLMc9T",
+  "raw": {
+    "readdir.patch": [13521, "95488dd5c41a2b1f90a305d90fbd6ab0a2c8607c88ec830f92bff2cd4a607ec8"],
+    "mirror-default-threads.stderr": [3165, "29da394e08a0e170ea3bd1bd7db268b03a5e8b51dc91ec301be4fdc0afad68dc"],
+    "bazel-git-oracle.stdout": [87, "a5a59d7d8285792ec88520702d77604f574bd30ea3abb589872ff1e1e235feb4"],
+    "bazel-git-oracle.stderr": [1223, "0d7576c5190b5c41d1a314186384ad641a1acb629dbd4020dc244c67129d8b12"],
+    "bazel-mirror-tree.json": [601, "dfed713b7fc15038f74233ef9f1b35a1fdae96d6ea833af8e4b9a7ff1c595586"],
+    "trace/instrument.py": [4833, "0fde338cf36781ade611cd235915a592f8e24421b4f57433e920ef9644ddd9b1"],
+    "trace/compare-tree.py": [1380, "9484ad48a26d48acac20d24aa86eec6d50d20121bb8e3c349a0689ad901390b3"],
+    "trace/checkout-comparison.json": [489, "8141459cd892e76a32026512c77d6a49a45792ce80a1c3e8a142579b1cc4f2de"],
+    "readdir/loading.log": [8541, "aba6a0e2a430422503cbbdb9df3e94174decaaa742f554cc75837342f3a14366"],
+    "readdir/core.log": [8333, "d7f1923b99ac0e64008f590ab1cc16f5680e5e104e8e56d718ac5ff316ad390a"],
+    "readdir/installed.log": [639, "d77ea3b65fedf4a20d4299f366586a3f91f3fd97c69f4e7ca54f1a78ef19cabf"],
+    "mirror/stage16/phase-target-16.stderr": [1889, "be50095bbea7d19ca54d0ac0ccc14801de9009fc2c0f18e7f0a850bac288be19"],
+    "mirror/stage16/phase-target-16.json": [750, "ec47e56073d14c5abb17f64f6229812e11a98a3a946fc19adfd10770e0971b29"],
+    "trace/stage16/phase-target-16.stderr": [2064, "97a3aea0e707bc65e983cd0e5da1ee5bf5cfe51c8be5e985e1b37638b40fc829"],
+    "trace/stage16/phase-target-16.json": [750, "163599ffbd154a82ccaba17c921a4156aabeab6839c61936501393db9a5068a5"]
+  }
+}

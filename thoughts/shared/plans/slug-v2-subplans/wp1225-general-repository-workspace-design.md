@@ -360,11 +360,12 @@ before the work deadline. The configured graph comparison is still pending.
 The [pinned Git probe][pinned-git-cquery] isolates the locked
 `sorted_vector_map` target and reaches the original Git rule.
 [Repository progress][repository-progress] accepts Bazel's optional positional
-string and returns `None` during replay. The pinned rule reaches HTTPS fetch and
-reports a DNS failure under the existing no-network Execute policy.
-Bazel retains the 553-blob checkout under `.tmp_git_root` and links four
-strip-prefix entries at the repository root. Git acquisition and full graph
-parity remain open.
+string and returns `None` during replay. Hosted Git remains open under the
+no-network Execute policy. With a [pinned local mirror][git-mirror-listing],
+the original rule lists its accepted workspace, retains all 553 matching
+files and publishes four matching strip-prefix links. The configured query
+then refuses a trusted write that requests the full projected-upper growth
+under the 8 GiB bank. Full graph parity remains open.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -435,6 +436,7 @@ parity remain open.
 [pinned-crate-archive-parity]: wp1225-pinned-crate-archive-parity.json
 [pinned-git-cquery]: wp1225-pinned-git-cquery-frontier.json
 [repository-progress]: wp1225-pinned-repository-progress.json
+[git-mirror-listing]: wp1225-pinned-git-mirror-listing.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

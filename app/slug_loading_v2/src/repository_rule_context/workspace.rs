@@ -6,6 +6,7 @@ use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument;
 use slug_bzlmod_v2::RepositoryWorkspaceBody;
 use slug_bzlmod_v2::RepositoryWorkspaceEnvironmentValue;
+use slug_bzlmod_v2::RepositoryWorkspaceError;
 use slug_bzlmod_v2::RepositoryWorkspaceExecute;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
@@ -17,6 +18,8 @@ use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 use slug_bzlmod_v2::RepositoryWorkspaceState;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+use slug_workspace_v2::PathNodeKind;
+use slug_workspace_v2::ResolvedPathState;
 
 use super::*;
 
@@ -91,6 +94,7 @@ pub(super) struct WorkspaceReplay {
     index: usize,
     pending_files: Option<PendingFileWrites>,
     state: Arc<RepositoryWorkspaceState>,
+    directory_result_bytes: usize,
     declarations:
         SmallMap<slug_identity_v2::CanonicalRepoName, RepositoryMaterializationEpochEntry>,
     sources: SmallMap<
@@ -115,6 +119,7 @@ impl WorkspaceReplay {
             input: input.clone(),
             index: 0,
             pending_files: None,
+            directory_result_bytes: 0,
             declarations: SmallMap::new(),
             sources: SmallMap::new(),
             #[cfg(test)]
@@ -393,6 +398,130 @@ pub(super) fn replay(
         .replay(operation)
         .map_err(|error| state.fail(error))
 }
+
+/// List the current accepted prefix. The complete snapshot already owns the
+/// names and link destinations, so a listing adds no native read or replay row.
+pub(super) fn readdir<'v>(
+    state: &RepositoryRuleInvocationState,
+    value: Value<'v>,
+    watch: &str,
+    heap: Heap<'v>,
+) -> anyhow::Result<Value<'v>> {
+    let unsupported = || state.fail(RepositoryRuleInvocationError::WorkspaceUnsupported);
+    let Some(RepositoryStarlarkPath::Workspace {
+        absolute,
+        relative,
+        replay,
+    }) = RepositoryStarlarkPath::from_value(value)
+    else {
+        return Err(unsupported());
+    };
+    if !state
+        .workspace
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, replay))
+    {
+        return Err(unsupported());
+    }
+    let mut active = replay.lock().expect("workspace replay poisoned");
+    active.flush_files().map_err(|error| state.fail(error))?;
+    let prefix = active.state.clone();
+    let reservation = prefix.reservation();
+    let limit = reservation.limits().metadata_bytes();
+    let checked = |bytes| {
+        (bytes <= limit)
+            .then_some(())
+            .ok_or(RepositoryWorkspaceError::RetentionLimit)
+    };
+    let workspace_error = |error| state.fail(RepositoryRuleInvocationError::Workspace(error));
+    checked(
+        prefix
+            .resolution_anchor_storage_bytes()
+            .map_err(workspace_error)?,
+    )
+    .map_err(workspace_error)?;
+    let resolved = prefix
+        .resolve_path_with_work(relative, |_| Ok(()), checked)
+        .map_err(workspace_error)?
+        .map_err(workspace_error)?;
+    if !matches!(resolved.state(), ResolvedPathState::Present(stat) if stat.kind() == PathNodeKind::Directory)
+    {
+        anyhow::bail!(
+            "can't readdir(), not a directory: {}",
+            absolute.as_path().display()
+        );
+    }
+    if resolved.content_origin().namespace()
+        != PathObservationNamespace::Materialization(reservation.instance())
+    {
+        return Err(unsupported());
+    }
+    match watch {
+        "auto" | "no" => {}
+        "yes" => anyhow::bail!(
+            "can't watch a path inside the repository being fetched: {}",
+            absolute.as_path().display()
+        ),
+        _ => anyhow::bail!("invalid watch mode: {watch}"),
+    }
+    let directory = resolved
+        .real_path()
+        .as_path()
+        .strip_prefix(reservation.display_root().as_path())
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or_else(unsupported)?;
+    let entry_prefix = if directory.is_empty() {
+        CompactString::default()
+    } else {
+        compact_str::format_compact!("{directory}/")
+    };
+    let entries = prefix.entries();
+    let start = entries.partition_point(|entry| entry.path() < entry_prefix.as_str());
+    let children = entries[start..]
+        .iter()
+        .map_while(|entry| entry.path().strip_prefix(entry_prefix.as_str()))
+        .filter(|name| !name.is_empty() && !name.contains('/'));
+    // Preflight the list and its path owners before allocating. The attempt
+    // keeps the objects until its Starlark heap retires.
+    let retention = || workspace_error(RepositoryWorkspaceError::RetentionLimit);
+    let mut remaining = limit
+        .checked_sub(active.directory_result_bytes)
+        .and_then(|bytes| bytes.checked_sub(std::mem::size_of::<Vec<Value>>()))
+        .ok_or_else(retention)?;
+    let mut count = 0;
+    for name in children.clone() {
+        let absolute_len = absolute.as_path().as_os_str().len() + 1 + name.len();
+        if absolute_len > 4096 {
+            return Err(state.fail(RepositoryRuleInvocationError::PathArgument));
+        }
+        let bytes = 4 * (absolute_len + relative.len() + 1 + name.len())
+            + std::mem::size_of::<RepositoryStarlarkPath>()
+            + 16 * std::mem::size_of::<usize>();
+        remaining = remaining.checked_sub(bytes).ok_or_else(retention)?;
+        count += 1;
+    }
+    active.directory_result_bytes = limit - remaining;
+    drop(active);
+
+    let mut values = Vec::with_capacity(count);
+    for name in children {
+        let absolute = NormalizedAbsolutePath::new(absolute.as_path().join(name))
+            .map_err(|_| state.fail(RepositoryRuleInvocationError::PathArgument))?;
+        let relative = if relative.is_empty() {
+            CompactString::new(name)
+        } else {
+            compact_str::format_compact!("{relative}/{name}")
+        };
+        values.push(heap.alloc_simple(RepositoryStarlarkPath::Workspace {
+            absolute,
+            relative,
+            replay: replay.clone(),
+        }));
+    }
+    Ok(heap.alloc(AllocList(values)))
+}
+
 pub(super) fn path(
     state: &RepositoryRuleInvocationState,
     input: &str,
