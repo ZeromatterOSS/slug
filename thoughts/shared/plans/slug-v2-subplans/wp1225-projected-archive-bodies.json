@@ -38,6 +38,27 @@
     "image-profile.json": [
       138,
       "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "grouped/stage16/phase-target-16.stdout": [
+      809,
+      "dccd61df58b4a962c2228acd302e27fabffc53c21ba7b5ecec722b376cca815e"
+    ],
+    "grouped/stage16/phase-target-16.stderr": [
+      3364,
+      "699cde355b890d42997c33b1c901285cf1264b52885b36b8ff40db25f85cd36a"
+    ],
+    "grouped/stage16/phase-target-16.json": [
+      750,
+      "f1c7ffeb54804555189cf5d3f85859f1b8aa430d1f77f74f778e3460f24ee752"
     ]
+  },
+  "pinned_probe": {
+    "driver": "74651c26b8a96bbad3b40c937c3285e68723b950",
+    "stage_target": 16,
+    "configured_adoptions": 52,
+    "nightly_toolchain_published": true,
+    "peak_retained_bytes": 397288382,
+    "terminal_repository": "rules_cc++cc_configure_extension+local_config_cc",
+    "terminal": "Effect(Invocation ordinal=1): repository workspace protocol: ForeignReservation"
   }
 }
