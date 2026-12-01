@@ -1014,15 +1014,23 @@ impl RepositoryWorkspaceTranscript {
         &self,
         consumed: usize,
     ) -> Result<RepositoryWorkspaceRealization, RepositoryWorkspaceError> {
+        let realization = self.realize_for_seal(consumed)?;
+        realization.source_identity();
+        Ok(realization)
+    }
+
+    /// Native sealing can feed the digest from its verified file reads.
+    #[doc(hidden)]
+    pub fn realize_for_seal(
+        &self,
+        consumed: usize,
+    ) -> Result<RepositoryWorkspaceRealization, RepositoryWorkspaceError> {
         if consumed != self.records.len() {
             return Err(RepositoryWorkspaceError::UnusedRecords);
         }
-        use crate::source_preparation::workspace_identity as identity;
-        let source_identity =
-            identity::format_workspace_source_digest(self.current().source_digest());
         Ok(RepositoryWorkspaceRealization {
             transcript: self.clone(),
-            source_identity,
+            source_identity: Default::default(),
         })
     }
 
@@ -1187,11 +1195,17 @@ pub struct PinnedArchiveContentIdentity {
     digest: [u8; 32],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+#[derive(Debug, Clone, Allocative)]
 pub struct RepositoryWorkspaceRealization {
     transcript: RepositoryWorkspaceTranscript,
-    source_identity: Arc<str>,
+    source_identity: std::sync::OnceLock<Arc<str>>,
 }
+impl PartialEq for RepositoryWorkspaceRealization {
+    fn eq(&self, other: &Self) -> bool {
+        self.transcript == other.transcript
+    }
+}
+impl Eq for RepositoryWorkspaceRealization {}
 impl RepositoryWorkspaceRealization {
     /// Exact comparison whose every state edge uses the caller's bounded
     /// comparator. No digest substitutes for structural equality.
@@ -1204,18 +1218,11 @@ impl RepositoryWorkspaceRealization {
             crate::RepositoryWorkspaceReadViewStateRef<'_>,
         ) -> Result<bool, E>,
     ) -> Result<bool, E> {
-        let Self {
-            transcript,
-            source_identity,
-        } = self;
-        let Self {
-            transcript: other_transcript,
-            source_identity: other_identity,
-        } = other;
-        if source_identity != other_identity {
+        if self.source_identity() != other.source_identity() {
             return Ok(false);
         }
-        transcript.try_eq_with_states(other_transcript, compare)
+        self.transcript
+            .try_eq_with_states(&other.transcript, compare)
     }
 
     /// Reuses this privately derived content identity only after complete
@@ -1236,7 +1243,20 @@ impl RepositoryWorkspaceRealization {
     }
 
     pub fn source_identity(&self) -> &Arc<str> {
-        &self.source_identity
+        self.source_identity.get_or_init(|| {
+            crate::source_preparation::workspace_identity::format_workspace_source_digest(
+                self.final_state().source_digest(),
+            )
+        })
+    }
+    #[doc(hidden)]
+    pub fn source_digest_verification(
+        &self,
+    ) -> Option<crate::source_preparation::WorkspaceSourceDigestVerification<'_>> {
+        if self.source_identity.get().is_some() {
+            return None;
+        }
+        self.final_state().source_digest_verification()
     }
     #[doc(hidden)]
     pub fn pinned_archive_content_identity(&self) -> Option<PinnedArchiveContentIdentity> {
@@ -1244,7 +1264,7 @@ impl RepositoryWorkspaceRealization {
             return None;
         }
         let mut digest = [0; 32];
-        hex::decode_to_slice(self.source_identity.as_bytes(), &mut digest).ok()?;
+        hex::decode_to_slice(self.source_identity().as_bytes(), &mut digest).ok()?;
         Some(PinnedArchiveContentIdentity {
             state: self.final_state().clone(),
             digest,
@@ -1253,10 +1273,9 @@ impl RepositoryWorkspaceRealization {
     pub fn storage_partition(
         &self,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        self.transcript.storage_partition()?.add_owned(add(
-            std::mem::size_of::<Self>(),
-            array_bytes::<u8>(self.source_identity.len())?,
-        )?)
+        self.transcript
+            .storage_partition()?
+            .add_owned(add(std::mem::size_of::<Self>(), array_bytes::<u8>(64)?)?)
     }
     pub fn retained_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         self.storage_partition()?.total_bytes()

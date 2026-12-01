@@ -672,7 +672,7 @@ impl RepositoryWorkspaceProgress {
         }
         self.check_scope(scope)?;
         let _realization_credit = self.realization_credit()?;
-        // Preserve the closed SHA while selecting the native allocation graph.
+        // Preserve any existing SHA while selecting the native allocation graph.
         // Keep decoder working credit through canonicalized_for's full Eq.
         let canonical = realization
             .canonicalized_for(self.transcript())
@@ -689,23 +689,10 @@ impl RepositoryWorkspaceProgress {
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         self.check_scope(scope)?;
         let _realization_credit = self.realization_credit()?;
-        // Preserve realize's body-free error before admitting decode work.
-        if consumed_records != self.transcript().records().len() {
-            return Err(PhysicalRootError::Protocol(
-                slug_bzlmod_v2::RepositoryWorkspaceError::UnusedRecords,
-            ));
-        }
-        // Direct Progress callers have no enclosing Command working credit.
-        let decode = self.builder.resources.reserve(
-            RepositoryWorkspaceBody::decode_scratch_bytes(),
-            0,
-            0,
-        )?;
         let realization = self
             .transcript()
-            .realize(consumed_records)
+            .realize_for_seal(consumed_records)
             .map_err(PhysicalRootError::Protocol)?;
-        drop(decode);
         self.seal_canonical(realization, _realization_credit, scope, active)
     }
 

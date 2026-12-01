@@ -1867,9 +1867,8 @@ impl RepositoryWorkspaceCommand {
             )?,
         )?;
         let _construction = resources.reserve(canonical_bytes, 0, 0)?;
-        // The closed incoming realization already owns the exact content SHA.
-        // Rebind only after full history equality, retaining the native graph;
-        // comparison working credit also covers the pure foreign-body fallback.
+        // Rebind only after full history equality to retain the native graph.
+        // Comparison working credit also covers the pure foreign-body fallback.
         let canonical = expected
             .canonicalized_for(progress.transcript())
             .map_err(PhysicalRootError::Protocol)?;

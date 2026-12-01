@@ -526,6 +526,68 @@ fn source_link_content_identity_hashes_full_image_and_prunes_deleted_source_imag
 }
 
 #[test]
+fn sealed_digest_stream_preserves_source_bindings_and_only_publishes_complete_work() {
+    use crate::source_preparation::workspace_identity;
+
+    let bytes = b"payload";
+    let t = add_link(
+        &write(&transcript(), bytes).unwrap(),
+        "tool",
+        "/__slug_repositories__/source-builtin/dir/body",
+        Some(source(21, 7)),
+    );
+    let realized = t.realize_for_seal(2).unwrap();
+    assert!(realized == t.realize_for_seal(2).unwrap());
+    let expected = workspace_identity::derive_workspace_source_digest(t.current());
+    let derivations = workspace_identity::source_identity_derivation_count();
+    let mut incomplete = realized.source_digest_verification().unwrap();
+    assert!(
+        incomplete
+            .compare_file(
+                1,
+                false,
+                |_| None::<()>,
+                |compare| { compare(0, &bytes[..2]) }
+            )
+            .unwrap()
+            .0
+    );
+    assert_eq!(incomplete.finish(|| Ok::<(), ()>(())), Ok(false));
+    let mut wrong = realized.source_digest_verification().unwrap();
+    assert_eq!(
+        wrong.compare_file(2, false, |_| None::<()>, |_| ()),
+        Err(RepositoryWorkspaceError::InvalidResult)
+    );
+    assert_eq!(wrong.finish(|| Ok::<(), ()>(())), Ok(false));
+
+    for commit in [false, true] {
+        let mut verification = realized.source_digest_verification().unwrap();
+        assert!(
+            verification
+                .compare_file(
+                    1,
+                    false,
+                    |_| None::<()>,
+                    |compare| { compare(0, &bytes[..2]) && compare(2, &bytes[2..]) }
+                )
+                .unwrap()
+                .0
+        );
+        let result = verification.finish(|| commit.then_some(()).ok_or("cancelled"));
+        assert_eq!(result, if commit { Ok(true) } else { Err("cancelled") });
+    }
+    assert!(realized.source_digest_verification().is_none());
+    assert_eq!(
+        realized.source_identity(),
+        &workspace_identity::format_workspace_source_digest(expected)
+    );
+    assert_eq!(
+        workspace_identity::source_identity_derivation_count(),
+        derivations
+    );
+}
+
+#[test]
 fn source_link_modeled_resolution_guard_stops_before_fact_and_reuses_bounded_read_route() {
     let t = add_link(
         &transcript(),

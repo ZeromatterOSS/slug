@@ -394,9 +394,11 @@ complete ordered byte comparison. Current file, scope and frame checks keep
 their existing authority. Realization keeps its original hash stream.
 [The realization census][distinct-workspace-digest] finds no repeated complete
 workspace hash. Two distinct toolchain trees account for 1.64 GB of packed bytes.
-Both exact v2 digests match the stream from their existing seal reads. Use a
-shared v2 encoder and publish the memo after full verification. Preserve the
-pure derivation path and verify ordered Source bindings and cancellation.
+Both exact v2 digests match the stream from their existing seal reads.
+[Native realization][native-workspace-digest] defers the digest to that read.
+One encoder handles native and ordinary derivation, including ordered Source
+bindings. Native verification fills the state memo after the complete stream
+and final scope checks. The memo remains outside structural equality.
 
 The [exact target closure][configured-dependencies] has 17 Slug crates and
 59 rules_rust helper crates. Bazel's `somepath` reaches Smallvec through
@@ -634,6 +636,7 @@ working directory and cumulative history before exact replay comparison.
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json
 [distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
+[native-workspace-digest]: wp1225-native-workspace-digest.json
 [scratch-equality]: wp1225-selected-scratch-equality.json
 [sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json

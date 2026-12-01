@@ -73,6 +73,7 @@ use slug_workspace_v2::ResolvedPathState;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 pub use workspace_identity::RepositoryWorkspaceStableKey;
+pub use workspace_identity::WorkspaceSourceDigestVerification;
 pub use workspace_identity::general_workspace_source_identity;
 
 use crate::BuiltinBazelToolsRouteIdentity;
@@ -6556,10 +6557,7 @@ async fn finish_host_repository_path_resolution(
     match mode {
         HostRepositoryObservationMode::Legacy => {
             let route = ResolvedPathKey::new(namespace, requested_path);
-            match ctx
-                .compute(&route)
-                .await
-            {
+            match ctx.compute(&route).await {
                 Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
                     route.prepare_file_read(need)
                 } else {
@@ -6580,10 +6578,7 @@ async fn finish_host_repository_path_resolution(
         }
         HostRepositoryObservationMode::Observed => {
             let route = ResolvedPathObservationKey::new(namespace, requested_path);
-            match ctx
-                .compute(&route)
-                .await
-            {
+            match ctx.compute(&route).await {
                 Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
                     route.prepare_file_read(need)
                 } else {
@@ -6627,7 +6622,7 @@ async fn drive_host_repository_path(
                     );
                 }
             }
-        },
+        }
     };
     let repo_relative_path = Arc::new(relative.map_or_else(PathBuf::new, Path::to_path_buf));
     let request = match key.route.materialization_disposition() {
@@ -7135,10 +7130,12 @@ async fn drive_host_repository_source(
         }
         HostRepositoryObservationMode::Observed => {
             match ctx
-                .compute(&HostRepositoryPathObservationKey(HostRepositoryPathKey::for_file_read(
-                    key.route.clone(),
-                    key.repo_relative_path.clone(),
-                )))
+                .compute(&HostRepositoryPathObservationKey(
+                    HostRepositoryPathKey::for_file_read(
+                        key.route.clone(),
+                        key.repo_relative_path.clone(),
+                    ),
+                ))
                 .await
             {
                 Ok(SourcePreparationOutcome::Need(need)) => {

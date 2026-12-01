@@ -1,0 +1,48 @@
+{
+  "base": "72b5f1935",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Nightly 2025-09-14 O3. Original 27 s work plus 3 s cleanup and native caps. Serial Archive. Sixteen DICE workers are diagnostic.",
+  "contract": "Deferred native realization publishes the existing v2 SHA from its exact canonical comparisons. Ordinary derivation uses the same encoder. Structural comparisons and frame checks retain authority. All cancellation and extent checks precede publishing the immutable memo.",
+  "passed": {
+    "ordinary": 40,
+    "bzlmod": 101,
+    "loading": 60,
+    "installed_replay_or_cleanup": 3,
+    "installed_archive": 2
+  },
+  "installed_sha256": "3b6f489cf314ea302ec7c81f9f8ffa446bb425019da7c0455bbe8e6098149a7a",
+  "streamed_packed_bytes": 1641911986,
+  "pinned": {
+    "1": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "matched_trees": 2,
+      "raw": {
+        "stdout": [
+          809,
+          "d931e8f95f6fb3c8916a9a5aca497556a1881820a643e447a5f41e5ce60d7b92"
+        ],
+        "stderr": [
+          4978,
+          "cc0ea537837b8567a661426c43965abb9795b12cec06941db87af08b063f6ade"
+        ]
+      }
+    },
+    "16": {
+      "exit": 101,
+      "terminal": "SourceService(WorkDeadline)",
+      "matched_trees": 2,
+      "raw": {
+        "stdout": [
+          809,
+          "d6606ad60d725e2a76214d5471f74b21fd878ffb8508ef8db0420339416f1ab2"
+        ],
+        "stderr": [
+          4979,
+          "428102a6072ca51f1a534283ea9fa75bfc8cd1a4ef788abe0dc7d51f3c3a1ddd"
+        ]
+      }
+    }
+  }
+}

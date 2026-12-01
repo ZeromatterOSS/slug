@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_bzlmod_v2::source_preparation::WorkspaceSourceDigestVerification;
 use slug_workspace_v2::FileContentDigest;
 
 use super::archive_digests::ArchiveFileEvidence;
@@ -82,7 +83,10 @@ pub(super) fn seal(
         .try_grow(add(retained.owned_bytes(), anchor_bound)?)
         .map_err(|_| PhysicalRootError::Resource)?;
     let _scratch = builder.resources.reserve(
-        add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
+        add(
+            add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
+            std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>(),
+        )?,
         3,
         0,
     )?;
@@ -100,7 +104,8 @@ pub(super) fn seal(
     } else {
         None
     };
-    verify_impl(&io, state, scope, active, frames)?;
+    let mut source_digest = realization.source_digest_verification();
+    verify_impl(&io, state, scope, active, frames, source_digest.as_mut())?;
     for entry in state.entries() {
         if let RepositoryWorkspaceNode::Link(target) = entry.node() {
             sources.classify(&builder.reservation, entry.path(), target)?;
@@ -117,6 +122,11 @@ pub(super) fn seal(
     let anchor = state
         .resolution_anchor()
         .map_err(PhysicalRootError::Protocol)?;
+    if let Some(source_digest) = source_digest
+        && !source_digest.finish(|| check(scope, active))?
+    {
+        return Err(PhysicalRootError::Snapshot);
+    }
     let pinned_archive_content_identity = if frozen_archive && bodies.is_some() {
         realization.pinned_archive_content_identity()
     } else {
@@ -162,7 +172,7 @@ pub(super) fn verify(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), PhysicalRootError> {
-    verify_impl(io, state, scope, active, None)
+    verify_impl(io, state, scope, active, None, None)
 }
 
 fn verify_impl(
@@ -171,6 +181,7 @@ fn verify_impl(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     mut frames: Option<(&mut ArchiveDigestReceipts, &Arc<RepositoryRootResources>)>,
+    mut source_digest: Option<&mut WorkspaceSourceDigestVerification<'_>>,
 ) -> Result<(), PhysicalRootError> {
     let running = || active() && scope.check().is_ok();
     let mut joined = [0u8; 4096];
@@ -259,11 +270,14 @@ fn verify_impl(
                         Ok(())
                     })
                 };
-                let (captured, digest) = if let Some((_, resources)) = frames.as_ref() {
-                    body.with_prefetched_verification_digest(
-                        |stack_bytes| resources.reserve_body_bytes(stack_bytes).ok(),
-                        read,
-                    )
+                let admit_worker =
+                    |stack_bytes| frames.as_ref()?.1.reserve_body_bytes(stack_bytes).ok();
+                let (captured, digest) = if let Some(source_digest) = source_digest.as_deref_mut() {
+                    source_digest
+                        .compare_file(index, frames.is_some(), admit_worker, read)
+                        .map_err(PhysicalRootError::Protocol)?
+                } else if frames.is_some() {
+                    body.with_prefetched_verification_digest(admit_worker, read)
                 } else {
                     (body.with_range_comparison(read), None)
                 };

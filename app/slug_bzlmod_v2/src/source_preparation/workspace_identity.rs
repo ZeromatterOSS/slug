@@ -379,58 +379,157 @@ pub(crate) fn same_unbound_workspace_content(
 pub(crate) fn derive_workspace_source_digest(state: &crate::RepositoryWorkspaceState) -> [u8; 32] {
     #[cfg(test)]
     SOURCE_IDENTITY_DERIVATIONS.with(|count| count.set(count.get().checked_add(1).unwrap()));
-    let mut hash = Sha256::new();
-    hash.update(b"slug-general-workspace-content-v2\0");
-    hash.update((state.entries().len() as u64).to_le_bytes());
-    for entry in state.entries() {
-        hash.update((entry.path().len() as u64).to_le_bytes());
-        hash.update(entry.path().as_bytes());
-        hash.update(entry.mode().to_le_bytes());
-        match entry.node() {
-            crate::RepositoryWorkspaceNode::Directory => hash.update([0]),
-            crate::RepositoryWorkspaceNode::File(bytes) => {
-                hash.update([1]);
-                hash.update((bytes.len() as u64).to_le_bytes());
-                bytes.for_each_chunk(&mut |chunk| hash.update(chunk));
-            }
-            crate::RepositoryWorkspaceNode::Link(target) => {
-                hash.update([2]);
-                hash.update((target.len() as u64).to_le_bytes());
-                hash.update(target.as_bytes());
-            }
+    let mut stream = WorkspaceSourceDigestStream::new(state);
+    while let Some((_, body)) = stream.next_file() {
+        body.for_each_chunk(&mut |chunk| stream.hash.update(chunk));
+    }
+    stream.finish()
+}
+
+struct WorkspaceSourceDigestStream<'a> {
+    state: &'a crate::RepositoryWorkspaceState,
+    entries: std::iter::Enumerate<std::slice::Iter<'a, crate::RepositoryWorkspaceEntry>>,
+    hash: Sha256,
+}
+
+impl<'a> WorkspaceSourceDigestStream<'a> {
+    fn new(state: &'a crate::RepositoryWorkspaceState) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"slug-general-workspace-content-v2\0");
+        hash.update((state.entries().len() as u64).to_le_bytes());
+        Self {
+            state,
+            entries: state.entries().iter().enumerate(),
+            hash,
         }
     }
-    // These are image-content descriptors, not request or incarnation hashes.
-    // Full provenance, mapping, lease and instance remain structural identity.
-    hash.update((state.source_bindings().len() as u64).to_le_bytes());
-    for view in state.source_bindings() {
-        let root = view.display_root().as_path().as_os_str().as_encoded_bytes();
-        hash.update((root.len() as u64).to_le_bytes());
-        hash.update(root);
-        let source = view
-            .source_state()
-            .expect("validated Source-only state binding");
-        hash.update((source.entries().len() as u64).to_le_bytes());
-        for entry in source.entries() {
-            hash.update((entry.path().len() as u64).to_le_bytes());
-            hash.update(entry.path().as_bytes());
-            hash.update(entry.mode().to_le_bytes());
+
+    fn next_file(&mut self) -> Option<(usize, &'a crate::RepositoryWorkspaceBody)> {
+        use crate::RepositoryWorkspaceNode as Node;
+        for (index, entry) in self.entries.by_ref() {
+            self.hash.update((entry.path().len() as u64).to_le_bytes());
+            self.hash.update(entry.path().as_bytes());
+            self.hash.update(entry.mode().to_le_bytes());
             match entry.node() {
-                crate::RepositorySourceSnapshotNode::Directory => hash.update([0]),
-                crate::RepositorySourceSnapshotNode::File(digest) => {
-                    hash.update([1]);
-                    hash.update(digest.size_bytes().to_le_bytes());
-                    hash.update(digest.sha256());
+                Node::Directory => self.hash.update([0]),
+                Node::File(body) => {
+                    self.hash.update([1]);
+                    self.hash.update((body.len() as u64).to_le_bytes());
+                    return Some((index, body));
                 }
-                crate::RepositorySourceSnapshotNode::Link(target) => {
-                    hash.update([2]);
-                    hash.update((target.len() as u64).to_le_bytes());
-                    hash.update(target.as_bytes());
+                Node::Link(target) => {
+                    self.hash.update([2]);
+                    self.hash.update((target.len() as u64).to_le_bytes());
+                    self.hash.update(target.as_bytes());
                 }
             }
         }
+        None
     }
-    hash.finalize().into()
+
+    fn finish(self) -> [u8; 32] {
+        let Self {
+            state, mut hash, ..
+        } = self;
+        // These are image-content descriptors, not request or incarnation hashes.
+        // Full provenance, mapping, lease and instance remain structural identity.
+        hash.update((state.source_bindings().len() as u64).to_le_bytes());
+        for view in state.source_bindings() {
+            let root = view.display_root().as_path().as_os_str().as_encoded_bytes();
+            hash.update((root.len() as u64).to_le_bytes());
+            hash.update(root);
+            let source = view
+                .source_state()
+                .expect("validated Source-only state binding");
+            hash.update((source.entries().len() as u64).to_le_bytes());
+            for entry in source.entries() {
+                hash.update((entry.path().len() as u64).to_le_bytes());
+                hash.update(entry.path().as_bytes());
+                hash.update(entry.mode().to_le_bytes());
+                match entry.node() {
+                    crate::RepositorySourceSnapshotNode::Directory => hash.update([0]),
+                    crate::RepositorySourceSnapshotNode::File(digest) => {
+                        hash.update([1]);
+                        hash.update(digest.size_bytes().to_le_bytes());
+                        hash.update(digest.sha256());
+                    }
+                    crate::RepositorySourceSnapshotNode::Link(target) => {
+                        hash.update([2]);
+                        hash.update((target.len() as u64).to_le_bytes());
+                        hash.update(target.as_bytes());
+                    }
+                }
+            }
+        }
+        hash.finalize().into()
+    }
+}
+
+/// Derives the v2 content digest from the same bytes used in exact workspace
+/// comparisons. Each file must be compared completely and in entry order.
+#[doc(hidden)]
+pub struct WorkspaceSourceDigestVerification<'a> {
+    stream: WorkspaceSourceDigestStream<'a>,
+    complete: bool,
+}
+
+impl<'a> WorkspaceSourceDigestVerification<'a> {
+    pub(crate) fn new(state: &'a crate::RepositoryWorkspaceState) -> Self {
+        Self {
+            stream: WorkspaceSourceDigestStream::new(state),
+            complete: true,
+        }
+    }
+
+    pub fn compare_file<R, Credit>(
+        &mut self,
+        index: usize,
+        receipt: bool,
+        admit_worker: impl FnOnce(usize) -> Option<Credit>,
+        read: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
+    ) -> Result<(R, Option<[u8; 32]>), RepositoryWorkspaceError> {
+        let Some((expected_index, body)) = self.stream.next_file() else {
+            self.complete = false;
+            return Err(RepositoryWorkspaceError::InvalidResult);
+        };
+        if index != expected_index {
+            self.complete = false;
+            return Err(RepositoryWorkspaceError::InvalidResult);
+        }
+        let mut offset = Some(0);
+        let verify = |compare: &mut dyn FnMut(usize, &[u8]) -> bool| {
+            read(&mut |start, bytes| {
+                let matched = compare(start, bytes);
+                offset = if matched && offset == Some(start) {
+                    self.stream.hash.update(bytes);
+                    start.checked_add(bytes.len())
+                } else {
+                    None
+                };
+                matched
+            })
+        };
+        let result = if receipt {
+            body.with_prefetched_verification_digest(admit_worker, verify)
+        } else {
+            (body.with_range_comparison(verify), None)
+        };
+        self.complete &= offset == Some(body.len());
+        Ok(result)
+    }
+
+    /// Publish only a complete stream, after the native caller checks its
+    /// scope and finishes verifying the current backing.
+    pub fn finish<E>(mut self, check: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
+        if !self.complete || self.stream.next_file().is_some() {
+            return Ok(false);
+        }
+        let state = self.stream.state;
+        let digest = self.stream.finish();
+        check()?;
+        state.remember_source_digest(digest);
+        Ok(true)
+    }
 }
 
 pub(crate) fn format_workspace_source_digest(digest: [u8; 32]) -> Arc<str> {

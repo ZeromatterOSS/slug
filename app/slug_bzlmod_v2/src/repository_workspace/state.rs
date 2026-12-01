@@ -87,9 +87,18 @@ impl RepositoryWorkspaceState {
         })
     }
 
-    pub(super) fn remember_source_digest(&self, digest: [u8; 32]) {
+    pub(crate) fn remember_source_digest(&self, digest: [u8; 32]) {
         let stored = self.source_digest.get_or_init(|| digest);
         debug_assert_eq!(stored, &digest);
+    }
+
+    pub(super) fn source_digest_verification(
+        &self,
+    ) -> Option<crate::source_preparation::WorkspaceSourceDigestVerification<'_>> {
+        self.source_digest
+            .get()
+            .is_none()
+            .then(|| crate::source_preparation::WorkspaceSourceDigestVerification::new(self))
     }
 
     /// Intrinsic allocation paid by every retained state, including empty trees.
