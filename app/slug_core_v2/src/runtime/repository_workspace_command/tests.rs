@@ -53,7 +53,7 @@ fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
         .owned_bytes()
         + std::mem::size_of::<CreditedEpoch>();
     let plan = epoch
-        .publish_body_covered_epoch_transition(&transcript, 0)
+        .publish_body_covered_epoch_transition(&transcript, 0, &|| true)
         .unwrap();
     let next = plan.0 + std::mem::size_of::<CreditedEpoch>();
     assert!(plan.1 < prior);

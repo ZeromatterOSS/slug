@@ -327,8 +327,8 @@ impl From<Vec<u8>> for RepositoryWorkspaceBody {
         Self::from_arc(Arc::from(bytes))
     }
 }
-impl PartialEq for RepositoryWorkspaceBody {
-    fn eq(&self, other: &Self) -> bool {
+impl RepositoryWorkspaceBody {
+    pub(super) fn eq_while(&self, other: &Self, live: impl Fn() -> bool) -> bool {
         if self.ptr_eq(other) {
             return true;
         }
@@ -338,7 +338,7 @@ impl PartialEq for RepositoryWorkspaceBody {
         let mut offset = 0;
         other.with_range_comparison(|compare| {
             self.try_for_each_chunk(&mut |chunk| {
-                if !compare(offset, chunk) {
+                if !live() || !compare(offset, chunk) {
                     return Err(());
                 }
                 offset += chunk.len();
@@ -346,6 +346,11 @@ impl PartialEq for RepositoryWorkspaceBody {
             })
             .is_ok()
         })
+    }
+}
+impl PartialEq for RepositoryWorkspaceBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.eq_while(other, || true)
     }
 }
 impl Eq for RepositoryWorkspaceBody {}

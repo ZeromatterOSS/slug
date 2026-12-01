@@ -291,9 +291,11 @@ fn epoch_body_projections_replace_only_the_validated_slot_and_preserve_sources()
     let foreign_a1 = write(&transcript(), b"A").unwrap();
     let foreign_a2 = write(&foreign_a1, b"AA").unwrap();
     assert_eq!(a2, foreign_a2);
-    let (next, shared_overlap) = epoch.publish_body_covered_epoch_transition(&a2, 0).unwrap();
+    let (next, shared_overlap) = epoch
+        .publish_body_covered_epoch_transition(&a2, 0, &|| true)
+        .unwrap();
     let (foreign_next, foreign_overlap) = epoch
-        .publish_body_covered_epoch_transition(&foreign_a2, 0)
+        .publish_body_covered_epoch_transition(&foreign_a2, 0, &|| true)
         .unwrap();
     assert_eq!(next, foreign_next);
     assert!(shared_overlap < foreign_overlap);

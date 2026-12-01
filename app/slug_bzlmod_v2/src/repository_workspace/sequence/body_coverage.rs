@@ -40,9 +40,9 @@ impl RepositoryWorkspaceOperation {
     /// Visits only payloads charged by the canonical body ledger. Execute
     /// outputs and external read-view states remain in their original partitions.
     #[doc(hidden)]
-    pub fn try_visit_body_allocations<E>(
-        &self,
-        visit: &mut impl FnMut(&RepositoryWorkspaceBody) -> Result<(), E>,
+    pub fn try_visit_body_allocations<'body, E>(
+        &'body self,
+        visit: &mut impl FnMut(&'body RepositoryWorkspaceBody) -> Result<(), E>,
     ) -> Result<(), E> {
         match self {
             Self::File { body, .. } => visit(body)?,
@@ -67,9 +67,9 @@ impl RepositoryWorkspaceResult {
     /// Execute stdout/stderr stay fully charged as metadata, including their
     /// payloads. They are intentionally absent from this visitor.
     #[doc(hidden)]
-    pub fn try_visit_body_allocations<E>(
-        &self,
-        visit: &mut impl FnMut(&RepositoryWorkspaceBody) -> Result<(), E>,
+    pub fn try_visit_body_allocations<'body, E>(
+        &'body self,
+        visit: &mut impl FnMut(&'body RepositoryWorkspaceBody) -> Result<(), E>,
     ) -> Result<(), E> {
         match self {
             Self::Read(body) => visit(body)?,
@@ -85,9 +85,9 @@ impl RepositoryWorkspaceResult {
 
 impl RepositoryWorkspaceState {
     #[doc(hidden)]
-    pub fn try_visit_body_allocations<E>(
-        &self,
-        visit: &mut impl FnMut(&RepositoryWorkspaceBody) -> Result<(), E>,
+    pub fn try_visit_body_allocations<'body, E>(
+        &'body self,
+        visit: &mut impl FnMut(&'body RepositoryWorkspaceBody) -> Result<(), E>,
     ) -> Result<(), E> {
         for entry in self.entries() {
             if let RepositoryWorkspaceNode::File(body) = entry.node() {
@@ -134,9 +134,9 @@ impl RepositoryWorkspaceTranscript {
     /// Visits all retained canonical-body positions, including deleted history.
     /// Occurrences may repeat; this is not an allocation-identity certificate.
     #[doc(hidden)]
-    pub fn try_visit_body_allocations<E>(
-        &self,
-        visit: &mut impl FnMut(&RepositoryWorkspaceBody) -> Result<(), E>,
+    pub fn try_visit_body_allocations<'body, E>(
+        &'body self,
+        visit: &mut impl FnMut(&'body RepositoryWorkspaceBody) -> Result<(), E>,
     ) -> Result<(), E> {
         self.initial.try_visit_body_allocations(visit)?;
         for record in self.records.iter() {
@@ -270,9 +270,13 @@ impl RepositoryWorkspaceEpoch {
         &self,
         transcript: &RepositoryWorkspaceTranscript,
         completion_scratch: usize,
+        live: &dyn Fn() -> bool,
     ) -> Result<(usize, usize), RepositoryWorkspaceError> {
-        let successor =
-            self.publish_body_covered_storage_partition(transcript, completion_scratch)?;
+        let successor = self.publish_body_covered_storage_partition_while(
+            transcript,
+            completion_scratch,
+            live,
+        )?;
         let slot = self.publish_slot(transcript)?;
         Ok((
             successor.owned_bytes(),
@@ -379,7 +383,17 @@ impl RepositoryWorkspaceEpoch {
         transcript: &RepositoryWorkspaceTranscript,
         completion_scratch: usize,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        let full = self.publish_storage_with_completion_scratch(transcript, completion_scratch)?;
+        self.publish_body_covered_storage_partition_while(transcript, completion_scratch, &|| true)
+    }
+
+    fn publish_body_covered_storage_partition_while(
+        &self,
+        transcript: &RepositoryWorkspaceTranscript,
+        completion_scratch: usize,
+        live: &dyn Fn() -> bool,
+    ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
+        let full =
+            self.publish_storage_with_completion_scratch(transcript, completion_scratch, live)?;
         let slot = self.publish_slot(transcript)?;
         let mut payload = retained_payload(transcript)?;
         if let Some(active) = &self.active {

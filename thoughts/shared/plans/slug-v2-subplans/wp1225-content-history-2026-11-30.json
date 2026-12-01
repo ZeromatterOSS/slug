@@ -1,0 +1,55 @@
+{
+  "base": "7466ce331",
+  "class": "Slug-native exact Archive-history admission across command transcript slots",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "tests": {
+    "bzlmod_history_and_coverage": 11,
+    "core_epoch": 4,
+    "native_archive": 3
+  },
+  "scope": "Borrowed lookup uses hashes for routing and complete logical bytes for equality. Native budgets cover both index and decode comparisons. Cancellation refuses publication.",
+  "invariants": "Per-slot history, native allocations, full storage forecasts, additive Process64 and archive I/O retain their distinct charges.",
+  "configured_diagnostic": {
+    "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "image_sha256": "8c69a879a3f8ea4b02502264638cc3157956a118e0eb5068ff2b5bbf6488b155",
+    "elapsed_ms": 26082,
+    "exit": 101,
+    "scope": "Local fixture enables decoded replay and adds stage reporting. Stock history, work clock and Source byte limits apply.",
+    "stage": "BCR Source bootstrap at WrittenBytes",
+    "written_bytes": 2147453862,
+    "decoded_bytes": 1800033204
+  },
+  "physical_reuse": {
+    "repeated_xz_records": 5,
+    "regular_payload_bytes_before_filtering": 812870696,
+    "tmpfs_reflink": "FICLONE returned ENOTSUP on the host tmpfs"
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "archive-history.ktIDdX/repeated-xz-member-census.json": [
+      1380,
+      "de8faa6d3c66c08cab5740b3dc6f555105324ca5e5b6552a805da1bd7c74a692"
+    ],
+    "archive-history.ktIDdX/bzlmod-admission.stdout": [
+      1576,
+      "6e5b467cf3d3347713db94f9eb9fd4691ded8d78ecd704d8e3e70969ba0a6a34"
+    ],
+    "archive-history.ktIDdX/core-epoch.stdout": [
+      3837,
+      "73942ec653b0cd8f7893a7b31c9af977d4257a84be5f65d27751f378069912b6"
+    ],
+    "archive-history.ktIDdX/native-archive.stdout": [
+      689,
+      "9230d4228cfb25e6c890e403c29e13b633152d4f2a5998bdc89ebeb6e927a449"
+    ],
+    "pinned/configured-content-history.stdout": [
+      809,
+      "ce9b5cdd7b806b06869d19e3c7ade092c460a5eb16449fce19dd177b9a37f356"
+    ],
+    "pinned/configured-content-history.stderr": [
+      1654,
+      "5a7ce3677b8a6e5c474f327646d8d0d65878ccbdaf94db3a5a2959825cd32d46"
+    ]
+  }
+}

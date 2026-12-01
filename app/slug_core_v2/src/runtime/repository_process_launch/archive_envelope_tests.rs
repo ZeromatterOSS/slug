@@ -93,11 +93,26 @@ fn command_inputs(
     Arc<SourceServiceScope>,
     tokio::runtime::Runtime,
 ) {
+    command_inputs_with_body_limit(id, 1024 * MIB)
+}
+
+fn command_inputs_with_body_limit(
+    id: u64,
+    archive_body_bytes: u64,
+) -> (
+    tempfile::TempDir,
+    Arc<RepositoryWorkspaceReservation>,
+    Arc<RepositoryRootResources>,
+    usize,
+    Arc<SourceServiceScope>,
+    tokio::runtime::Runtime,
+) {
     let temporary = tempfile::tempdir().unwrap();
     let selected = reservation_with_limits(
         &Path::new(wire::RESERVED_PREFIX).join(temporary.path().file_name().unwrap()),
         id,
-        RepositoryWorkspaceRetentionLimits::new(128, 16 * MIB as usize, 1024 * MIB).unwrap(),
+        RepositoryWorkspaceRetentionLimits::new(128, 16 * MIB as usize, archive_body_bytes)
+            .unwrap(),
     );
     let runtime = runtime();
     let bank = bank();
@@ -140,11 +155,13 @@ fn native_repeated_pinned_archive_shares_only_proved_bodies() {
     use slug_identity_v2::CanonicalRepoName;
     use slug_workspace_v2::PathObservationInstanceId;
 
-    let (_temporary, selected, bank, baseline, scope, runtime, command, _, original) =
-        command_scope(2425);
+    let (_temporary, selected, bank, baseline, scope, runtime) =
+        command_inputs_with_body_limit(2425, 4096);
+    let (command, _, original) = launch_archive(&selected, &bank, &scope, &runtime);
     let repeated = ArchiveInput::new("member", 4096, 5632, b'a');
     // The member is byte-for-byte equal, but the extra tar padding changes
-    // the pinned input and must prevent cross-repository body sharing.
+    // the pin and precludes native allocation reuse. Exact byte equality
+    // still allows both logical histories at the command's 4096-byte limit.
     let different = ArchiveInput::new("member", 4096, 6144, b'a');
     assert_ne!(repeated.digest, different.digest);
     let command = apply(

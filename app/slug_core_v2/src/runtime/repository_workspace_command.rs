@@ -929,7 +929,12 @@ impl RepositoryWorkspaceCommand {
             active,
         )
     }
-    fn publish(&mut self, slot: usize) -> Result<(), PhysicalRootError> {
+    fn publish(
+        &mut self,
+        slot: usize,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
         let progress = self.roots[slot]
             .progress
             .as_ref()
@@ -941,18 +946,37 @@ impl RepositoryWorkspaceCommand {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        self.check_epoch_body_coverage(&self.scope, &|| true)?;
-        self.check_transcript_body_coverage(progress.transcript(), &self.scope, &|| true)?;
-        let forecast = self
+        self.check_epoch_body_coverage(scope, active)?;
+        self.check_transcript_body_coverage(progress.transcript(), scope, active)?;
+        let index_bytes = self
             .epoch()
-            .publish_body_covered_epoch_transition(
-                progress.transcript(),
-                progress.completion_scratch_bytes(),
-            )
+            .publish_body_index_scratch_bytes(progress.transcript())
             .map_err(PhysicalRootError::Protocol)?;
-        self.epoch.replace(&self.resources, forecast, |epoch| {
-            epoch.publish_completed(progress.transcript().dupe())
-        })
+        let _history_index = if index_bytes == 0 {
+            None
+        } else {
+            Some(self.resources.reserve(
+                add(
+                    index_bytes,
+                    2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
+                )?,
+                0,
+                0,
+            )?)
+        };
+        let live = || active() && scope.check().is_ok();
+        let forecast = self.epoch().publish_body_covered_epoch_transition(
+            progress.transcript(),
+            progress.completion_scratch_bytes(),
+            &live,
+        );
+        self.check_scope(scope, active)?;
+        let forecast = forecast.map_err(PhysicalRootError::Protocol)?;
+        let result = self.epoch.replace(&self.resources, forecast, |epoch| {
+            epoch.publish_completed_while(progress.transcript().dupe(), &live)
+        });
+        self.check_scope(scope, active)?;
+        result
     }
     /// All native errors consume the entire command. Exact replay performs no
     /// IO, acquisition, transcript adoption or counter reset.
@@ -1137,7 +1161,7 @@ impl RepositoryWorkspaceCommand {
             );
         }
         self.roots[slot].progress = Some(progress);
-        self.publish(slot)?;
+        self.publish(slot, scope, active)?;
         Ok(self)
     }
     /// No externally supplied epoch can mint this capability. Moving the whole
@@ -1564,7 +1588,7 @@ impl NativeProcessAdmission {
             .map_err(PhysicalRootError::mount)?;
         self.command.roots[self.slot].progress = Some(progress);
         self.command.roots[self.slot].lease = Some(lease);
-        self.command.publish(self.slot)?;
+        self.command.publish(self.slot, &scope, &|| true)?;
         drop(output_credit);
         Ok(self.command)
     }

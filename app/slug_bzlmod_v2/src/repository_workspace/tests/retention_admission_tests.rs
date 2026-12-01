@@ -5,6 +5,13 @@ fn policy() -> RepositoryWorkspaceRetentionLimits {
 }
 
 fn reserve_id(id: u64) -> Arc<RepositoryWorkspaceReservation> {
+    reserve_id_with_policy(id, policy())
+}
+
+fn reserve_id_with_policy(
+    id: u64,
+    limits: RepositoryWorkspaceRetentionLimits,
+) -> Arc<RepositoryWorkspaceReservation> {
     Arc::new(
         RepositoryWorkspaceReservation::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
@@ -15,7 +22,7 @@ fn reserve_id(id: u64) -> Arc<RepositoryWorkspaceReservation> {
             NormalizedAbsolutePath::new(format!("/logical/repo{id}")).unwrap(),
             PathObservationInstanceId::new(id),
             7,
-            policy(),
+            limits,
         )
         .unwrap(),
     )
@@ -57,6 +64,95 @@ fn execute_result() -> RepositoryWorkspaceResult {
         Arc::from([]),
         Arc::from([]),
     ))
+}
+
+#[test]
+fn command_archive_history_counts_exact_cross_root_content_and_retains_full_storage() {
+    const PAYLOAD: &[u8] = &[b'a'; 4096];
+    let policy = RepositoryWorkspaceRetentionLimits::new(4, 1 << 20, PAYLOAD.len() as u64).unwrap();
+    let a = reserve_id_with_policy(1, policy);
+    let b = reserve_id_with_policy(2, policy);
+    let c = reserve_id_with_policy(3, policy);
+    let mut epoch = RepositoryWorkspaceEpoch::fresh(a.workspace().clone(), a.lease(), policy)
+        .unwrap()
+        .reserve(a, 0o755)
+        .unwrap()
+        .reserve(b, 0o755)
+        .unwrap();
+    let first = write(&epoch.transcripts().unwrap()[0], PAYLOAD).unwrap();
+    epoch = epoch.publish_completed(first).unwrap();
+    let RepositoryWorkspaceNode::File(original) = epoch.transcripts().unwrap()[0]
+        .current()
+        .entry("out")
+        .unwrap()
+        .node()
+    else {
+        panic!("expected first regular file");
+    };
+    let mut packed = RepositoryWorkspaceBodyBuilder::new(PAYLOAD.len()).unwrap();
+    packed.append(PAYLOAD, &mut |_| Ok::<_, ()>(())).unwrap();
+    let packed = packed.finish().unwrap();
+    assert!(!original.ptr_eq(&packed) && packed.raw_arc().is_none());
+    assert!(!original.eq_while(&packed, || false));
+    let mut collision = RepositoryWorkspaceBody::from(vec![b'b'; PAYLOAD.len()]);
+    collision.set_test_routing_hash(original.routing_hash());
+    let next = |t: &RepositoryWorkspaceTranscript, body: RepositoryWorkspaceBody| {
+        t.request(RepositoryWorkspaceOperation::File {
+            path: "out".into(),
+            body,
+            mode: 0o644,
+        })
+        .unwrap()
+    };
+    let b = &epoch.transcripts().unwrap()[1];
+    let rejected = b
+        .complete(
+            next(b, collision.clone()),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Archive,
+            vec![root(), file("out", collision)],
+        )
+        .unwrap();
+    assert_eq!(
+        epoch.publish_storage_partition(&rejected),
+        Err(RepositoryWorkspaceError::RetentionLimit)
+    );
+    assert_eq!(
+        epoch.publish_completed(rejected),
+        Err(RepositoryWorkspaceError::RetentionLimit)
+    );
+    let accepted = b
+        .complete(
+            next(b, packed.clone()),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Archive,
+            vec![root(), file("out", packed.clone())],
+        )
+        .unwrap();
+    assert!(epoch.publish_body_index_scratch_bytes(&accepted).unwrap() > 0);
+    assert_eq!(
+        epoch.publish_completed_while(accepted.clone(), &|| false),
+        Err(RepositoryWorkspaceError::Revoked)
+    );
+    let forecast = epoch.publish_storage_partition(&accepted).unwrap();
+    let completed = epoch
+        .complete(
+            next(b, packed.clone()),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Archive,
+            vec![root(), file("out", packed)],
+        )
+        .unwrap();
+    assert_eq!(completed, epoch.publish_completed(accepted).unwrap());
+    assert!(forecast.owned_bytes() >= 2 * PAYLOAD.len());
+    assert!(forecast.owned_bytes() >= completed.storage_partition().unwrap().owned_bytes());
+    assert!(completed.reserve_storage_partition(&c, 0o755).is_ok());
+    let completed = completed.reserve(c, 0o755).unwrap();
+    let extra = write(&completed.transcripts().unwrap()[2], b"x").unwrap();
+    assert_eq!(
+        completed.publish_completed(extra),
+        Err(RepositoryWorkspaceError::RetentionLimit)
+    );
 }
 
 #[test]

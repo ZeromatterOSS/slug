@@ -82,10 +82,8 @@ attributes 508,632,240 unique charged payload bytes, including 508,061,544
 across the two Rust repositories that repeat pinned archives. The same command
 can share a credited body from a sealed Archive root after verifying the
 pinned input, extraction transform, rooted write frame and complete fresh
-read. Files, transcripts and logical body charges stay separate. Configured
-self-query now refuses when nightly Archive record 2 reaches 1,082,116,382
-logical body bytes against the 1 GiB command limit. Work to resolve that
-semantic admission conflict precedes broader performance checks.
+read. The original per-slot logical sum refused at nightly Archive record 2
+with 1,082,116,382 bytes against the 1 GiB ceiling.
 
 [History and distdir evidence][self-distdir] counts 631,739,377 unique logical
 bytes at that refusal using a temporary allocation-identity census. The offline
@@ -122,6 +120,20 @@ The [XZ verification receipt][verify-xz-replay] counts five replays with
 history accounting and the original Source caps, the self-query now reaches
 rooted BCR Source writes before hitting 2 GiB.
 
+For command Archive history, keep the 1 GiB ceiling and count each exact
+logical payload once across transcript slots. Compute the existing summed
+forecast first. If it crosses the ceiling, reserve temporary borrowed lookup
+tables and compare complete logical bytes after hash routing. Check the
+original command's cancellation and deadline between blocks. Allocation
+identity can skip repeated visits only. Each transcript retains every record
+and its own limit. The additive Process64 guard, native body credits and
+conservative published storage forecasts keep their existing checks. This is
+a Slug-native admission rule. Independently allocated, packed or hash-colliding
+bodies obey the same logical test. The [O3 admission replay][content-history]
+reaches the BCR write cap with stock history accounting. Five pinned repeated
+TARs contain 812,870,696 regular payload bytes before filtering. The host tmpfs
+refuses reflinks, so rooted reuse needs a backing design.
+
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
 [selected-status-wakeup]: wp1225-selected-status-wakeup-2026-11-30.json
@@ -136,6 +148,7 @@ rooted BCR Source writes before hitting 2 GiB.
 [bootstrap-order]: wp1225-self-query-bootstrap-order-2026-11-30.json
 [self-crate-closure]: wp1225-self-query-crate-closure-2026-11-30.json
 [verify-xz-replay]: wp1225-verify-xz-replay-2026-11-30.json
+[content-history]: wp1225-content-history-2026-11-30.json
 
 ## Compatibility and semantic owner
 

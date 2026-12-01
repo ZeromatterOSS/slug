@@ -1,8 +1,11 @@
+use std::cell::Cell;
+
 use async_trait::async_trait;
 use dice::DiceComputations;
 use dice::InjectedKey;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
+use starlark_map::Equivalent;
 use starlark_map::Hashed;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
@@ -14,6 +17,22 @@ mod body_coverage;
 mod body_pool_work;
 #[cfg(test)]
 mod body_pool_work_tests;
+
+fn body_index_scratch<Key>(capacity: usize) -> Result<usize, RepositoryWorkspaceError> {
+    // Cover the entry/hash arrays, optional hashbrown indices and rounding
+    // for the body index and the allocation-identity set. Callers also check
+    // the actual borrowed capacities before filling either container.
+    add(
+        capacity
+            .checked_mul(
+                8 * (std::mem::size_of::<(Key, ())>()
+                    + std::mem::size_of::<RepositoryWorkspaceBodyAllocation>()
+                    + 16),
+            )
+            .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
+        1024,
+    )
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceRetention {
@@ -689,19 +708,7 @@ impl RepositoryWorkspaceTranscript {
                 .filter(|e| matches!(e.node(), RepositoryWorkspaceNode::File(_)))
                 .count(),
         )?;
-        // Pinned SmallMap/SmallSet use separate entry/hash storage and optional
-        // hashbrown indices. Eight times entry+hash layout plus1KiB covers both
-        // maps, index/control overhead and rounding; actual borrowed storage is
-        // checked below. Credits are conservative component bounds, not RSS.
-        let scratch = add(
-            refs.checked_mul(
-                8 * (std::mem::size_of::<(RepositoryWorkspaceBody, ())>()
-                    + std::mem::size_of::<RepositoryWorkspaceBodyAllocation>()
-                    + 16),
-            )
-            .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-            1024,
-        )?;
+        let scratch = body_index_scratch::<RepositoryWorkspaceBody>(refs)?;
         let mut retention = self.retention;
         retention.state_versions = add(retention.state_versions, 1)?;
         if matches!(&request.operation, RepositoryWorkspaceOperation::Execute(_)) {
@@ -1452,21 +1459,56 @@ impl RepositoryWorkspaceEpoch {
         &self,
         transcript: RepositoryWorkspaceTranscript,
     ) -> Result<Self, RepositoryWorkspaceError> {
+        self.publish_completed_while(transcript, &|| true)
+    }
+
+    /// Native publication must remain revocable while comparing history bytes.
+    #[doc(hidden)]
+    pub fn publish_completed_while(
+        &self,
+        transcript: RepositoryWorkspaceTranscript,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Self, RepositoryWorkspaceError> {
         let slot = self.publish_slot(&transcript)?;
-        self.update(Some(slot), transcript)
+        self.update(Some(slot), transcript, live)
     }
     #[doc(hidden)]
     pub fn publish_storage_partition(
         &self,
         transcript: &RepositoryWorkspaceTranscript,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        self.publish_storage_with_completion_scratch(transcript, 0)
+        self.publish_storage_with_completion_scratch(transcript, 0, &|| true)
+    }
+
+    /// Preflight for the command-side scratch owner. This measures the index
+    /// only. The caller must also reserve two body comparison workspaces.
+    #[doc(hidden)]
+    pub fn publish_body_index_scratch_bytes(
+        &self,
+        transcript: &RepositoryWorkspaceTranscript,
+    ) -> Result<usize, RepositoryWorkspaceError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or(RepositoryWorkspaceError::Revoked)?;
+        let slot = active
+            .transcripts
+            .iter()
+            .position(|old| old.reservation == transcript.reservation)
+            .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
+        let (_, total) = self.projected_retention(
+            Some(slot),
+            transcript.retention,
+            transcript.current().mode(),
+        )?;
+        archive_body_index_scratch(total, active.limits)
     }
 
     fn publish_storage_with_completion_scratch(
         &self,
         transcript: &RepositoryWorkspaceTranscript,
         scratch: usize,
+        live: &dyn Fn() -> bool,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
         let slot = self.publish_slot(transcript)?;
         let (_, total) = self.projected_retention(
@@ -1474,10 +1516,7 @@ impl RepositoryWorkspaceEpoch {
             transcript.retention,
             transcript.current().mode(),
         )?;
-        let limits = self.limits().ok_or(RepositoryWorkspaceError::Revoked)?;
-        if add(total.metadata_bytes, scratch)? > limits.metadata_bytes {
-            return Err(RepositoryWorkspaceError::RetentionLimit);
-        }
+        self.admit_archive_history(Some((slot, transcript)), total, scratch, live)?;
         let sources = read_views::source_storage_bytes(|visit| {
             if let Some(active) = &self.active {
                 for (index, item) in active.transcripts.iter().enumerate() {
@@ -1528,7 +1567,7 @@ impl RepositoryWorkspaceEpoch {
         let budget = self.reservation_budget(&reservation)?;
         let transcript =
             RepositoryWorkspaceTranscript::new_with_budget(reservation, root_mode, budget)?;
-        self.update(None, transcript)
+        self.update(None, transcript, &|| true)
     }
     /// Use this command-level entrypoint before native execution. It additionally
     /// checks process-history admission across OTHER current process roots.
@@ -1591,6 +1630,7 @@ impl RepositoryWorkspaceEpoch {
                 budget,
                 process_limit,
             )?,
+            &|| true,
         )
     }
     fn check_new_execute(&self) -> Result<(), RepositoryWorkspaceError> {
@@ -1638,10 +1678,8 @@ impl RepositoryWorkspaceEpoch {
                 .metadata_bytes
                 .checked_sub(item.retention.metadata_bytes)
                 .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
-            budget.archive_body_bytes = budget
-                .archive_body_bytes
-                .checked_sub(item.retention.body_bytes)
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+            // A transcript keeps its own body ceiling. Command Archive
+            // history is admitted after the full successor is available.
             if item.current().mode() == RepositoryWorkspaceMode::Process {
                 process_limit = process_limit
                     .checked_sub(item.retention.body_bytes)
@@ -1696,19 +1734,119 @@ impl RepositoryWorkspaceEpoch {
                     .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
             }
         }
-        total.check(active.limits, false)?;
+        RepositoryWorkspaceRetention {
+            body_bytes: 0,
+            ..total
+        }
+        .check(active.limits, false)?;
         if process_body > REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES {
             return Err(RepositoryWorkspaceError::RetentionLimit);
         }
         Ok((overhead, total))
     }
+
+    fn admit_archive_history<'a>(
+        &'a self,
+        replacement: Option<(usize, &'a RepositoryWorkspaceTranscript)>,
+        total: RepositoryWorkspaceRetention,
+        completion_scratch: usize,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), RepositoryWorkspaceError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or(RepositoryWorkspaceError::Revoked)?;
+        // Appending an empty genesis leaves the previous archive union intact.
+        let index_scratch = if replacement.is_some() {
+            archive_body_index_scratch(total, active.limits)?
+        } else {
+            0
+        };
+        if add(
+            add(total.metadata_bytes, completion_scratch)?,
+            index_scratch,
+        )? > active.limits.metadata_bytes
+        {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
+        let Some((slot, transcript)) = replacement.filter(|_| index_scratch > 0) else {
+            return Ok(());
+        };
+        if !live() {
+            return Err(RepositoryWorkspaceError::Revoked);
+        }
+        let capacity = total.body_allocations;
+        let mut seen = SmallSet::with_capacity(capacity);
+        let mut contents = SmallSet::with_capacity(capacity);
+        let index_bytes = add(
+            seen.retained_storage_bytes_upper_bound()
+                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
+            contents
+                .retained_storage_bytes_upper_bound()
+                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
+        )?;
+        if index_bytes > index_scratch {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
+        let mut remaining = active.limits.archive_body_bytes;
+        let mut visit = |body: &'a RepositoryWorkspaceBody| {
+            let allocation = body.allocation_identity();
+            if seen.contains(&allocation) {
+                return Ok(());
+            }
+            if !live() {
+                return Err(RepositoryWorkspaceError::Revoked);
+            }
+            if seen.len() == capacity {
+                return Err(RepositoryWorkspaceError::RetentionLimit);
+            }
+            seen.insert(allocation);
+            let hash = body.routing_hash();
+            let lookup = ArchiveBodyLookup {
+                body,
+                live,
+                interrupted: Cell::new(false),
+            };
+            // Route to candidates, then compare complete bytes. An interrupted
+            // comparison is never interpreted as a distinct body.
+            let present = contents
+                .get_hashed(Hashed::new_unchecked(hash, &lookup))
+                .is_some();
+            if lookup.interrupted.get() {
+                return Err(RepositoryWorkspaceError::Revoked);
+            }
+            if !present {
+                remaining = remaining
+                    .checked_sub(body.len() as u64)
+                    .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+                contents.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, body));
+            }
+            Ok(())
+        };
+        for (index, old) in active.transcripts.iter().enumerate() {
+            if !live() {
+                return Err(RepositoryWorkspaceError::Revoked);
+            }
+            if index != slot {
+                old.try_visit_body_allocations(&mut visit)?;
+            }
+        }
+        transcript.try_visit_body_allocations(&mut visit)?;
+        if !live() {
+            return Err(RepositoryWorkspaceError::Revoked);
+        }
+        Ok(())
+    }
+
     fn update(
         &self,
         index: Option<usize>,
         transcript: RepositoryWorkspaceTranscript,
+        live: &dyn Fn() -> bool,
     ) -> Result<Self, RepositoryWorkspaceError> {
-        let (overhead, _) =
+        let (overhead, total) =
             self.projected_retention(index, transcript.retention, transcript.current().mode())?;
+        self.admit_archive_history(index.map(|slot| (slot, &transcript)), total, 0, live)?;
         let active = self
             .active
             .as_ref()
@@ -1731,6 +1869,34 @@ impl RepositoryWorkspaceEpoch {
             }),
         })
     }
+}
+
+struct ArchiveBodyLookup<'a> {
+    body: &'a RepositoryWorkspaceBody,
+    live: &'a dyn Fn() -> bool,
+    interrupted: Cell<bool>,
+}
+
+impl Equivalent<&RepositoryWorkspaceBody> for ArchiveBodyLookup<'_> {
+    fn equivalent(&self, other: &&RepositoryWorkspaceBody) -> bool {
+        self.body.eq_while(other, || {
+            let live = (self.live)();
+            if !live {
+                self.interrupted.set(true);
+            }
+            live
+        })
+    }
+}
+
+fn archive_body_index_scratch(
+    total: RepositoryWorkspaceRetention,
+    limits: RepositoryWorkspaceRetentionLimits,
+) -> Result<usize, RepositoryWorkspaceError> {
+    if total.body_bytes <= limits.archive_body_bytes {
+        return Ok(0);
+    }
+    body_index_scratch::<&RepositoryWorkspaceBody>(total.body_allocations)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
