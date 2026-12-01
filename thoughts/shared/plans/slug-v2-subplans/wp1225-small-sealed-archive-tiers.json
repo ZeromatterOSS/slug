@@ -1,0 +1,95 @@
+{
+  "base": "7c087a5829770f7070210b736db39d3790fd00de",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "pinned_source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "archive_closure_model": {
+    "archives": 314,
+    "basis": "Regular archive members, individual 4 KiB rounding. Excludes rooted write transforms, filesystem metadata and other live backings.",
+    "current_lower_debit_bytes": 2776629248,
+    "current_lower_tiers": {
+      "8388608": 303,
+      "16777216": 10,
+      "67108864": 1
+    },
+    "file_count": 13063,
+    "file_pages_bytes": 274501632,
+    "logical_bytes": 241693692,
+    "projected_upper_minimum_debit_bytes": 2634022912,
+    "refined_lower_debit_bytes": 509870080,
+    "refined_lower_tiers": {
+      "262144": 185,
+      "1048576": 92,
+      "4194304": 21,
+      "8388608": 5,
+      "16777216": 10,
+      "67108864": 1
+    },
+    "refined_upper_minimum_debit_bytes": 82313216
+  },
+  "phase_columns_us": [
+    "wall",
+    "core_process_cpu",
+    "reaped_child_cpu"
+  ],
+  "phase_costs": {
+    "initial_owner_and_command": [
+      30407,
+      32654,
+      0
+    ],
+    "prepare_locked_query": [
+      14634305,
+      14286128,
+      39595
+    ],
+    "execute_locked_query": [
+      747587,
+      702369,
+      43363
+    ],
+    "prepare_generate": [
+      2402968,
+      2383101,
+      0
+    ],
+    "execute_generate": [
+      1067347,
+      925401,
+      130914
+    ],
+    "configured_evaluation": [
+      8300728,
+      8160722,
+      667477
+    ]
+  },
+  "terminal": "WorkDeadline during configured Need injection after a 94-path Host DirectoryTraversal frontier",
+  "boundary": "The model uses pinned archive members and per-file page rounding. It excludes added files, temporary writers and other repositories. Timings attribute a stopped correctness run.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned-query-phase-boundaries.tmxZT8/stage16/phase-target-16.stderr": [
+      10739,
+      "56ad19d3d4e4098bf9b755fcda3c5a2b295b93f94f40c794c933804bdfe446e9"
+    ],
+    "pinned-query-phase-boundaries.tmxZT8/stage16/phase-target-16.stdout": [
+      809,
+      "15162208fa88b566caecee3f41bd0782166675a55fa89fbd1f3fbdade763715c"
+    ],
+    "pinned-query-phase-boundaries.tmxZT8/stage16/phase-target-16.json": [
+      750,
+      "67f4d4f53f6c52dc11da196bff65da41365f0cf0525442ffbf3e9fe66968fe20"
+    ],
+    "pinned-query-phase-boundaries.tmxZT8/clock-observer.patch": [
+      3739,
+      "168f22c775829e8c635342028291303abe676e298fc86ae6866ef6fee9d394d4"
+    ],
+    "pinned-query-phase-boundaries.tmxZT8/archive-backing-floor.py": [
+      3231,
+      "90dc5ac11d1a5c97703ed342d096130cc93c9f9fdd49aba4f57ea842f8849d55"
+    ],
+    "pinned-query-phase-boundaries.tmxZT8/archive-backing-floor.json": [
+      675,
+      "445c3fbe6f1c6b8f026e3b5c924657ba3e972e43b38a131b9d9b298de1937ad3"
+    ]
+  }
+}
