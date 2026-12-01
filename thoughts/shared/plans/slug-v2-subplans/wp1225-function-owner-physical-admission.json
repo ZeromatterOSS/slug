@@ -1,0 +1,112 @@
+{
+  "base": "c2386b97924341869c9159c07bbaf8799b735e5d",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "prior": "wp1225-pinned-configured-dependencies.json",
+  "classification": "Slug-native physical admission. The exact row declaration graph owns the guards, while the reference plan retains complete equality, full payloads and semantic and event budgets.",
+  "profile": "Locked nightly-2025-09-14 release opt_level 3",
+  "checks_passed": {
+    "loading": 170,
+    "core": 4,
+    "installed": 5
+  },
+  "checks": "Exact catalog admission, +1 refusal, foreign-equal closure, disposition and ordered registration through Loading and Core. The old physical overlap fixture reselects the same frozen export to create separate equal descriptors after DICE started sharing the ordinary lookup.",
+  "conformance_limits": {
+    "joint_bytes": 67108864,
+    "source_work_seconds": 27,
+    "source_cleanup_seconds": 3
+  },
+  "isolated": {
+    "owner": "@@rules_java+//java:defs.bzl",
+    "owner_admitted": {
+      "rows": 118,
+      "environment_uses": 476,
+      "retained": 56286001,
+      "work": 10549932
+    },
+    "joint_forecast_bytes": 66835933,
+    "computed_registration_labels": 283,
+    "test_exit": 0,
+    "test_terminal": "Registered module frontier accepted."
+  },
+  "configured": {
+    "terminal": "SourceService(WorkDeadline)",
+    "test_exit": 101,
+    "elapsed_ms": 27313,
+    "java_owner_joint_forecast_bytes": 66875541,
+    "provider_rows": 0
+  },
+  "installed_sha256": "8c779ce05494b30110834ae6df6310fddca845428d3dabb7d9e33768f33ee70b",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/function-owner-transfer.5z6NMt",
+  "raw": {
+    "candidate.patch.gz": [
+      5661,
+      "4f0949e635372b1d2c7c0fab7bbf43c5e2efbe489684ed0f0dfefb27aac74297"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "owners/profiles.json": [
+      333,
+      "4acc52b0904d496af12de06183bf2a9332b6b6a91af3cd606adbdda0866828aa"
+    ],
+    "owners/slug_loading_v2.stdout": [
+      298,
+      "4e82eea396e6e2ab4b16bd325d0a21510f649c7d2d9e5baa7261ef0a03646f7f"
+    ],
+    "owners/slug_loading_v2.selection.gz": [
+      4645,
+      "94e3e183209b689e8a888197fd620243215531ec2e384b678ef1c18bb85a07b1"
+    ],
+    "owners/core-focused.log": [
+      579,
+      "de072e905a859c354c001ee5df7e3043f0e38bc539802e031b4dd6d3a2e0169e"
+    ],
+    "owners/core-focused.selection": [
+      414,
+      "f710a0e91cb822d410bfb8aa11fcb26b150ededf3f1b6a75f8cd659d4fee590c"
+    ],
+    "owners/installed.log": [
+      814,
+      "3d7d7b775e816fb865910f1184c2f5bb842b4a5d321e3a8ca18f0194a6079555"
+    ],
+    "owners/installed.selection": [
+      638,
+      "a66e3e34c6e773faec439bdb0d0b4cd04fde471aaa23a7dfb663b79089ef36c5"
+    ],
+    "owners/loading-initial.stdout": [
+      1188,
+      "83425ce67b7584b0985d11db6e4fe6de56dbcfe0d8c29aa918e9c028852dedb6"
+    ],
+    "pinned/isolated.stderr": [
+      4915,
+      "7376337e921a780a07320e6a0074c1b77a0e12646f8647abcea1a991d286754a"
+    ],
+    "pinned/isolated.json": [
+      747,
+      "308cbcb76cec287ed51a3fdf36476f0d8404ebc10015c94381635251c759e682"
+    ],
+    "pinned/configured.stdout": [
+      809,
+      "d4759dabf8007a2c495bc843e174c77e740202fc0d1eec78e1835c81d63849e9"
+    ],
+    "pinned/configured.stderr": [
+      13408,
+      "b1927d01530fd3f3c2d6da0d2ed30ce1d1ffaf790591f906e5ddc44461a13c42"
+    ],
+    "pinned/configured.json": [
+      750,
+      "7ae3de12b3641fcf8437b1687097d4a2fc3369b7d0a0a129dc9b75e0b1e325c7"
+    ],
+    "owners/slug_core_v2.stdout": [
+      25,
+      "6aa20c3b2abc8544bdd3b2d35856c6272a31315a8827e352b03f9d1849b0c86b"
+    ],
+    "pinned/profiles.json": [
+      333,
+      "a55ba6ae51134dad99282c27e5d5cacd9f7e6f5d8238819257987b072817e00d"
+    ]
+  },
+  "unfinished_check": "A separate 40-test Core cquery batch stopped at its 35-second harness deadline. Four targeted Core tests passed in a replay on the same executable."
+}

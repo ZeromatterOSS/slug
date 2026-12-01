@@ -734,54 +734,28 @@ pub(crate) fn bzl_evaluation_owner(
     work.visits = plan_work.records;
     work.bytes = plan_work.bytes;
     work.depth = work.depth.max(plan_work.depth);
-    let shared_count = references
-        .physical_payloads()
-        .iter()
-        .try_fold(rows.len(), |n, p| {
-            n.checked_add(p.shared_count())
-                .ok_or_else(|| anyhow::anyhow!("environment shared reference overflow"))
-        })?;
     let (table_shape, environment_count) =
         environment_publication::table_shape(&references, &mut work)?;
     add_shape(&mut intrinsic, table_shape, 0)?;
     // These exact row/key shapes already cover every descriptor's local body.
     // Add the positive new plan table; whole payloads/catalogs remain below.
     add_shape(&mut retained, table_shape, 0)?;
-    // New declaration array and all coercion/transfer handles are admitted
-    // before cloning a source-proof/catalog guard into the native certificate.
-    let extra = shared_count.saturating_sub(rows.len());
-    let extra_shape = fact(
-        extra.saturating_mul(std::mem::size_of::<SharedPublicationInput>()),
-        extra,
-        extra,
-    );
-    add_shape(&mut intrinsic, extra_shape, 0)?;
-    add_shape(&mut retained, extra_shape, 0)?;
-    add_shape(
-        &mut work,
-        fact(
-            shared_count.saturating_mul(5 * std::mem::size_of::<SharedPublicationInput>()),
-            shared_count,
-            shared_count,
-        ),
-        0,
-    )?;
+    // Reference-plan slots are covered by the table. The declaration slice
+    // contains just the rows prepaid by insert_local_row; their immutable
+    // declarations reach the keys, environments and payloads.
     for payload in references.physical_payloads() {
+        add_shape(
+            &mut work,
+            fact(std::mem::size_of::<PublicationShape>(), 0, 0),
+            0,
+        )?;
         add_shape(
             &mut retained,
             crate::bzl_environment::publication_shape(payload.physical_budget()),
             1,
         )?;
     }
-    // Preserve the old full declaration/body preflight and construction work.
-    // The returned legacy array length is not the new stored representation.
-    environment_publication::admit(
-        &rows,
-        environment_count,
-        shared_count,
-        &mut retained,
-        &mut work,
-    )?;
+    environment_publication::admit_catalogs(&rows, environment_count, &mut retained, &mut work)?;
     // Pay the new stored-length read before any final transfer admission.
     add_shape(&mut work, fact(std::mem::size_of::<usize>(), 0, 0), 0)?;
     let row_count = rows.len();

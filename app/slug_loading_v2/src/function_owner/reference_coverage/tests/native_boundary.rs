@@ -3,6 +3,7 @@ use super::*;
 use crate::bzl_environment::BuiltinCatalogSnapshot;
 use crate::bzl_environment::BuiltinRepositoryMapping;
 use crate::bzl_environment::BuiltinSourceCatalogKey;
+use crate::bzl_environment::environment_publication_tests::reselect_apple_export;
 use crate::bzl_environment::prepare_build_environment;
 
 fn leaf_manifest(index: usize) -> BzlLoadManifest {
@@ -41,9 +42,8 @@ async fn native_covered_owner_crosses_old_physical_overlap_with_full_logical_adm
     let engine = dice::Dice::builder().build(dice::DetectCycles::Enabled);
     let mut transaction = engine.updater().commit().await;
     let catalog = BuiltinSourceCatalogKey::Bundled(BuiltinCatalogSnapshot::Bazel9_2);
-    // Genuine mapping rows enlarge the complete descriptor bodies. Four
-    // separately selected equal descriptors retain their original actual guards
-    // and share the same complete six-source proof in this transaction.
+    // Genuine mapping rows enlarge the complete descriptor bodies. Reselect the
+    // cached export to get distinct equal descriptors with one source proof.
     const MAPPING_ROWS: usize = 128;
     const FOREIGN_DESCRIPTORS: usize = 4;
     let entries = (0..MAPPING_ROWS)
@@ -55,14 +55,12 @@ async fn native_covered_owner_crosses_old_physical_overlap_with_full_logical_adm
         })
         .collect::<Vec<_>>();
     let mapping = BuiltinRepositoryMapping::new(entries.into()).unwrap();
-    let mut environments = Vec::new();
-    for _ in 0..FOREIGN_DESCRIPTORS {
-        environments.push(
-            prepare_build_environment(&mut transaction, &catalog, &mapping)
-                .await
-                .unwrap(),
-        );
-    }
+    let original = prepare_build_environment(&mut transaction, &catalog, &mapping)
+        .await
+        .unwrap();
+    let environments = (0..FOREIGN_DESCRIPTORS)
+        .map(|_| reselect_apple_export(&original, &original))
+        .collect::<Vec<_>>();
     for env in &environments[1..] {
         assert!(!Arc::ptr_eq(environments[0].inputs(), env.inputs()));
         assert_eq!(environments[0].inputs(), env.inputs());

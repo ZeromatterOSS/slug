@@ -4,12 +4,11 @@ Native Bzl owners bind a private borrowed reference input to the exact finalized
 rows and positively admitted row/key base. Those key shapes already cover their
 same actual environment-local bodies. Covered aggregate physical admission adds
 a positive table/reference prefix and whole first-actual payload bodies; general
-inputs retain full admission. Standalone plan caches/caps and full legacy logical
-checks remain. Final temporary native retention adds the same positive table
-prefix, then all original whole payload/foreign own-catalog, handle and transfer
-forecasts. Added carrier/control/read costs are prepaid on the same work ledger.
-No subtraction, refund, source/caller profile or public audit authority is used.
-Source identity, canonical events, raw/strict closures and all caps remain.
+inputs retain full admission. Standalone plan caches and logical checks remain.
+Final native retention covers the table, actual row handles, full payloads and
+foreign own-catalog storage. The work ledger prepays actual row transfers and
+the borrowed catalog walk and memo. Source identity, canonical events, raw and
+strict closures, and all caps remain.
 
 
 Immutable publication rows declare the exact root and ordered direct-child key
@@ -18,7 +17,7 @@ catalog and source proof; each proof declares all actual physical catalogs in
 its closed Builtin reference plan. Raw extraction therefore retains the same
 complete native closure as strict owner construction and certified consumption.
 Positive intrinsic metadata and actual guarded sharing remain separate from
-full typed equality, semantic/event budgets and original constructor forecasts.
+full typed equality and semantic and event budgets.
 All new metadata and transfer storage is admitted before copying, including the
 proof precursor in the borrowed semantic-input producer.
 
