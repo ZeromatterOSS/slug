@@ -38,13 +38,41 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         archive: &GeneratedRepositoryArchiveEffect,
     ) -> Option<AcceptedFinalBodySource> {
+        if !Arc::ptr_eq(&self.origin_scope, scope) || self.reservation().lease() != current.lease()
+        {
+            return None;
+        }
+        self.archive_body_source(current, resources, archive)
+    }
+
+    /// The materializer selects the exact provisional publication in the active
+    /// request. This projects only file allocation coverage from its sealed state.
+    pub(in crate::runtime) fn published_archive_body_source(
+        self: &Arc<Self>,
+        publication: &RepositoryWorkspaceRealization,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        archive: &GeneratedRepositoryArchiveEffect,
+    ) -> Option<AcceptedFinalBodySource> {
+        if publication.reservation() != self.reservation()
+            || !Arc::ptr_eq(publication.final_state(), self.state())
+        {
+            return None;
+        }
+        self.archive_body_source(current, resources, archive)
+    }
+
+    fn archive_body_source(
+        self: &Arc<Self>,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        archive: &GeneratedRepositoryArchiveEffect,
+    ) -> Option<AcceptedFinalBodySource> {
         let prior = self.reservation();
         let digest = archive.expected_sha256()?;
         if self._body_coverage.is_none()
             || !Arc::ptr_eq(&self.resources, resources)
-            || !Arc::ptr_eq(&self.origin_scope, scope)
             || prior.workspace() != current.workspace()
-            || prior.lease() != current.lease()
             || prior.repository() == current.repository()
             || prior.instance() == current.instance()
         {

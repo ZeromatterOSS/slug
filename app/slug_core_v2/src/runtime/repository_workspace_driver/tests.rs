@@ -767,16 +767,22 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
 #[test]
 #[ignore = "installed native archive helper and original configured graph across acquisition scopes"]
 fn configured_original_archives_replay_across_acquisition_stages() {
-    assert_configured_workspace_stage(false);
+    assert_configured_workspace_stage(false, false);
+}
+
+#[test]
+#[ignore = "installed native archive helper and sealed body coverage across writer scopes"]
+fn configured_staged_archives_share_verified_pinned_bodies() {
+    assert_configured_workspace_stage(false, true);
 }
 
 #[test]
 #[ignore = "installed Process finalization and Source-linked configured replay across writer scopes"]
 fn configured_completed_process_replays_with_source_dependencies() {
-    assert_configured_workspace_stage(true);
+    assert_configured_workspace_stage(true, false);
 }
 
-fn assert_configured_workspace_stage(process: bool) {
+fn assert_configured_workspace_stage(process: bool, shared_archive: bool) {
     use std::fs;
     use std::num::NonZeroUsize;
 
@@ -798,13 +804,18 @@ fn assert_configured_workspace_stage(process: bool) {
             ("payload", b"first"),
         ],
     );
-    let second_sha = write_archive(
-        &second,
-        &[
-            ("BUILD.bazel", b"exports_files(['payload'])\n"),
-            ("payload", b"second"),
-        ],
-    );
+    let second_sha = if shared_archive {
+        fs::copy(&first, &second).unwrap();
+        first_sha.clone()
+    } else {
+        write_archive(
+            &second,
+            &[
+                ("BUILD.bazel", b"exports_files(['payload'])\n"),
+                ("payload", b"second"),
+            ],
+        )
+    };
     let first_url = url::Url::from_file_path(first).unwrap();
     let second_url = url::Url::from_file_path(&second).unwrap();
     let process_steps = if process {
@@ -900,6 +911,7 @@ ext = module_extension(implementation=_extension)
         .accepted
         .clone();
     let mut leases = Vec::new();
+    let mut payloads = Vec::new();
     let mut source_values = Vec::new();
     let mut process_count = 0;
     for request in prior.selected.repository_requests() {
@@ -907,6 +919,12 @@ ext = module_extension(implementation=_extension)
             continue;
         };
         let state = realization.final_state();
+        let slug_bzlmod_v2::RepositoryWorkspaceNode::File(payload) =
+            state.entry("payload").unwrap().node()
+        else {
+            panic!("expected the original archive payload");
+        };
+        payloads.push(payload);
         let marker = state.entry("original-path").unwrap();
         let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) = marker.node() else {
             panic!("expected the original marker file");
@@ -977,6 +995,12 @@ ext = module_extension(implementation=_extension)
     assert_ne!(
         leases[0], leases[1],
         "configured closure must span two writer stages"
+    );
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(
+        payloads[0].ptr_eq(payloads[1]),
+        shared_archive,
+        "only a verified identical archive should share body storage"
     );
     source_values.sort_unstable();
     assert_eq!(

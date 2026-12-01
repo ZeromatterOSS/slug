@@ -557,22 +557,61 @@ impl RepositoryMaterializer {
                 distdirs,
                 scope,
                 &active,
-                |reservation| self.previous_final_bodies(token, reservation, &snapshot.resources),
+                |request| self.workspace_body_source(token, request, &snapshot.resources, scope),
             )?
         };
         snapshot.recheck(self)?;
         Ok(command)
     }
 
-    fn previous_final_bodies(
+    fn workspace_body_source(
         &self,
         token: RepositorySessionToken,
-        reservation: &Arc<RepositoryWorkspaceReservation>,
+        request: &RepositoryWorkspaceRequest,
         resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
     ) -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError> {
-        Ok(self
+        let reservation = request.reservation();
+        if let Some(prior) = self
             .previous_final_root(token, reservation)?
-            .and_then(|root| root.accepted_final_body_source(reservation, resources)))
+            .and_then(|root| root.accepted_final_body_source(reservation, resources))
+        {
+            return Ok(Some(prior));
+        }
+        let slug_bzlmod_v2::RepositoryWorkspaceOperation::Archive(archive) = request.operation()
+        else {
+            return Ok(None);
+        };
+        if archive.expected_sha256().is_none() {
+            return Ok(None);
+        }
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| PhysicalRootError::Reservation)?;
+        let active =
+            matching_validated_active(&state, token).map_err(|_| PhysicalRootError::Reservation)?;
+        let general = active
+            .general
+            .as_ref()
+            .ok_or(PhysicalRootError::Reservation)?;
+        if !Arc::ptr_eq(scope, general.scope())
+            || !Arc::ptr_eq(resources, general.resources())
+            || general.lease() != reservation.lease()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(active.provisional_roots.iter().find_map(|row| {
+            let (
+                RetainedRootOwner::Physical(root),
+                RepositoryMaterializationKind::GeneralWorkspace(publication),
+                Some(_),
+            ) = (&row.root, &row.request.kind, &row.guard)
+            else {
+                return None;
+            };
+            root.published_archive_body_source(publication, reservation, resources, archive)
+        }))
     }
 
     pub(super) fn previous_final_root(

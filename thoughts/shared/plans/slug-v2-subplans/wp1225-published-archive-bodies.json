@@ -1,0 +1,79 @@
+{
+  "base": "952457a5f709d3708dcac0951c15aca002ae4600",
+  "class": "Slug-native sealed Archive body coverage across writer stages",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "installed": 3,
+    "proof": "Separate archive URLs, exact pin and distinct writers. The new regression fails on duplicate bodies before the change and shares the same allocation afterward. Changing the successor archive refuses and preserves the prior accepted graph.",
+    "qualification_sha256": "66b1a6029ed0897d2e10f9bbf2c3193387977686e8e9d3c3fed37c3d4a27d0a1",
+    "ordinary": 14,
+    "protected_reads": 2,
+    "protected_read_counter": "Routed reads already use a complete framed byte stream. The fixture now accounts for the routed payload and the full successor snapshot as contents reads."
+  },
+  "pinned_one_root": {
+    "configured_adoptions": 51,
+    "configured_archive_extractions": 4,
+    "terminal": "SourceService(WorkDeadline)",
+    "peak_retained_bytes": 402017033
+  },
+  "boundary": "Full checksum, original operations, writer and request checks, rooted frame and EOF verification, and all limits still apply. The pinned run clears the observed allocation refusal. Configured parity remains open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/cold-published-archive.eIQ5sD",
+  "raw": {
+    "red.log": [
+      971,
+      "cf2c296bcec98a462e7c785ff29f279ca2f15a31fd867d88a6cd66205863de13"
+    ],
+    "green.log": [
+      485,
+      "ec795f31abedb6b890e242bf961cd10a10c93870f4241b76587495a886628d91"
+    ],
+    "clean-focused.log": [
+      485,
+      "0b0ee82c493d184698c2fe819426614d9faeb51c82772cc0052fdd303e2c29b8"
+    ],
+    "qualification.patch": [
+      10891,
+      "2169fc27fa63553998177b9299c314d2c570da616a92af61e8bb5ea8885c35da"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "stage1/phase-target-1.stdout": [
+      809,
+      "ebdd65c3342d822ce414fe267acfc0ef0a1a1647cd92006a22a816756a5e50cc"
+    ],
+    "stage1/phase-target-1.stderr": [
+      3764,
+      "201dc059aa7e885bd561e444db1c5eadaa98a03ab6c5ca0619b66bdef7c88da7"
+    ],
+    "stage1/phase-target-1.json": [
+      750,
+      "f93ab3941c37400eb5958b58769207d9768a8b91270e37a107cbcbe2f82d215e"
+    ],
+    "ordinary.log": [
+      4624,
+      "d83e4a723e2c723e3d5ba78cb6b3d98d52b92912275ad164b12afd51929893de"
+    ],
+    "protected.log": [
+      1492,
+      "a8d43163cd8ac87a1c3302e2d5a7df9ac7d90ed26500edb5789825796c821328"
+    ],
+    "protected-fixed.log": [
+      454,
+      "4e3b97ffe45898c1710f4a06b937f0e216a105b43bd1830ed94e6755b2466760"
+    ],
+    "read-counter.patch": [
+      758,
+      "4467caf2af9568247b78fbd0dd9107dad2699a9c7581571dae01bbdfaa64a216"
+    ],
+    "cli-version.log": [
+      76,
+      "2221f3999dab8d2b8c7cbec910b865ce8390526fc871a01ee7621715b94cd076"
+    ]
+  }
+}

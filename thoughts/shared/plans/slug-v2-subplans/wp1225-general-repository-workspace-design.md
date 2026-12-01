@@ -280,8 +280,11 @@ reruns][staged-cold-retained-pressure] reach 51 configured-phase adoptions
 before a 67,109,520-byte XZ allocation refuses in the nightly toolchain.
 The published host-tool root still owns 311,249,016 bytes of file storage.
 [Preparation retirement][preparation-retirement-probe] releases 192,520 bytes
-before configured evaluation. Live published and in-flight Archive storage
-still overlap at the same refusal. Full graph parity gates comparative timing.
+before configured evaluation. [Published Archive bodies][published-archive-bodies]
+share storage within the active request across writer leases. The successor
+verifies the pin and its full rooted writes before sharing. Pinned configured
+evaluation completes four Archive extractions at 402,017,033 peak retained
+bytes and hits the work deadline. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -336,6 +339,7 @@ still overlap at the same refusal. Full graph parity gates comparative timing.
 [sealed-request-context]: wp1225-sealed-request-context.json
 [staged-cold-retained-pressure]: wp1225-staged-cold-retained-pressure.json
 [preparation-retirement-probe]: wp1225-preparation-retirement-probe.json
+[published-archive-bodies]: wp1225-published-archive-bodies.json
 
 ## Compatibility and semantic owner
 

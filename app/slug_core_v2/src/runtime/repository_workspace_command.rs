@@ -1361,7 +1361,7 @@ impl RepositoryWorkspaceCommand {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         accepted_source: impl FnOnce(
-            &Arc<RepositoryWorkspaceReservation>,
+            &RepositoryWorkspaceRequest,
         )
             -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError>,
     ) -> Result<Self, PhysicalRootError> {
@@ -1436,7 +1436,7 @@ impl RepositoryWorkspaceCommand {
         let initial = &self.roots[slot];
         let builder = progress.builder();
         let prior = progress.transcript().current();
-        let accepted = accepted_source(request.reservation())?.or_else(|| {
+        let accepted = accepted_source(&request)?.or_else(|| {
             let RepositoryWorkspaceOperation::Archive(archive) = request.operation() else {
                 return None;
             };
