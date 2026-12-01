@@ -102,10 +102,11 @@ After replay eviction the next root was 889,192,448 bytes short. Preflight the
 whole frontier, finish ready materializations and advance admitted operations
 and Source requests before opening one new writable root. The pinned O3
 diagnostic advances to offline acquisition of `anyhow-1.0.104`.
-[Configured closure][self-crate-closure] reaches 314 locked HTTP archives with
-one URL basename and distinct SHA-256 pins. One acquisition and retained
-General root per archive exceeds Source64 and 128 roots. Resolve verified
-offline input and sealed-root ownership alongside write and history admission.
+[Configured closure][self-crate-closure] reaches 314 distinct pinned HTTP
+archives with one URL basename. Per-archive acquisition and retention exceed
+Source64 and 128 roots. Their 241,693,692 payload and 252,284,928 decoded TAR
+bytes also exceed the measured prefix's remaining write and decode budgets.
+Resolve verified offline input, terminal-root ownership and history admission.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

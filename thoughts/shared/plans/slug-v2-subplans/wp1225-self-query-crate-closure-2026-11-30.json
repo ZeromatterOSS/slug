@@ -30,6 +30,21 @@
     "progress-before-bootstrap.6CPtfT/oracle-crate-census.stdout": [
       6193,
       "a24a0f46e3912e31c370a284a4a03d79081752ad07fe5fad11da86f84d86a855"
+    ],
+    "selected-status-wakeup.8QDcEE/locked-crate-bytes.json": [
+      735,
+      "2afd6dd2496c5c3289df22e8e5e74308b4e9f2cd15db1f5b040e93276e12084e"
     ]
+  },
+  "crate_archive_envelope": {
+    "method": "Verified SHA-256 on each pinned cache blob. Counted regular tar payload and full gzip-decoded bytes without extraction.",
+    "regular_files": 13063,
+    "regular_file_payload_bytes": 241693692,
+    "decoded_tar_bytes": 252284928,
+    "conditional_projection": "Add full closure to the separately captured prefix from the bootstrap-order receipt. Excludes compressed-capture writes, local overlay writes and later phases.",
+    "charged_root_writes_if_all_run": 2197401936,
+    "charged_decode_if_all_run": 2149216756,
+    "write_bytes_over_2_gib": 49918288,
+    "decoded_bytes_over_2_gib": 1733108
   }
 }
