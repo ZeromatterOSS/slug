@@ -174,11 +174,11 @@ fn open_tool_member(
             .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
             .resolve(resolve),
     )?);
-    let id = identity(&root).map_err(|error| native(STAGE, error).error)?;
+    let kind = readonly::received_mount_kind(&root).map_err(|error| native(STAGE, error).error)?;
+    let id = mount_identity(&root, kind).map_err(|error| native(STAGE, error).error)?;
     if (id.device, id.inode, id.mount) != (view.device, view.inode, view.mount) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    readonly::check_readonly(&root).map_err(|error| native(STAGE, error).error)?;
     let suffix = CString::new(suffix.as_os_str().as_bytes())?;
     Ok(Some(File::from(openat2(
         &root,

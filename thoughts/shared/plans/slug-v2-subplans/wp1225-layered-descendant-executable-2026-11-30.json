@@ -1,0 +1,62 @@
+{
+  "base": "c5c316638",
+  "class": "Slug-native selected executable authority for retained readonly tool views",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "388d8f5a841b8f17e7147c45c52344a2d6d8cf303acc9dcb153be36dd80cde6f",
+  "tests": {
+    "installed": 6,
+    "genuine_tool_view_query": 1
+  },
+  "proof": [
+    "The stage 21 trace locates the refusal at descendant executable mount identity. Its tmpfs check requires inode 1. The existing readonly mount-kind validator accepts the sealed archive overlay, then the exact plan device, inode and mount still gate the rooted executable lookup.",
+    "The pinned tool fixture renews the overlay twice and executes locked Query. Each assembly and Query debit 44436943 written bytes. The full configured diagnostic also executes Generate and advances until SourceService(Allocation). The first failing reservation is open."
+  ],
+  "scope": "Installed focused correctness. General production activation and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "selected-descendant-mount.UAY0Zs/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "selected-descendant-mount.UAY0Zs/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "selected-descendant-mount.UAY0Zs/passed.json": [
+      422,
+      "048f29bd2638de22abd40a903595d4c6294dc98cf5b80f69a9540f2fcc3d6d6d"
+    ],
+    "pinned/selected-execute-location.stderr": [
+      461,
+      "450dd237759f3ecc341ae52b98d2d21e4f45c0d0c4b5a236a800e00e6b479540"
+    ],
+    "pinned/selected-execute-descendant.stderr": [
+      461,
+      "449c87edd4d7ae30b104b7ad64440338bf40f1c85b31ab7e77ff0beec749db9c"
+    ],
+    "pinned/selected-descendant-mount-native-tool.json": [
+      748,
+      "4b69b2180e391b9532c546c84e6add8cf56867e3d4bcd6fc8b3b2a20a4e17a49"
+    ],
+    "pinned/selected-descendant-mount-native-tool.stdout": [
+      465,
+      "d824cc6c417874f447e4c07578dcf88c64ef91c3748b1968a99538a84df525b2"
+    ],
+    "pinned/selected-descendant-mount-self-query.json": [
+      750,
+      "f6c553d77c4e4f71deefec5ef002d61fb8cb3e26cd022b29b5fac3aae21cbde0"
+    ],
+    "pinned/selected-descendant-mount-self-query.stdout": [
+      809,
+      "bb1c4b6668b6c86cc747641f191ee6d7aca71d65fdbc563e4e1fef7319d4bde6"
+    ],
+    "pinned/selected-descendant-mount-self-query.stderr": [
+      412,
+      "5e47c0f26851fbdd659ffa3b5be331385c213f500efc988a7782ab77bda1f424"
+    ],
+    "selected-execute-location.r6Vx8O/diagnostic.diff": [
+      11347,
+      "0e07624424605ce030de8fdc565f75018bea50053ce0d4a3ecafe2af23cbee7b"
+    ]
+  }
+}

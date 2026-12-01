@@ -179,8 +179,10 @@ upper uses 8 MiB. [Configured dispatch][archive-dispatch] selects the route for 
 pending pinned first Archive in an established command mount domain. Frontier
 preflight and current Source checks still precede effects. The shared
 [image authority][layered-image] validates sealed overlay descriptors. The
-genuine configured probe reaches the prepared locked Query, then refuses in
-selected execute at helper stage 21. Identify the failing operation.
+[descendant executable proof][layered-descendant] checks the reopened mount by
+its actual sealed backing kind and exact plan identity before opening the
+tool. The pinned O3 route passes locked Query and Generate. The configured
+self-query reaches Source allocation. Attribute the refused reservation.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -211,6 +213,7 @@ selected execute at helper stage 21. Identify the failing operation.
 [layered-backing-fit]: wp1225-layered-backing-fit-2026-11-30.json
 [archive-dispatch]: wp1225-layered-archive-dispatch-2026-11-30.json
 [layered-image]: wp1225-layered-image-authority-2026-11-30.json
+[layered-descendant]: wp1225-layered-descendant-executable-2026-11-30.json
 
 ## Compatibility and semantic owner
 

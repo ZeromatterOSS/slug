@@ -54,10 +54,9 @@ original clock with the supervisor wakeup candidate. The stock supervisor
 still reaches the deadline, and the wakeup candidate has an intermittent
 refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
-The earlier General self-query reached the 2 GiB Source write limit or work
-deadline. The layered Archive route reaches locked Query preparation and
-currently fails in the selected-execute helper.
-[Layered image authority](./slug-v2-subplans/wp1225-layered-image-authority-2026-11-30.json).
+The layered Archive route passes locked Query and Generate under General.
+The configured self-query reaches Source allocation.
+[Layered descendant proof](./slug-v2-subplans/wp1225-layered-descendant-executable-2026-11-30.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Finish correctness before broader performance work.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
