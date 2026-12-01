@@ -688,6 +688,27 @@ fn general_tar_formats_share_empty_prefix_ordering_caps_and_path_rejection() {
             assert!(error.message.contains("unsupported entry mode"));
             assert!(!root.path().join("refused").exists());
         }
+        let bad_mtime = archive_with_format(format, |tar| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_size(3);
+            header.as_old_mut().mtime[0] = b'x';
+            tar.append_data(&mut header, "bad-mtime", &b"bad"[..])
+                .unwrap();
+        });
+        let error = super::extract_generated_archive(
+            bad_mtime.as_file(),
+            root.path(),
+            "",
+            format,
+            &|| true,
+            &mut 0,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("reading generated tar mtime"));
+
         let escape = archive_with_format(format, |tar| {
             let mut header = tar::Header::new_gnu();
             header.set_path("escape").unwrap();

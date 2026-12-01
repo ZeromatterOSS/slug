@@ -56,6 +56,30 @@
     "image_sha256": "8e1e41fb1a820d2f41b8e0dc54c97006f7b2c35c9258fbf6d35359d393289cf5"
   },
   "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "mode_pinned": {
+    "implementation": "163917a98dc0b88ae47c514e3faa72aaa6175a44",
+    "terminal": "Pathdiff Cargo.toml all-NUL modification time after type-tag admission"
+  },
+  "mtime_oracle": {
+    "pathdiff_member": "Cargo.toml",
+    "field_hex": "000000000000000000000000",
+    "bazel_mtime_ns": 0,
+    "locked_closure": {
+      "archives": 314,
+      "files": 13063,
+      "all_nul_archives": 3,
+      "header_encoding": {
+        "octal": 13060,
+        "all_nul": 3
+      }
+    }
+  },
+  "mtime_verification": {
+    "ordinary": 30,
+    "installed": 16,
+    "image_sha256": "3d67093e895f72a9521bc6c5bfa8455c0bc5f7c6a2ce1fb2feab7a1b11be4a01",
+    "proof": "Fresh and replayed rooted XZ extraction set the epoch for a 12-byte all-NUL field. Both generated TAR formats refuse malformed nonempty fields. The ordinary positive nonzero timestamp check passes."
+  },
   "raw": {
     "pinned-pathdiff-tar-mode.uaNgfz/all-mode-oracle-result.json": [
       895,
@@ -94,6 +118,46 @@
       "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
     ],
     "pinned-pathdiff-tar-mode.uaNgfz/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/pinned/stage16/phase-target-16.stderr": [
+      12213,
+      "5f14958d7a008a1bb29030468233273ac06793a9c78546d92473aa220c351e87"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/pinned/stage16/phase-target-16.stdout": [
+      809,
+      "62ecf40c61e8cc0e3fc1da7f4e140662604803a78a6be0a7a4de2e81ad0fa9e4"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/pinned/stage16/phase-target-16.json": [
+      750,
+      "a866e7cb46895bf0401cda38aab4e26d09d3321efd3d6d80bb2633f4deb4c98b"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/pathdiff-mtime-oracle.json": [
+      723,
+      "74bd71a12db65ec7af27f38a6dad881351a84ebfc0db528c961df691c02d1e43"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/closure-mtime-inventory.json": [
+      130,
+      "1e6d9f21e192b2a94481f2b96b99de6cd3c80614a29b818e80808763fb0f9a13"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/ordinary.log": [
+      4281,
+      "5ec44713ed62085c62e710b830568e2f3e067fa62c3b48b873b3cf367318f84d"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/ordinary.selection": [
+      57,
+      "e1a22d95630cf2dffa5a274f08bdb22ccd59f4e12fade2d0416f6874c0326365"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/installed.log": [
+      2541,
+      "364d6c8001292492cae749cdefbb575a18ca3809b00285fd022850dc7e70b4e1"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "pinned-legacy-tar-mtime.N8NlNp/profiles.json": [
       164,
       "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
     ]

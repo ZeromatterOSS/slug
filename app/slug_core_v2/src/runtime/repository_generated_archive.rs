@@ -585,9 +585,14 @@ fn set_file_mtime(
     header: &tar::Header,
     subject: &str,
 ) -> Result<(), ArchiveMaterializationError> {
-    let seconds = header
-        .mtime()
-        .map_err(|error| materialization(format!("reading generated tar mtime: {error}")))?;
+    // An omitted legacy timestamp is an all-NUL field and denotes the epoch.
+    let seconds = if header.as_old().mtime == [0; 12] {
+        0
+    } else {
+        header
+            .mtime()
+            .map_err(|error| materialization(format!("reading generated tar mtime: {error}")))?
+    };
     let modified = UNIX_EPOCH
         .checked_add(Duration::from_secs(seconds))
         .ok_or_else(|| materialization("generated tar mtime is out of range"))?;

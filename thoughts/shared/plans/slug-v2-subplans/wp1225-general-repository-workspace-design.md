@@ -328,7 +328,10 @@ The pinned run reads 44.7 KB at those digest sites and reaches a TAR mode
 refusal in `pathdiff` 0.1.0. [Tagged TAR modes][generated-tar-mode-tags] remove
 the redundant file type before applying the permission allowlist. Bazel 9.2
 preserves mode and bytes for four pinned archive samples, including regular
-files at 0640 and 0664. Full graph parity gates comparative timing.
+files at 0640 and 0664. The mode-only rerun reaches an all-NUL timestamp in
+`pathdiff`'s Cargo manifest. The generated TAR parser assigns that encoding
+the Unix epoch, as Bazel does for the pinned file. Three locked archives use
+it. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json

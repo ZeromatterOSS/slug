@@ -361,13 +361,13 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
             0o644,
             &[b'x'; 1024],
         );
-        append_entry(
-            tar,
-            "prefix/file",
-            tar::EntryType::Regular,
-            0o100755,
-            b"script",
-        );
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o100755);
+        header.set_size(6);
+        header.as_old_mut().mtime.fill(0);
+        tar.append_data(&mut header, "prefix/file", &b"script"[..])
+            .unwrap();
     });
     let ordinary = tempfile::tempdir().unwrap();
     let fd = File::open(ordinary.path()).unwrap();
@@ -391,6 +391,13 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
     assert_eq!(ordinary_scope.snapshot().decoded_bytes, decoded);
     assert_eq!(ordinary_scope.snapshot().written_bytes, 6);
     assert!(!ordinary.path().join("discarded").exists());
+    assert_eq!(
+        fs::metadata(ordinary.path().join("file"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        UNIX_EPOCH
+    );
 
     let replayed = tempfile::tempdir().unwrap();
     let fd = File::open(replayed.path()).unwrap();
@@ -415,6 +422,13 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
     assert_eq!(
         fs::metadata(replayed.path().join("file")).unwrap().mode() & 0o777,
         0o755
+    );
+    assert_eq!(
+        fs::metadata(replayed.path().join("file"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        UNIX_EPOCH
     );
 
     let mut over = AGGREGATE_DECODED_LIMIT - decoded + 1;
