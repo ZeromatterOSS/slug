@@ -50,6 +50,22 @@
     "pinned/command-owned-archive-replay.stderr": [
       417,
       "f219bff1fe3a86c50b2a221b8680b9a19e7bb9aff41c316bcf0e6ee38218c0b1"
+    ],
+    "command-offline-frontier.JbL2VD/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned/command-offline-frontier.stderr": [
+      925,
+      "eeac085d308abecebcbb33b52b1659eff54e4fa9e8855a3b4b8fea417ae2765a"
     ]
+  },
+  "offline_frontier": {
+    "repository": "@@rules_rust++crate+slug_crates__anyhow-1.0.104",
+    "archive_index": 0,
+    "url": "https://static.crates.io/crates/anyhow/1.0.104/download",
+    "sha256": "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470",
+    "verified_local_cache_bytes": 48819,
+    "source_attempts": 41
   }
 }

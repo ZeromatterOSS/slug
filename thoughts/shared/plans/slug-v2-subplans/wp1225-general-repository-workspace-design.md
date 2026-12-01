@@ -190,8 +190,10 @@ inputs and still timed out. [Layered write receipts][layered-write-receipts] use
 the paired mount authority and keep the full framed read of untouched bodies.
 All twelve toolchain Archives now complete. [Command-owned replay][command-owned-replay]
 uses the existing verified capture cache and retires its registration with the
-command. The pinned O3 self-query reaches the next offline acquisition within
-the existing clock. Identify the missing pinned input.
+command. The pinned O3 self-query reaches the first Archive of
+`anyhow-1.0.104`. Its 48,819-byte pinned blob already verifies in the local
+content-addressed cache. Qualify explicit checksum-addressed offline input
+for the downloaded closure whose URL basenames collide.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
