@@ -210,7 +210,7 @@ and the exact current immutable materialization on the legacy route. New facts
 stay within that generation and namespace. The window keeps 32 facts and 256
 KiB each for resolver scratch and terminal file bytes. DICE consumes each fact
 through its existing keys. Escaping links and unavailable scratch use ordinary
-progress.
+progress. Both pinned reruns reach the work deadline before this file frontier.
 
 ### Cold repository realization across bounded stages
 

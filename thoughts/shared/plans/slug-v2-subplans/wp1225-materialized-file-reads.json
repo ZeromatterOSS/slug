@@ -62,6 +62,47 @@
     "loading-baseline-broad.log": [
       16384,
       "767e57e9db4dd3570fce5289d3efd264e01b58d073a445e682e92c166d09f104"
+    ],
+    "pinned/stage16/phase-target-16.stderr": [
+      5017,
+      "f6b72f605b0d3ba207a92d3b3c0e605244932bfe584f8ca2e418f13dad824ad7"
+    ],
+    "pinned/stage16/phase-target-16.stdout": [
+      809,
+      "f0fa0dcdd1a287469e819c73b39781ac8e71176dd21752427287907176be3668"
+    ],
+    "pinned/stage16/phase-target-16.json": [
+      750,
+      "8216af0ba641b4b05c62105201c684a7047ae518d20a99e44f294ce527494560"
+    ],
+    "pinned/late-path-retry/stage16/phase-target-16.stderr": [
+      5412,
+      "04a64f3807f5ad0e500ab0621137943e652eaf3e868f679acf82638392f6e443"
+    ],
+    "pinned/late-path-retry/stage16/phase-target-16.stdout": [
+      809,
+      "878355eda009c67810b95d09c283893febdd6902b5a51fdb997f16978722193b"
+    ],
+    "pinned/late-path-retry/stage16/phase-target-16.json": [
+      750,
+      "ddc93ddf86abaec3ad3c7b5e135fbf28fdc80d960fec012b4dbf5588a43df5c2"
+    ]
+  },
+  "pinned_probe": {
+    "driver": "b092f99558224067ffd6302dc9fbca9dc028b253",
+    "stage_target": 16,
+    "terminal": "WorkDeadline",
+    "runs": [
+      {
+        "stage": "finalization",
+        "last": "nightly Rust toolchain after nine operation records",
+        "materialized_continuations": 0
+      },
+      {
+        "stage": "graph",
+        "last": "Host paths after rules_cc Execute record 14",
+        "materialized_continuations": 0
+      }
     ]
   }
 }
