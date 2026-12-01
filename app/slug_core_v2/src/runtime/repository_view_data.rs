@@ -421,17 +421,20 @@ impl CoveredWorkspaceRequest {
 /// have no edge to request histories or setup controllers.
 #[derive(Debug)]
 pub(in crate::runtime) struct NativeWorkspaceHistoryGuard {
-    _dependencies: Arc<NativeReadViewDependencies>,
+    dependencies: Arc<NativeReadViewDependencies>,
     _bodies: Option<Arc<NativeBodyLedger>>,
     _credit: ResourceCredit,
 }
 impl NativeWorkspaceHistoryGuard {
+    pub(in crate::runtime) fn read_view_data(&self) -> &[Arc<NativeReadViewData>] {
+        self.dependencies.owners()
+    }
     pub(super) fn new(
         dependencies: Arc<NativeReadViewDependencies>,
         credit: ResourceCredit,
     ) -> Arc<Self> {
         Arc::new(Self {
-            _dependencies: dependencies,
+            dependencies,
             _bodies: None,
             _credit: credit,
         })
@@ -442,7 +445,7 @@ impl NativeWorkspaceHistoryGuard {
         credit: ResourceCredit,
     ) -> Arc<Self> {
         Arc::new(Self {
-            _dependencies: dependencies,
+            dependencies,
             _bodies: Some(bodies),
             _credit: credit,
         })

@@ -1,0 +1,51 @@
+{
+  "base": "9ff93d70f",
+  "class": "Slug-native configured Process replay across writer stages",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "proof": "The actual Process finalizer freezes the original backing at its existing quota. A configured query retains the exact exit 7 transcript, emits its stdout once, and observes both its produced file and linked Source through distinct writer leases. A corrupted successor archive leaves accepted graph and observations intact.",
+  "boundary": "The installed qualification enables writer staging. Cross-stage native attachments, request publication admission and the pinned cold self-query remain open.",
+  "tests": {
+    "ordinary": 95,
+    "installed_regressions": 20,
+    "installed_focused": [
+      "archive-freeze-writer-refusal",
+      "archive-stage-read",
+      "configured-archive-stages",
+      "original-general-rule",
+      "process-cancellation",
+      "source-link-actor",
+      "source-ro-view",
+      "source-transport-refusals",
+      "staged-process",
+      "two-sealed-roots"
+    ]
+  },
+  "installed_qualification_sha256": "34e9535715e07afea3274e54a2083a4da8b94dd6e1a612dd7389ab46fb68459f",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "configured-staged-process.LNALGm/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "configured-staged-process.LNALGm/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "configured-staged-process.LNALGm/staged-process.stdout": [
+      240,
+      "5f5e6b4b143eac37fde8c55425eb0a5e45f7368cf8b1f8f1508e1f36acee71c3"
+    ],
+    "configured-staged-process.LNALGm/staged-process.stderr": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "configured-staged-process.LNALGm/passed-slots.json": [
+      240,
+      "e7df4ec3e1a6ce14aa091e0134117ea7d266057ea6a4d727d2b1ccf8f48415a8"
+    ],
+    "configured-staged-process.LNALGm/passed.json": [
+      169,
+      "750dfbcb8be6c2def72bd29afafc89d961cf5cd0f79c1b0608ff282010a10ad4"
+    ]
+  }
+}

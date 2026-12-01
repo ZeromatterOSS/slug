@@ -404,7 +404,7 @@ async fn staged_archive_replay_binds_transcript_and_materialization_to_one_reque
     let origin = RepositoryWorkspaceContext::from_epoch(&original, &workspace()).unwrap();
     let successor_context = RepositoryWorkspaceContext::from_stage(&successor, &origin).unwrap();
     assert!(matches!(
-        RepositoryWorkspaceTranscriptInput::published_archive(&realization, &successor_context),
+        RepositoryWorkspaceTranscriptInput::published_workspace(&realization, &successor_context),
         Err(RepositoryWorkspaceError::ForeignReservation)
     ));
     let dice = Dice::builder().build(DetectCycles::Enabled);
@@ -422,7 +422,7 @@ async fn staged_archive_replay_binds_transcript_and_materialization_to_one_reque
             (
                 first_slot,
                 Some(
-                    RepositoryWorkspaceTranscriptInput::published_archive(&realization, &origin)
+                    RepositoryWorkspaceTranscriptInput::published_workspace(&realization, &origin)
                         .unwrap(),
                 ),
             ),

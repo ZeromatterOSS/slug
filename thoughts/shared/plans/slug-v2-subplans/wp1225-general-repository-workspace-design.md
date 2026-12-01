@@ -260,7 +260,12 @@ snapshot under the request lease when its writer retires. The installed query
 reads two files from one Source namespace across two writers. Native mount
 admission uses the current writer lease.
 
-Extend retirement to completed Process records and their Source dependencies.
+[Staged Process replay][configured-staged-process] checks the original backing
+read-only at its Process quota and carries its exact transcript and retained
+view data through the same handoff. An installed cquery observes the linked
+Source and process output across two writers and forwards the recorded nonzero
+Execute output once.
+
 Separate stage admission from retained publication limits. Qualify the pinned
 cold query before comparing times.
 
@@ -307,6 +312,7 @@ cold query before comparing times.
 [archive-stage-transcripts]: wp1225-archive-stage-transcripts-2026-11-30.json
 [configured-archive-stages]: wp1225-configured-archive-stages-2026-11-30.json
 [configured-staged-source]: wp1225-configured-staged-source-2026-11-30.json
+[configured-staged-process]: wp1225-configured-staged-process-2026-11-30.json
 
 ## Compatibility and semantic owner
 

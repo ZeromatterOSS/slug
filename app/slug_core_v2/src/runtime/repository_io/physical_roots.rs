@@ -782,13 +782,13 @@ pub(super) fn association_current(
 /// for an exact sealed owner carried by this same active request.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-pub(in crate::runtime) struct StagedArchiveRead<'a> {
+pub(in crate::runtime) struct StagedWorkspaceRead<'a> {
     root: &'a RepositoryPhysicalRoot,
     scope: &'a Arc<SourceServiceScope>,
 }
 
 #[cfg(target_os = "linux")]
-impl StagedArchiveRead<'_> {
+impl StagedWorkspaceRead<'_> {
     pub(in crate::runtime) fn authorizes(
         self,
         root: &RepositoryPhysicalRoot,
@@ -866,7 +866,9 @@ impl PhysicalObservationBatch {
                     &|| actor.session_is_active(token),
                     certificate,
                     prior.as_deref(),
-                    physical.staged.then_some(StagedArchiveRead { root, scope }),
+                    physical
+                        .staged
+                        .then_some(StagedWorkspaceRead { root, scope }),
                 )
                 .map_err(|error| {
                     #[cfg(any(test, feature = "repository-workspace-test-support"))]
@@ -1153,7 +1155,7 @@ impl RepositoryMaterializer {
             root.check_observation_scope(
                 original,
                 &|| self.session_is_active(token),
-                staged.then_some(StagedArchiveRead {
+                staged.then_some(StagedWorkspaceRead {
                     root,
                     scope: original,
                 }),

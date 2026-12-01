@@ -8,7 +8,7 @@ use super::super::process_owner::ReapedCapture;
 use super::super::process_owner::{self};
 use super::super::source::SealedSourceSnapshot;
 use super::super::source::SourceRootBuilder;
-use super::readonly_quota::WritableArchiveParent;
+use super::readonly_quota::WritableFinalizeParent;
 use super::*;
 use crate::runtime::repository_process_wire::RunMode;
 
@@ -199,7 +199,7 @@ pub(in crate::runtime::repository_physical_root) struct SourceFinalize {
     state: State,
     state_credit: ResourceCredit,
     incoming: Option<SourceMountSeed>,
-    writable_archive_parent: WritableArchiveParent,
+    writable_archive_parent: WritableFinalizeParent,
     pending: Option<readonly::ReadOnlyMountClone>,
     compaction: Option<PendingSourceReadOnlyCompaction>,
     nonce: Option<[u8; 16]>,
@@ -223,8 +223,11 @@ impl SourceFinalize {
             0,
         )?;
         let incoming = builder.seed.take().ok_or(PhysicalRootError::Mode)?;
-        let writable_archive_parent =
-            WritableArchiveParent::before_launch(&builder.file, builder.identity, &incoming.clone)?;
+        let writable_archive_parent = WritableFinalizeParent::before_launch(
+            &builder.file,
+            builder.identity,
+            &incoming.clone,
+        )?;
         Ok(Self {
             builder,
             state,

@@ -12,7 +12,7 @@ use super::quota::QuotaFacts;
 use super::readonly::FinalizedRepositoryView;
 use super::readonly::ReadOnlyMountClone;
 use super::readonly_quota::PendingReadOnlyCompaction;
-use super::readonly_quota::WritableArchiveParent;
+use super::readonly_quota::WritableFinalizeParent;
 use super::*;
 use crate::runtime::repository_process_wire::RunMode;
 
@@ -699,7 +699,7 @@ impl ProcessLaunch for BootstrapLaunch {
 pub(in crate::runtime::repository_physical_root) struct FinalizeLaunch {
     admission: NativeViewFinalization,
     incoming: Option<AttachedMountClone>,
-    writable_archive_parent: Option<WritableArchiveParent>,
+    writable_parent: WritableFinalizeParent,
     pending: Option<ReadOnlyMountClone>,
     compaction: Option<PendingReadOnlyCompaction>,
     nonce: Option<[u8; 16]>,
@@ -714,17 +714,13 @@ impl FinalizeLaunch {
             .domain()
             .check_clone(&incoming, admission.scope(), active)
             .map_err(PhysicalRootError::mount)?;
-        let writable_archive_parent = (admission.builder().mode
-            == RepositoryWorkspaceMode::Archive)
-            .then(|| {
-                let builder = admission.builder();
-                WritableArchiveParent::before_launch(&builder.file, builder.identity, &incoming)
-            })
-            .transpose()?;
+        let builder = admission.builder();
+        let writable_parent =
+            WritableFinalizeParent::before_launch(&builder.file, builder.identity, &incoming)?;
         Ok(Self {
             admission,
             incoming: Some(incoming),
-            writable_archive_parent,
+            writable_parent,
             pending: None,
             compaction: None,
             nonce: None,
@@ -794,10 +790,9 @@ impl ProcessLaunch for FinalizeLaunch {
             .domain()
             .check_clone(incoming, self.scope(), &|| true)
             .map_err(PhysicalRootError::mount)?;
-        if let Some(parent) = &self.writable_archive_parent {
-            let builder = self.admission.builder();
-            parent.check_before_transfer(&builder.file, builder.identity)?;
-        }
+        let builder = self.admission.builder();
+        self.writable_parent
+            .check_before_transfer(&builder.file, builder.identity)?;
         send_incoming(
             socket,
             &self.admission.builder().file,
@@ -846,9 +841,7 @@ impl ProcessLaunch for FinalizeLaunch {
             (RepositoryWorkspaceMode::Archive, Some(words)) => {
                 self.compaction = Some(PendingReadOnlyCompaction::receive(
                     root,
-                    self.writable_archive_parent
-                        .as_ref()
-                        .ok_or(PhysicalRootError::Mode)?,
+                    &self.writable_parent,
                     &successor,
                     &attached,
                     words,
@@ -862,6 +855,12 @@ impl ProcessLaunch for FinalizeLaunch {
                 {
                     return Err(PhysicalRootError::Backing);
                 }
+                self.writable_parent.check_remounted(
+                    &root.file,
+                    root.identity,
+                    &successor,
+                    &attached,
+                )?;
             }
             _ => return Err(PhysicalRootError::Mode),
         }

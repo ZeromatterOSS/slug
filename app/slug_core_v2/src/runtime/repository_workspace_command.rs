@@ -336,7 +336,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
 /// The retained root list binds the exact accepted native owners, not just
 /// their names or materialization instance numbers.
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-pub(in crate::runtime) struct RetiredArchiveStage {
+pub(in crate::runtime) struct RetiredWorkspaceStage {
     scope: Arc<SourceServiceScope>,
     lease: u64,
     roots: Vec<Arc<RepositoryPhysicalRoot>>,
@@ -345,7 +345,7 @@ pub(in crate::runtime) struct RetiredArchiveStage {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-impl RetiredArchiveStage {
+impl RetiredWorkspaceStage {
     pub(in crate::runtime) fn scope(&self) -> &Arc<SourceServiceScope> {
         &self.scope
     }
@@ -466,27 +466,27 @@ impl RepositoryWorkspaceCommand {
         })
     }
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    pub(in crate::runtime) fn archive_stage_ready(&self, target: usize) -> bool {
+    pub(in crate::runtime) fn workspace_stage_ready(&self, target: usize) -> bool {
         self.finalized.len() >= target
             && self.roots.is_empty()
             && self.finalized.iter().all(|slot| {
                 slot.process_view
                     .as_ref()
                     .and_then(|view| view.data.root())
-                    .is_some_and(|root| root.is_independent_sealed_archive())
+                    .is_some_and(|root| root.can_stage_sealed_workspace())
             })
     }
 
     /// Close the native writer before allowing the materializer to advance its
-    /// acquisition stage. Only completed, independently readable archives can
-    /// cross this boundary.
+    /// acquisition stage. Only completed, read-only data owners cross this
+    /// boundary. Their setup controllers retire with the writer.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    pub(in crate::runtime) fn retire_archive_stage(
+    pub(in crate::runtime) fn retire_workspace_stage(
         self,
         active: &dyn Fn() -> bool,
-    ) -> Result<RetiredArchiveStage, PhysicalRootError> {
+    ) -> Result<RetiredWorkspaceStage, PhysicalRootError> {
         self.check_scope(&self.scope, active)?;
-        if !self.archive_stage_ready(1) {
+        if !self.workspace_stage_ready(1) {
             return Err(PhysicalRootError::Reservation);
         }
         let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;
@@ -495,7 +495,7 @@ impl RepositoryWorkspaceCommand {
                 self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>()
                     + self.source_slots.len()
                         * std::mem::size_of::<Arc<super::super::source::RepositorySourceRoot>>(),
-                std::mem::size_of::<RetiredArchiveStage>(),
+                std::mem::size_of::<RetiredWorkspaceStage>(),
             )?,
             0,
             0,
@@ -507,7 +507,7 @@ impl RepositoryWorkspaceCommand {
                 .as_ref()
                 .and_then(|view| view.data.root())
                 .ok_or(PhysicalRootError::Reservation)?;
-            root.check_staged_archive()?;
+            root.check_staged_workspace()?;
             roots.push(root.clone());
         }
         let mut sources = Vec::with_capacity(self.source_slots.len());
@@ -539,7 +539,7 @@ impl RepositoryWorkspaceCommand {
             ));
         }
         check(&scope, active)?;
-        Ok(RetiredArchiveStage {
+        Ok(RetiredWorkspaceStage {
             scope,
             lease,
             roots,

@@ -21,7 +21,7 @@ impl<'a> SealedGeneralObservation<'a> {
         scope: &'a Arc<SourceServiceScope>,
         active: &'a dyn Fn() -> bool,
         prior: Option<&'a RepositoryPhysicalRoot>,
-        stage: Option<crate::runtime::repository_io::physical_roots::StagedArchiveRead<'_>>,
+        stage: Option<crate::runtime::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         root.check_observation_scope(scope, active, stage)?;
         Ok(Self {

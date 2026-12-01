@@ -7,7 +7,7 @@ use super::super::quota::facts_for_quota;
 use super::super::readonly::ReadOnlyMountClone;
 use super::super::readonly::check_readonly;
 use super::super::readonly_quota::FrozenArchiveQuota;
-use super::super::readonly_quota::WritableArchiveParent;
+use super::super::readonly_quota::WritableFinalizeParent;
 use super::*;
 
 pub(in crate::runtime::repository_physical_root) struct PendingSourceReadOnlyCompaction {
@@ -28,7 +28,7 @@ pub(in crate::runtime::repository_physical_root) struct PendingSourceReadOnlyCom
 impl PendingSourceReadOnlyCompaction {
     pub(super) fn receive(
         builder: &SourceRootBuilder,
-        parent: &WritableArchiveParent,
+        parent: &WritableFinalizeParent,
         successor: &AttachedMountClone,
         attached: &File,
         words: [u64; 8],

@@ -54,7 +54,7 @@ impl RepositoryMaterializationObservation {
         if RepositoryMaterializationResultInputModeKey::scoped(ctx, context.workspace()).await? {
             if let Some(realization) = validate_request(&context, &request)? {
                 if realization.reservation().lease() != context.lease() {
-                    RepositoryWorkspaceTranscriptInputKey::check_published_archive(
+                    RepositoryWorkspaceTranscriptInputKey::check_published_workspace(
                         ctx,
                         &context,
                         realization,

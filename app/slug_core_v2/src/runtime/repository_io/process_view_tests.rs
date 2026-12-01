@@ -588,8 +588,8 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 
     let (first, first_request, first_root, first_demand, first_path) =
         initialize("first", 0, &scope, lease);
-    let retired = first.retire_archive_stage(&active).unwrap();
-    let (second_scope, second_lease) = actor.advance_archive_stage(token, retired).unwrap();
+    let retired = first.retire_workspace_stage(&active).unwrap();
+    let (second_scope, second_lease) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
     assert_eq!(scope.work_deadline(), second_scope.work_deadline());
     assert_eq!(

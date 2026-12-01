@@ -71,7 +71,7 @@ pub(in crate::runtime) use progress::command::RepositoryProcessJobDrain;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceCommand;
 pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObserver;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-pub(in crate::runtime) use progress::command::RetiredArchiveStage;
+pub(in crate::runtime) use progress::command::RetiredWorkspaceStage;
 mod image;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod initialize;
@@ -553,14 +553,13 @@ impl RepositoryPhysicalRoot {
     pub fn anchor(&self) -> &MaterializationPathAnchor {
         &self.anchor
     }
-    pub(in crate::runtime) fn is_independent_sealed_archive(&self) -> bool {
-        self.mode == RepositoryWorkspaceMode::Archive
-            && self.frozen_archive_quota.is_some()
-            && self.state.source_bindings().is_empty()
+    pub(in crate::runtime) fn can_stage_sealed_workspace(&self) -> bool {
+        self.mode == RepositoryWorkspaceMode::Process || self.frozen_archive_quota.is_some()
     }
 
-    pub(in crate::runtime) fn check_staged_archive(&self) -> Result<(), PhysicalRootError> {
-        if !self.is_independent_sealed_archive() {
+    pub(in crate::runtime) fn check_staged_workspace(&self) -> Result<(), PhysicalRootError> {
+        if !self.can_stage_sealed_workspace() || !self.source_dependencies.covers_state(&self.state)
+        {
             return Err(PhysicalRootError::Reservation);
         }
         self.validate_backing()?;
@@ -572,7 +571,7 @@ impl RepositoryPhysicalRoot {
         &self,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<(), PhysicalRootError> {
         if let Some(stage) = stage {
             if !stage.authorizes(self, scope) || scope.workspace() != self.reservation.workspace() {
@@ -582,7 +581,7 @@ impl RepositoryPhysicalRoot {
             }
             check_bank(scope, &self.resources)?;
             check(scope, active)?;
-            self.check_staged_archive()
+            self.check_staged_workspace()
         } else {
             self.check_origin(scope, active)
         }
@@ -604,7 +603,7 @@ impl RepositoryPhysicalRoot {
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
         prior: Option<&RepositoryPhysicalRoot>,
-        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
@@ -636,7 +635,7 @@ impl RepositoryPhysicalRoot {
             Option<&PathObservationEpoch>,
         )>,
         prior: Option<&RepositoryPhysicalRoot>,
-        stage: Option<super::repository_io::physical_roots::StagedArchiveRead<'_>>,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_scope(scope, active, stage)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;

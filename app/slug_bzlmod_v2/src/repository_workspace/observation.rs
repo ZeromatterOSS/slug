@@ -196,28 +196,24 @@ impl RepositoryWorkspaceContextObservation {
 #[derive(Clone, PartialEq, Eq, Allocative, dupe::Dupe)]
 pub struct RepositoryWorkspaceTranscriptInput {
     transcript: RepositoryWorkspaceTranscript,
-    archive_request: Option<NonZeroU64>,
+    publication_request: Option<NonZeroU64>,
 }
 
 impl RepositoryWorkspaceTranscriptInput {
     pub fn current(transcript: RepositoryWorkspaceTranscript) -> Self {
         Self {
             transcript,
-            archive_request: None,
+            publication_request: None,
         }
     }
 
-    pub fn published_archive(
+    pub fn published_workspace(
         realization: &RepositoryWorkspaceRealization,
         origin: &RepositoryWorkspaceContext,
     ) -> Result<Self, RepositoryWorkspaceError> {
-        let state = realization.final_state();
-        if state.mode() != RepositoryWorkspaceMode::Archive || !state.source_bindings().is_empty() {
-            return Err(RepositoryWorkspaceError::ForeignReservation);
-        }
         let mut input = Self::current(realization.transcript().clone());
         input.check_context(origin)?;
-        input.archive_request = Some(origin.request_lease);
+        input.publication_request = Some(origin.request_lease);
         Ok(input)
     }
 
@@ -226,7 +222,7 @@ impl RepositoryWorkspaceTranscriptInput {
         context: &RepositoryWorkspaceContext,
     ) -> Result<(), RepositoryWorkspaceError> {
         let reservation = self.transcript.reservation();
-        let bound = match self.archive_request {
+        let bound = match self.publication_request {
             Some(request) => request == context.request_lease,
             None => reservation.lease() == context.lease(),
         };
@@ -284,7 +280,7 @@ impl RepositoryWorkspaceTranscriptInputKey {
         versioned_input::stage(updater, updates)
     }
 
-    pub(crate) async fn check_published_archive(
+    pub(crate) async fn check_published_workspace(
         ctx: &mut DiceComputations<'_>,
         context: &RepositoryWorkspaceContext,
         realization: &RepositoryWorkspaceRealization,
@@ -294,7 +290,7 @@ impl RepositoryWorkspaceTranscriptInputKey {
             .await?
             .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
         input.check_context(context)?;
-        if input.archive_request.is_none() || &input.transcript != realization.transcript() {
+        if input.publication_request.is_none() || &input.transcript != realization.transcript() {
             return Err(RepositoryWorkspaceError::ForeignReservation.into());
         }
         Ok(())

@@ -322,6 +322,16 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     } else {
         None
     };
+    if plan.mode == RunMode::FinalizeProcess {
+        readonly_quota::freeze_process_attached(
+            attached.as_ref().ok_or_else(|| invalid(6))?,
+            Path::new(plan.display.to_str().map_err(|_| invalid(6))?),
+            &resources,
+            &scope,
+            &|| true,
+        )
+        .map_err(|error| native(6, error))?;
+    }
     let root_quota = match plan.mode {
         RunMode::InitializeSelectedScratch => wire::SELECTED_SCRATCH_QUOTA,
         RunMode::InitializeSelectedRuntime

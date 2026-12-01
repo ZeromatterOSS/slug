@@ -396,10 +396,10 @@ impl RepositoryMaterializer {
     /// Nonempty stages spend the existing request-wide publication slots.
     /// Holding the same bank or naming the same workspace grants no handoff.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    pub(in crate::runtime) fn advance_archive_stage(
+    pub(in crate::runtime) fn advance_workspace_stage(
         &self,
         token: RepositorySessionToken,
-        retired: crate::runtime::repository_physical_root::RetiredArchiveStage,
+        retired: crate::runtime::repository_physical_root::RetiredWorkspaceStage,
     ) -> Result<(Arc<SourceServiceScope>, u64), RepositorySessionError> {
         let previous = retired.scope();
         self.check_command_scope(token, previous)?;
@@ -438,11 +438,20 @@ impl RepositoryMaterializer {
                 return Err(refusal());
             }
             for root in retired.roots() {
+                let row = active.provisional_roots.iter().find(|row| {
+                    matches!(&row.root, RetainedRootOwner::Physical(owner) if Arc::ptr_eq(root, owner))
+                }).ok_or_else(refusal)?;
                 if !general.slots.iter().any(|slot| root.reservation() == &slot.reservation)
-                    || !active.provisional_roots.iter().any(|row| {
-                        matches!(&row.root, RetainedRootOwner::Physical(owner) if Arc::ptr_eq(root, owner))
-                            && active.entries.iter().any(|entry| Arc::ptr_eq(&entry.request, &row.request))
-                    })
+                    || !active.entries.iter().any(|entry| Arc::ptr_eq(&entry.request, &row.request))
+                    || !row.guard.as_ref().is_some_and(|guard| guard.read_view_data().iter().all(|data| {
+                        if let Some(source) = data.source_root() {
+                            active.source_snapshots.iter().any(|row| Arc::ptr_eq(source, &row.root))
+                        } else {
+                            data.root().is_some_and(|dependency| active.provisional_roots.iter().any(|row| {
+                                matches!(&row.root, RetainedRootOwner::Physical(owner) if Arc::ptr_eq(dependency, owner))
+                            }))
+                        }
+                    }))
                 {
                     return Err(refusal());
                 }

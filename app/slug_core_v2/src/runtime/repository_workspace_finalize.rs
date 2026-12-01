@@ -255,7 +255,10 @@ impl NativeViewFinalization {
                     .builder,
                 &capture,
             )?,
-            (RepositoryWorkspaceMode::Process, None) => (),
+            (RepositoryWorkspaceMode::Process, None) => {
+                super::super::super::mount_lease::readonly::check_readonly(&self.builder().file)
+                    .map_err(PhysicalRootError::mount)?;
+            }
             _ => return Err(PhysicalRootError::Mode),
         }
         // No debit is reduced until actual bound reap, complete native seal

@@ -74,7 +74,7 @@ impl WorkspaceRuntime {
         self.general_workspaces = Some(GeneralWorkspaceRuntime {
             resources,
             limits,
-            archive_stage_target: None,
+            workspace_stage_target: None,
             _archive_replay: None,
             launcher: RepositoryWorkspaceLauncher::TestFixture,
             #[cfg(test)]
@@ -401,7 +401,7 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        if demanded && self.advance_archive_stage_on_retry(needs)? {
+        if demanded && self.advance_workspace_stage_on_retry(needs)? {
             return Ok(Some(NativeDemandProgress::Workspaces));
         }
         #[cfg(all(
@@ -450,7 +450,7 @@ impl NativeDemandCommand<'_> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    fn advance_archive_stage_on_retry(
+    fn advance_workspace_stage_on_retry(
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
     ) -> Result<bool, NativeDemandSessionError> {
@@ -458,7 +458,7 @@ impl NativeDemandCommand<'_> {
         let Some(target) = runtime
             .general_workspaces
             .as_ref()
-            .and_then(|config| config.archive_stage_target)
+            .and_then(|config| config.workspace_stage_target)
         else {
             return Ok(false);
         };
@@ -483,12 +483,12 @@ impl NativeDemandCommand<'_> {
         else {
             return Ok(false);
         };
-        if !writer.archive_stage_ready(target.get()) {
+        if !writer.workspace_stage_ready(target.get()) {
             return Ok(false);
         }
         let origin = self
             .workspace_input_ledger
-            .archive_stage_context(writer.epoch(), workspace)
+            .workspace_stage_context(writer.epoch(), workspace)
             .map_err(|error| NativeDemandSessionError::Injection(error.into()))?;
         let previous = self.command_scope.clone().expect("owned command scope");
         let registry = self.close_registry_epoch();
@@ -509,16 +509,16 @@ impl NativeDemandCommand<'_> {
                         .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
                     Ok((local, dns))
                 }))?;
-        let progress = self.workspace_progress.as_mut().expect("archive writer");
-        let writer = progress.command.take().expect("archive writer");
+        let progress = self.workspace_progress.as_mut().expect("workspace writer");
+        let writer = progress.command.take().expect("workspace writer");
         let source_epoch = progress.source_epoch.clone();
         self.workspace_input_ledger.forget_attempt();
         let token = self.repository_session;
         let retired = writer
-            .retire_archive_stage(&|| runtime.repository_materializer.session_is_active(token))
+            .retire_workspace_stage(&|| runtime.repository_materializer.session_is_active(token))
             .map_err(NativeDemandSessionError::RepositoryWorkspace)?;
         self.workspace_input_ledger
-            .retain_archive_stage(
+            .retain_workspace_stage(
                 &origin,
                 &retired,
                 &self.repository_results,
@@ -527,7 +527,7 @@ impl NativeDemandCommand<'_> {
             .map_err(NativeDemandSessionError::Injection)?;
         let (next, _) = runtime
             .repository_materializer
-            .advance_archive_stage(token, retired)
+            .advance_workspace_stage(token, retired)
             .map_err(NativeDemandSessionError::Repository)?;
         // Abort cleanup uses the same successor scope as the actor even when
         // construction of the successor writer fails.
@@ -571,7 +571,7 @@ impl NativeDemandCommand<'_> {
         if let Some(progress) = &mut self.workspace_progress {
             progress.retire()?;
         }
-        self.workspace_input_ledger.retire_archive_inputs();
+        self.workspace_input_ledger.retire_stage_inputs();
         Ok(())
     }
 }
@@ -680,7 +680,7 @@ mod native {
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
-        pub(super) archive_stage_target: Option<std::num::NonZeroUsize>,
+        pub(super) workspace_stage_target: Option<std::num::NonZeroUsize>,
         pub(super) _archive_replay:
             Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
@@ -707,7 +707,7 @@ mod native {
             Ok(Self {
                 resources,
                 limits,
-                archive_stage_target: None,
+                workspace_stage_target: None,
                 _archive_replay: archive_replay,
                 launcher: RepositoryWorkspaceLauncher::Installed(launcher),
                 #[cfg(test)]

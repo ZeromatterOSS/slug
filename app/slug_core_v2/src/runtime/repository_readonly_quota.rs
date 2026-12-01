@@ -129,6 +129,43 @@ pub(super) fn compact_attached_from(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
+    remount_attached_readonly(
+        root,
+        display,
+        expected,
+        resources,
+        scope,
+        active,
+        |before| {
+            let target = FrozenArchiveQuota::compact_facts(before);
+            (target.bytes, target.inodes)
+        },
+    )
+}
+
+pub(super) fn freeze_process_attached(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<(), MountLeaseError> {
+    let expected = quota(RepositoryWorkspaceMode::Process);
+    remount_attached_readonly(root, display, expected, resources, scope, active, |_| {
+        expected
+    })?;
+    Ok(())
+}
+
+fn remount_attached_readonly(
+    root: &AttachedSetupRoot,
+    display: &Path,
+    expected: (u64, u64),
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    target: impl FnOnce(QuotaFacts) -> (u64, u64),
+) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
     check(scope, active)?;
     let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
@@ -136,9 +173,7 @@ pub(super) fn compact_attached_from(
     let _owner = current_owner(resources)?;
     check_writable(&root.file)?;
     let before = facts_for_quota(&root.file, expected)?;
-    let target = FrozenArchiveQuota::compact_facts(before);
-    let (bytes, inodes) = (target.bytes, target.inodes);
-    // Even a full-size class must freeze the backing.
+    let (bytes, inodes) = target(before);
     let path = std::ffi::CString::new(display.as_os_str().as_bytes())
         .map_err(|_| MountLeaseError::AttachedRoot)?;
     let options = std::ffi::CString::new(format!("size={bytes},nr_inodes={inodes}"))
@@ -171,13 +206,13 @@ pub(super) fn compact_attached_from(
 /// The parent's original mount was writable before launching the finalizer.
 /// The helper can remount only its distinct attached alias of this backing.
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-pub(super) struct WritableArchiveParent {
+pub(super) struct WritableFinalizeParent {
     original: RootIdentity,
     helper: RootIdentity,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-impl WritableArchiveParent {
+impl WritableFinalizeParent {
     pub(super) fn before_launch(
         file: &File,
         original: RootIdentity,
@@ -248,7 +283,7 @@ pub(in crate::runtime::repository_physical_root) struct PendingReadOnlyCompactio
 impl PendingReadOnlyCompaction {
     pub(super) fn receive(
         builder: &RepositoryPhysicalRootBuilder,
-        parent: &WritableArchiveParent,
+        parent: &WritableFinalizeParent,
         successor: &AttachedMountClone,
         attached: &File,
         words: [u64; 8],

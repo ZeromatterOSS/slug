@@ -767,6 +767,16 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
 #[test]
 #[ignore = "installed native archive helper and original configured graph across acquisition scopes"]
 fn configured_original_archives_replay_across_acquisition_stages() {
+    assert_configured_workspace_stage(false);
+}
+
+#[test]
+#[ignore = "installed Process finalization and Source-linked configured replay across writer scopes"]
+fn configured_completed_process_replays_with_source_dependencies() {
+    assert_configured_workspace_stage(true);
+}
+
+fn assert_configured_workspace_stage(process: bool) {
     use std::fs;
     use std::num::NonZeroUsize;
 
@@ -775,14 +785,16 @@ fn configured_original_archives_replay_across_acquisition_stages() {
     let downloads = tempfile::tempdir().unwrap();
     let first = downloads.path().join("first.tar.xz");
     let second = downloads.path().join("second.tar.xz");
+    let inputs: &[u8] = if process {
+        b"deps = ['@proof//:process-output', '@proof//:linked-source', '@other//:payload']\n"
+    } else {
+        b"deps = ['@proof//:payload', '@other//:payload']\n"
+    };
     let first_sha = write_archive(
         &first,
         &[
             ("BUILD.bazel", b"exports_files(['payload'])\n"),
-            (
-                "inputs.bzl",
-                b"deps = ['@proof//:payload', '@other//:payload']\n",
-            ),
+            ("inputs.bzl", inputs),
             ("payload", b"first"),
         ],
     );
@@ -795,12 +807,23 @@ fn configured_original_archives_replay_across_acquisition_stages() {
     );
     let first_url = url::Url::from_file_path(first).unwrap();
     let second_url = url::Url::from_file_path(&second).unwrap();
+    let process_steps = if process {
+        r#"
+    ctx.symlink(ctx.path(Label("//data:first.txt")), "linked-source")
+    result = ctx.execute(["/usr/bin/python3", "-c", "import pathlib,sys; pathlib.Path('process-output').write_text(pathlib.Path('linked-source').read_text()); print('completed stage process'); sys.exit(7)"], quiet=False)
+    if result.return_code != 7: fail("expected recorded nonzero exit")
+    ctx.file("BUILD.bazel", "exports_files(['process-output','linked-source'])\n")
+"#
+    } else {
+        ""
+    };
     let original = format!(
         r#"
 def _first(ctx):
     ctx.download_and_extract("{first_url}", sha256="{first_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
     ctx.file("source-bytes", ctx.read(Label("//data:first.txt")))
+{process_steps}
 def _second(ctx):
     ctx.download_and_extract("{second_url}", sha256="{second_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
@@ -845,7 +868,7 @@ ext = module_extension(implementation=_extension)
         .general_workspaces
         .as_mut()
         .unwrap()
-        .archive_stage_target = NonZeroUsize::new(1);
+        .workspace_stage_target = NonZeroUsize::new(1);
     let cquery = || {
         runtime.cquery_command_with_bzlmod_inputs(
             "deps(//:use)",
@@ -870,6 +893,7 @@ ext = module_extension(implementation=_extension)
         .clone();
     let mut leases = Vec::new();
     let mut source_values = Vec::new();
+    let mut process_count = 0;
     for request in prior.selected.repository_requests() {
         let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
             continue;
@@ -912,7 +936,35 @@ ext = module_extension(implementation=_extension)
         let mut bytes = vec![0; source_body.len()];
         assert!(source_body.copy_into(0, &mut bytes));
         source_values.push(String::from_utf8(bytes).unwrap());
+        for record in realization.transcript().records() {
+            if let slug_bzlmod_v2::RepositoryWorkspaceResult::Execute(result) = record.result() {
+                process_count += 1;
+                assert_eq!(
+                    state.mode(),
+                    slug_bzlmod_v2::RepositoryWorkspaceMode::Process
+                );
+                assert_eq!(state.source_bindings().len(), 1);
+                assert_eq!(result.return_code(), 7);
+                assert_eq!(result.stdout(), b"completed stage process\n");
+                let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) =
+                    state.entry("process-output").unwrap().node()
+                else {
+                    panic!("expected the Process output file");
+                };
+                let mut bytes = vec![0; body.len()];
+                assert!(body.copy_into(0, &mut bytes));
+                assert_eq!(bytes, b"read by first writer");
+            }
+        }
     }
+    assert_eq!(process_count, usize::from(process));
+    assert_eq!(
+        accepted.batches_for_test().iter().flat_map(|batch| batch.events()).filter(|event| {
+            matches!(event, slug_events_v2::EvaluationEvent::RepositoryExecuteOutput { stdout, .. }
+                if stdout.as_ref() == b"completed stage process\n")
+        }).count(),
+        process_count,
+    );
     assert_eq!(leases.len(), 2);
     assert_ne!(
         leases[0], leases[1],
