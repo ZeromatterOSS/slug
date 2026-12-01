@@ -1,0 +1,51 @@
+{
+  "base": "5f59a5d69",
+  "class": "Slug-native scheduling of anchored file sources",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "contract": "One leading file-source intent can continue after its first missing observation. Core replays the guarded anchored resolver and uses the checked observer on the current General root. Individual observations return through the existing DICE input ledger.",
+  "bounds": {
+    "added_facts": 32,
+    "resolver_bytes": 262144,
+    "terminal_regular_file_bytes": 262144
+  },
+  "proof": "Symlink and terminal bytes complete from one supplied epoch. Missing paths and foreign or unreached frontiers do not trigger a content read. A later Need cannot promote an earlier metadata-only frontier.",
+  "tests": {
+    "focused_owners": {
+      "slug_bzlmod_v2": 9,
+      "slug_core_v2": 9,
+      "slug_loading_v2": 9,
+      "slug_workspace_v2": 19
+    },
+    "core_regressions": {
+      "ordinary": {
+        "body-coverage": 12,
+        "layered-quota": 1,
+        "wire": 10,
+        "transport": 28,
+        "workspace-capture": 20,
+        "rooted-decoder": 21
+      },
+      "installed": 20
+    }
+  },
+  "pinned_self_cquery": {
+    "candidate_routes": 107,
+    "additional_observations": 61,
+    "coalesced_file_bytes_observations": 7,
+    "terminal": "SourceService(WorkDeadline)"
+  },
+  "installed_qualification_sha256": "2d2f07df5abfc41b2436f7b9d04484ef8282e1c3e8527f3c1f85ebb115294520",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned/anchored-file-reads-final-1.stdout": [809, "fd0940b58a856913594de6f08b95c189fc053c4b71fe9fa2272a7d4b502d5ef1"],
+    "pinned/anchored-file-reads-final-1.stderr": [458, "89c68fb233d06195961a3f22b86d2e8c8dfc9d633892529bf0c661bdb5c84bf0"],
+    "pinned/anchored-file-reads-final-1.json": [750, "e0323e1e2b356b06438920a4a255fac508bba27e9c269a05dccc9e1390823075"],
+    "anchored-file-reads-final.xj7iha/instrument.py": [2164, "1b93e6ca302831af87c3a84b6ba617e09c44ce5120e72cb5b0261eb2f81e4c66"],
+    "anchored-file-reads-final.xj7iha/profiles.json": [164, "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"],
+    "anchored-file-reads-final.xj7iha/image-profile.json": [138, "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"],
+    "anchored-file-reads-final.xj7iha/owner-profiles.json": [510, "603e8f536f8539791377ebe50cd6a20b2779db0ce97926217f73441cd57caf20"],
+    "anchored-file-reads-final.xj7iha/focused.stdout": [475, "031df7fa72e47eb225ebebbc4787c1f6eb118e980fecb6e48f659a5b6bd9e3f8"],
+    "anchored-file-reads-final.xj7iha/passed.json": [149, "7dbc583f96b1c4bd000284ba2a5d85f97ce134fce1d630b384047891b42a26a4"],
+    "anchored-file-reads-final.xj7iha/passed-owners.json": [88, "6a00f3bf3a36f33b0b60c816a22e9bcf5b7e50853bbaebf66afb60855144ec7c"]
+  }
+}

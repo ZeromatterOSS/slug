@@ -2106,6 +2106,7 @@ pub struct HostRepositoryPathKey {
 enum HostRepositoryPathTarget {
     RepositoryRoot,
     Relative(PathBuf),
+    FileRead(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -2121,6 +2122,7 @@ impl HostRepositoryPathKey {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn new(route: RootRepositoryRoute, repo_relative_path: PathBuf) -> Self {
         Self {
             route: HostRepositorySourceRoute::root(route),
@@ -2135,6 +2137,13 @@ impl HostRepositoryPathKey {
         Self {
             route,
             target: HostRepositoryPathTarget::Relative(repo_relative_path),
+        }
+    }
+
+    fn for_file_read(route: RootRepositoryRoute, repo_relative_path: PathBuf) -> Self {
+        Self {
+            route: HostRepositorySourceRoute::root(route),
+            target: HostRepositoryPathTarget::FileRead(repo_relative_path),
         }
     }
 }
@@ -2168,6 +2177,7 @@ impl fmt::Display for HostRepositoryPathKey {
         match &self.target {
             HostRepositoryPathTarget::RepositoryRoot => f.write_str("<repository-root>"),
             HostRepositoryPathTarget::Relative(path) => write!(f, "{}", path.display()),
+            HostRepositoryPathTarget::FileRead(path) => write!(f, "file:{}", path.display()),
         }
     }
 }
@@ -6529,6 +6539,7 @@ async fn finish_host_repository_path_resolution(
     requested_path: NormalizedAbsolutePath,
     repo_relative_path: Arc<PathBuf>,
     anchor: Option<&slug_workspace_v2::MaterializationPathAnchor>,
+    file_read: bool,
 ) -> HostRepositoryPathDriverOutcome {
     if let Some(anchor) = anchor {
         return anchored_repository_path::resolve(
@@ -6538,6 +6549,7 @@ async fn finish_host_repository_path_resolution(
             requested_path,
             repo_relative_path,
             anchor,
+            file_read,
         )
         .await;
     }
@@ -6593,15 +6605,17 @@ async fn drive_host_repository_path(
 ) -> HostRepositoryPathDriverOutcome {
     let relative = match &key.target {
         HostRepositoryPathTarget::RepositoryRoot => None,
-        HostRepositoryPathTarget::Relative(path) => match checked_relative_path(path) {
-            Ok(relative) => Some(relative),
-            Err(_) => {
-                return host_repository_complete(
-                    Err(RepositorySourceFileError::InvalidRepoRelativePath {
-                        requested_path: Arc::new(path.clone()),
-                    }),
-                    PathObservationEpoch::empty(),
-                );
+        HostRepositoryPathTarget::Relative(path) | HostRepositoryPathTarget::FileRead(path) => {
+            match checked_relative_path(path) {
+                Ok(relative) => Some(relative),
+                Err(_) => {
+                    return host_repository_complete(
+                        Err(RepositorySourceFileError::InvalidRepoRelativePath {
+                            requested_path: Arc::new(path.clone()),
+                        }),
+                        PathObservationEpoch::empty(),
+                    );
+                }
             }
         },
     };
@@ -6688,6 +6702,7 @@ async fn drive_host_repository_path(
         requested_path,
         repo_relative_path,
         materialization.path_anchor(),
+        matches!(key.target, HostRepositoryPathTarget::FileRead(_)),
     )
     .await
 }
@@ -7082,7 +7097,7 @@ async fn drive_host_repository_source(
     let (path, observations) = match mode {
         HostRepositoryObservationMode::Legacy => {
             match ctx
-                .compute(&HostRepositoryPathKey::new(
+                .compute(&HostRepositoryPathKey::for_file_read(
                     key.route.clone(),
                     key.repo_relative_path.clone(),
                 ))
@@ -7110,9 +7125,10 @@ async fn drive_host_repository_source(
         }
         HostRepositoryObservationMode::Observed => {
             match ctx
-                .compute(&HostRepositoryPathObservationKey(
-                    HostRepositoryPathKey::new(key.route.clone(), key.repo_relative_path.clone()),
-                ))
+                .compute(&HostRepositoryPathObservationKey(HostRepositoryPathKey::for_file_read(
+                    key.route.clone(),
+                    key.repo_relative_path.clone(),
+                )))
                 .await
             {
                 Ok(SourcePreparationOutcome::Need(need)) => {
@@ -7372,6 +7388,7 @@ async fn drive_repository_source_file(
             requested_path,
             repo_relative_path.dupe(),
             Some(anchor),
+            true,
         )
         .await
         {

@@ -34,6 +34,7 @@ pub use path_file_digest::PathFileDigest;
 pub use path_file_digest::PathFileDigestError;
 pub use path_file_digest::PathFileDigestKey;
 pub use path_file_digest::PathFileDigestObservationKey;
+pub use path_observation::AnchoredFileReadProgress;
 pub use path_observation::DirectoryTraversalCapability;
 pub use path_observation::DirectoryTraversalObservation;
 pub use path_observation::DirectoryTraversalWitness;

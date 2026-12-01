@@ -354,9 +354,9 @@ async fn resolve_source_path(
             ));
         };
         return match ctx.compute(&checked).await {
-            Ok(PathOutcome::Need(need)) => {
-                ControlFlow::Break(SourcePreparationOutcome::path_need(need))
-            }
+            Ok(PathOutcome::Need(need)) => ControlFlow::Break(SourcePreparationOutcome::path_need(
+                checked.prepare_file_read(need),
+            )),
             Ok(PathOutcome::Complete(Err(error))) => match mode {
                 HostRepositoryObservationMode::Legacy => {
                     ControlFlow::Break(source_observation_complete(

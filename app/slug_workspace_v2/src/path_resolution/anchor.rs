@@ -1,6 +1,7 @@
 //! Immutable resolution boundary, never native filesystem authority.
 
 use super::*;
+use crate::NeedPathObservations;
 
 /// A selected materialization incarnation and its absolute display root.
 ///
@@ -367,6 +368,12 @@ impl AnchoredResolvedPathObservationKey {
         logical_path: impl AsRef<Path>,
     ) -> Result<Self, MaterializationPathAnchorError> {
         AnchoredResolvedPathKey::new(anchor, logical_path).map(Self)
+    }
+
+    /// The caller owns an actual pending file read after this exact route.
+    #[doc(hidden)]
+    pub fn prepare_file_read(&self, need: NeedPathObservations) -> NeedPathObservations {
+        need.with_anchored_file_read(&self.0)
     }
 }
 

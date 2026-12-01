@@ -22,6 +22,7 @@ pub(super) async fn resolve(
     requested_path: NormalizedAbsolutePath,
     repo_relative_path: Arc<PathBuf>,
     anchor: &MaterializationPathAnchor,
+    file_read: bool,
 ) -> HostRepositoryPathDriverOutcome {
     let checked = if anchor.namespace() == namespace {
         AnchoredResolvedPathObservationKey::new(anchor.dupe(), requested_path.as_path()).ok()
@@ -35,7 +36,11 @@ pub(super) async fn resolve(
         );
     };
     match ctx.compute(&checked).await {
-        Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(need),
+        Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
+            checked.prepare_file_read(need)
+        } else {
+            need
+        }),
         Ok(PathOutcome::Complete(Err(error))) => match mode {
             HostRepositoryObservationMode::Legacy => host_repository_complete(
                 Err(RepositorySourceFileError::ResolutionCompute {

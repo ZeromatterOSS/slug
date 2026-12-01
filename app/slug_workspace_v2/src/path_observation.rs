@@ -32,6 +32,8 @@ use dupe::Dupe;
 use starlark_map::StarlarkHasher;
 use starlark_map::sorted_map::SortedMap;
 
+use crate::AnchoredResolvedPathKey;
+
 mod union;
 pub use union::PathObservationAccumulator;
 
@@ -103,12 +105,34 @@ impl std::error::Error for EmptyPathObservationNeed {}
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct NeedPathObservations {
     demands: Arc<[PathObservationDemand]>,
+    anchored_file_read: Option<Arc<AnchoredFileReadProgress>>,
+}
+
+/// One file-source owner's pending anchored route. This schedules work against
+/// the existing path input cells and carries no filesystem authority.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq, Allocative)]
+pub struct AnchoredFileReadProgress {
+    route: AnchoredResolvedPathKey,
+    first_missing: PathObservationDemand,
+    storage_bytes: usize,
+}
+
+impl AnchoredFileReadProgress {
+    pub fn route(&self) -> &AnchoredResolvedPathKey {
+        &self.route
+    }
+
+    pub fn first_missing(&self) -> &PathObservationDemand {
+        &self.first_missing
+    }
 }
 
 impl NeedPathObservations {
     pub fn singleton(demand: PathObservationDemand) -> Self {
         Self {
             demands: Arc::from([demand]),
+            anchored_file_read: None,
         }
     }
 
@@ -123,11 +147,56 @@ impl NeedPathObservations {
         }
         Ok(Self {
             demands: demands.into(),
+            anchored_file_read: None,
         })
     }
 
     pub fn demands(&self) -> &[PathObservationDemand] {
         &self.demands
+    }
+
+    pub(crate) fn with_anchored_file_read(mut self, route: &AnchoredResolvedPathKey) -> Self {
+        // The immediate resolver frontier has one exact missing leaf or parent
+        // operation. Routes with declared Source links use their separate owner.
+        let [demand] = self.demands() else {
+            return self;
+        };
+        let anchor = route.anchor();
+        if demand.namespace() != anchor.namespace()
+            || !anchor.source_anchors().is_empty()
+            || !demand.path().as_path().starts_with(anchor.root().as_path())
+            || !matches!(
+                demand.operation(),
+                PathObservationOperation::Lstat | PathObservationOperation::ReadLink
+            )
+        {
+            return self;
+        }
+        let storage_bytes = || {
+            (std::mem::size_of::<AnchoredFileReadProgress>() + 2 * std::mem::size_of::<usize>())
+                .checked_add(anchor.root().retained_storage_bytes()?)?
+                .checked_add(route.logical_path().retained_storage_bytes()?)?
+                .checked_add(demand.path().retained_storage_bytes()?)
+        };
+        if let Some(storage_bytes) = storage_bytes().filter(|size| *size <= 16 * 1024) {
+            self.anchored_file_read = Some(Arc::new(AnchoredFileReadProgress {
+                route: route.dupe(),
+                first_missing: demand.dupe(),
+                storage_bytes,
+            }));
+        }
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn anchored_file_read(&self) -> Option<&AnchoredFileReadProgress> {
+        self.anchored_file_read.as_deref()
+    }
+
+    #[doc(hidden)]
+    pub fn anchored_file_read_storage_bytes(&self) -> usize {
+        self.anchored_file_read()
+            .map_or(0, |read| read.storage_bytes)
     }
 
     pub fn union(&self, other: &Self) -> Self {
@@ -157,6 +226,9 @@ impl NeedPathObservations {
         merged.extend(right_value.into_iter().chain(right).map(Dupe::dupe));
         Self {
             demands: merged.into(),
+            // Later lookahead may discover independent metadata, but only
+            // the leading frontier grants permission to continue to content.
+            anchored_file_read: self.anchored_file_read.dupe(),
         }
     }
 }

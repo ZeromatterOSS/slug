@@ -204,15 +204,13 @@ demands to the anchored resolver. Of 320 materialized Lstat singletons,
 224 are final path facts and 96 are parents. The earlier selected helper
 stage 21 EPERM did not recur in three runs with failure-site markers.
 
-Prototype coalescing a materialized file-source request's anchored route
-and terminal read. The source owner declares the intent. Core uses the current
-root lease, guarded resolver and existing checked content reader. DICE reads
-the same individual facts and retains the original certificate and retry
-semantics. Resolve symlinks and test the node kind before the terminal read.
-Carry no new content or mutable authority in Need. Keep whole-frontier scope
-checks, Source charges, publication and existing bounds. Discriminate a missing
-file, symlink or foreign anchor, and exact replay with all facts supplied.
-One useful reduction is a saved retry on a demanded present file.
+The [anchored file read][anchored-file-reads] can extend one leading file-source
+Need after its first missing fact. Core uses the current General root, guarded
+resolver and checked content reader. Up to 32 facts supplement a path-only
+frontier. Resolver scratch and the terminal regular file each have a 256 KiB
+bound. Source links and unavailable scratch follow ordinary retries. DICE
+replays the individual facts. The O3 pinned query obtains 61 additional
+observations, including 7 file reads, and reaches the graph deadline.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -250,6 +248,7 @@ One useful reduction is a saved retry on a demanded present file.
 [offline-archive-cache]: wp1225-offline-archive-cache-2026-11-30.json
 [offline-cache-command]: wp1225-offline-cache-command-2026-11-30.json
 [offline-retry-census]: wp1225-offline-retry-census-2026-11-30.json
+[anchored-file-reads]: wp1225-anchored-file-reads-2026-11-30.json
 
 ## Compatibility and semantic owner
 
