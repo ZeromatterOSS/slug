@@ -41,6 +41,7 @@ struct Fixture {
     retained_baseline: usize,
     runtime: tokio::runtime::Runtime,
     source_quota: u64,
+    executor_quota: u64,
     _workspace: tempfile::TempDir,
 }
 fn spec() -> Arc<RepoSpec> {
@@ -107,6 +108,9 @@ impl Fixture {
         Self::new_with_overlay(large, false)
     }
     fn new_with_overlay(large: bool, overlay: bool) -> Self {
+        Self::new_with_backings(large, overlay, false)
+    }
+    fn new_with_backings(large: bool, overlay: bool, layered_executor: bool) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(26);
@@ -280,15 +284,41 @@ impl Fixture {
             .unwrap(),
         );
         let executor = actor.reserve_workspace(token, key, spec(), &scope).unwrap();
-        command = runtime
-            .block_on(command.initialize_claimed_root(
-                executor.reservation().clone(),
-                executor.claim().clone(),
-                bank.clone(),
-                scope.clone(),
-                &|| true,
-            ))
-            .unwrap();
+        if layered_executor {
+            command = command
+                .reserve_claimed_root(
+                    executor.reservation().clone(),
+                    executor.claim().clone(),
+                    &scope,
+                    &|| true,
+                )
+                .unwrap();
+            let request = command
+                .epoch()
+                .request_at(executor.reservation(), 0, overlay_archive(workspace.path()))
+                .unwrap();
+            let links = SourceLinkSet::new(&[], &bank, &scope, &|| true).unwrap();
+            command = command
+                .apply_projected_first_archive(
+                    request,
+                    links,
+                    &runtime,
+                    &crate::runtime::ArchiveDistdirPolicy::default(),
+                    &scope,
+                    &|| true,
+                )
+                .unwrap();
+        } else {
+            command = runtime
+                .block_on(command.initialize_claimed_root(
+                    executor.reservation().clone(),
+                    executor.claim().clone(),
+                    bank.clone(),
+                    scope.clone(),
+                    &|| true,
+                ))
+                .unwrap();
+        }
         Self {
             actor,
             token,
@@ -306,6 +336,11 @@ impl Fixture {
                 SEALED_MEDIUM_ARCHIVE
             } else {
                 SEALED_TINY_ARCHIVE
+            },
+            executor_quota: if layered_executor {
+                PROCESS - 4096
+            } else {
+                PROCESS
             },
             _workspace: workspace,
         }
@@ -334,18 +369,19 @@ impl Fixture {
             unreachable!()
         };
         let quota = self.source_quota.to_string();
+        let executor_quota = self.executor_quota.to_string();
         RepositoryWorkspaceOperation::Execute(RepositoryWorkspaceExecute::new(
             ["/usr/bin/python3","-c",r#"import errno,os,pathlib,subprocess,sys
 a=pathlib.Path(sys.argv[1])
 assert os.statvfs(a).f_blocks*os.statvfs(a).f_frsize == int(sys.argv[2])
-assert os.statvfs('.').f_blocks*os.statvfs('.').f_frsize == 67108864
+assert os.statvfs('.').f_blocks*os.statvfs('.').f_frsize == int(sys.argv[3])
 try: os.open(a/'data',os.O_WRONLY|os.O_APPEND)
 except OSError as e: assert e.errno == errno.EROFS
 else: raise AssertionError('source writable')
 with open('repeated','ab') as f: f.write(b'x')
 sys.stdout.buffer.write((a/'data').read_bytes()+b'|'+subprocess.check_output([a/'tool'])+b'|'+pathlib.Path('repeated').read_bytes())
 sys.exit(7)
-"#,source.reservation().display_root().as_path().to_str().unwrap(),quota.as_str()].iter().map(|v|RepositoryWorkspaceArgument::String((*v).into())).collect::<Vec<_>>().into(),
+"#,source.reservation().display_root().as_path().to_str().unwrap(),quota.as_str(),executor_quota.as_str()].iter().map(|v|RepositoryWorkspaceArgument::String((*v).into())).collect::<Vec<_>>().into(),
             RepositoryEnvironmentSnapshot::empty(),SmallMap::new(),600,true,
             HostRepositoryLabelPathValue::new(self.executor.reservation().display_root().clone(),PathObservationNamespace::Materialization(self.executor.reservation().instance())).unwrap(),manifest,
         ).unwrap())
@@ -578,6 +614,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         _workspace,
         token: _,
         source_quota: _,
+        executor_quota: _,
     } = fixture;
     drop(actor);
     drop((
@@ -730,4 +767,162 @@ fn native_selected_execute_rechecks_unused_source_after_actual_record_before_pub
             .all(|e| e.request.id.canonical_repo != *fixture.executor.reservation().repository()),
         "the privately completed executor must not become a materialized success"
     );
+}
+
+#[test]
+#[ignore = "installed helper and rolling layered Process root"]
+fn native_layered_executor_retains_history_and_rolls_same_root() {
+    let mut fixture = Fixture::new_with_backings(false, true, true);
+    let operation = fixture.operation(false);
+    let before = fixture.bank.snapshot().backing_bytes;
+    fixture.execute(operation.clone());
+    assert_eq!(
+        before - fixture.bank.snapshot().backing_bytes,
+        ARCHIVE - fixture.executor_quota
+    );
+    let command = fixture.command.take().unwrap();
+    let write = command
+        .request(
+            fixture.executor.reservation(),
+            RepositoryWorkspaceOperation::File {
+                path: "data".into(),
+                body: slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(&b"private"[..])),
+                mode: 0o640,
+            },
+            &fixture.scope,
+            &|| true,
+        )
+        .unwrap();
+    fixture.command = Some(
+        command
+            .apply(
+                write,
+                &fixture.runtime,
+                &crate::runtime::ArchiveDistdirPolicy::default(),
+                &fixture.scope,
+                &|| true,
+            )
+            .unwrap(),
+    );
+    fixture.execute(operation);
+    let command = fixture.command.take().unwrap();
+    let retirement = command.retirement_observer();
+    let transcript = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|transcript| transcript.reservation() == fixture.executor.reservation())
+        .unwrap();
+    assert_eq!(transcript.records().len(), 4);
+    for (index, stdout) in [
+        (1, b"alpha|tool|x".as_slice()),
+        (3, b"alpha|tool|xx".as_slice()),
+    ] {
+        let slug_bzlmod_v2::RepositoryWorkspaceResult::Execute(result) =
+            transcript.records()[index].result()
+        else {
+            panic!("expected actual Execute record");
+        };
+        assert_eq!(result.return_code(), 7);
+        assert_eq!(result.stdout(), stdout);
+    }
+    let terminal = materialization(&command, fixture.executor.reservation(), &spec());
+    let (command, sealed) = fixture
+        .runtime
+        .block_on(command.finalize_workspace(terminal, &fixture.scope, &|| true))
+        .unwrap();
+    assert_eq!(
+        sealed.root().state().mode(),
+        slug_bzlmod_v2::RepositoryWorkspaceMode::Process
+    );
+    let mut reader = sealed
+        .root()
+        .open_member("data", &fixture.scope, &|| true)
+        .unwrap();
+    let mut value = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut value).unwrap();
+    assert_eq!(value, b"private");
+    fixture.actor.discard(fixture.token).unwrap();
+    drop((reader, sealed, command));
+    assert!(retirement.wait_until(fixture.scope.cleanup_deadline()));
+    drop(retirement);
+    let bank = fixture.bank.clone();
+    let baseline = fixture.retained_baseline;
+    drop(fixture);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
+#[ignore = "installed helper, deleted layered Archive history and Process refusal"]
+fn native_layered_executor_charges_deleted_history_before_process() {
+    let mut fixture = Fixture::new_with_backings(false, false, true);
+    let operation = fixture.operation(false);
+    let command = fixture.command.take().unwrap();
+    let retirement = command.retirement_observer();
+    let size = (PROCESS + 1) as usize;
+    let producer = fixture.bank.reserve(2 * size + 4096, 0, 0).unwrap();
+    let mut command = command;
+    for operation in [
+        RepositoryWorkspaceOperation::File {
+            path: "retired".into(),
+            body: slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(vec![b'x'; size])),
+            mode: 0o644,
+        },
+        RepositoryWorkspaceOperation::Delete("retired".into()),
+    ] {
+        let request = command
+            .request(
+                fixture.executor.reservation(),
+                operation,
+                &fixture.scope,
+                &|| true,
+            )
+            .unwrap();
+        command = command
+            .apply(
+                request,
+                &fixture.runtime,
+                &crate::runtime::ArchiveDistdirPolicy::default(),
+                &fixture.scope,
+                &|| true,
+            )
+            .unwrap();
+    }
+    drop(producer);
+    let before = fixture.bank.snapshot().backing_bytes;
+    assert!(matches!(
+        command.request(
+            fixture.executor.reservation(),
+            operation,
+            &fixture.scope,
+            &|| true
+        ),
+        Err(PhysicalRootError::Protocol(
+            slug_bzlmod_v2::RepositoryWorkspaceError::RetentionLimit
+        ))
+    ));
+    assert_eq!(fixture.bank.snapshot().backing_bytes, before);
+    let terminal = materialization(&command, fixture.executor.reservation(), &spec());
+    let (command, sealed) = fixture
+        .runtime
+        .block_on(command.finalize_workspace(terminal, &fixture.scope, &|| true))
+        .unwrap();
+    assert_eq!(
+        sealed.root().state().mode(),
+        slug_bzlmod_v2::RepositoryWorkspaceMode::Archive
+    );
+    assert!(sealed.root().state().entry("retired").is_none());
+    fixture.actor.discard(fixture.token).unwrap();
+    drop((sealed, command));
+    assert!(retirement.wait_until(fixture.scope.cleanup_deadline()));
+    drop(retirement);
+    let bank = fixture.bank.clone();
+    let baseline = fixture.retained_baseline;
+    drop(fixture);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }

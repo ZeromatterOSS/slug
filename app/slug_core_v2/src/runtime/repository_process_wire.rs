@@ -54,6 +54,8 @@ pub(super) enum RunMode {
     ComposeArchiveOverlay = 15,
     SealArchiveOverlay = 16,
     PrepareArchiveOverlayProcess = 17,
+    FirstExecuteLayered = 18,
+    ContinueExecuteLayered = 19,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -65,7 +67,13 @@ impl RunMode {
         )
     }
     pub fn has_payload(self) -> bool {
-        matches!(self, Self::FirstExecute | Self::ContinueExecute) || self.selected_execution()
+        matches!(
+            self,
+            Self::FirstExecute
+                | Self::ContinueExecute
+                | Self::FirstExecuteLayered
+                | Self::ContinueExecuteLayered
+        ) || self.selected_execution()
     }
     pub fn selected_execution(self) -> bool {
         matches!(
@@ -90,6 +98,8 @@ impl RunMode {
             Self::ComposeArchiveOverlay
                 | Self::SealArchiveOverlay
                 | Self::PrepareArchiveOverlayProcess
+                | Self::FirstExecuteLayered
+                | Self::ContinueExecuteLayered
         )
     }
     pub fn is_finalize(self) -> bool {
@@ -112,6 +122,7 @@ impl RunMode {
                 | Self::FinalizeArchive
                 | Self::FinalizeSourceArchive
                 | Self::PrepareArchiveOverlayProcess
+                | Self::FirstExecuteLayered
         )
     }
     pub fn selected_root(self) -> Option<&'static str> {
@@ -149,6 +160,8 @@ impl TryFrom<u8> for RunMode {
             15 => Ok(Self::ComposeArchiveOverlay),
             16 => Ok(Self::SealArchiveOverlay),
             17 => Ok(Self::PrepareArchiveOverlayProcess),
+            18 => Ok(Self::FirstExecuteLayered),
+            19 => Ok(Self::ContinueExecuteLayered),
             _ => Err(invalid()),
         }
     }
@@ -645,6 +658,7 @@ pub(super) enum Kind {
     ArchiveLower = 19,
     ArchiveUpper = 20,
     ArchiveProcessBudget = 21,
+    ArchiveSealQuota = 22,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -671,6 +685,7 @@ impl TryFrom<u8> for Kind {
             19 => Ok(Self::ArchiveLower),
             20 => Ok(Self::ArchiveUpper),
             21 => Ok(Self::ArchiveProcessBudget),
+            22 => Ok(Self::ArchiveSealQuota),
             _ => Err(invalid()),
         }
     }

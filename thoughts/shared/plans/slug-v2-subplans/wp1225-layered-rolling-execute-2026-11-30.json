@@ -1,0 +1,73 @@
+{
+  "base": "bf6460e47",
+  "class": "Slug-native Process64 admission and rolling layered Execute",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "installed_qualification_sha256": "c0574aa620241d7486379a5ee0f35d2a5d8887d39d88904d151887bdb039ea69",
+  "tests": {
+    "ordinary": {
+      "layered-quota": 1,
+      "wire": 10,
+      "transport": 25,
+      "workspace-capture": 13,
+      "rooted-decoder": 21
+    },
+    "installed": 15,
+    "mount_pair": 2,
+    "command_adoption": 2,
+    "layered_process_backing": 2
+  },
+  "proof": [
+    "Full command history and the actual rooted Process tree are checked before launching the first layered Execute. A deleted 64 MiB plus one byte file still refuses Process and permits Archive finalization.",
+    "The parent verifies the original, attached and detached layer identities and actual quotas before ACK. Only the private upper debit contracts. A detached O_PATH token uses identity and quota checks appropriate to the token.",
+    "Two normal Executes and an intervening File operation retain the rooted history and renew the same writable view. The two declared readonly inputs remain coherent. The final seal preserves the contracted Process quota.",
+    "Reap and last-owner release restore the bank to baseline. Existing plain Process and layered readonly inputs pass."
+  ],
+  "scope": "Installed command and native helper qualification. Configured Archive dispatch, full backing fit and configured self-query remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "layered-rolling-execute.ESTNK6/profiles.json": [
+      164,
+      "5172f0f548eddad8426cd2b0d230f71cc26dfb1cc7116a8115aebb0385548f6e"
+    ],
+    "layered-rolling-execute.ESTNK6/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "layered-rolling-execute.ESTNK6/preflight.stdout": [
+      57,
+      "949d79b9080c89a56e5b735ac6b8bebaedb935cb13f54be8519e58f5a826c8d6"
+    ],
+    "layered-rolling-execute.ESTNK6/passed.json": [
+      128,
+      "aaa7fd743e3324290ae585731dd9fab2c4e4feba7be55edc26dbdb4b8e9e85bf"
+    ],
+    "layered-rolling-execute.ESTNK6/native-layered-executor.stdout": [
+      233,
+      "0ece978ec9e3a4340e671974eae60a4ad848fa08deecd802182f263b0d00283a"
+    ],
+    "layered-rolling-execute.ESTNK6/native-layered-history-refusal.stdout": [
+      236,
+      "63cef24a920039447c38dbb6db841a06d1ce4308d5c62555be455b17ef9eb038"
+    ],
+    "layered-rolling-execute.ESTNK6/native-process-refusal-reap.stdout": [
+      270,
+      "e660e7eb3bb2f7404e46286040b1bd4998beb55c554f1a62f7189d199e5213e6"
+    ],
+    "layered-rolling-execute.ESTNK6/native-same-root-renewal.stdout": [
+      290,
+      "3ef4ae46534bee2207bd4ff38f5a621b9045d3c45662136801dce2102d1030c5"
+    ],
+    "layered-rolling-execute.ESTNK6/process-tiny.stdout": [
+      348,
+      "0eb67a3256dc4a66b5c3dfe91f8cfd8402a6ba223a98399dcccf48a75aef8eea"
+    ],
+    "layered-rolling-execute.ESTNK6/process-pinned-rustc.stdout": [
+      330,
+      "f60e52d8dc14620757ae06814f6a2cc0746c9bb94cb325c09fc2c74f2d392dab"
+    ],
+    "layered-rolling-execute.ESTNK6/command-pinned-rustc.stdout": [
+      369,
+      "ecb6dabe93537a67635b27640c7123fdd22ac5fc694c632cca4e10caa74e4308"
+    ]
+  }
+}

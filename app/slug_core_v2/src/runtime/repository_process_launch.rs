@@ -105,6 +105,17 @@ impl ProcessLaunch for SelectedExecuteLaunch {
         self.root
             .verify_successor(attached, token, userns, words, quota)
     }
+    fn verify_archive_layer(
+        &mut self,
+        kind: wire::Kind,
+        file: File,
+        token: File,
+        owner: File,
+        words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        self.root
+            .verify_archive_layer(kind, file, token, owner, words)
+    }
     fn bind_attempt(&mut self, nonce: &[u8; 16]) -> Result<(), PhysicalRootError> {
         self.root.bind_attempt(nonce)?;
         self.views.bind_attempt(nonce)
@@ -267,7 +278,16 @@ impl ProcessLaunch for ExecuteLaunch {
     }
     fn mode(&self) -> RunMode {
         match self {
+            Self::First(quota) if quota.is_layered() => RunMode::FirstExecuteLayered,
             Self::First(_) => RunMode::FirstExecute,
+            Self::Continue { admission, .. }
+                if matches!(
+                    admission.builder().mount,
+                    RepositoryMount::ArchiveOverlay(_)
+                ) =>
+            {
+                RunMode::ContinueExecuteLayered
+            }
             Self::Continue { .. } => RunMode::ContinueExecute,
         }
     }
@@ -352,14 +372,14 @@ impl ProcessLaunch for ExecuteLaunch {
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError> {
         let builder = self.builder();
-        let successor = received_successor(
-            &attached,
-            token,
-            userns,
-            words,
-            &builder.resources,
-            builder.backing.clone(),
-        )?;
+        let kind = if self.mode().archive_overlay() {
+            MountRootKind::ArchiveOverlay
+        } else {
+            MountRootKind::Tmpfs
+        };
+        let mut successor =
+            attest_successor_mount(&attached, token, userns, words, &builder.resources, kind)?;
+        successor.backing = Some(builder.backing.clone());
         match self {
             Self::First(q) => q.verify_and_commit(
                 &attached,
@@ -373,17 +393,30 @@ impl ProcessLaunch for ExecuteLaunch {
                 admission,
                 ..
             } => {
+                let builder = admission.builder();
+                builder.check_writable_backing()?;
                 if quota.is_some()
                     || pending.is_some()
-                    || !same_backing(successor.attached, admission.builder().identity)
-                    || backing_identity(&attached, RepositoryWorkspaceMode::Process)?.device
-                        != admission.builder().identity.device
-                    || backing_identity(
-                        &admission.builder().file,
-                        RepositoryWorkspaceMode::Process,
-                    )? != admission.builder().identity
+                    || !same_backing(successor.attached, builder.identity)
+                    || builder.writable_view_identity(&attached)? != successor.attached
                 {
                     return Err(PhysicalRootError::Backing);
+                }
+                match kind {
+                    MountRootKind::Tmpfs => {
+                        quota::facts_for_quota(
+                            &successor.token,
+                            super::quota(RepositoryWorkspaceMode::Process),
+                        )?;
+                        readonly::check_writable(&successor.token)
+                            .map_err(PhysicalRootError::mount)?;
+                    }
+                    _ if builder.writable_view_identity(&successor.token)?
+                        == successor.detached =>
+                    {
+                        ()
+                    }
+                    _ => return Err(PhysicalRootError::Backing),
                 }
                 *pending = Some(
                     inflight
@@ -394,6 +427,21 @@ impl ProcessLaunch for ExecuteLaunch {
                 );
                 Ok(())
             }
+        }
+    }
+    fn verify_archive_layer(
+        &mut self,
+        kind: wire::Kind,
+        file: File,
+        token: File,
+        owner: File,
+        words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        match self {
+            Self::First(quota) if kind == wire::Kind::ArchiveUpper => {
+                quota.verify_upper(file, token, owner, words)
+            }
+            _ => Err(PhysicalRootError::Mode),
         }
     }
     fn finish_reaped(

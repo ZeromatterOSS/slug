@@ -348,6 +348,7 @@ pub(super) struct RepositoryRootBacking {
 #[derive(Debug)]
 struct BackingState {
     mode: RepositoryWorkspaceMode,
+    process_bytes: u64,
     frozen_archive_quota: Option<FrozenArchiveQuota>,
     binding: Option<(RootIdentity, Arc<RepositoryWorkspaceReservation>)>,
     // Stable spelling/domain claims follow every builder/root/token pin. They
@@ -392,6 +393,7 @@ impl RepositoryRootBacking {
             _archive_lower: archive_lower,
             state: Mutex::new(BackingState {
                 mode,
+                process_bytes: PROCESS_BYTES,
                 frozen_archive_quota: None,
                 binding: None,
                 claim: None,
@@ -445,7 +447,7 @@ impl RepositoryRootBacking {
         if !Arc::ptr_eq(&self.resources, resources)
             || state.mode != mode
             || state.frozen_archive_quota.is_some()
-            || state.credit.slots.backing != quota(mode).0
+            || state.credit.slots.backing != state.bytes_for_mode(mode)
         {
             return Err(PhysicalRootError::Backing);
         }
@@ -463,7 +465,7 @@ impl RepositoryRootBacking {
             || state.frozen_archive_quota != frozen
             || frozen.is_some() && mode != RepositoryWorkspaceMode::Archive
             || state.credit.slots.backing
-                != frozen.map_or_else(|| quota(mode).0, |class| class.bytes())
+                != frozen.map_or_else(|| state.bytes_for_mode(mode), |class| class.bytes())
         {
             return Err(PhysicalRootError::Backing);
         }
@@ -654,8 +656,15 @@ impl RepositoryRootBacking {
         {
             return Err(PhysicalRootError::Backing);
         }
+        let bytes = proof.capacity();
+        if bytes == 0
+            || bytes > PROCESS_BYTES
+            || (self._archive_lower.is_none() && bytes != PROCESS_BYTES)
+        {
+            return Err(PhysicalRootError::Backing);
+        }
         let delta = ARCHIVE_BYTES
-            .checked_sub(PROCESS_BYTES)
+            .checked_sub(bytes)
             .ok_or(PhysicalRootError::Resource)?;
         let mut usage = self
             .resources
@@ -670,8 +679,18 @@ impl RepositoryRootBacking {
             .checked_sub(delta)
             .ok_or(PhysicalRootError::Resource)?;
         usage.backing = remaining;
-        state.credit.slots.backing = PROCESS_BYTES;
+        state.credit.slots.backing = bytes;
+        state.process_bytes = bytes;
         state.mode = RepositoryWorkspaceMode::Process;
         Ok(())
+    }
+}
+
+impl BackingState {
+    fn bytes_for_mode(&self, mode: RepositoryWorkspaceMode) -> u64 {
+        match mode {
+            RepositoryWorkspaceMode::Archive => ARCHIVE_BYTES,
+            RepositoryWorkspaceMode::Process => self.process_bytes,
+        }
     }
 }

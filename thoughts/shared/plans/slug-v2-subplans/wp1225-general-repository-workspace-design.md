@@ -171,8 +171,10 @@ the first record. Exact replay performs no acquisition. The [terminal proof][lay
 seals the original view and upper, adopts the full history, and renews the
 read-only view across two Executes. The [Process backing proof][layered-process-quota]
 charges the sealed lower first and contracts the same writable upper to the
-remaining bytes and inodes. Bind this proof to full Process64 admission and
-the rolling Execute lease, then verify backing fit and the configured self-query.
+remaining bytes and inodes. The [rolling Execute proof][layered-rolling-execute]
+binds the contraction to full Process64 admission and accepts later effects on
+the same root. Verify backing fit before selecting the route and rerunning the
+configured self-query.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -199,6 +201,7 @@ the rolling Execute lease, then verify backing fit and the configured self-query
 [archive-command]: wp1225-archive-command-successor-2026-11-30.json
 [layered-terminal]: wp1225-layered-terminal-2026-11-30.json
 [layered-process-quota]: wp1225-layered-process-quota-2026-11-30.json
+[layered-rolling-execute]: wp1225-layered-rolling-execute-2026-11-30.json
 
 ## Compatibility and semantic owner
 

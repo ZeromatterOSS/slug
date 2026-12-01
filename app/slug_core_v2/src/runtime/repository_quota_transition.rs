@@ -78,6 +78,9 @@ pub(super) struct LayeredProcessQuota {
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 impl LayeredProcessQuota {
+    pub(super) fn upper_quota(&self) -> (u64, u64) {
+        (self.after.bytes, self.after.inodes)
+    }
     pub(super) fn attestation(&self) -> [u64; 8] {
         let before = self.before;
         let after = self.after;
@@ -126,6 +129,10 @@ impl LayeredProcessQuota {
     }
 }
 
+pub(super) fn valid_process_upper((bytes, inodes): (u64, u64)) -> bool {
+    (4096..=PROCESS_BYTES).contains(&bytes) && bytes % 4096 == 0 && (1..=8192).contains(&inodes)
+}
+
 /// Kernel-only trusted setup stage. The parent has already authenticated a
 /// NativeProcessAdmission for this exact incoming setup/nonce. This function
 /// does not pretend to reconstruct command history from an FD or wire digest.
@@ -155,10 +162,7 @@ pub(super) fn shrink_attached_to(
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
     let (bytes, inodes) = target;
-    if !(4096..=PROCESS_BYTES).contains(&bytes)
-        || bytes % 4096 != 0
-        || !(1..=8192).contains(&inodes)
-    {
+    if !valid_process_upper(target) {
         return Err(MountLeaseError::AttachedRoot);
     }
     check(scope, active)?;
@@ -207,9 +211,13 @@ pub(in crate::runtime::repository_physical_root) struct VerifiedProcessQuota {
     root: RootIdentity,
     backing: Arc<RepositoryRootBacking>,
     scope: Arc<SourceServiceScope>,
+    upper_quota: (u64, u64),
     _credit: resources::ResourceCredit,
 }
 impl VerifiedProcessQuota {
+    pub(in crate::runtime::repository_physical_root) fn capacity(&self) -> u64 {
+        self.upper_quota.0
+    }
     pub(in crate::runtime::repository_physical_root) fn matches_binding(
         &self,
         backing: &RepositoryRootBacking,
@@ -239,10 +247,26 @@ impl VerifiedProcessQuota {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        if backing_identity(&builder.file, RepositoryWorkspaceMode::Process)? != self.root {
+        let identity = match &builder.mount {
+            RepositoryMount::Tmpfs
+                if self.upper_quota == quota(RepositoryWorkspaceMode::Process) =>
+            {
+                backing_identity(&builder.file, RepositoryWorkspaceMode::Process)?
+            }
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryMount::ArchiveOverlay(pair) => {
+                pair.identity_at_quota(&builder.file, self.upper_quota)?
+            }
+            _ => return Err(PhysicalRootError::Mode),
+        };
+        if identity != self.root {
             return Err(PhysicalRootError::RootIdentity);
         }
         builder.backing.shrink_to_process(self)?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let RepositoryMount::ArchiveOverlay(pair) = &mut builder.mount {
+            pair.commit_quota(self.upper_quota);
+        }
         // No fallible operation follows the bank change. The caller keeps this
         // owner quarantined until ACK and actual setup/child lifecycle settles.
         builder.mode = RepositoryWorkspaceMode::Process;
@@ -256,6 +280,10 @@ pub(in crate::runtime::repository_physical_root) struct ProcessQuotaTransition {
     pending: Option<PendingMountLease>,
     admission: NativeProcessAdmission,
     before: QuotaFacts,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    layered: Option<LayeredProcessQuota>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    upper_verified: bool,
     confirmed: bool,
     poisoned: bool,
     _credit: resources::ResourceCredit,
@@ -306,15 +334,34 @@ impl ProcessQuotaTransition {
         let credit = root
             .resources
             .reserve(add(std::mem::size_of::<Self>(), IO_SCRATCH)?, 0, 0)?;
-        if backing_identity(&root.file, RepositoryWorkspaceMode::Archive)? != root.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
-        let before = facts(&root.file, RepositoryWorkspaceMode::Archive)?;
-        admit_physical(before)?;
-        let seed = admission.take_initial_seed()?;
-        seed.check_binding(admission.builder(), admission.scope(), active)
-            .map_err(PhysicalRootError::mount)?;
-        let mut clone = seed.clone;
+        root.check_writable_backing()?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let layered = match &root.mount {
+            RepositoryMount::ArchiveOverlay(pair) => Some(pair.process_quota()?),
+            _ => None,
+        };
+        let plain_seed = |admission: &mut NativeProcessAdmission| {
+            let before = facts(&admission.builder().file, RepositoryWorkspaceMode::Archive)?;
+            admit_physical(before)?;
+            let seed = admission.take_initial_seed()?;
+            seed.check_binding(admission.builder(), admission.scope(), active)
+                .map_err(PhysicalRootError::mount)?;
+            Ok::<_, PhysicalRootError>((before, seed.clone))
+        };
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let (before, mut clone) = if let Some(quota) = layered {
+            let root = admission.builder_mut();
+            let RepositoryMount::ArchiveOverlay(pair) = &mut root.mount else {
+                return Err(PhysicalRootError::Mode);
+            };
+            let mut clone = pair.take_view()?;
+            clone.backing = Some(root.backing.clone());
+            (quota.before, clone)
+        } else {
+            plain_seed(&mut admission)?
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+        let (before, mut clone) = plain_seed(&mut admission)?;
         clone
             .credit
             .bytes
@@ -337,10 +384,18 @@ impl ProcessQuotaTransition {
             pending: None,
             admission,
             before,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            layered,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            upper_verified: false,
             confirmed: false,
             poisoned: false,
             _credit: credit,
         })
+    }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn is_layered(&self) -> bool {
+        self.layered.is_some()
     }
     pub(super) fn scope(&self) -> &Arc<SourceServiceScope> {
         self.admission.scope()
@@ -396,6 +451,35 @@ impl ProcessQuotaTransition {
                 )
                 .map_err(PhysicalRootError::mount)?,
         );
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(process) = self.layered {
+            let RepositoryMount::ArchiveOverlay(pair) = &self.admission.builder().mount else {
+                return Err(PhysicalRootError::Mode);
+            };
+            pair.send_process_upper(socket, nonce, self.request().index(), process)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn verify_upper(
+        &mut self,
+        file: File,
+        token: File,
+        owner: File,
+        words: [u64; 8],
+    ) -> Result<(), PhysicalRootError> {
+        if self.poisoned || self.upper_verified || self.inflight.is_none() {
+            return Err(PhysicalRootError::Mode);
+        }
+        let process = self.layered.ok_or(PhysicalRootError::Mode)?;
+        let root = self.admission.builder_mut();
+        let mount = super::launch::attest_successor(&file, token, owner, words, &root.resources)?;
+        let RepositoryMount::ArchiveOverlay(pair) = &mut root.mount else {
+            return Err(PhysicalRootError::Mode);
+        };
+        pair.verify_process_upper(file, mount, process)?;
+        self.upper_verified = true;
         Ok(())
     }
     pub(super) fn verify_and_commit(
@@ -412,17 +496,32 @@ impl ProcessQuotaTransition {
         let root = self.admission.builder();
         if self.confirmed
             || wire.0 != self.before
-            || wire.1 != facts(attached, RepositoryWorkspaceMode::Process)?
-            || wire.1 != facts(&root.file, RepositoryWorkspaceMode::Process)?
             || wire.1.allocated != self.before.allocated
             || wire.1.used_inodes != self.before.used_inodes
-            || identity(&root.file).map_err(PhysicalRootError::mount)? != root.identity
-            || !same_backing(
-                identity(attached).map_err(PhysicalRootError::mount)?,
-                root.identity,
-            )
         {
             return Err(PhysicalRootError::Backing);
+        }
+        let upper_quota = (wire.1.bytes, wire.1.inodes);
+        match &root.mount {
+            RepositoryMount::Tmpfs
+                if wire.1 == facts(attached, RepositoryWorkspaceMode::Process)?
+                    && wire.1 == facts(&root.file, RepositoryWorkspaceMode::Process)?
+                    && identity(&root.file).map_err(PhysicalRootError::mount)? == root.identity
+                    && same_backing(
+                        identity(attached).map_err(PhysicalRootError::mount)?,
+                        root.identity,
+                    ) => {}
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            RepositoryMount::ArchiveOverlay(pair)
+                if self.upper_verified
+                    && self
+                        .layered
+                        .is_some_and(|proof| wire == (proof.before, proof.after))
+                    && pair.identity_at_quota(&root.file, upper_quota)? == root.identity
+                    && pair.identity_at_quota(attached, upper_quota)? == successor.attached
+                    && pair.identity_at_quota(&successor.token, upper_quota)?
+                        == successor.detached => {}
+            _ => return Err(PhysicalRootError::Backing),
         }
         let credit = root.resources.reserve(
             add(
@@ -437,6 +536,7 @@ impl ProcessQuotaTransition {
             root: root.identity,
             backing: root.backing.clone(),
             scope: self.admission.scope().clone(),
+            upper_quota,
             _credit: credit,
         };
         let pending = self

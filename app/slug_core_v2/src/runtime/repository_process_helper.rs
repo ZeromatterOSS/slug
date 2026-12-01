@@ -253,7 +253,10 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     if plan.mode == RunMode::SealArchiveOverlay {
         archive_overlay::seal(plan, root, &resources, &scope, deadline)?;
     }
-    if plan.mode == RunMode::PrepareArchiveOverlayProcess {
+    if matches!(
+        plan.mode,
+        RunMode::PrepareArchiveOverlayProcess | RunMode::FirstExecuteLayered
+    ) {
         archive_overlay::prepare_process(plan, root, &resources, &scope, deadline)?;
     }
     if plan.mode == RunMode::FirstExecute {

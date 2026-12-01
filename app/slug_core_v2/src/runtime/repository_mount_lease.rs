@@ -673,20 +673,19 @@ impl RepositoryMountLease {
         let root = progress.builder();
         domain.check_root(&root.reservation, &root.resources, scope, active)?;
         domain.check_clone(&self.clone, scope, active)?;
+        root.check_writable_backing()?;
         if self.reservation != root.reservation
             || progress.transcript().reservation() != &self.reservation
             || self.index != progress.transcript().records().len()
             || &self.predecessor != progress.transcript().current()
             || progress.transcript().current().mode() != RepositoryWorkspaceMode::Process
             || root.identity != self.root
-            || identity(&root.file)? != self.root
             || !same_backing(self.clone.detached, self.root)
             || !self
                 .clone
                 .backing
                 .as_ref()
                 .is_some_and(|backing| Arc::ptr_eq(backing, &root.backing))
-            || backing_identity(&root.file, RepositoryWorkspaceMode::Process)? != root.identity
         {
             return Err(MountLeaseError::Request);
         }
@@ -702,6 +701,7 @@ impl RepositoryMountLease {
     ) -> Result<Self, MountLeaseError> {
         check(scope, active)?;
         let root = progress.builder();
+        root.check_writable_backing()?;
         let transcript = progress.transcript();
         let record = transcript
             .records()
@@ -715,7 +715,6 @@ impl RepositoryMountLease {
                 RepositoryWorkspaceOperation::Execute(_)
             )
             || root.identity != self.root
-            || identity(&root.file)? != self.root
             || transcript.records().len()
                 != self
                     .index
@@ -726,7 +725,6 @@ impl RepositoryMountLease {
                 .backing
                 .as_ref()
                 .is_some_and(|backing| Arc::ptr_eq(backing, &root.backing))
-            || backing_identity(&root.file, RepositoryWorkspaceMode::Process)? != root.identity
         {
             return Err(MountLeaseError::Completion);
         }
@@ -755,12 +753,12 @@ impl RepositoryMountLease {
         active: &dyn Fn() -> bool,
     ) -> Result<(), MountLeaseError> {
         check(scope, active)?;
+        root.check_writable_backing()?;
         if request.reservation() != &self.reservation
             || request.reservation() != &root.reservation
             || request.index() != self.index
             || request.predecessor() != &self.predecessor
             || root.identity != self.root
-            || identity(&root.file)? != self.root
             || !self
                 .clone
                 .backing

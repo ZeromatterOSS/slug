@@ -311,13 +311,18 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
 
 impl RepositoryPhysicalRootBuilder {
     fn writable_backing_identity(&self) -> Result<RootIdentity, PhysicalRootError> {
+        self.writable_view_identity(&self.file)
+    }
+
+    fn writable_view_identity(&self, file: &File) -> Result<RootIdentity, PhysicalRootError> {
         match &self.mount {
-            RepositoryMount::Tmpfs => backing_identity(&self.file, self.mode),
+            RepositoryMount::Tmpfs => backing_identity(file, self.mode),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(pair)
-                if self.mode == RepositoryWorkspaceMode::Archive =>
+                if (pair.upper_quota() == quota(RepositoryWorkspaceMode::Archive))
+                    == (self.mode == RepositoryWorkspaceMode::Archive) =>
             {
-                pair.writable_identity(&self.file)
+                pair.writable_identity(file)
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(_)
@@ -343,15 +348,11 @@ impl RepositoryPhysicalRootBuilder {
                 backing_identity_and_flags_for_quota(&self.file, self.native_quota())
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryMount::SealedArchiveOverlay(pair)
-                if self.mode == RepositoryWorkspaceMode::Archive =>
-            {
-                pair.checked_view(&self.file)
-            }
+            RepositoryMount::SealedArchiveOverlay(pair) => pair.checked_view(&self.file),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryMount::ArchiveOverlay(_)
-            | RepositoryMount::SealingArchiveOverlay { .. }
-            | RepositoryMount::SealedArchiveOverlay(_) => Err(PhysicalRootError::Mode),
+            RepositoryMount::ArchiveOverlay(_) | RepositoryMount::SealingArchiveOverlay { .. } => {
+                Err(PhysicalRootError::Mode)
+            }
         }
     }
     pub(super) fn check_origin(
@@ -517,6 +518,10 @@ impl RepositoryPhysicalRootBuilder {
 }
 impl RepositoryPhysicalRoot {
     fn native_quota(&self) -> (u64, u64) {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(archive) = &self.archive_overlay {
+            return archive.upper_quota();
+        }
         self.frozen_archive_quota
             .map_or_else(|| quota(self.mode), |class| class.quota())
     }

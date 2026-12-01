@@ -130,6 +130,11 @@ impl RepositoryWorkspaceCommand {
         ) {
             let domain = admission.domain().clone();
             let retirement = admission.retirement_observer();
+            let rolling = if admission.builder().mode == RepositoryWorkspaceMode::Process {
+                Some(admission.take_clone(active)?)
+            } else {
+                None
+            };
             let pending = seal_bound_archive(
                 &mut admission.command.roots[admission.slot]
                     .progress
@@ -138,6 +143,7 @@ impl RepositoryWorkspaceCommand {
                     .builder,
                 &domain,
                 retirement,
+                rolling,
                 &launcher,
                 scope,
                 active,

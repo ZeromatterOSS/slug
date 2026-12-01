@@ -79,15 +79,25 @@ pub(super) fn seal(
     scope: &Arc<SourceServiceScope>,
     deadline: Instant,
 ) -> Result<()> {
+    let (frame, _) = receive_frame(plan, Kind::ArchiveSealQuota, 0, deadline)?;
+    let [bytes, inodes, 0, 0, 0, 0, 0, 0] = frame.words else {
+        return Err(invalid(STAGE));
+    };
+    let expected = (bytes, inodes);
+    if expected != quota(RepositoryWorkspaceMode::Archive) && !quota::valid_process_upper(expected)
+    {
+        return Err(invalid(STAGE));
+    }
     let upper = attach(
         receive(plan, Kind::ArchiveUpper, 3, deadline)?,
         UPPER,
-        quota(RepositoryWorkspaceMode::Archive),
+        expected,
         false,
         resources,
         scope,
     )?;
-    check_archive_overlay_backing(view, &upper.file, false).map_err(|e| native(STAGE, e))?;
+    check_archive_overlay_quota(view, &upper.file, expected, false)
+        .map_err(|e| native(STAGE, e))?;
     for path in [&*plan.display, UPPER] {
         scope.check().map_err(|_| invalid(STAGE))?;
         checked(STAGE, unsafe {
@@ -100,7 +110,7 @@ pub(super) fn seal(
             )
         })?;
     }
-    check_archive_overlay_backing(view, &upper.file, true).map_err(|e| native(STAGE, e))?;
+    check_archive_overlay_quota(view, &upper.file, expected, true).map_err(|e| native(STAGE, e))?;
     send_layer(
         plan,
         Kind::ArchiveUpper,

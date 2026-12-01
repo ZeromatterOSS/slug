@@ -1448,11 +1448,16 @@ impl RepositoryWorkspaceCommand {
             })?;
         }
         let root = self.roots[slot].progress.as_ref().unwrap();
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let layered = matches!(root.builder.mount, RepositoryMount::ArchiveOverlay(_));
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+        let layered = false;
         if root.builder.mode != mode
             || root.transcript().current().mode() != mode
             || match mode {
                 RepositoryWorkspaceMode::Archive => {
-                    self.roots[slot].initial.is_none() || self.roots[slot].lease.is_some()
+                    self.roots[slot].initial.is_some() == layered
+                        || self.roots[slot].lease.is_some()
                 }
                 RepositoryWorkspaceMode::Process => {
                     self.roots[slot].lease.is_none() || self.roots[slot].initial.is_some()
@@ -1495,17 +1500,13 @@ impl RepositoryWorkspaceCommand {
         }
         drop(expected);
         let _scratch = self.resources.reserve(IO_SCRATCH, 3, 0)?;
-        if backing_identity(&root.builder.file, mode)? != root.builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
+        root.builder.check_writable_backing()?;
         let io = RootIo::new(
             &root.builder.file,
             io_limits(RepositoryWorkspaceMode::Process, &root.builder.reservation),
         )?;
         seal::verify(&io, root.transcript().current(), scope, active)?;
-        if backing_identity(&root.builder.file, mode)? != root.builder.identity {
-            return Err(PhysicalRootError::RootIdentity);
-        }
+        root.builder.check_writable_backing()?;
         check(scope, active)?;
         let selected = self.roots[slot].progress.take().unwrap();
         let initial = self.roots[slot].initial.take();
@@ -1717,6 +1718,12 @@ pub(in crate::runtime::repository_physical_root) struct NativeProcessAdmission {
     _credit: resources::ResourceCredit,
 }
 impl NativeProcessAdmission {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn builder_mut(
+        &mut self,
+    ) -> &mut RepositoryPhysicalRootBuilder {
+        &mut self.selected.builder
+    }
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime::repository_physical_root) fn process_probe(
         &self,
