@@ -1,0 +1,76 @@
+{
+  "baseline": "wp1225-projected-xz-replay.json",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "refusal": {
+    "limit_bytes": 8589934592,
+    "live_bytes": 7131455488,
+    "requested_bytes": 2147483648
+  },
+  "bootstrap": "@@rules_rust+ Immutable Source",
+  "current_slot_debit_bytes": 3439329280,
+  "incoming_capture_bytes": 68247552,
+  "remaining_after_current_slot_inventory_bytes": 3623878656,
+  "allocation_sites_bytes_and_count": {
+    "general_root": [
+      528482304,
+      56
+    ],
+    "projected_lower": [
+      2155872256,
+      3
+    ],
+    "layered_upper": [
+      4294967296,
+      3
+    ],
+    "compressed_capture": [
+      67198976,
+      1
+    ],
+    "source_metadata": [
+      1048576,
+      1
+    ],
+    "source_root": [
+      83886080,
+      3
+    ]
+  },
+  "attributed_bytes": 7131455488,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "source-bootstrap-backing.mE3ska/bootstrap-observer.patch": [
+      491,
+      "84e32ef42dbc061dd4e5556d167c42e3f65573c2cfdb8e49839c8d3f7faccdb4"
+    ],
+    "source-backing-sites.p8i82u/backing-sites-observer.patch": [
+      8325,
+      "f0bfcf55407632b0643d6732ef7317c323b1101b905922c9e846b62744f31945"
+    ],
+    "source-bootstrap-backing.mE3ska/stage16/phase-target-16.stderr": [
+      9862,
+      "09c6974796694c4adf08881c96a426001af920bcdb5814f6100912cf8cf4bd84"
+    ],
+    "source-bootstrap-backing.mE3ska/stage16/phase-target-16.stdout": [
+      809,
+      "36bc693ec8ce042fb1c0cd07ff571d69ee79810862ecdc415037db7c2e7eb6d5"
+    ],
+    "source-bootstrap-backing.mE3ska/stage16/phase-target-16.json": [
+      750,
+      "47ed0df167af46c550ec5ebbb9a86aaf8cfda2dbe0ce7837b4d909bd20e55004"
+    ],
+    "source-backing-sites.p8i82u/stage16/phase-target-16.stderr": [
+      10667,
+      "58898c6d95bf1421c11691ba006cbb05003f3bb29e8127e4e5f5c1ba2bc1f0a7"
+    ],
+    "source-backing-sites.p8i82u/stage16/phase-target-16.stdout": [
+      809,
+      "204114c12d4bc7c9d95a25b2bc36f119d43a68b373a450ce43ea53773a0a69b5"
+    ],
+    "source-backing-sites.p8i82u/stage16/phase-target-16.json": [
+      750,
+      "1e499ced83f14c35596826de54ff8b293f1f6b040b31093d5e39390effc9ea7e"
+    ]
+  }
+}
