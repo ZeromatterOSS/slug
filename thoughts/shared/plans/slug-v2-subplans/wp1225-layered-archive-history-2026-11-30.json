@@ -54,6 +54,21 @@
     "pinned/layered-history-reuse.stderr": [
       414,
       "bafc784b470acffaa2f86672e00bb0d36714ab5ea75c1c6acca89ff366e3086b"
+    ],
+    "layered-deadline-attribution.p22a17/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "pinned/layered-deadline-attribution.stderr": [
+      4034,
+      "8df4fe7eb7a1cb37b55bff384f4ea6936381466366bb46c6ed71fbd70fa0aa5e"
     ]
+  },
+  "deadline_attribution": {
+    "rust_toolchain_archive_index": 5,
+    "completed_archive_effects": 11,
+    "archive_wall_ns": 9402099611,
+    "xz_wall_ns_nested": 3758199429,
+    "peak_retained_bytes": 475590569
   }
 }

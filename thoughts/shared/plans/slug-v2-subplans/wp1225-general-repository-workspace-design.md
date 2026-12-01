@@ -184,8 +184,9 @@ its actual sealed backing kind and exact plan identity before opening the
 tool. The pinned O3 route passes locked Query and Generate. [Shared Archive
 history][layered-history] ties the lower to its first published producer. A peer
 compares fresh rooted bytes against that credited state before sharing leases.
-The configured self-query advances from the 512 MiB allocation refusal to the
-original work deadline. Attribute the unfinished frontier.
+The configured self-query peaks at 475,590,569 retained bytes and reaches the
+work deadline in Archive record 5 of the second Rust toolchain. Eleven Archive
+effects complete. Check command-owned verified decode reuse next.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
