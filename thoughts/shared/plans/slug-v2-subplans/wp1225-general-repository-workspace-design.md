@@ -358,9 +358,13 @@ v2 digest from the state and still compare full transcripts. The pinned O3
 rerun starts `socket2` adoption and reaches a `tokio-macros` File record
 before the work deadline. The configured graph comparison is still pending.
 The [pinned Git probe][pinned-git-cquery] isolates the locked
-`sorted_vector_map` target. After the parser accepts Bazel's canonical plus
-syntax, the configured command reaches the original Git rule and fails on
-`repository_ctx.report_progress`.
+`sorted_vector_map` target and reaches the original Git rule.
+[Repository progress][repository-progress] accepts Bazel's optional positional
+string and returns `None` during replay. The pinned rule reaches HTTPS fetch and
+reports a DNS failure under the existing no-network Execute policy.
+Bazel retains the 553-blob checkout under `.tmp_git_root` and links four
+strip-prefix entries at the repository root. Git acquisition and full graph
+parity remain open.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -430,6 +434,7 @@ syntax, the configured command reaches the original Git rule and fails on
 [source-digest-cache]: wp1225-pinned-source-digest-cache.json
 [pinned-crate-archive-parity]: wp1225-pinned-crate-archive-parity.json
 [pinned-git-cquery]: wp1225-pinned-git-cquery-frontier.json
+[repository-progress]: wp1225-pinned-repository-progress.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

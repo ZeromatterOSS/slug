@@ -1,0 +1,48 @@
+{
+  "base": "45161a634fbc9c52bd201822a04523b85f3b87ac",
+  "prior": "wp1225-pinned-git-cquery-frontier.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "classification": "Exact Bazel 9.2 Starlark argument and return behavior in repository rules and selected checkpoints. Live fetch UI remains deferred.",
+  "oracle": "Both CLIs accept omitted or positional string status, reject keyword and integer status, and publish the same positive filegroup.",
+  "checks_passed": {
+    "loading": 67,
+    "core": 18,
+    "installed": 4
+  },
+  "pinned": "Original Git rule reaches HTTPS fetch. Git reports Could not resolve host: github.com. Existing Execute network policy remains in force.",
+  "git_tree": {
+    "commit": "84a82026bc1d1a89e7f6ec86e0e52d5479f12ccc",
+    "tree": "bdc3b48176ea1814a52c4d9e63d59dd4d4f9a39a",
+    "blob_count": 553,
+    "blob_bytes": 2156988,
+    "strip_prefix_blob_count": 7,
+    "root_projection_links": [
+      "Cargo.toml",
+      "README.md",
+      "benches",
+      "src"
+    ]
+  },
+  "scope": "Bazel's retained checkout matches the locked Git tree. The focused Slug probe ends before checkout. Full configured graph parity remains open.",
+  "capture": "Test driver caps the detailed diagnostic at 2048 scalars. Saved command streams stay within 16384 bytes.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-repository-progress.Phpewo",
+  "raw": {
+    "landing.patch": [6827, "275f3b4bcfc028863dca52dd68d49911432ca35670bb5dd1a6a82a579d0211fe"],
+    "bazel-rejects-named.stderr": [925, "20752120e8bc8f46cca90167c779920b502ad352d45cc8201fa44dc3768a8ebb"],
+    "detail/display.patch": [748, "c615010f866c0af5a995cf715b2d65fbe01d66d0a0367a7de7f4ca4ad948e515"],
+    "detail/loading.log": [8407, "f7127d23b30a2ee35d6300226f657a56d42972f74da2d9b7833acc68e42e3bec"],
+    "detail/core.log": [8333, "d7f1923b99ac0e64008f590ab1cc16f5680e5e104e8e56d718ac5ff316ad390a"],
+    "detail/installed.log": [639, "1cda4ce47666f944b37779d5b3b2c96123172bd5a781e692d755172a5f0a5233"],
+    "detail/stage16/phase-target-16.json": [750, "3fc8123b087edff6881bf65f3397c169b3227be9f6a467864be14314e16340ca"],
+    "detail/stage16/phase-target-16.stdout": [809, "1ed52c2cb82d0d8ef6d92f82f9eca80f497f460dbfcf481be627ab7b94da1bc3"],
+    "detail/stage16/phase-target-16.stderr": [2931, "32bc27e0da57fe7fd438b397224b4579ed5abd29ce0d2a27849fb4faac884fe4"],
+    "qualified/cli-profile.json": [89, "72d6973c69733d666929f4e01d61a4a194e1948fd782444599fc34492e2c8ceb"],
+    "qualified/oracle.json": [380, "a73b54db154e362ac8a4f09b0c534aedfbc6a2adc9d24dba9a88b71acefacafd"],
+    "qualified/fixtures/repo.bzl": [594, "f50e70a8e59e5dd25f518ff110b9d1a75a42728c39ebcc223e258d24ddf5ae81"],
+    "qualified/oracle.py": [2805, "c4edb9acfe54e3713c7a34bb22b91ea4a3168c2e2dba5ddfd6e23a22fe9870cf"],
+    "git-tree.py": [2539, "4e383861e47d40d7aa75bfecefb4f482bbff6366539e2811c2a47b289f1b1a36"],
+    "git-tree.json": [601, "dfed713b7fc15038f74233ef9f1b35a1fdae96d6ea833af8e4b9a7ff1c595586"]
+  }
+}

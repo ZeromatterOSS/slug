@@ -160,7 +160,8 @@ async fn selected_scratch_normal_first_boundary_order_modes_and_raw_environment_
 async fn selected_scratch_private_methods_preserve_ordinary_absence_and_sticky_refusal() {
     use super::selected_scratch::HostSelectedExtensionScratchPrefixKey;
     for extension in [
-        "def impl(ctx):\n    if hasattr(ctx,'file'):\n        if ctx.report_progress() != None or ctx.report_progress(status='working') != None:\n            fail('progress changes Starlark state')\n        ctx.execute(['generator'])\n    return ctx.extension_metadata(reproducible=True)\next=module_extension(implementation=impl,environ=['FACTOR','MISSING','FACTOR'])\n",
+        "def impl(ctx):\n    if hasattr(ctx,'file'):\n        if ctx.report_progress() != None or ctx.report_progress('working') != None:\n            fail('progress changes Starlark state')\n        ctx.execute(['generator'])\n    return ctx.extension_metadata(reproducible=True)\next=module_extension(implementation=impl,environ=['FACTOR','MISSING','FACTOR'])\n",
+        "def impl(ctx):\n    ctx.report_progress(status='working')\n    ctx.execute(['generator'])\next=module_extension(implementation=impl,environ=['FACTOR','MISSING','FACTOR'])\n",
         "def impl(ctx):\n    p=ctx.path('one')\n    getattr(p,'unknown','fallback')\n    ctx.execute(['generator'])\next=module_extension(implementation=impl,environ=['FACTOR','MISSING','FACTOR'])\n",
         "def impl(ctx):\n    p=ctx.path('one')\n    ctx.file(p,'private bytes')\n    ctx.read(p)\n    ctx.execute(['generator'])\next=module_extension(implementation=impl,environ=['FACTOR','MISSING','FACTOR'])\n",
     ] {
