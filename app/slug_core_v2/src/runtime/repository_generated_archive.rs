@@ -415,7 +415,15 @@ fn extract_tar(
         let mode = header
             .mode()
             .map_err(|error| materialization(format!("reading generated tar mode: {error}")))?;
-        if (kind == EntryKind::Regular && !matches!(mode, 0o644 | 0o755))
+        // Older writers can include the Unix file type in the mode field.
+        // The header type governs extraction. Remove its redundant bits
+        // before admitting permissions, leaving conflicting bits to refuse.
+        let type_bits = match kind {
+            EntryKind::Regular => 0o100000,
+            EntryKind::Directory => 0o040000,
+        };
+        let mode = mode & !type_bits;
+        if (kind == EntryKind::Regular && !matches!(mode, 0o640 | 0o644 | 0o664 | 0o755))
             || (kind == EntryKind::Directory && mode != 0o755)
         {
             return Err(materialization(

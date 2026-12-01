@@ -365,7 +365,7 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
             tar,
             "prefix/file",
             tar::EntryType::Regular,
-            0o755,
+            0o100755,
             b"script",
         );
     });

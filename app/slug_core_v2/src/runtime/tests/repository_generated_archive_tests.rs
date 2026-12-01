@@ -574,13 +574,20 @@ fn general_tar_formats_share_empty_prefix_ordering_caps_and_path_rejection() {
         GeneratedRepositoryArchiveFormat::TarGz,
     ] {
         let capture = archive_with_format(format, |tar| {
+            append_entry(tar, "component", tar::EntryType::Directory, 0o040755, b"");
             append_entry(
                 tar,
                 "component/file",
                 tar::EntryType::Regular,
-                0o755,
+                0o100755,
                 b"archive",
             );
+            for (path, mode) in [
+                ("component/group-read", 0o100640),
+                ("component/group-write", 0o100664),
+            ] {
+                append_entry(tar, path, tar::EntryType::Regular, mode, b"archive");
+            }
         });
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("component")).unwrap();
@@ -600,6 +607,21 @@ fn general_tar_formats_share_empty_prefix_ordering_caps_and_path_rejection() {
             fs::read(root.path().join("component/file")).unwrap(),
             b"archive"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for (path, expected) in [
+                ("component/file", 0o755),
+                ("component/group-read", 0o640),
+                ("component/group-write", 0o664),
+            ] {
+                let mode = fs::metadata(root.path().join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o7777, expected);
+            }
+        }
         assert!(aggregate >= 4 * 512);
         fs::write(root.path().join("component/file"), b"after").unwrap();
         assert_eq!(
@@ -649,6 +671,23 @@ fn general_tar_formats_share_empty_prefix_ordering_caps_and_path_rejection() {
         )
         .unwrap_err();
         assert!(error.message.contains("unsupported entry type"));
+        for mode in [0o040644, 0o120644, 0o104755] {
+            let bad_mode = archive_with_format(format, |tar| {
+                append_entry(tar, "refused", tar::EntryType::Regular, mode, b"bad");
+            });
+            let error = super::extract_generated_archive(
+                bad_mode.as_file(),
+                root.path(),
+                "",
+                format,
+                &|| true,
+                &mut 0,
+                None,
+            )
+            .unwrap_err();
+            assert!(error.message.contains("unsupported entry mode"));
+            assert!(!root.path().join("refused").exists());
+        }
         let escape = archive_with_format(format, |tar| {
             let mut header = tar::Header::new_gnu();
             header.set_path("escape").unwrap();

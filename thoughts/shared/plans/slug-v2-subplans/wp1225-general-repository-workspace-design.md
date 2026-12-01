@@ -325,7 +325,10 @@ with each admitted packed file frame. Image observations still check the
 current scope, mount, name and exact opened file before and after using that
 digest. Host files and absent evidence use the full bounded reader.
 The pinned run reads 44.7 KB at those digest sites and reaches a TAR mode
-refusal in `pathdiff` 0.1.0. Full graph parity gates comparative timing.
+refusal in `pathdiff` 0.1.0. [Tagged TAR modes][generated-tar-mode-tags] remove
+the redundant file type before applying the permission allowlist. Bazel 9.2
+preserves mode and bytes for four pinned archive samples, including regular
+files at 0640 and 0664. Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -387,6 +390,7 @@ refusal in `pathdiff` 0.1.0. Full graph parity gates comparative timing.
 [frozen-archive-capacity]: wp1225-frozen-archive-capacity.json
 [small-sealed-archive-tiers]: wp1225-small-sealed-archive-tiers.json
 [selected-sealed-image-digests]: wp1225-selected-sealed-image-digests.json
+[generated-tar-mode-tags]: wp1225-generated-tar-mode-tags.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

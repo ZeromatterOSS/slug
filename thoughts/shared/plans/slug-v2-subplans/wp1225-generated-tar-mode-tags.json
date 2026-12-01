@@ -1,0 +1,101 @@
+{
+  "base": "f7a02a7e6402d3660742cd3490355353717e0c89",
+  "pinned_source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "class": "Exact permissions and bytes on the pinned generated archive slice",
+  "bazel_oracle": {
+    "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "extracted": {
+      "pathdiff-0.1.0": {
+        "sha256": "a3bf70094d203e07844da868b634207e71bfab254fe713171fae9a6e751ccf31",
+        "modes": {
+          "0o100644->0o644": 5,
+          "0o644->0o644": 1
+        }
+      },
+      "fnv-1.0.7": {
+        "sha256": "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1",
+        "modes": {
+          "0o644->0o644": 2,
+          "0o100640->0o640": 7
+        }
+      },
+      "itertools-0.10.5": {
+        "sha256": "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473",
+        "modes": {
+          "0o100664->0o664": 79,
+          "0o644->0o644": 2
+        }
+      },
+      "cfg_aliases-0.1.1": {
+        "sha256": "fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e",
+        "modes": {
+          "0o644->0o644": 2,
+          "0o100664->0o664": 6
+        }
+      }
+    }
+  },
+  "oracle_setup": "Bazel 9.2 batch query with a fresh output base, explicit fixture registry, verified distdirs and downloads disabled",
+  "locked_closure": {
+    "archive_count": 314,
+    "regular_files": 13063,
+    "raw_modes": {
+      "0o100640": 7,
+      "0o100644": 288,
+      "0o100664": 85,
+      "0o100755": 3,
+      "0o644": 12628,
+      "0o755": 52
+    }
+  },
+  "admission": "TAR accepts a matching Unix type tag on an admitted regular or directory entry. Regular permissions are 0640, 0644, 0664 or 0755. Directory permission admission stays at 0755. Tests refuse conflicting type tags and special permissions before creating the file.",
+  "verification": {
+    "ordinary": 30,
+    "installed": 16,
+    "image_sha256": "8e1e41fb1a820d2f41b8e0dc54c97006f7b2c35c9258fbf6d35359d393289cf5"
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "pinned-pathdiff-tar-mode.uaNgfz/all-mode-oracle-result.json": [
+      895,
+      "927f1a9df015ae236572626429e4d27c0f2b7fcaeeb7acc2b4f85537def94580"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/other-modes.py": [
+      3815,
+      "71d2f519f0a3b4dc8762142e23b978418733f1d7f0e766d421d07e7524b8e355"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/all-modes-oracle/bazel.stdout": [
+      100,
+      "c34472249673896b02f911a93330b96f416f6dd2fcd25464a8f4dc6c479a50eb"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/all-modes-oracle/bazel.stderr": [
+      144,
+      "d7ed7d109032f81321445b35b10b3e9ebc35940b3fb3436273c1d8d92e8c3fed"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/closure-mode-inventory.json": [
+      226,
+      "e37ad54e1c653cdc7a0502e6ee2ece4027a1f018586712637d4c47bf9b7647f6"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/ordinary.log": [
+      4281,
+      "5ec44713ed62085c62e710b830568e2f3e067fa62c3b48b873b3cf367318f84d"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/ordinary.selection": [
+      57,
+      "e1a22d95630cf2dffa5a274f08bdb22ccd59f4e12fade2d0416f6874c0326365"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/installed.log": [
+      2541,
+      "6e5e7115b169423e5de16c211a153302984e92e229a74c0cbe371f4249a56519"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "pinned-pathdiff-tar-mode.uaNgfz/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ]
+  }
+}
