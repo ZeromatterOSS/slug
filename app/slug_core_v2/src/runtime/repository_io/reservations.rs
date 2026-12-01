@@ -600,7 +600,7 @@ impl RepositoryMaterializer {
             general.limits.stage.max_roots(),
         )?;
         let reservation = Arc::new(
-            RepositoryWorkspaceReservation::new(
+            RepositoryWorkspaceReservation::for_writer(
                 self.workspace.clone(),
                 key.owner().clone(),
                 key.repository().clone(),
@@ -609,6 +609,7 @@ impl RepositoryMaterializer {
                 claim.display.clone(),
                 instance,
                 general.lease,
+                general.request_lease,
                 general.limits.stage,
             )
             .map_err(|_| refusal())?,

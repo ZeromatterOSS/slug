@@ -838,6 +838,8 @@ def _first(ctx):
 def _second(ctx):
     ctx.download_and_extract("{second_url}", sha256="{second_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
+    ctx.symlink(ctx.path(Label("//data:second.txt")), "linked-successor")
+    ctx.file("linked-source-bytes", ctx.read("linked-successor"))
     ctx.file("source-bytes", ctx.read(Label("//data:second.txt")))
 first = repository_rule(implementation=_first)
 second = repository_rule(implementation=_second)
@@ -936,11 +938,31 @@ ext = module_extension(implementation=_extension)
     let mut payloads = Vec::new();
     let mut source_values = Vec::new();
     let mut process_count = 0;
+    let mut staged_link_count = 0;
     for request in prior.selected.repository_requests() {
         let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
             continue;
         };
         let state = realization.final_state();
+        if let Some(link) = state.entry("linked-successor") {
+            let slug_bzlmod_v2::RepositoryWorkspaceNode::Link(target) = link.node() else {
+                panic!("expected a retained Source symlink");
+            };
+            let [source] = state.source_bindings() else {
+                panic!("expected the exact symlink Source");
+            };
+            assert_ne!(source.lease(), realization.reservation().lease());
+            assert_eq!(
+                source.display_root().as_path().join("data/second.txt"),
+                std::path::Path::new(target.as_str())
+            );
+            assert!(matches!(
+                state.entry("linked-source-bytes").unwrap().node(),
+                slug_bzlmod_v2::RepositoryWorkspaceNode::File(body)
+                    if body.equals_slice(b"read by successor writer")
+            ));
+            staged_link_count += 1;
+        }
         let slug_bzlmod_v2::RepositoryWorkspaceNode::File(payload) =
             state.entry("payload").unwrap().node()
         else {
@@ -1006,6 +1028,7 @@ ext = module_extension(implementation=_extension)
         }
     }
     assert_eq!(process_count, usize::from(process));
+    assert_eq!(staged_link_count, 1);
     assert_eq!(
         accepted.batches_for_test().iter().flat_map(|batch| batch.events()).filter(|event| {
             matches!(event, slug_events_v2::EvaluationEvent::RepositoryExecuteOutput { stdout, .. }

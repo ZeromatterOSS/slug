@@ -36,6 +36,35 @@ impl SourceLinkSet {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<Self>, PhysicalRootError> {
+        Self::with_request(owners, resources, scope, active, None)
+    }
+
+    pub(in crate::runtime) fn for_workspace(
+        owners: &[Arc<NativeReadViewData>],
+        reservation: &RepositoryWorkspaceReservation,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Arc<Self>, PhysicalRootError> {
+        if reservation.workspace() != scope.workspace() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Self::with_request(
+            owners,
+            resources,
+            scope,
+            active,
+            Some(reservation.request_lease()),
+        )
+    }
+
+    fn with_request(
+        owners: &[Arc<NativeReadViewData>],
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        request_lease: Option<u64>,
+    ) -> Result<Arc<Self>, PhysicalRootError> {
         check(scope, active)?;
         check_bank(scope, resources)?;
         if owners.len() > 128 {
@@ -51,7 +80,10 @@ impl SourceLinkSet {
         )?;
         for (index, owner) in owners.iter().enumerate() {
             let root = owner.source_root().ok_or(PhysicalRootError::Reservation)?;
-            root.check_origin(scope, active)?;
+            match request_lease {
+                Some(lease) => root.check_workspace_data(lease, scope, active)?,
+                None => root.check_origin(scope, active)?,
+            }
             if !Arc::ptr_eq(&root.resources, resources)
                 || owners[..index].iter().any(|old| {
                     old.projection().instance() == owner.projection().instance()

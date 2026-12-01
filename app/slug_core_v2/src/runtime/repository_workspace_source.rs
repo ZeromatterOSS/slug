@@ -117,7 +117,7 @@ impl RepositoryWorkspaceCommand {
                 finalize.finish();
             }
             self.check_scope(scope, active)?;
-            let data = NativeReadViewData::from_source(&finalized.receipt)?;
+            let data = finalized.receipt.data().clone();
             let dependencies = self
                 .source_dependencies
                 .merge(std::slice::from_ref(&data), &self.resources)?;

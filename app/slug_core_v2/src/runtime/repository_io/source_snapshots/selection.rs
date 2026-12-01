@@ -1,10 +1,15 @@
 //! A temporary, credited selection snapshot. It grants no new acquisition or
 //! mount authority and never enters DICE or an accepted-source registry.
 use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
+use slug_bzlmod_v2::RepositorySourceSnapshotState;
+use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 
 use super::*;
 use crate::runtime::native_source_access::NativeReaderCredit;
 use crate::runtime::native_source_access::NativeReaderResources;
+use crate::runtime::repository_physical_root::NativeReadViewData;
+use crate::runtime::repository_physical_root::PhysicalRootError;
+use crate::runtime::repository_physical_root::SourceLinkSet;
 use crate::runtime::repository_physical_root::ViewComparison;
 
 pub(in crate::runtime::repository_io) struct SelectedSourceSnapshots {
@@ -45,6 +50,58 @@ fn request_storage(
 }
 
 impl SelectedSourceSnapshots {
+    pub(in crate::runtime::repository_io) fn links_for_workspace(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+        declared: &[RepositorySourceSnapshotState],
+        bank: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Arc<SourceLinkSet>, PhysicalRootError> {
+        if self.lease != Some(reservation.lease())
+            || !self
+                .scope
+                .as_ref()
+                .is_some_and(|owner| Arc::ptr_eq(owner, scope))
+            || !self
+                .bank
+                .as_ref()
+                .is_some_and(|owner| Arc::ptr_eq(owner, bank))
+            || declared.len() > self.rows.len()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let row_for = |state: &RepositorySourceSnapshotState| {
+            self.rows
+                .iter()
+                .find(|row| row.root.reservation() == state.reservation())
+                .ok_or(PhysicalRootError::Reservation)
+        };
+        let mut bytes = 4096 + declared.len() * 2 * std::mem::size_of::<Arc<NativeReadViewData>>();
+        for state in declared {
+            if !row_for(state)?.root.state().same_allocation(state) {
+                bytes = bytes
+                    .checked_add(
+                        state
+                            .retained_storage_bytes()
+                            .map_err(PhysicalRootError::Protocol)?,
+                    )
+                    .ok_or(PhysicalRootError::Resource)?;
+            }
+        }
+        let _credit = bank.reserve(bytes, 0, 0)?;
+        let mut owners = Vec::with_capacity(declared.len());
+        let mut comparison = ViewComparison::new(bank, scope, active)?;
+        for state in declared {
+            let row = row_for(state)?;
+            if !comparison.source_state_equal(row.root.state(), state)? {
+                return Err(PhysicalRootError::Reservation);
+            }
+            owners.push(row.data.clone());
+        }
+        SourceLinkSet::for_workspace(&owners, reservation, bank, scope, active)
+    }
+
     pub(in crate::runtime::repository_io) fn new(
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,

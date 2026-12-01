@@ -40,8 +40,9 @@ pub(super) fn seal(
         return Err(PhysicalRootError::Reservation);
     }
     let source_dependencies = dependencies.for_state(state, &builder.resources)?;
-    let sources = SourceLinkSet::new(
+    let sources = SourceLinkSet::for_workspace(
         source_dependencies.owners(),
+        &builder.reservation,
         &builder.resources,
         scope,
         active,

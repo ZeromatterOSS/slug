@@ -355,7 +355,12 @@ impl<'a> RouteRoots<'a> {
                     .ok()
                     .and_then(|path| path.to_str())
                     .ok_or(PhysicalRootError::Snapshot)?;
-                let mut reader = target.open_member(relative, self.scope, self.active)?;
+                let mut reader = target.open_workspace_member(
+                    relative,
+                    self.state.reservation().request_lease(),
+                    self.scope,
+                    self.active,
+                )?;
                 let size = usize::try_from(digest.size_bytes())
                     .map_err(|_| PhysicalRootError::Snapshot)?;
                 if size > 2 * 1024 * 1024 {
@@ -454,7 +459,11 @@ impl<'a> RouteRoots<'a> {
             )
         } else {
             let source = self.sources.source(demand.namespace())?;
-            source.check_origin(self.scope, self.active)?;
+            source.check_workspace_data(
+                self.state.reservation().request_lease(),
+                self.scope,
+                self.active,
+            )?;
             source.validate_backing()?;
             if !anchor.source_anchors().iter().any(|terminal| {
                 terminal.namespace() == source.anchor().namespace()

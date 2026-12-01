@@ -1,4 +1,4 @@
-//! A readable member retains only its exact digest data owner, original scope,
+//! A readable member retains only its exact digest data owner, read scope,
 //! descriptor and finite credits. Partial Read/Seek is not a full SHA proof.
 use std::io::Read;
 use std::io::Seek;
@@ -13,6 +13,7 @@ pub(in crate::runtime) struct RepositorySourceReader {
     frame: libc::stat,
     digest: FileContentDigest,
     offset: u64,
+    workspace: Option<(Arc<SourceServiceScope>, u64)>,
     _credit: ResourceCredit,
 }
 impl std::fmt::Debug for RepositorySourceReader {
@@ -28,8 +29,13 @@ pub(super) fn open(
     relative: &str,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
+    request_lease: Option<u64>,
 ) -> Result<RepositorySourceReader, PhysicalRootError> {
-    root.check_origin(scope, active)?;
+    let check = || match request_lease {
+        Some(lease) => root.check_workspace_data(lease, scope, active),
+        None => root.check_origin(scope, active),
+    };
+    check()?;
     let entry = root
         .state
         .entry(relative)
@@ -65,7 +71,7 @@ pub(super) fn open(
     {
         return Err(PhysicalRootError::Snapshot);
     }
-    root.check_origin(scope, active)?;
+    check()?;
     Ok(RepositorySourceReader {
         file,
         root: root.clone(),
@@ -73,6 +79,7 @@ pub(super) fn open(
         frame,
         digest: *digest,
         offset: 0,
+        workspace: request_lease.map(|lease| (scope.clone(), lease)),
         _credit: credit,
     })
 }
@@ -81,7 +88,10 @@ fn error(e: PhysicalRootError) -> io::Error {
 }
 impl RepositorySourceReader {
     fn validate(&self) -> Result<(), PhysicalRootError> {
-        self.root.check_origin(&self.root.origin_scope, &|| true)?;
+        match &self.workspace {
+            Some((scope, lease)) => self.root.check_workspace_data(*lease, scope, &|| true)?,
+            None => self.root.check_origin(&self.root.origin_scope, &|| true)?,
+        }
         self.root.validate_backing()?;
         let io = RootIo::new(&self.root.file, limits(self.root.reservation())?)?;
         if !super::super::seal::unchanged(

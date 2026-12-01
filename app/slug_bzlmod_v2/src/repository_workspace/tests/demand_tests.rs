@@ -205,6 +205,34 @@ fn builtin_source_state(lease: u64, digest: u8) -> crate::RepositorySourceSnapsh
 }
 
 #[test]
+fn staged_symlink_uses_the_source_request_identity() {
+    let mut reservation = reservation_with(7, 11, limits()).as_ref().clone();
+    reservation.lease = 8;
+    let executor = RepositoryWorkspaceTranscript::new(Arc::new(reservation), 0o755).unwrap();
+    let link = |source: crate::RepositorySourceSnapshotState| {
+        let target = source.reservation().display_root().as_path().join("data");
+        RepositoryWorkspaceOperation::Symlink {
+            path: "linked".into(),
+            target: NormalizedAbsolutePath::new(target).unwrap(),
+            source: Some(RepositoryWorkspaceReadView::from_source(source).unwrap()),
+        }
+    };
+    let source = builtin_source_state(7, 1);
+    let request = Arc::new(executor.request(link(source.clone())).unwrap());
+    let demand = RepositoryWorkspaceOperationDemand::new_with_sources(
+        request,
+        Arc::from([]),
+        Arc::from([source.clone()]),
+    )
+    .unwrap();
+    assert_eq!(demand.declared_sources(), &[source]);
+    assert_eq!(
+        executor.request(link(builtin_source_state(8, 1))),
+        Err(RepositoryWorkspaceError::ForeignReservation)
+    );
+}
+
+#[test]
 fn operation_demand_authenticates_independent_source_declarations_against_execute_manifest() {
     let t = transcript();
     let source = builtin_source_state(7, 1);

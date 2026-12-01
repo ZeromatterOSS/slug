@@ -104,19 +104,22 @@ pub(in crate::runtime::repository_physical_root) struct SourceRootBuilder {
     pub(super) retirement: progress::command::RepositoryWorkspaceRetirementGuard,
 }
 pub(in crate::runtime) struct SealedSourceSnapshot {
-    root: Arc<RepositorySourceRoot>,
+    data: Arc<NativeReadViewData>,
     host_observations: PathObservationEpoch,
     _credit: ResourceCredit,
 }
 impl SealedSourceSnapshot {
     pub(in crate::runtime) fn root(&self) -> &Arc<RepositorySourceRoot> {
-        &self.root
+        self.data.source_root().expect("sealed Source data")
+    }
+    pub(in crate::runtime) fn data(&self) -> &Arc<NativeReadViewData> {
+        &self.data
     }
     pub(in crate::runtime) fn state(&self) -> &State {
-        &self.root.state
+        self.root().state()
     }
     pub(in crate::runtime) fn reservation(&self) -> &Arc<Reservation> {
-        self.root.reservation()
+        self.root().reservation()
     }
     pub(in crate::runtime) fn host_observations(&self) -> &PathObservationEpoch {
         &self.host_observations
@@ -180,6 +183,25 @@ impl RepositorySourceRoot {
         self.validate_backing()?;
         mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
         Ok(())
+    }
+    /// A guarded workspace binding uses sealed Source data from its own request.
+    pub(super) fn check_workspace_data(
+        &self,
+        request_lease: u64,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        if self.reservation().request().lease() != request_lease
+            || self.reservation().workspace() != scope.workspace()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        if Arc::ptr_eq(&self.origin_scope, scope) {
+            return self.check_origin(scope, active);
+        }
+        check_bank(scope, &self.resources)?;
+        check(scope, active)?;
+        self.check_staged_source_data()
     }
     pub(in crate::runtime) fn check_observation_scope(
         &self,
@@ -252,7 +274,16 @@ impl RepositorySourceRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<RepositorySourceReader, PhysicalRootError> {
-        reader::open(self, relative, scope, active)
+        reader::open(self, relative, scope, active, None)
+    }
+    pub(super) fn open_workspace_member(
+        self: &Arc<Self>,
+        relative: &str,
+        request_lease: u64,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<RepositorySourceReader, PhysicalRootError> {
+        reader::open(self, relative, scope, active, Some(request_lease))
     }
 }
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -427,7 +458,7 @@ impl SourceRootBuilder {
             _credit: credit,
         });
         Ok(SealedSourceSnapshot {
-            root,
+            data: NativeReadViewData::from_source(root)?,
             host_observations,
             _credit: receipt,
         })

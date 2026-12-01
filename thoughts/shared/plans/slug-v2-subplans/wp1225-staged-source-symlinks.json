@@ -1,0 +1,45 @@
+{
+  "base": "b85d636eb33f4a9dd18bd38524bca8746e33b0a7",
+  "class": "Slug-native ownership of Source symlink data across writers",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "validation": {
+    "installed": 4,
+    "core": 14,
+    "bzlmod": 96,
+    "loading": 59,
+    "image_sha256": "4101d556871a0de8c0f0894697162187556ba3f27588cc1a10b8b2979ff8bb07"
+  },
+  "proof": "The installed test fails with ForeignReservation before the fix. The successor now preserves the exact literal link, reads the original Source bytes through it, and seals its repository. The protocol refuses a different request on the same writer.",
+  "boundary": "The actor rechecks the exact Source row and current scope. Filesystem operations share sealed data. Execute uses current-writer mount admission.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/request-source-symlinks.d39TVX",
+  "raw": {
+    "red.log": [
+      1034,
+      "d43fd14106c3e00dfba198fd47a88a7c7f8988b11565dde144857332c965cf84"
+    ],
+    "green.log": [
+      631,
+      "fb06529fc8ace1b031ed09e91b1c3da99ab5810a97e862d3cd384e2271f99344"
+    ],
+    "ordinary.log": [
+      4624,
+      "b3cb3e14182706710f0eed6ab80bf11bf2d9ee8db3432b70185e2d38b646a97d"
+    ],
+    "bzlmod.log": [
+      16384,
+      "1f7c75962c7b98c26a0f9e50df7db2fbab07d331f385bf0f34d96ca088472adb"
+    ],
+    "loading.log": [
+      16384,
+      "b4b4aff4976b581be88a13cea66311afc9b51793f07ef5c20425d3d0d253f1f3"
+    ],
+    "image-profile.json": [
+      138,
+      "178013ba4687a3c507bfd17c7f4dfacad5c4a6b8fbc36fb74729c85624b22b37"
+    ],
+    "profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ]
+  }
+}

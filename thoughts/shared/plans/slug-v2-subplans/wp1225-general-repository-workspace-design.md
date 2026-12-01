@@ -293,8 +293,9 @@ Archive work. [Projected Archive bodies][projected-archive-bodies] now reuse the
 exact request publication after comparing the entire rooted file. The matched
 run publishes the nightly Rust toolchain at 397,288,382 peak retained bytes and
 reaches `ForeignReservation` in the `rules_cc` configuration repository.
-The symlink binding compares the retained Source's original writer with the
-successor writer. Extend exact request-scoped Source validation to symlink data.
+[Staged Source symlinks][staged-source-symlinks] bind the exact sealed Source
+to the request across writer handoffs. Native links and routed reads recheck
+that data in the current scope. Execute mount admission stays writer-scoped.
 Full graph parity gates comparative timing.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
@@ -353,6 +354,7 @@ Full graph parity gates comparative timing.
 [published-archive-bodies]: wp1225-published-archive-bodies.json
 [request-archive-replay]: wp1225-request-archive-replay-probe.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
+[staged-source-symlinks]: wp1225-staged-source-symlinks.json
 
 ## Compatibility and semantic owner
 

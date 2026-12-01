@@ -22,9 +22,9 @@ impl<'a> BindingSelection<'a> {
             len: 0,
         };
         for view in candidates {
-            if view.source_state().is_none()
-                || view.workspace() != reservation.workspace()
-                || view.lease() != reservation.lease()
+            if !view.source_state().is_some_and(|state| {
+                state.reservation().request().lease() == reservation.request_lease()
+            }) || view.workspace() != reservation.workspace()
                 || view.repository() == reservation.repository()
                 || view.instance() == reservation.instance()
                 || overlaps(

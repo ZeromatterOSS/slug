@@ -388,7 +388,7 @@ impl RepositoryPhysicalRoot {
                 .filter_map(|owner| owner.source_root())
                 .find(|root| root.anchor().namespace() == origin.namespace())
                 .ok_or(PhysicalRootError::Reservation)?;
-            owner.check_origin(scope, &|| true)?;
+            owner.check_workspace_data(self.reservation().request_lease(), scope, &|| true)?;
             if origin.anchor() != Some(owner.anchor()) {
                 return Err(PhysicalRootError::Snapshot);
             }
@@ -419,8 +419,9 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
     ) -> Result<RepositoryRootReader, PhysicalRootError> {
         self.verify_routed_source(logical_relative, origin, real_path, digest, scope)?;
-        let sources = SourceLinkSet::new(
+        let sources = SourceLinkSet::for_workspace(
             self.source_dependencies.owners(),
+            self.reservation(),
             &self.resources,
             scope,
             &|| true,
@@ -459,7 +460,12 @@ impl RepositoryPhysicalRoot {
                 .ok()
                 .and_then(|path| path.to_str())
                 .ok_or(PhysicalRootError::Snapshot)?;
-            let source = target.open_member(relative, scope, &|| true)?;
+            let source = target.open_workspace_member(
+                relative,
+                self.reservation().request_lease(),
+                scope,
+                &|| true,
+            )?;
             let reader = RepositoryRootReader {
                 file: None,
                 route: Some(RoutedRead {

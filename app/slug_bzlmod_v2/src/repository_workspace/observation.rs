@@ -316,6 +316,7 @@ impl RepositoryWorkspaceTranscriptInput {
         };
         if !bound
             || reservation.workspace() != context.workspace()
+            || reservation.request_lease() != context.request_lease()
             || reservation.limits() != context.limits()
         {
             return Err(RepositoryWorkspaceError::ForeignReservation);
