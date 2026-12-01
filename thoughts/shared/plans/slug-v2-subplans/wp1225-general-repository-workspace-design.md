@@ -534,6 +534,11 @@ guard on the original clock. The reduced pinned Query reproduces stage 21
 EPERM at this boundary.
 The forced pause passes after the fix, along with the installed denial checks.
 
+[Helper control reads][helper-control-receive] classify EOF in the frame
+receive. Closure requires an accepted Done, and stream drain and monitor-reap
+proof still gate publication. A test-only longer clock exposes the next
+configured publication refusal on `proc_macro2` with the native caps intact.
+
 [Archive-to-Process replay][archive-entry-replay] uses the completed Execute
 record only when it owns the exact predecessor at the requested index.
 New transitions still scan the tree. Every request checks its manifest,
@@ -637,6 +642,7 @@ working directory and cumulative history before exact replay comparison.
 [dice-activation-history]: wp1225-dice-activation-history-storage.json
 [workspace-replay-admission]: wp1225-workspace-replay-admission.json
 [selected-entry-defer]: wp1225-selected-entry-defer.json
+[helper-control-receive]: wp1225-helper-control-receive.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

@@ -1,0 +1,34 @@
+{
+  "base": "662ff8bd9",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3. Default DICE worker, serial Archive, 3-second cleanup, unchanged native banks.",
+  "contract": "One nonblocking receive classifies packet, pending, or EOF. EOF requires an accepted Done. Output drain and verified helper reap remain required.",
+  "checks": {"owner_and_wire": 25, "installed_lifecycle": 3},
+  "original_clock_seconds": 27,
+  "diagnostic_clock_seconds": 54,
+  "baseline_diagnostic": {
+    "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-provider-diagnostic.pqXnow",
+    "elapsed_ms": 20614,
+    "terminal": "RepositoryWorkspace(Io(Kind(UnexpectedEof)))",
+    "adopted": 3,
+    "stderr": [9113, "0fbd8e4c8281ebb84cc9bf4d1f2c364c1f0c02aa31449870e8f592772e92cce4"]
+  },
+  "candidate_original": {
+    "terminal": "SourceService(WorkDeadline)",
+    "adopted": 47,
+    "missing_without_operation": 28,
+    "stderr": [9035, "dc0a306fad8396e5e806145fee3de0e7feb503da5199478f018b1d1564b4559c"]
+  },
+  "candidate_diagnostic": {
+    "elapsed_ms": 39146,
+    "adopted": 76,
+    "terminal": "PublicationOwnerRetainedVisitRefusal",
+    "owner": "@@rules_rust++i2+rrc__proc-macro2-1.0.93//:proc_macro2",
+    "complete_visits": 132266,
+    "limit_visits": 131072,
+    "stderr": [7478, "28d986815a9ac626ff45a7e0aebf1d3921faa1c27040e81bc0fd9baa1a89a70d"]
+  },
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/helper-control-receive.n53N7u",
+  "open": "The full CrateInfo projection remains unverified. The 54-second clock exists only in the scratch test driver."
+}

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn control_read_preserves_queued_completion_and_requires_done_before_eof() {
+    let (control, helper) = spawn::socket().unwrap();
+    assert!(matches!(
+        receive_control(control.as_fd(), Phase::Running).unwrap(),
+        ControlRead::Pending
+    ));
+
+    let done = Frame::new(Kind::Done, [17; 16], 1);
+    wire::send(helper.as_fd(), &done, &[]).unwrap();
+    drop(helper);
+    let ControlRead::Frame(received, rights) =
+        receive_control(control.as_fd(), Phase::Running).unwrap()
+    else {
+        panic!("queued completion must be read before closure");
+    };
+    assert_eq!(received, done);
+    assert!(rights.is_empty());
+    assert!(matches!(
+        receive_control(control.as_fd(), Phase::Running),
+        Err(PhysicalRootError::Io(error)) if error.to_string() == "helper closed before completion"
+    ));
+    assert!(matches!(
+        receive_control(control.as_fd(), Phase::Done).unwrap(),
+        ControlRead::Closed
+    ));
+}
+
+#[test]
 fn whole_millisecond_launch_admission_records_the_first_scope_refusal() {
     let deadline = Instant::now() + Duration::from_secs(27);
     let scope = || {

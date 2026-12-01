@@ -691,6 +691,27 @@ enum Phase {
 fn zero(words: &[u64]) -> bool {
     words.iter().all(|v| *v == 0)
 }
+
+enum ControlRead {
+    Frame(Frame, Vec<File>),
+    Pending,
+    Closed,
+}
+
+fn receive_control(fd: BorrowedFd<'_>, phase: Phase) -> Result<ControlRead, PhysicalRootError> {
+    // The receive must distinguish a pending frame from closure itself. A
+    // helper can close between peeking at the socket and receiving from it.
+    match wire::receive(fd) {
+        Ok((frame, rights)) => Ok(ControlRead::Frame(frame, rights)),
+        Err(error) => match error.kind() {
+            io::ErrorKind::WouldBlock => Ok(ControlRead::Pending),
+            io::ErrorKind::UnexpectedEof if phase == Phase::Done => Ok(ControlRead::Closed),
+            io::ErrorKind::UnexpectedEof => Err(failure("helper closed before completion")),
+            _ => Err(error.into()),
+        },
+    }
+}
+
 fn eof(fd: BorrowedFd<'_>) -> io::Result<bool> {
     let mut byte = 0u8;
     loop {
@@ -810,18 +831,13 @@ fn drive<L: ProcessLaunch>(
         }
         if !control_closed {
             for _ in 0..16 {
-                if eof(child.control.as_fd())? {
-                    control_closed = true;
-                    if phase != Phase::Done {
-                        return Err(failure("helper closed before completion"));
+                let (frame, mut rights) = match receive_control(child.control.as_fd(), phase)? {
+                    ControlRead::Frame(frame, rights) => (frame, rights),
+                    ControlRead::Pending => break,
+                    ControlRead::Closed => {
+                        control_closed = true;
+                        break;
                     }
-                    break;
-                }
-                let received = wire::receive(child.control.as_fd());
-                let (frame, mut rights) = match received {
-                    Ok(v) => v,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) => return Err(e.into()),
                 };
                 if !frame.matches(driver.plan.as_ref().unwrap()) {
                     return Err(failure("foreign helper frame"));
