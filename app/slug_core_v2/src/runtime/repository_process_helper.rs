@@ -253,17 +253,26 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     if plan.mode == RunMode::SealArchiveOverlay {
         archive_overlay::seal(plan, root, &resources, &scope, deadline)?;
     }
-    if plan.mode == RunMode::GrowProjectedArchiveUpper {
-        let (before, after) = quota::grow_projected_archive_upper(
+    let grown_archive_upper = if plan.mode == RunMode::GrowArchiveUpper {
+        let (frame, _) = receive_frame(plan, Kind::ArchiveGrowthQuota, 0, deadline)?;
+        let [old_bytes, old_inodes, new_bytes, new_inodes, 0, 0, 0, 0] = frame.words else {
+            return Err(invalid(6));
+        };
+        let (before, after) = quota::grow_archive_upper(
             attached.as_ref().ok_or_else(|| invalid(6))?,
             Path::new(plan.display.to_str().map_err(|_| invalid(6))?),
+            (old_bytes, old_inodes),
+            (new_bytes, new_inodes),
             &resources,
             &scope,
             &|| true,
         )
         .map_err(|e| native(6, e))?;
         send(plan, Kind::Quota, before.transition_words(after), &[])?;
-    }
+        Some((after.bytes, after.inodes))
+    } else {
+        None
+    };
     if matches!(
         plan.mode,
         RunMode::PrepareArchiveOverlayProcess | RunMode::FirstExecuteLayered
@@ -351,10 +360,10 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         | RunMode::ExecuteSelectedWorkspace
         | RunMode::ExecuteSelectedWorkspaceWithBase
         | RunMode::ExecuteSelectedLayeredWorkspace => wire::SELECTED_RUNTIME_QUOTA,
-        RunMode::InitializeArchive
-        | RunMode::FinalizeArchive
-        | RunMode::FinalizeSourceArchive
-        | RunMode::GrowProjectedArchiveUpper => quota(RepositoryWorkspaceMode::Archive),
+        RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
+            quota(RepositoryWorkspaceMode::Archive)
+        }
+        RunMode::GrowArchiveUpper => grown_archive_upper.ok_or_else(|| invalid(6))?,
         _ => quota(RepositoryWorkspaceMode::Process),
     };
     if !composed && !layered && !plan.mode.archive_overlay() {
@@ -395,7 +404,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
             root_kind,
         )
         .map_err(|error| native(7, error))?
-    } else if plan.mode.is_finalize() && plan.mode != RunMode::GrowProjectedArchiveUpper {
+    } else if plan.mode.is_finalize() && plan.mode != RunMode::GrowArchiveUpper {
         readonly::clone_readonly_from_attached_root(
             root,
             Path::new(plan.display.to_str().map_err(|_| invalid(7))?),

@@ -338,14 +338,13 @@ it. The [backing census][pinned-archive-backing-census] reproduces the refusal
 at `semver` 1.0.25 under the 8 GiB cap. `cargo-util-schemas` and `pathdiff`
 each hold a 2 GiB writable upper after a first Archive projected from a sealed
 lower. [Projected uppers][projected-archive-upper] start at 256 KiB. Reads and
-terminal seals use that capacity. The first filesystem write prepays the full
-Archive quota delta and grows the paired upper through the installed helper.
-Execute prepays only its verified remaining Process capacity. The view keeps
-its identity and same-bank custody through reap. The pinned rerun passes the
-`semver` backing refusal and reaches `mio` adoption. The graph reaches the work
-deadline with 5.89 GiB peak backing and no backing refusal. The configured
-phase has 971 root-compute intervals totaling 8.27 s. Full graph parity gates
-comparative timing.
+terminal seals use that capacity. The original first-write transition prepays
+the full Archive quota delta. Execute prepays its verified remaining Process
+capacity. The view keeps its identity and same-bank custody through reap. The
+pinned rerun passes the `semver` backing refusal and reaches `mio` adoption.
+The graph reaches the work deadline with 5.89 GiB peak backing and no backing
+refusal. The configured phase has 971 root-compute intervals totaling 8.27 s.
+Full graph parity gates comparative timing.
 
 The [frontier census][retry-frontier-cost] retires metadata-only continuation
 after it adds two facts. Reservation and multi-demand path frontiers account
@@ -363,9 +362,15 @@ The [pinned Git probe][pinned-git-cquery] isolates the locked
 string and returns `None` during replay. Hosted Git remains open under the
 no-network Execute policy. With a [pinned local mirror][git-mirror-listing],
 the original rule lists its accepted workspace, retains all 553 matching
-files and publishes four matching strip-prefix links. The configured query
-then refuses a trusted write that requests the full projected-upper growth
-under the 8 GiB bank. Full graph parity remains open.
+files and publishes four matching strip-prefix links. The 6,236-byte Semver
+`BUILD.bazel` write then refuses the full projected-upper growth under the 8 GiB
+bank. [Operation-sized uppers][operation-upper-growth] admit staged File and
+Template bytes, one page for a link and inode space for deletion. Growth uses the
+seal's size classes and the existing writable inode ceiling. A later Archive
+still reserves full capacity. The installed helper preserves the paired view
+and backing custody through reap. The pinned rerun publishes the Semver write
+and reaches the graph work deadline without a backing or retention refusal.
+Full graph parity remains open.
 
 [runtime-layers]: wp1225-selected-runtime-layers-2026-11-30.json
 [runtime-replay]: wp1225-selected-runtime-replay-2026-11-30.json
@@ -437,6 +442,7 @@ under the 8 GiB bank. Full graph parity remains open.
 [pinned-git-cquery]: wp1225-pinned-git-cquery-frontier.json
 [repository-progress]: wp1225-pinned-repository-progress.json
 [git-mirror-listing]: wp1225-pinned-git-mirror-listing.json
+[operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json

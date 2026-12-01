@@ -19,7 +19,8 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
 [pinned hub query][scratch-handoff] passed with the [PID1 wakeup][design].
 The [archive floor][archive-floor] requires staged realization for the cold
-self-query.
+self-query. [Operation-sized Archive uppers][operation-upper-growth] clear the
+Semver backing refusal. The configured graph deadline and parity remain open.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -170,6 +171,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [lease]: wp1225-general-repository-workspace-design.md#physical-root-spelling-and-repeated-attachment
 [design]: wp1225-general-repository-workspace-design.md
 [archive-floor]: wp1225-general-repository-workspace-design.md#cold-repository-realization-across-bounded-stages
+[operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage8]: wp1225-current-public-rust-analysis-2026-11-29.json

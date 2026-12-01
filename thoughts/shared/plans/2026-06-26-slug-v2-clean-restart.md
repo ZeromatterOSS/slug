@@ -56,9 +56,10 @@ refusal. Loading query follows literal cross-repository alias actuals through
 the canonical route. The production self-query remains open.
 The layered Archive route passes locked Query and Generate under General.
 Verified local cache input clears the first offline Archive refusal. The pinned
-configured self-query reaches a `tokio-macros` File record within the native
-caps, then stops at the work deadline before returning a graph.
-[Pinned self-query](./slug-v2-subplans/wp1225-pinned-source-digest-cache.json).
+Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
+issued write clears the Semver refusal within the native caps. The configured
+query reaches graph evaluation and stops at the work deadline.
+[Pinned configured query](./slug-v2-subplans/wp1225-pinned-operation-upper-growth.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity.
 [Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)

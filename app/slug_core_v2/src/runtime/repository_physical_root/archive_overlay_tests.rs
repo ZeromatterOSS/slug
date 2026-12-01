@@ -695,10 +695,33 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         assert_eq!(comparisons.snapshot().comparison_bytes, untouched_raw_bytes);
         command
     };
-    assert_eq!(
-        resources.snapshot().backing_bytes,
-        projected_debit + ARCHIVE_BYTES - PROJECTED_ARCHIVE_UPPER_QUOTA.0
-    );
+    assert_eq!(resources.snapshot().backing_bytes, projected_debit);
+    let mut command = command;
+    for (path, len, debit) in [
+        ("upper-page-fill", PROJECTED_ARCHIVE_UPPER_QUOTA.0 - 4096, 0),
+        (
+            "upper-page-growth",
+            1,
+            FrozenArchiveQuota::ONE_MIB.bytes() - PROJECTED_ARCHIVE_UPPER_QUOTA.0,
+        ),
+    ] {
+        let write = command
+            .request(
+                first.reservation(),
+                RepositoryWorkspaceOperation::File {
+                    path: path.into(),
+                    body: RepositoryWorkspaceBody::from_arc(vec![0xb6; len as usize].into()),
+                    mode: 0o644,
+                },
+                &scope,
+                &|| true,
+            )
+            .unwrap();
+        command = command
+            .apply(write, &runtime, &distdirs, &scope, &|| true)
+            .unwrap();
+        assert_eq!(resources.snapshot().backing_bytes, projected_debit + debit);
+    }
     let transcript = command
         .epoch()
         .transcripts()
@@ -706,7 +729,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .iter()
         .find(|item| item.reservation() == first.reservation())
         .unwrap();
-    assert_eq!(transcript.records().len(), 2);
+    assert_eq!(transcript.records().len(), 4);
     assert_eq!(transcript.current().entry(entry).unwrap().mode(), 0o640);
     record(&command, peer.reservation(), 2);
     let terminal = Arc::new(RepositoryMaterializationRequest {
@@ -715,7 +738,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             canonical_repo: first.reservation().repository().clone(),
         },
         repo_spec: spec.as_ref().clone(),
-        kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(2).unwrap()),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(4).unwrap()),
     });
     let (command, sealed) = runtime
         .block_on(command.finalize_workspace(terminal.clone(), &scope, &|| true))
@@ -724,7 +747,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(sealed.root().reservation(), first.reservation());
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::MINIMUM)
+        Some(FrozenArchiveQuota::ONE_MIB)
     );
     use slug_workspace_v2::FileContentDigest;
     use slug_workspace_v2::ImageChargedPath;
@@ -850,7 +873,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     } else {
         FrozenArchiveQuota::MINIMUM.bytes()
     };
-    let upper_debit = FrozenArchiveQuota::MINIMUM.bytes();
+    let upper_debit = FrozenArchiveQuota::ONE_MIB.bytes();
     assert_eq!(
         resources.snapshot().backing_bytes,
         lower_debit + upper_debit
@@ -865,7 +888,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
     println!(
-        "ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit={upper_debit}"
+        "ARCHIVE_COMMAND peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit={upper_debit}"
     );
 }
 

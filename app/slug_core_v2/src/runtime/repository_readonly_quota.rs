@@ -18,7 +18,6 @@ const MEDIUM_BYTES: u64 = 256 * 1024 * 1024;
 const HALF_GIB_BYTES: u64 = 512 * 1024 * 1024;
 const LARGE_BYTES: u64 = 1024 * 1024 * 1024;
 const COMPACT_INODES: u64 = 8192;
-const FULL_INODES: u64 = 262_144;
 // A non-bind remount changes the superblock as well as this mount.
 const ARCHIVE_REMOUNT_FLAGS: libc::c_ulong =
     libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV;
@@ -35,6 +34,23 @@ enum FrozenArchiveSize {
     HalfGiB,
     Large,
     Full,
+}
+
+impl FrozenArchiveSize {
+    fn for_allocated(bytes: u64) -> Self {
+        match bytes {
+            0..=QUARTER_MIB_BYTES => Self::QuarterMiB,
+            ..=ONE_MIB_BYTES => Self::OneMiB,
+            ..=FOUR_MIB_BYTES => Self::FourMiB,
+            ..=TINY_BYTES => Self::Tiny,
+            ..=SMALL_BYTES => Self::Small,
+            ..=PROCESS_BYTES => Self::Standard,
+            ..=MEDIUM_BYTES => Self::Medium,
+            ..=HALF_GIB_BYTES => Self::HalfGiB,
+            ..=LARGE_BYTES => Self::Large,
+            _ => Self::Full,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +97,7 @@ impl FrozenArchiveQuota {
     }
     pub(in crate::runtime::repository_physical_root) fn inodes(self) -> u64 {
         if self.wide_inodes {
-            FULL_INODES
+            ARCHIVE_INODES
         } else {
             COMPACT_INODES
         }
@@ -90,22 +106,19 @@ impl FrozenArchiveQuota {
         (self.bytes(), self.inodes())
     }
     pub(in crate::runtime::repository_physical_root) fn select(facts: QuotaFacts) -> Self {
-        let size = match facts.allocated {
-            0..=QUARTER_MIB_BYTES => FrozenArchiveSize::QuarterMiB,
-            ..=ONE_MIB_BYTES => FrozenArchiveSize::OneMiB,
-            ..=FOUR_MIB_BYTES => FrozenArchiveSize::FourMiB,
-            ..=TINY_BYTES => FrozenArchiveSize::Tiny,
-            ..=SMALL_BYTES => FrozenArchiveSize::Small,
-            ..=PROCESS_BYTES => FrozenArchiveSize::Standard,
-            ..=MEDIUM_BYTES => FrozenArchiveSize::Medium,
-            ..=HALF_GIB_BYTES => FrozenArchiveSize::HalfGiB,
-            ..=LARGE_BYTES => FrozenArchiveSize::Large,
-            _ => FrozenArchiveSize::Full,
-        };
         Self {
-            size,
+            size: FrozenArchiveSize::for_allocated(facts.allocated),
             wide_inodes: facts.used_inodes > COMPACT_INODES,
         }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn round_bytes(bytes: u64) -> u64 {
+        Self {
+            size: FrozenArchiveSize::for_allocated(bytes),
+            wide_inodes: false,
+        }
+        .bytes()
     }
 
     pub(super) fn compact_facts(before: QuotaFacts) -> QuotaFacts {

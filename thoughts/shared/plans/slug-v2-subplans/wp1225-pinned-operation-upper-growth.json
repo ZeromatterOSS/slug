@@ -1,0 +1,85 @@
+{
+  "base": "3ede92ac349ebce32c9bb7975766330b7b799d35",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "target": "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map",
+  "prior": "wp1225-pinned-git-mirror-listing.json",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "checkout_manifest_sha256": "68432c2a099115d4723064e06771c3277e1c4fc9e0ab5ff8061a01de11ef3e7a",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "code_patch_sha256": "53d3495b8554a115217eb501c3003c3d13dc1a6976bb500bff848ca7bab1b915",
+  "installed_candidate_sha256": "f16014fb889ea51517bfc5b81ede4dd8b7a112a3bb4ff92013dcfc856033e450",
+  "control": {
+    "operation": "semver 1.0.25 File 1 BUILD.bazel",
+    "body_bytes": 6236,
+    "backing": {
+      "limit_bytes": 8589934592,
+      "live_bytes": 6939738112,
+      "requested_bytes": 2147221504
+    },
+    "retained": null,
+    "stage": "trusted_operation"
+  },
+  "candidate": {
+    "published_operation": "semver 1.0.25 File 1 BUILD.bazel",
+    "terminal": "SourceService(WorkDeadline)",
+    "backing": null,
+    "retained": null,
+    "stage": "graph",
+    "peak_retained_bytes": 393436276,
+    "peak_native_fds": 427,
+    "peak_backing_bytes": 7930855424
+  },
+  "checks_passed": {
+    "core_ordinary": 171,
+    "installed": 24
+  },
+  "limits": {
+    "work_seconds": 27,
+    "cleanup_seconds": 3,
+    "backing_bytes": 8589934592,
+    "retained_bytes": 536870912,
+    "native_fds": 512,
+    "archive_inodes": 262144,
+    "raw_log_bytes": 16384
+  },
+  "scope": "Original Starlark with the same pinned local Git mirror. Configured graph parity and hosted Git remain open.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/operation-upper-growth.Su8p24",
+  "raw": {
+    "control/stage16/phase-target-16.json": [
+      750,
+      "e3a760079086a23862ed07b2d16ea9bb514f3e301f27acd493b96c2911c555b3"
+    ],
+    "control/stage16/phase-target-16.stdout": [
+      809,
+      "ba9ac014c6d64669fb12b2cd65f3ae7337d87e8d16073b2a1a58ae67c10d464e"
+    ],
+    "control/stage16/phase-target-16.stderr": [
+      2184,
+      "d3fb5060f0f008734d6544045e9c0ed6ae1e4aabb56400f6b9e072ec55940871"
+    ],
+    "candidate/stage16/phase-target-16.json": [
+      750,
+      "1c5695648c26145b3396af9769ec0928b8356f10fa4fba562d246235943c6fab"
+    ],
+    "candidate/stage16/phase-target-16.stdout": [
+      809,
+      "0e7a763f8e9b23ebecab6814d9dbada6c39e257191fac270456dc4cf838202d3"
+    ],
+    "candidate/stage16/phase-target-16.stderr": [
+      2040,
+      "fbb18755343a72014e7e0338aa1b196a90180a65054efa2a0272423e79d58a70"
+    ],
+    "checked/build.tail": [
+      4451,
+      "cfa87c778282bb10a627fa2f4d74593b11e4cb8aac9f30dac79215f0bea103c3"
+    ],
+    "checked/ordinary.log": [
+      16384,
+      "80ccc3958ee37fd3548b855499cfc7a29ef63355b83d8ad961c1c4ccecbc11d4"
+    ],
+    "checked/installed.log": [
+      3717,
+      "df946cad500443a351aac8bcae2f43f9a4ddcca4c97f59250d5dc61eea2d2f07"
+    ]
+  }
+}
