@@ -12,9 +12,10 @@
       "injection_wall_ns": 62676227,
       "completed_writer_handoffs": 11,
       "writer_handoff_wall_ns": 18821618,
-      "adopted_general_roots": 10,
       "adoption_wall_ns": 344783,
-      "archive_aborted_wall_ns": 0
+      "archive_aborted_wall_ns": 0,
+      "configured_phase_adoptions": 10,
+      "command_adoptions": 14
     },
     "16": {
       "generator_ready_ms": 19190,
@@ -24,9 +25,10 @@
       "injection_wall_ns": 150023389,
       "completed_writer_handoffs": 3,
       "writer_handoff_wall_ns": 18347395,
-      "adopted_general_roots": 51,
       "adoption_wall_ns": 2170799,
-      "archive_aborted_wall_ns": 1941286350
+      "archive_aborted_wall_ns": 1941286350,
+      "configured_phase_adoptions": 51,
+      "command_adoptions": 55
     }
   },
   "boundary": "Both variants hit the deadline. Writer transitions and adoption take little wall time compared with root recomputation. Scope granularity changes invalidation work and completed roots. These runs are not timings of a successful graph.",

@@ -1,0 +1,84 @@
+{
+  "driver": "32412e11a99a7c2a314e9d420bc9fe10c7585704",
+  "class": "Pinned configured query retained-memory refusal",
+  "profile": "Locked offline nightly-2025-09-14 release O3",
+  "setup": "Request-scoped sealed observations with the one-root threshold, pinned inputs, fresh workspace copies, 27-second work deadline, and native ceilings from the phase control. The repeat captures the retained admission sample.",
+  "observed": {
+    "candidate": {
+      "root_compute_intervals": 761,
+      "root_compute_wall_ns": 2539121152,
+      "completed_writer_handoffs": 52,
+      "writer_handoff_wall_ns": 21148297,
+      "configured_phase_adoptions": 51,
+      "command_adoptions": 55
+    },
+    "repeat": {
+      "root_compute_intervals": 761,
+      "root_compute_wall_ns": 2558981680,
+      "completed_writer_handoffs": 52,
+      "writer_handoff_wall_ns": 21100397,
+      "configured_phase_adoptions": 51,
+      "command_adoptions": 55,
+      "retained_refusal": {
+        "limit_bytes": 536870912,
+        "requested_bytes": 67109520,
+        "sampled_live_bytes": 525879201
+      },
+      "peak_retained_bytes": 526559136,
+      "peak_native_fds": 326,
+      "peak_backing_bytes": 7048400896
+    }
+  },
+  "boundary": "Both runs stop with SourceService(Allocation) during Archive extraction. Full configured graph parity still gates cross-tool timing.",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ",
+  "raw": {
+    "sealed-context-pinned.R5x8Y6/stage1/phase-target-1.stdout": [
+      809,
+      "3ca50e70a464cb3dc64a1fc40ef93ac1fa96de062692e0c3ad3257e2a2f17afe"
+    ],
+    "sealed-context-pinned.R5x8Y6/stage1/phase-target-1.stderr": [
+      3010,
+      "aef9fe4a4349c3b044663cb57980ce77605c998b5a9b7779215fb6d47eecf7f4"
+    ],
+    "sealed-context-pinned.R5x8Y6/stage1/phase-target-1.json": [
+      750,
+      "56ca089b70fbf5ee6ec30dc440706cba13e7996d87cf18089ed82e7912867e62"
+    ],
+    "sealed-context-pinned.R5x8Y6/pinned-run.py": [
+      3016,
+      "13fe3ac99f41eea016e717fd0a44b7ff6538aba0583badcfd0aae54fb7629ce3"
+    ],
+    "sealed-context-pinned.R5x8Y6/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "sealed-context-pinned.R5x8Y6/run-phases": [
+      879,
+      "9dc7d1580006a76c209d3e379f488ab97eb4ee6cb5e8540b203283936439b385"
+    ],
+    "cold-retained-allocation.7nBdyB/stage1/phase-target-1.stdout": [
+      809,
+      "092c77b399757e5b114b89eab41cec71809fd75753165198d114465332abae2c"
+    ],
+    "cold-retained-allocation.7nBdyB/stage1/phase-target-1.stderr": [
+      3135,
+      "4776557b1aebb88e271fb0d311d460dac9a48b29b694335c0c3704cd1a908bc6"
+    ],
+    "cold-retained-allocation.7nBdyB/stage1/phase-target-1.json": [
+      750,
+      "0c9d334d647d97e97f4dde4685395bc81c3b72503d4455f1691526f524208f68"
+    ],
+    "cold-retained-allocation.7nBdyB/pinned-run.py": [
+      3016,
+      "13fe3ac99f41eea016e717fd0a44b7ff6538aba0583badcfd0aae54fb7629ce3"
+    ],
+    "cold-retained-allocation.7nBdyB/profiles.json": [
+      164,
+      "87e69f748c9d265c3359d4cd10bdce3e8b044f2a3441dbcc093c8e849a2bd415"
+    ],
+    "cold-retained-allocation.7nBdyB/run-phases": [
+      879,
+      "9dc7d1580006a76c209d3e379f488ab97eb4ee6cb5e8540b203283936439b385"
+    ]
+  }
+}
