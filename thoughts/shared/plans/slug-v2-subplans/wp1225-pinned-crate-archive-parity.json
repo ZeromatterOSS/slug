@@ -1,0 +1,28 @@
+{
+  "implementation": "2f4a31e792f9e1f52f68bac5eb5454a3809d2e1c",
+  "slug_source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "oracle_source": "293c7364e1124bee9543eafb99a45bc030c0984d",
+  "oracle": "Bazel 9.2.0, pinned HTTP dependency closure and cached repository materializations",
+  "cargo_bazel_lock_sha256": "4befcf0d3523d7918d7b2af2da50ca6aa2f0bf2454b4070924f4baae546d0b60",
+  "profile": "Locked offline nightly-2025-09-14 release opt_level 3",
+  "scope": "Every configured HTTP crate archive. Rehash the compressed bytes against the shared lockfile. Use Slug's actual scoped, rooted TAR.GZ extractor on fresh roots. Compare each extracted path, regular file mode, length, mtime and SHA-256 to its Bazel counterpart.",
+  "counts": {
+    "archives": 314,
+    "decoded_bytes": 252284928,
+    "written_bytes": 241693692,
+    "files": 13063
+  },
+  "matched_file_manifest_sha256": "b0c2353321e05f0e38a2806de6418354ef0e0cb2a762d2d4e8c96ae0a345ed03",
+  "pending": "Git crate, generated repository publication, full configured graph and request-wide resource fit.",
+  "input_inventory": [198219, "aca53a8657b6db77cb0d7e758c946ede0e56d573c4b659ccfe853d4918b19933"],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/pinned-crate-archive-parity.tUG6Z9",
+  "raw": {
+    "select.py.txt": [1613, "9e34343c604035b02f59f76ce5f6d300a4a166d220a1876b69dfaa8a05e62944"],
+    "archive-corpus.rs": [2097, "28aa13d80b5e53217fcc92896ca7cb30e9413d85b8315b465ee95d706e8ca3b2"],
+    "compare.py": [3146, "16a1c28c5fbcaf84d3a0a224f710f14ede0c5a361271119f60dee3382625224e"],
+    "run-corpus": [669, "eb4bb6a43f6731fb5827542ba79087493252a274893b7320476200396ae830df"],
+    "corpus.log": [219, "4939dc535cbe60a088b64e5d438850fa29473bb653e0d899833186c8be01663f"],
+    "extracted/outcomes.tsv": [9762, "6fc3682dd3a52165c2177d0832ffa3804bb98baf2170423bd7629aa432414ba0"],
+    "comparison.json": [351, "42ded32dead5eb5cd26b95a91409a4da3523e56a34dcfa027004685e20758330"]
+  }
+}

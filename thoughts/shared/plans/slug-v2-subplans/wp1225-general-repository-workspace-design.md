@@ -217,7 +217,9 @@ progress. Both pinned reruns reach the work deadline before this file frontier.
 
 The [archive floor][configured-archive-floor] pins Bazel 9.2 configured
 reachability to the same source and Cargo lock. 315 crate repositories require
-314 distinct verified archive blobs. A fresh Slug command acquires each blob,
+314 distinct verified archive blobs. The [rooted extraction corpus][pinned-crate-archive-parity]
+matches Bazel on all 13,063 extracted file paths, bytes, modes and mtimes.
+A fresh Slug command acquires each blob,
 and the General driver retains its tickets after adoption. The original
 single-scope self-query recipe needs REPLAN. The O3 attempt stops at the graph
 deadline with 40 attempts, 62 tickets and four Source roots at its last crate
@@ -422,6 +424,7 @@ before the work deadline. The configured graph comparison is still pending.
 [retry-frontier-cost]: wp1225-pinned-root-frontier-cost.json
 [reservation-key-census]: wp1225-pinned-reservation-batch.json
 [source-digest-cache]: wp1225-pinned-source-digest-cache.json
+[pinned-crate-archive-parity]: wp1225-pinned-crate-archive-parity.json
 [projected-archive-bodies]: wp1225-projected-archive-bodies.json
 [staged-source-symlinks]: wp1225-staged-source-symlinks.json
 [staged-source-execute]: wp1225-staged-source-execute.json
