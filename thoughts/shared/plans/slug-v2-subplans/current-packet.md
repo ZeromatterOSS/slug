@@ -154,8 +154,10 @@ comparison remains open. The O3 census (25.40 s) identifies all 21,957 as
 local across 1,487 ranges. Candidate inline patterns cover 1,168 edges and
 identical ranges cover 868. The sealed backing now packs four local IDs per
 word. All 661 selected O3 tests pass. The pinned replay at 25.15 s stops on
-the borrowed Args container membership check. Identify the capture and its
-remaining host work before changing the traversal.
+the borrowed Args container membership check. O3 attribution (25.23 s)
+places it in `idna` action preparation. Opening the depset requests 36
+successors with 18 host visits and 16 producer visits left after 10,516
+original roots. Attribute producer work before changing traversal.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
