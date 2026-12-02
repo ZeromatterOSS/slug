@@ -51,6 +51,7 @@ fn foreign_chain(count: usize) -> Depset<u8> {
                     range: DenseRange { start: 0, len: 0 },
                 }]
                 .into_boxed_slice(),
+                file_body_visits: Default::default(),
             }),
         };
     }

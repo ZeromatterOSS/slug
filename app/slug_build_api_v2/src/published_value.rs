@@ -121,6 +121,7 @@ struct PublishedValueArenaData {
     originals: Arc<dyn PublishedOriginalBinding>,
     original_slots: Box<[Option<PublishedRootSlot>]>,
     feature_atoms: Vec<PublishedNodeId>,
+    file_backings: builder::file_backing_accounting::FileBackings,
     sources: Arc<[CallableSourceAuthority]>,
     shape: PublicationShape,
     local_shape: PublicationShape,

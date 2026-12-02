@@ -26,6 +26,30 @@ enum StoreGuard {
 }
 
 impl FileStore<'_> {
+    pub(in crate::published_value) fn identity(self) -> usize {
+        match self {
+            Self::Files(files) => files.storage_identity(),
+            Self::Symlinks(symlinks) => symlinks.node_key().0,
+            Self::Names(names) => names.node_key().0,
+        }
+    }
+
+    pub(in crate::published_value) fn body_visits(self) -> u32 {
+        match self {
+            Self::Files(files) => files.file_body_visits(),
+            Self::Symlinks(symlinks) => symlinks.file_body_visits(),
+            Self::Names(names) => names.file_body_visits(),
+        }
+    }
+
+    fn certify_body_visits(self, visits: u32) -> bool {
+        match self {
+            Self::Files(files) => files.certify_file_body_visits(visits),
+            Self::Symlinks(symlinks) => symlinks.certify_file_body_visits(visits),
+            Self::Names(names) => names.certify_file_body_visits(visits),
+        }
+    }
+
     fn key(self) -> StoreKey {
         match self {
             Self::Files(files) => StoreKey::Files(files.storage_identity()),
@@ -69,6 +93,31 @@ pub(super) struct OwnerFileStores {
 }
 
 impl PublishedValueArenaBuilder {
+    pub(in crate::published_value) fn audit_file_store(
+        &mut self,
+        store: FileStore<'_>,
+        depth: usize,
+        audit: impl FnOnce(&mut Self) -> Result<bool, PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        if self.owner_audit {
+            return self.audit_owner_file_store(store, depth, audit);
+        }
+        let before = self.visits;
+        if audit(self)? {
+            // The full strict contribution includes the incoming reference.
+            // That one visit still belongs to each individual occurrence.
+            let visits = (self.visits - before - 1) as u32;
+            self.charge_closure_visit()?;
+            if store.body_visits() != visits && !store.certify_body_visits(visits) {
+                self.failed_budget = true;
+                return Err(PublishedValueError::Invalid(
+                    "native file store certificate",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Audit the whole physical store first, including hidden rows. The audit
     /// returns false when a leaf requires an occurrence-sensitive audit.
     pub(in crate::published_value) fn audit_owner_file_store(

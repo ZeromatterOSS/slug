@@ -1,0 +1,26 @@
+{
+  "base": "40e72d124",
+  "prior": "wp1225-owner-file-stores.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker, original native caps and 3 seconds of cleanup in both runs.",
+  "checks": {"Build API": 319, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 76,
+  "layout": "A strict audit caches one scalar on the closed store. The sealed arena keeps one dense list of distinct bodies and the sum of its internal repeats. Exact allocation guards live in the provider rows. Raw certificate and reference counts remain available.",
+  "syn": {"raw_import_visits": 110214, "file_body_credit": 7699, "retained_visits_before_after": [140799, 133100], "limit": 131072, "producer_work_before_after": [38983, 39386]},
+  "work_clock_27": {
+    "terminal": "SourceService(WorkDeadline)",
+    "adopted_of_76": 50,
+    "unoffered": 23,
+    "elapsed_ms": 27407,
+    "stderr": [6890, "4af9cf498438f4281d3af386e6afd4af3ffb1e6b2b8bd336866125b60bda0144"]
+  },
+  "diagnostic_clock_54": {
+    "terminal": "Retained publication refusal for @@rules_rust++i2+rrc__syn-2.0.98//:syn",
+    "adopted_of_76": 76,
+    "elapsed_ms": 35781,
+    "stderr": [9176, "ccc030a2c38ef2ad2d78e556f88d89c58d023992895defc264a0e0415590b3b0"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/sealed-file-backings.DRjivL"
+}

@@ -1220,6 +1220,14 @@ impl AnalysisDepset {
         self.0.node_key().0
     }
 
+    pub(crate) fn file_body_visits(&self) -> u32 {
+        self.0.file_body_visits()
+    }
+
+    pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {
+        self.0.certify_file_body_visits(visits)
+    }
+
     pub(crate) fn visit_storage_bounded<'a, E>(
         &'a self,
         mut visitor: impl FnMut(crate::DepsetStorageEvent<'a, AnalysisValue, ()>) -> Result<(), E>,

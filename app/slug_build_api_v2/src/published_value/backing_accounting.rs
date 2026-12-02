@@ -1,28 +1,33 @@
-//! Compose exact immutable source mappings and feature-model bodies.
+//! Compose exact immutable source mappings, feature models and file stores.
+use super::file_backing_accounting::FileBackings;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Backing {
     Mapping(usize),
     FeatureModel(usize),
+    FileStore(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct SharedBackingVisits {
     pub(super) mapping_rows: usize,
     feature_visits: usize,
+    file_visits: usize,
 }
 
 impl SharedBackingVisits {
     pub(super) fn remove_from(self, raw: usize) -> Option<usize> {
         raw.checked_sub(self.mapping_rows)?
-            .checked_sub(self.feature_visits)
+            .checked_sub(self.feature_visits)?
+            .checked_sub(self.file_visits)
     }
 
     fn repeat(&mut self, backing: Backing, facts: usize) -> Result<(), PublishedValueError> {
         let repeated = match backing {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
+            Backing::FileStore(_) => &mut self.file_visits,
         };
         *repeated = repeated
             .checked_add(facts)
@@ -71,6 +76,7 @@ impl PublishedValueArenaBuilder {
         let result = (|| {
             let mut shared = self.retained_backings.imported;
             self.count_mapping_reuse(arena.sources(), &mut shared)?;
+            self.count_file_reuse(&arena.0.file_backings, &mut shared)?;
             for id in &arena.0.feature_atoms {
                 self.charge_visit()?;
                 let (backing, facts) = feature_backing(arena.node(*id)?)?;
@@ -88,11 +94,13 @@ impl PublishedValueArenaBuilder {
     pub(super) fn count_local_backing_reuse(
         &mut self,
         sources: &[CallableSourceAuthority],
+        file_backings: &FileBackings,
     ) -> Result<SharedBackingVisits, PublishedValueError> {
         // The sealed source list is per arena, including a local authority
         // also present in an import. Its own identity facts remain local.
         let mut shared = self.retained_backings.imported;
         self.count_mapping_reuse(sources, &mut shared)?;
+        self.count_file_reuse(file_backings, &mut shared)?;
         if self.feature_atoms.len() <= 1 && self.import_visits == 0 {
             return Ok(shared);
         }
@@ -122,6 +130,26 @@ impl PublishedValueArenaBuilder {
                 let backing = Backing::Mapping(Arc::as_ptr(mapping).cast::<()>() as usize);
                 self.admit_backing(shared, backing, mapping.len())?;
             }
+        }
+        Ok(())
+    }
+
+    fn count_file_reuse(
+        &mut self,
+        files: &FileBackings,
+        shared: &mut SharedBackingVisits,
+    ) -> Result<(), PublishedValueError> {
+        if files.stores.is_empty() {
+            return Ok(());
+        }
+        self.charge_visit()?;
+        shared.file_visits = shared
+            .file_visits
+            .checked_add(files.repeated_visits)
+            .ok_or(PublishedValueError::Limit("shared file backing visits"))?;
+        for file in &files.stores {
+            self.charge_visit()?;
+            self.admit_backing(shared, Backing::FileStore(file.key), file.visits as usize)?;
         }
         Ok(())
     }

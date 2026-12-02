@@ -61,8 +61,8 @@ issued write clears the Semver refusal within the native caps. The configured
 query passes toolchain registration. The focused `serde_core` query clears
 the retained-visit refusal after shared mapping accounting. The full pinned
 Git query still reaches the 27-second work deadline before publishing
-`CrateInfo`. A [separate O3 diagnostic](./slug-v2-subplans/wp1225-owner-file-stores.json)
-adopts all 76 crates and reaches `syn` at 140,799 retained visits against
+`CrateInfo`. A [separate O3 diagnostic](./slug-v2-subplans/wp1225-sealed-file-backings.json)
+adopts all 76 crates and reaches `syn` at 133,100 retained visits against
 the 131,072 publication limit.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal

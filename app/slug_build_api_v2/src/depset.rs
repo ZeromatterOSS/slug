@@ -505,6 +505,9 @@ struct DenseDepsetStore<T, M> {
     leaves: Box<[T]>,
     external_depsets: Box<[Depset<T, M>]>,
     external_rows: Box<[DenseExternalRow<T, M>]>,
+    // Complete strict native file audit, independent of the logical root.
+    // Zero means this allocation has no shareable body certificate yet.
+    file_body_visits: std::sync::atomic::AtomicU32,
 }
 
 #[derive(Debug)]
@@ -702,6 +705,18 @@ impl<T, M> Depset<T, M> {
 
     pub fn node_key(&self) -> (usize, u32) {
         (Arc::as_ptr(&self.store) as usize, self.root)
+    }
+
+    pub(crate) fn file_body_visits(&self) -> u32 {
+        self.store.file_body_visits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        match self.store.file_body_visits.compare_exchange(0, visits, Relaxed, Relaxed) {
+            Ok(_) => true,
+            Err(prior) => prior == visits,
+        }
     }
 
     pub fn metadata(&self) -> &M {
@@ -907,6 +922,7 @@ impl<T, M> Depset<T, M> {
             leaves: leaves.into_boxed_slice(),
             external_depsets: external_depsets.into_boxed_slice(),
             external_rows: external_rows.into_boxed_slice(),
+            file_body_visits: Default::default(),
         });
         Ok((0..store.nodes.len())
             .map(|root| Depset {

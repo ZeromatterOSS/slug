@@ -391,8 +391,7 @@ fn files(
     depth: usize,
 ) -> Result<(), PublishedValueError> {
     depset::class_depth(d.depth())?;
-    let share = b.owner_audit
-        && matches!(d.element_type(), AnalysisValueType::Artifact | AnalysisValueType::Empty);
+    let share = matches!(d.element_type(), AnalysisValueType::Artifact | AnalysisValueType::Empty);
     let inspect = |b: &mut PublishedValueArenaBuilder| {
         b.observe_depth(depth)?;
         let mut closed = share;
@@ -407,7 +406,7 @@ fn files(
         Ok(closed)
     };
     if share {
-        b.audit_owner_file_store(FileStore::Files(d), depth, inspect)
+        b.audit_file_store(FileStore::Files(d), depth, inspect)
     } else {
         inspect(b).map(|_| ())
     }
@@ -427,21 +426,13 @@ fn runfiles(
             })?;
             Ok(true)
         };
-        if b.owner_audit {
-            b.audit_owner_file_store(FileStore::Symlinks(d), depth + 1, inspect)?;
-        } else {
-            inspect(b)?;
-        }
+        b.audit_file_store(FileStore::Symlinks(d), depth + 1, inspect)?;
     }
     let inspect = |b: &mut PublishedValueArenaBuilder| {
         depset::inspect(b, &r.empty_filenames, depth + 1, |b, s, _| text(b, s))?;
         Ok(true)
     };
-    if b.owner_audit {
-        b.audit_owner_file_store(FileStore::Names(&r.empty_filenames), depth + 1, inspect)
-    } else {
-        inspect(b).map(|_| ())
-    }
+    b.audit_file_store(FileStore::Names(&r.empty_filenames), depth + 1, inspect)
 }
 pub(super) fn files_to_run(
     b: &mut PublishedValueArenaBuilder,

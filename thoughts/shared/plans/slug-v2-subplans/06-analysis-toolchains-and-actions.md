@@ -146,9 +146,10 @@ owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
 counts admitted imports after shared-backing reuse, plus O and C. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission,
-owner completion and seal count each exact source mapping and certified C++
-feature-model body once across the closure. Each wrapper, configuration suffix
-and arena-local source identity retains its full charge. Seal loans only W and
+owner completion and seal count exact source mappings, certified C++ feature
+models and sealed file-store bodies once across the closure. Each wrapper,
+configuration suffix and arena-local source identity retains its full charge.
+Seal loans only W and
 restores V with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
@@ -163,6 +164,9 @@ Configured-owner audits reuse closed artifact, symlink and filename store
 proofs by exact allocation. Each reference pays one visit and rechecks depth.
 The complete first audit covers hidden rows. Imported leaves follow their
 original arena route. Strict native certificates keep their complete audits.
+Closed stores cache their strict body count. Each arena seals a dense index
+of distinct stores guarded by its provider rows. Import admission and seal
+share those bodies across arenas and keep every wrapper and reference paid.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

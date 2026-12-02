@@ -48,6 +48,7 @@ pub struct PublishedValueArenaBuilder {
     import_bytes: usize,
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
+    local_file_backings: file_backing_accounting::LocalFileBackings,
     retained_backings: backing_accounting::RetainedBackings,
     owner_file_stores: owner_file_stores::OwnerFileStores,
     feature_models: feature_proof::FeatureModelAudits,
@@ -314,6 +315,9 @@ impl PublishedValueArenaBuilder {
         if matches!(&row, PublishedNode::Native(atom) if atom.has_feature_model()) {
             self.index_feature_atom(id)?;
         }
+        self.index_file_backings(&row).inspect_err(|_| {
+            self.failed_budget = true;
+        })?;
         self.inline_edges += edges;
         self.rows[id.index()] = Some(row);
         Ok(())
@@ -475,6 +479,7 @@ impl PublishedValueArenaBuilder {
         self.owner_audit = false;
         let prior_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let before = self.visits;
+        let prior_traversal = self.closure_walk_visits;
         let result = (|| {
             // The private certificate is retained wherever the wrapper is
             // embedded; admit it before the owned move or borrowed clone.
@@ -486,7 +491,7 @@ impl PublishedValueArenaBuilder {
         self.owner_audit = prior;
         match result {
             Ok(()) => Ok(NativeCertificate::new(
-                self.visits - before,
+                (self.visits - before) - (self.closure_walk_visits - prior_traversal),
                 ordinary_depth,
                 0,
             )),
@@ -579,7 +584,8 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
-        let shared = self.count_local_backing_reuse(&sources)?;
+        let file_backings = self.finish_file_backings()?;
+        let shared = self.count_local_backing_reuse(&sources, &file_backings)?;
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
@@ -646,6 +652,7 @@ impl PublishedValueArenaBuilder {
             originals,
             original_slots: self.slots.into_boxed_slice(),
             feature_atoms: self.feature_atoms,
+            file_backings,
             sources: sources.into(),
         })))
     }
@@ -662,6 +669,9 @@ mod shared_input_accounting;
 
 #[path = "backing_accounting.rs"]
 mod backing_accounting;
+
+#[path = "file_backing_accounting.rs"]
+pub(super) mod file_backing_accounting;
 
 #[path = "owner_file_stores.rs"]
 pub(super) mod owner_file_stores;
