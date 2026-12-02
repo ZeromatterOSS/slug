@@ -165,7 +165,7 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
     let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
-    assert!(matches!(words.layout, EdgeWordLayout::Mixed));
+    assert!(matches!(words.layout, EdgeWordLayout::MixedLanes));
     assert_eq!((words.len, words.words.len()), (7, 4));
     assert_eq!(packed.shape().edges, stored.shape().edges);
     assert_eq!(stored.shape().visits - packed.shape().visits, 3);

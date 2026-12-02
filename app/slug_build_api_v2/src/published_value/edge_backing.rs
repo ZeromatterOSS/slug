@@ -1,4 +1,4 @@
-//! Ordered arena backing with four local or two mixed destinations per word.
+//! Compact ordered destinations in one word allocation.
 use std::ops::Range;
 
 use super::*;
@@ -8,72 +8,36 @@ const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
 #[derive(Debug, Clone, Copy, Allocative)]
 pub(super) enum EdgeWordLayout {
     Local,
-    Mixed,
+    MixedLanes,
+    IndexedImports,
 }
 
 impl EdgeWordLayout {
-    pub(super) fn lane_bits(self) -> u32 {
-        match self {
-            Self::Local => u16::BITS,
-            Self::Mixed => u32::BITS,
-        }
-    }
-
-    pub(super) fn lanes(self) -> usize {
-        (u64::BITS / self.lane_bits()) as usize
-    }
-
-    pub(super) fn encode(self, edge: PublishedEdge) -> Result<u64, PublishedValueError> {
-        match edge {
-            PublishedEdge::Local(node) => Ok(u64::from(node.0)),
-            PublishedEdge::Imported { arena, node } if matches!(self, Self::Mixed) => {
-                // Zero in the arena lane denotes a local node. Mixed packing
-                // is enabled only when all import IDs fit with this offset.
-                let arena = u16::try_from(arena.0 + 1)
-                    .map_err(|_| PublishedValueError::Invalid("mixed edge import"))?;
-                Ok(u64::from(node.0) | (u64::from(arena) << u16::BITS))
-            }
-            PublishedEdge::Imported { .. } => {
-                Err(PublishedValueError::Invalid("local edge backing"))
-            }
-        }
-    }
-
-    fn decode(self, lane: u64) -> PublishedEdge {
-        let node = PublishedNodeId((lane as u16).into());
-        if matches!(self, Self::Mixed)
-            && let Some(arena) = ((lane as u32) >> u16::BITS).checked_sub(1)
+    pub(super) fn select(len: usize, imported: usize, import_count: usize) -> Self {
+        if imported == 0 {
+            Self::Local
+        } else if import_count <= u16::MAX as usize
+            && Self::MixedLanes.record_count(len, imported)
+                <= Self::IndexedImports.record_count(len, imported)
         {
-            return PublishedEdge::Imported {
-                arena: PublishedImportId(arena),
-                node,
-            };
+            Self::MixedLanes
+        } else {
+            Self::IndexedImports
         }
-        PublishedEdge::Local(node)
     }
-}
 
-#[test]
-fn packed_lanes_preserve_the_node_and_import_limits() {
-    let node = PublishedNodeId::new(NODE_LIMIT - 1).unwrap();
-    let local = PublishedEdge::Local(node);
-    for layout in [EdgeWordLayout::Local, EdgeWordLayout::Mixed] {
-        assert_eq!(layout.decode(layout.encode(local).unwrap()), local);
+    pub(super) fn record_count(self, len: usize, imported: usize) -> usize {
+        let nodes = len.div_ceil(PackedEdgeWords::LANES);
+        match self {
+            Self::Local => nodes,
+            Self::MixedLanes => len.div_ceil(2),
+            Self::IndexedImports => {
+                nodes
+                    + len.div_ceil(PackedEdgeWords::GROUP)
+                    + imported.div_ceil(PackedEdgeWords::LANES)
+            }
+        }
     }
-    let layout = EdgeWordLayout::Mixed;
-    let imported = PublishedEdge::Imported {
-        arena: PublishedImportId::new(u16::MAX as usize - 1).unwrap(),
-        node,
-    };
-    assert_eq!(layout.decode(layout.encode(imported).unwrap()), imported);
-    assert!(
-        layout
-            .encode(PublishedEdge::Imported {
-                arena: PublishedImportId::new(u16::MAX as usize).unwrap(),
-                node,
-            })
-            .is_err()
-    );
 }
 
 #[derive(Debug, Allocative)]
@@ -81,6 +45,144 @@ pub(super) struct PackedEdgeWords {
     pub(super) words: Box<[u64]>,
     pub(super) len: usize,
     pub(super) layout: EdgeWordLayout,
+}
+
+impl PackedEdgeWords {
+    const LANES: usize = (u64::BITS / u16::BITS) as usize;
+    const GROUP: usize = u32::BITS as usize;
+
+    pub(super) fn pack_checked(
+        edges: &[PublishedEdge],
+        imported: usize,
+        layout: EdgeWordLayout,
+    ) -> Self {
+        const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
+        let len = edges.len();
+        let words = match layout {
+            EdgeWordLayout::Local => edges
+                .chunks(Self::LANES)
+                .map(|chunk| {
+                    let mut word = 0;
+                    for (lane, &edge) in chunk.iter().enumerate() {
+                        let PublishedEdge::Local(node) = edge else {
+                            unreachable!("checked local backing");
+                        };
+                        word |= u64::from(node.0) << (lane as u32 * u16::BITS);
+                    }
+                    word
+                })
+                .collect(),
+            EdgeWordLayout::MixedLanes => edges
+                .chunks(2)
+                .map(|chunk| {
+                    let mut word = 0;
+                    for (lane, &edge) in chunk.iter().enumerate() {
+                        let bits = match edge {
+                            PublishedEdge::Local(node) => node.0,
+                            PublishedEdge::Imported { arena, node } => {
+                                // Zero denotes a local edge. Selection guarantees
+                                // room for the offset on every valid import ID.
+                                node.0 | ((arena.0 + 1) << u16::BITS)
+                            }
+                        };
+                        word |= u64::from(bits) << (lane as u32 * u32::BITS);
+                    }
+                    word
+                })
+                .collect(),
+            EdgeWordLayout::IndexedImports => Self::pack_indexed(edges, imported),
+        };
+        Self { words, len, layout }
+    }
+
+    fn pack_indexed(edges: &[PublishedEdge], imported: usize) -> Box<[u64]> {
+        let len = edges.len();
+        let mut words =
+            vec![0; EdgeWordLayout::IndexedImports.record_count(len, imported)].into_boxed_slice();
+        let (nodes, tail) = words.split_at_mut(len.div_ceil(Self::LANES));
+        let (groups, imports) = tail.split_at_mut(len.div_ceil(Self::GROUP));
+        let mut next_import = 0;
+        for (group, chunk) in edges.chunks(Self::GROUP).enumerate() {
+            let mut mask = 0u32;
+            let first_import = next_import;
+            for (lane, edge) in chunk.iter().enumerate() {
+                let node = match *edge {
+                    PublishedEdge::Local(node) => node,
+                    PublishedEdge::Imported { arena, node } => {
+                        mask |= 1 << lane;
+                        Self::write_lane(imports, next_import, arena.0);
+                        next_import += 1;
+                        node
+                    }
+                };
+                Self::write_lane(nodes, group * Self::GROUP + lane, node.0);
+            }
+            // Prefix and mask resolve any imported edge by rank in its
+            // group. The node and import lanes both retain all 16 bits.
+            groups[group] = ((first_import as u64) << u32::BITS) | u64::from(mask);
+        }
+        debug_assert_eq!(next_import, imported);
+        words
+    }
+
+    fn write_lane(words: &mut [u64], index: usize, lane: u32) {
+        let shift = (index % Self::LANES) as u32 * u16::BITS;
+        words[index / Self::LANES] |= u64::from(lane) << shift;
+    }
+
+    fn read_lane(words: &[u64], index: usize) -> u32 {
+        let shift = (index % Self::LANES) as u32 * u16::BITS;
+        u32::from((words[index / Self::LANES] >> shift) as u16)
+    }
+
+    fn get(&self, index: usize) -> PublishedEdge {
+        if matches!(self.layout, EdgeWordLayout::MixedLanes) {
+            let lane = (self.words[index / 2] >> (index % 2 * u32::BITS as usize)) as u32;
+            let node = PublishedNodeId(u32::from(lane as u16));
+            return match (lane >> u16::BITS).checked_sub(1) {
+                Some(arena) => PublishedEdge::Imported {
+                    arena: PublishedImportId(arena),
+                    node,
+                },
+                None => PublishedEdge::Local(node),
+            };
+        }
+        let node = PublishedNodeId(Self::read_lane(&self.words, index));
+        if matches!(self.layout, EdgeWordLayout::IndexedImports) {
+            let group_start = self.len.div_ceil(Self::LANES);
+            let group = self.words[group_start + index / Self::GROUP];
+            let mask = group as u32;
+            let bit = 1u32 << (index % Self::GROUP);
+            if mask & bit != 0 {
+                let first_import = (group >> u32::BITS) as usize;
+                let rank = (mask & (bit - 1)).count_ones() as usize;
+                let imports = &self.words[group_start + self.len.div_ceil(Self::GROUP)..];
+                return PublishedEdge::Imported {
+                    arena: PublishedImportId(Self::read_lane(imports, first_import + rank)),
+                    node,
+                };
+            }
+        }
+        PublishedEdge::Local(node)
+    }
+}
+
+#[test]
+fn packed_lanes_preserve_the_full_ids_and_import_rank_across_groups() {
+    let node = PublishedNodeId::new(NODE_LIMIT - 1).unwrap();
+    let local = PublishedEdge::Local(node);
+    let mut edges = [local; 78];
+    for (index, arena) in [(0, 0), (31, 1), (32, 2), (33, 3), (74, NODE_LIMIT - 1)] {
+        edges[index] = PublishedEdge::Imported {
+            arena: PublishedImportId::new(arena).unwrap(),
+            node,
+        };
+    }
+    let layout = EdgeWordLayout::select(edges.len(), 5, NODE_LIMIT);
+    assert!(matches!(layout, EdgeWordLayout::IndexedImports));
+    let packed = PackedEdgeWords::pack_checked(&edges, 5, layout);
+    assert_eq!(packed.words.len(), 25);
+    assert!((0..edges.len()).map(|index| packed.get(index)).eq(edges));
 }
 
 #[derive(Debug, Allocative)]
@@ -154,13 +256,9 @@ impl<'a> PublishedEdges<'a> {
             EdgeStorage::Stored(edges) => edges.get(index).copied(),
             EdgeStorage::Inline { bits, len } => (index < *len)
                 .then(|| PublishedEdge::Local(PublishedEdgeRange::inline_node(*bits, index))),
-            EdgeStorage::Packed { edges, span } => (index < span.len()).then(|| {
-                let index = span.start + index;
-                let lanes = edges.layout.lanes();
-                let word = edges.words[index / lanes];
-                let shift = (index % lanes) as u32 * edges.layout.lane_bits();
-                edges.layout.decode(word >> shift)
-            }),
+            EdgeStorage::Packed { edges, span } => {
+                (index < span.len()).then(|| edges.get(span.start + index))
+            }
         }
     }
 

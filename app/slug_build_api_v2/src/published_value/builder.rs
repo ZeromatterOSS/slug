@@ -21,7 +21,7 @@ pub struct PublishedValueArenaBuilder {
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
-    has_imported_backing_edges: bool,
+    imported_backing_edges: usize,
     depset_inputs: Vec<u64>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
@@ -379,10 +379,10 @@ impl PublishedValueArenaBuilder {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("edges"));
         }
-        let mut imported = false;
+        let mut imported = 0;
         for edge in edges {
             self.check_edge(*edge)?;
-            imported |= matches!(edge, PublishedEdge::Imported { .. });
+            imported += usize::from(matches!(edge, PublishedEdge::Imported { .. }));
         }
         self.charge_bytes(
             edges
@@ -395,7 +395,7 @@ impl PublishedValueArenaBuilder {
             len: edges.len() as u32,
         };
         self.edges.extend_from_slice(edges);
-        self.has_imported_backing_edges |= imported;
+        self.imported_backing_edges += imported;
         Ok(range)
     }
 
@@ -403,17 +403,9 @@ impl PublishedValueArenaBuilder {
         if !self.pack_edge_backing {
             return Ok(None);
         }
-        let layout = if self.has_imported_backing_edges {
-            if self.imports.len() > u16::MAX as usize {
-                return Ok(None);
-            }
-            EdgeWordLayout::Mixed
-        } else {
-            EdgeWordLayout::Local
-        };
-        let lanes = layout.lanes();
         let len = self.edges.len();
-        let records = len.div_ceil(lanes);
+        let layout = EdgeWordLayout::select(len, self.imported_backing_edges, self.imports.len());
+        let records = layout.record_count(len, self.imported_backing_edges);
         let bytes = records * std::mem::size_of::<u64>();
         if records >= len
             || records > NODE_LIMIT - self.charged_visits()
@@ -423,22 +415,15 @@ impl PublishedValueArenaBuilder {
         }
         // Both arrays remain covered by the live ledger until validation ends.
         self.charge_bytes(bytes)?;
-        let mut words = Vec::with_capacity(records);
-        for start in (0..len).step_by(lanes) {
+        for _ in 0..records {
             self.charge_visit()?;
-            let end = (start + lanes).min(len);
-            let mut word = 0u64;
-            for (lane, &edge) in self.edges[start..end].iter().enumerate() {
-                word |= layout.encode(edge)? << (lane as u32 * layout.lane_bits());
-            }
-            words.push(word);
         }
         self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
-        Ok(Some(PackedEdgeWords {
-            words: words.into_boxed_slice(),
-            len,
+        Ok(Some(PackedEdgeWords::pack_checked(
+            &self.edges,
+            self.imported_backing_edges,
             layout,
-        }))
+        )))
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
