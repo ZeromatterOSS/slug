@@ -382,3 +382,70 @@ fn source_artifact_labels_share_the_actual_backing_across_seals_and_imports() {
         );
     }
 }
+
+#[test]
+fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
+    use crate::AnalysisDepsetGraphInput;
+    use crate::AnalysisDepsetGraphNode;
+    use crate::AnalysisDepsetGraphRow;
+    use crate::AnalysisDepsetOccurrence;
+
+    let label = CanonicalLabel::parse("@@//pkg:tool").unwrap();
+    let label_visits = super::super::super::native::label_visits(&label) as usize;
+    let files = FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(
+        label.clone(),
+    ));
+    let file = files.executable_file().unwrap();
+    let distinct_file = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+
+    let mut a = PublishedValueArenaBuilder::new();
+    let hidden = a.files_to_run_atom_borrowed(&files).unwrap();
+    let body = files.files().file_body_visits() as usize;
+    assert!(body > label_visits);
+    hidden_files(&mut a, hidden.clone());
+    hidden_files(&mut a, hidden);
+    let visible = a.native_atom_borrowed(file).unwrap();
+    row(&mut a, PublishedNode::Native(visible));
+    let a = finish(a).unwrap();
+    assert_eq!(
+        a.shape().visits + body + label_visits,
+        a.0.local_shape.visits
+    );
+
+    let mut b = PublishedValueArenaBuilder::new();
+    let graph_row = |depth, successors| {
+        AnalysisDepsetGraphNode::new(
+            AnalysisDepsetOccurrence::new(),
+            DepsetOrder::Default,
+            depth,
+            AnalysisDepsetGraphRow::Successors(successors),
+        )
+    };
+    let roots = AnalysisDepset::from_local_graph(vec![
+        graph_row(1, vec![AnalysisDepsetGraphInput::Direct(file.clone())]),
+        graph_row(0, vec![]),
+    ])
+    .unwrap();
+    assert!(roots[0].shares_store_with(&roots[1]));
+    assert!(roots[1].is_empty());
+    for root in &roots {
+        let store = b.depset_atom_borrowed(root).unwrap();
+        row(&mut b, PublishedNode::Native(store));
+    }
+    let graph_body = roots[0].file_body_visits() as usize;
+    let visible = b.native_atom_borrowed(&distinct_file).unwrap();
+    row(&mut b, PublishedNode::Native(visible));
+    let b = finish(b).unwrap();
+    assert_eq!(b.shape().visits + graph_body, b.0.local_shape.visits);
+
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.import(first.clone()).unwrap();
+        importer.import(second.clone()).unwrap();
+        let raw = a.0.local_shape.visits + b.0.local_shape.visits;
+        assert_eq!(
+            importer.cached_import_visits(),
+            Some(raw - body - graph_body - 2 * label_visits)
+        );
+    }
+}

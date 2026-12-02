@@ -1,4 +1,6 @@
 //! Share successful closed file-store proofs during one publication draft.
+use super::row_backing_accounting::RowBacking;
+use super::row_backing_accounting::RowBackingKind;
 use super::*;
 use crate::AnalysisDepset;
 use crate::DepsetStorageCharge;
@@ -41,6 +43,28 @@ impl FileStore<'_> {
             Self::Symlinks(symlinks) => symlinks.file_body_visits(),
             Self::Names(names) => names.file_body_visits(),
         }
+    }
+
+    pub(super) fn backings(
+        self,
+        visits: u32,
+    ) -> Result<impl Iterator<Item = RowBacking>, PublishedValueError> {
+        // The full audit covers physical stores regardless of the logical
+        // root. Only partition a leaf selected by the allocation itself.
+        let leaf = match self {
+            Self::Files(files) => files.sole_local_leaf(),
+            _ => None,
+        };
+        let artifacts = match leaf {
+            Some(file) => RowBacking::artifact(file)?,
+            None => [None, None],
+        };
+        let leaf_visits = artifacts.iter().flatten().map(|row| row.body.visits).sum();
+        let body = visits
+            .checked_sub(leaf_visits)
+            .ok_or(PublishedValueError::Invalid("file store leaf backing"))?;
+        let store = RowBacking::new(self.identity(), RowBackingKind::FileStore, body);
+        Ok(std::iter::once(store).chain(artifacts.into_iter().flatten()))
     }
 
     fn certify_body_visits(self, visits: u32) -> bool {
@@ -112,8 +136,8 @@ pub(super) struct AuditedFileStore {
 }
 
 impl AuditedFileStore {
-    pub(super) fn backing(&self) -> (usize, usize) {
-        (self.guard.store().identity(), self.visits as usize)
+    pub(super) fn backings(&self) -> Result<impl Iterator<Item = RowBacking>, PublishedValueError> {
+        self.guard.store().backings(self.visits)
     }
 }
 

@@ -94,9 +94,12 @@ Borrowing effective filenames from provenance clears that source table.
 The refused 67-row mapping matched 10 admitted Loading mappings and 96
 callable references. Sharing selected routes' ordered arrays clears the
 mapping refusal. The next import reaches 131,895 against 131,072 at 25.63 s
-on the original O3 retry and 26.02 s diagnostically. A 27-arena census finds
-485 repeated identity rows in equal callable authorities. File and FilesToRun
-certificates carry 28,357 and 12,971 raw facts. `CrateInfo` comparison remains open.
+on the original O3 retry and 26.02 s diagnostically. The 27-arena census
+finds 1,156 singleton executables. Sharing their exact artifact bodies across
+file stores and standalone rows clears that import. At 25.92 s on the original
+O3 clock, the pinned query reaches the `toml_edit` configured owner and
+refuses 174,276 retained visits against 131,072. The input-validity certificate
+contributes 42,559 visits. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

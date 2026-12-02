@@ -27,8 +27,8 @@ impl AuditedOwnerBackings {
             .map(|entries| (identity(entries), entries.len() * VISITS_PER_ENTRY))
     }
 
-    pub(super) fn file_stores(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.files.iter().map(AuditedFileStore::backing)
+    pub(super) fn file_stores(&self) -> &[AuditedFileStore] {
+        &self.files
     }
 }
 
@@ -216,7 +216,7 @@ mod tests {
         };
         let shared = files();
         let first = owner(shared.clone(), vec![]);
-        let visits = first.backings().file_stores().next().unwrap().1;
+        let visits = first.backings().visits;
         let repeated = owner(shared.clone(), vec![first.clone()]);
         let distinct = owner(files(), vec![first.clone()]);
         assert_eq!(
@@ -229,14 +229,23 @@ mod tests {
             visits
         );
 
+        let file = shared.singleton_value().unwrap();
+        let (_, label) = file.source_artifact_backing().unwrap();
+        let label_visits = super::super::super::native::label_visits(label) as usize;
+        let install = |draft: &mut PublishedValueArenaBuilder, atom| {
+            let id = draft.reserve().unwrap();
+            draft.set_node(id, PublishedNode::Native(atom)).unwrap();
+            draft
+                .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+                .unwrap();
+        };
+        let finish = super::super::import_accounting::tests::finish;
         let mut producer = PublishedValueArenaBuilder::new();
-        let id = producer.reserve().unwrap();
         let atom = producer.depset_atom_borrowed(&shared).unwrap();
-        producer.set_node(id, PublishedNode::Native(atom)).unwrap();
-        producer
-            .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
-            .unwrap();
-        let arena = super::super::import_accounting::tests::finish(producer).unwrap();
+        install(&mut producer, atom);
+        let atom = producer.native_atom_borrowed(file).unwrap();
+        install(&mut producer, atom);
+        let arena = finish(producer).unwrap();
         let raw = first.intrinsic_shape().visits + arena.0.local_shape.visits;
         for owner_first in [true, false] {
             let mut consumer = PublishedValueArenaBuilder::new();
@@ -247,8 +256,21 @@ mod tests {
                 consumer.import(arena.clone()).unwrap();
                 consumer.audit_owner_shape(&first).unwrap();
             }
-            assert_eq!(consumer.checked_cached_visits(), Some(raw - visits));
+            assert_eq!(
+                consumer.checked_cached_visits(),
+                Some(raw - visits - label_visits)
+            );
         }
+
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.audit_owner_shape(&first).unwrap();
+        let atom = draft.native_atom_borrowed(file).unwrap();
+        install(&mut draft, atom);
+        let local = finish(draft).unwrap();
+        assert_eq!(
+            local.shape().visits + label_visits,
+            first.intrinsic_shape().visits + local.0.local_shape.visits
+        );
     }
 
     #[test]

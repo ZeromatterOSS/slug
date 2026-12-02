@@ -4,6 +4,7 @@ use std::mem::size_of;
 use super::owner_file_stores::FileStore;
 use super::*;
 use crate::AnalysisArtifact;
+use crate::AnalysisValue;
 use crate::AnalysisValueKind;
 use crate::FilesToRunProvider;
 use crate::ProviderValue;
@@ -15,7 +16,7 @@ pub(super) struct LocalRowBackings {
     proofs: RowBackings,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, allocative::Allocative)]
 pub(super) enum RowBackingKind {
     FileStore,
     ArtifactOwner,
@@ -56,6 +57,51 @@ impl RowBackings {
     }
 }
 
+impl RowBacking {
+    pub(super) fn new(key: usize, kind: RowBackingKind, visits: u32) -> Self {
+        Self {
+            key,
+            body: RowBackingBody { kind, visits },
+        }
+    }
+
+    pub(super) fn artifact(
+        value: &AnalysisValue,
+    ) -> Result<[Option<Self>; 2], PublishedValueError> {
+        use super::super::native::configured_key_label_visits;
+        use super::super::native::label_visits;
+
+        match value.kind() {
+            AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok([
+                Some(Self::new(
+                    owner.storage_identity(),
+                    RowBackingKind::ArtifactOwner,
+                    configured_key_label_visits(owner),
+                )),
+                Some(Self::new(
+                    output.storage_identity(),
+                    RowBackingKind::ArtifactOutput,
+                    1,
+                )),
+            ]),
+            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
+                let (key, label) = value
+                    .source_artifact_backing()
+                    .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
+                Ok([
+                    Some(Self::new(
+                        key,
+                        RowBackingKind::SourceArtifact,
+                        label_visits(label),
+                    )),
+                    None,
+                ])
+            }
+            _ => Ok([None, None]),
+        }
+    }
+}
+
 impl PublishedValueArenaBuilder {
     pub(super) fn index_row_backings(
         &mut self,
@@ -69,31 +115,11 @@ impl PublishedValueArenaBuilder {
                 AnalysisValueKind::Runfiles(runfiles) if !runfiles.uses_canonical_empty() => {
                     self.index_runfiles(runfiles.retained())?
                 }
-                AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => {
-                    self.charge_visit()?;
-                    self.index_row_backing(
-                        owner.storage_identity(),
-                        RowBackingKind::ArtifactOwner,
-                        super::super::native::configured_key_label_visits(owner),
-                    )?;
-                    self.charge_visit()?;
-                    self.index_row_backing(
-                        output.storage_identity(),
-                        RowBackingKind::ArtifactOutput,
-                        1,
-                    )?;
-                }
-                AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
-                    self.charge_visit()?;
-                    let (key, label) = atom
-                        .value()
-                        .source_artifact_backing()
-                        .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
-                    self.index_row_backing(
-                        key,
-                        RowBackingKind::SourceArtifact,
-                        super::super::native::label_visits(label),
-                    )?;
+                AnalysisValueKind::Artifact(_) => {
+                    for backing in RowBacking::artifact(atom.value())?.into_iter().flatten() {
+                        self.charge_visit()?;
+                        self.index_row_backing(backing)?;
+                    }
                 }
                 _ => {}
             },
@@ -163,19 +189,20 @@ impl PublishedValueArenaBuilder {
     fn index_file_store(&mut self, store: FileStore<'_>) -> Result<(), PublishedValueError> {
         self.charge_visit()?;
         let visits = store.body_visits();
-        if visits == 0 {
-            return Ok(());
+        if visits != 0 {
+            for backing in store.backings(visits)? {
+                if backing.body.kind != RowBackingKind::FileStore {
+                    self.charge_visit()?;
+                }
+                self.index_row_backing(backing)?;
+            }
         }
-        self.index_row_backing(store.identity(), RowBackingKind::FileStore, visits)
+        Ok(())
     }
 
-    fn index_row_backing(
-        &mut self,
-        key: usize,
-        kind: RowBackingKind,
-        visits: u32,
-    ) -> Result<(), PublishedValueError> {
-        let body = RowBackingBody { kind, visits };
+    fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
+        let RowBacking { key, body } = row;
+        let RowBackingBody { kind, visits } = body;
         let local = &mut self.local_row_backings;
         if let Some(&index) = local.index.get(&key) {
             let list = local.proofs.list_mut(kind);
@@ -216,10 +243,7 @@ impl PublishedValueArenaBuilder {
                 .list_mut(kind)
                 .reserve_exact(next - capacity);
         }
-        self.local_row_backings
-            .proofs
-            .list_mut(kind)
-            .push(RowBacking { key, body });
+        self.local_row_backings.proofs.list_mut(kind).push(row);
         self.local_row_backings.index.insert(key, index);
         Ok(())
     }

@@ -154,11 +154,11 @@ artifact rows share the exact configured owner label records and action output
 path. The strict root artifact audit admits fixed label fields together and
 carries their full retained counts. Starlark `File` keeps its native artifact
 handle through materialization and lowering. The builder appends dense backing
-records during row installation. Local seals merge artifact records only when
-the closure has imports. Configured targets reconstruct file-backed DefaultInfo
-from the provider view when it holds the exact file node and support, the same
-executable and the canonical empty runfiles. Replay compares the native
-occurrences and the complete provider view. Starlark and native runfiles
+records during row installation. Local seals merge artifact records when the
+closure has imports or configured owners. Configured targets reconstruct
+file-backed DefaultInfo from a provider view with the exact file node and
+support, the same executable and the canonical empty runfiles. Replay compares
+the native occurrences and complete provider view. Starlark and native runfiles
 wrappers keep their own occurrence and use one tag for the canonical empty
 body. Its containment depth stays checked. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
@@ -186,7 +186,9 @@ pays backing bytes once per guarded store and charges each wrapper separately.
 Closed stores cache their strict body count. Each arena seals a dense index
 of distinct stores guarded by its provider, depset and runfiles rows.
 Completion, import admission and seal share those bodies across owners and
-arenas. Each wrapper and reference retains its own facts.
+arenas. When a store has one local leaf, both routes split its artifact backing
+from the store certificate so a standalone File can share it. The partition
+depends on the allocation. Each wrapper and reference retains its own facts.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

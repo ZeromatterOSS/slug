@@ -1232,6 +1232,10 @@ impl AnalysisDepset {
         self.0.file_body_visits()
     }
 
+    pub(crate) fn sole_local_leaf(&self) -> Option<&AnalysisValue> {
+        self.0.sole_local_leaf()
+    }
+
     pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {
         self.0.certify_file_body_visits(visits)
     }

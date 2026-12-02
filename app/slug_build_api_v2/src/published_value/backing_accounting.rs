@@ -1,4 +1,5 @@
 //! Compose exact immutable backings guarded by owners and published rows.
+use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
 use super::*;
@@ -7,13 +8,21 @@ use super::*;
 enum Backing {
     Mapping(usize),
     FeatureModel(usize),
-    FileStore(usize),
-    ArtifactOwner(usize),
-    ArtifactOutput(usize),
-    SourceArtifact(usize),
+    Row(RowBackingKind, usize),
     NameTable(usize),
     OwnerRunfiles(usize),
-    OwnerFileStore(usize),
+}
+
+#[derive(Clone, Copy)]
+enum BackingRoute {
+    Arena,
+    Owner,
+}
+
+impl From<&RowBacking> for Backing {
+    fn from(row: &RowBacking) -> Self {
+        Self::Row(row.body.kind, row.key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,16 +56,21 @@ impl SharedBackingReuse {
             .ok_or(PublishedValueError::Invalid("shared mapping byte proof"))
     }
 
-    fn repeat(&mut self, backing: Backing, facts: usize) -> Result<(), PublishedValueError> {
-        let repeated = match backing {
-            Backing::Mapping(_) => &mut self.mapping_rows,
-            Backing::FeatureModel(_) => &mut self.feature_visits,
-            Backing::FileStore(_)
-            | Backing::ArtifactOwner(_)
-            | Backing::ArtifactOutput(_)
-            | Backing::SourceArtifact(_) => &mut self.row_backing_visits,
-            Backing::NameTable(_) => &mut self.name_visits,
-            Backing::OwnerRunfiles(_) | Backing::OwnerFileStore(_) => &mut self.owner_body_visits,
+    fn repeat(
+        &mut self,
+        backing: Backing,
+        facts: usize,
+        route: BackingRoute,
+    ) -> Result<(), PublishedValueError> {
+        let repeated = match (route, backing) {
+            (BackingRoute::Owner, _) => &mut self.owner_body_visits,
+            (_, Backing::Mapping(_)) => &mut self.mapping_rows,
+            (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
+            (_, Backing::Row(..)) => &mut self.row_backing_visits,
+            (_, Backing::NameTable(_)) => &mut self.name_visits,
+            (_, Backing::OwnerRunfiles(_)) => {
+                return Err(PublishedValueError::Invalid("owner runfiles backing route"));
+            }
         };
         *repeated = repeated
             .checked_add(facts)
@@ -103,11 +117,25 @@ impl PublishedValueArenaBuilder {
             let mut shared = self.retained_backings.imported;
             for (key, visits) in backings.runfiles_mappings() {
                 self.charge_visit()?;
-                self.admit_backing(&mut shared, Backing::OwnerRunfiles(key), visits, 0)?;
+                self.admit_backing(
+                    &mut shared,
+                    Backing::OwnerRunfiles(key),
+                    visits,
+                    0,
+                    BackingRoute::Owner,
+                )?;
             }
-            for (key, visits) in backings.file_stores() {
-                self.charge_visit()?;
-                self.admit_backing(&mut shared, Backing::OwnerFileStore(key), visits, 0)?;
+            for store in backings.file_stores() {
+                for row in store.backings()? {
+                    self.charge_visit()?;
+                    self.admit_backing(
+                        &mut shared,
+                        Backing::from(&row),
+                        row.body.visits as usize,
+                        0,
+                        BackingRoute::Owner,
+                    )?;
+                }
             }
             self.retained_backings.imported = shared;
             Ok(())
@@ -150,13 +178,19 @@ impl PublishedValueArenaBuilder {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
                     .ok_or(PublishedValueError::Invalid("import name backing proof"))?;
-                self.admit_backing(&mut shared, Backing::NameTable(key), facts, 0)?;
+                self.admit_backing(
+                    &mut shared,
+                    Backing::NameTable(key),
+                    facts,
+                    0,
+                    BackingRoute::Arena,
+                )?;
             }
             for id in &arena.0.feature_atoms {
                 self.charge_visit()?;
                 let (backing, facts) = feature_backing(arena.node(*id)?)?;
                 self.charge_visit()?;
-                self.admit_backing(&mut shared, backing, facts, 0)?;
+                self.admit_backing(&mut shared, backing, facts, 0, BackingRoute::Arena)?;
             }
             Ok(shared)
         })();
@@ -193,15 +227,22 @@ impl PublishedValueArenaBuilder {
             }
         }
         let source_body_paid = source_body_paid.into_boxed_slice();
-        // Local artifact repetitions were counted during row installation.
-        // Artifact records can meet another backing only through an import.
-        self.count_row_backing_reuse(row_backings, self.import_visits != 0, &mut shared)?;
+        // Row installation accounted for repetitions within this arena.
+        // Its artifacts can also share backings with an imported store or owner.
+        let include_artifacts = self.import_visits != 0 || self.owner_payload.visits != 0;
+        self.count_row_backing_reuse(row_backings, include_artifacts, &mut shared)?;
         if self.import_visits != 0 {
             for id in name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(self.node(*id)?)
                     .ok_or(PublishedValueError::Invalid("local name backing proof"))?;
-                self.admit_backing(&mut shared, Backing::NameTable(key), facts, 0)?;
+                self.admit_backing(
+                    &mut shared,
+                    Backing::NameTable(key),
+                    facts,
+                    0,
+                    BackingRoute::Arena,
+                )?;
             }
         }
         if self.feature_atoms.len() <= 1 && self.import_visits == 0 {
@@ -213,7 +254,7 @@ impl PublishedValueArenaBuilder {
                 self.charge_visit()?;
                 let (backing, facts) = feature_backing(self.node(*id)?)?;
                 self.charge_visit()?;
-                self.admit_backing(&mut shared, backing, facts, 0)?;
+                self.admit_backing(&mut shared, backing, facts, 0, BackingRoute::Arena)?;
             }
             Ok((shared, source_body_paid))
         })();
@@ -237,7 +278,7 @@ impl PublishedValueArenaBuilder {
             } else {
                 0
             };
-            self.admit_backing(shared, backing, mapping.len(), bytes)?;
+            self.admit_backing(shared, backing, mapping.len(), bytes, BackingRoute::Arena)?;
         }
         Ok(())
     }
@@ -263,13 +304,13 @@ impl PublishedValueArenaBuilder {
         };
         for row in rows.files.iter().chain(artifacts) {
             self.charge_visit()?;
-            let backing = match row.body.kind {
-                RowBackingKind::FileStore => Backing::FileStore(row.key),
-                RowBackingKind::ArtifactOwner => Backing::ArtifactOwner(row.key),
-                RowBackingKind::ArtifactOutput => Backing::ArtifactOutput(row.key),
-                RowBackingKind::SourceArtifact => Backing::SourceArtifact(row.key),
-            };
-            self.admit_backing(shared, backing, row.body.visits as usize, 0)?;
+            self.admit_backing(
+                shared,
+                Backing::from(row),
+                row.body.visits as usize,
+                0,
+                BackingRoute::Arena,
+            )?;
         }
         Ok(())
     }
@@ -280,17 +321,12 @@ impl PublishedValueArenaBuilder {
         backing: Backing,
         facts: usize,
         mapping_bytes: usize,
+        route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
         if facts == 0 {
             return Ok(());
         }
-        // Owners and arenas can hold the same certified file store. The
-        // occurrence's route selects which raw contribution to deduct from.
-        let key = match backing {
-            Backing::OwnerFileStore(id) => Backing::FileStore(id),
-            backing => backing,
-        };
-        if let Some(prior) = self.retained_backings.seen.get_mut(&key) {
+        if let Some(prior) = self.retained_backings.seen.get_mut(&backing) {
             if prior.visits as usize != facts {
                 return Err(PublishedValueError::Invalid("shared backing visit proof"));
             }
@@ -302,7 +338,7 @@ impl PublishedValueArenaBuilder {
             } else {
                 prior.mapping_paid = mapping_bytes != 0;
             }
-            return shared.repeat(backing, facts);
+            return shared.repeat(backing, facts, route);
         }
 
         self.charge_visit()?;
@@ -317,7 +353,7 @@ impl PublishedValueArenaBuilder {
             self.retained_backings.seen.reserve(1);
         }
         self.retained_backings.seen.insert(
-            key,
+            backing,
             BackingProof {
                 visits: u32::try_from(facts)
                     .map_err(|_| PublishedValueError::Limit("shared backing visits"))?,

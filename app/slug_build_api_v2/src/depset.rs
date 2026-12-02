@@ -711,6 +711,14 @@ impl<T, M> Depset<T, M> {
         self.store.file_body_visits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// A leaf of the backing allocation, independent of the chosen root.
+    pub(crate) fn sole_local_leaf(&self) -> Option<&T> {
+        match self.store.leaves.as_ref() {
+            [leaf] => Some(leaf),
+            _ => None,
+        }
+    }
+
     pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         match self.store.file_body_visits.compare_exchange(0, visits, Relaxed, Relaxed) {
