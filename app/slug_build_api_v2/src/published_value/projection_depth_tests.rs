@@ -1,12 +1,12 @@
 use super::*;
 
 fn validate(
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
-    let layout = count_layout(rows.iter().map(Ok), edges, depset_inputs)?;
+    let layout = draft_layout(rows, edges, depset_inputs)?;
     let mut incoming = vec![0; rows.len()];
     let adjacency = adjacency(layout, rows, edges, depset_inputs, imports, &mut incoming)?;
     validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
@@ -54,18 +54,21 @@ fn depset(inputs: &mut Vec<u64>, depth: usize, input: PublishedDepsetInput) -> P
         successors: PublishedDepsetRange::stored(start, 1),
     })
 }
-fn list(rows: &mut Vec<PublishedNode>, edges: &mut Vec<PublishedEdge>, child: usize) {
+fn list(rows: &mut Vec<Option<PublishedNode>>, edges: &mut Vec<PublishedEdge>, child: usize) {
     let start = edges.len() as u32;
     edges.push(local(child));
-    rows.push(PublishedNode::List(PublishedEdgeRange { start, len: 1 }));
+    rows.push(Some(PublishedNode::List(PublishedEdgeRange {
+        start,
+        len: 1,
+    })));
 }
-fn chain(depth: usize) -> (Vec<PublishedNode>, Vec<u64>) {
+fn chain(depth: usize) -> (Vec<Option<PublishedNode>>, Vec<u64>) {
     // Root-first numbering forces the full typed chain onto the explicit
     // traversal stack; completed bottom-up memo entries cannot mask recursion.
     let mut rows = Vec::new();
     let mut inputs = Vec::new();
     for index in 0..depth {
-        rows.push(depset(
+        rows.push(Some(depset(
             &mut inputs,
             depth - index,
             if index + 1 == depth {
@@ -73,9 +76,9 @@ fn chain(depth: usize) -> (Vec<PublishedNode>, Vec<u64>) {
             } else {
                 PublishedDepsetInput::transitive(local(index + 1))
             },
-        ));
+        )));
     }
-    rows.push(empty());
+    rows.push(Some(empty()));
     (rows, inputs)
 }
 
@@ -107,28 +110,40 @@ fn typed_transitive_depth_is_iterative_and_keeps_ordinary_payload_height() {
 fn typed_zero_weight_edges_validate_class_and_detect_active_cycles() {
     let mut inputs = Vec::new();
     let cyclic = vec![
-        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(1))),
-        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(0))),
+        Some(depset(
+            &mut inputs,
+            1,
+            PublishedDepsetInput::transitive(local(1)),
+        )),
+        Some(depset(
+            &mut inputs,
+            1,
+            PublishedDepsetInput::transitive(local(0)),
+        )),
     ];
     assert_eq!(
         validate(&cyclic, &[], &inputs, &[]),
         Err(PublishedValueError::Unsupported("cyclic native projection"))
     );
     let wrong_class = vec![
-        empty(),
-        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(0))),
+        Some(empty()),
+        Some(depset(
+            &mut inputs,
+            1,
+            PublishedDepsetInput::transitive(local(0)),
+        )),
     ];
     assert_eq!(
         validate(&wrong_class, &[], &inputs, &[]),
         Err(PublishedValueError::Invalid("transitive depset"))
     );
     let too_deep = vec![
-        empty(),
-        depset(
+        Some(empty()),
+        Some(depset(
             &mut inputs,
             crate::depset::MAX_DEPTH + 1,
             PublishedDepsetInput::direct(local(0)),
-        ),
+        )),
     ];
     assert_eq!(
         validate(&too_deep, &[], &inputs, &[]),
@@ -180,7 +195,10 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
             arena: PublishedImportId::new(0).unwrap(),
             node: top,
         };
-        let rows = [PublishedNode::List(PublishedEdgeRange { start: 0, len: 1 })];
+        let rows = [Some(PublishedNode::List(PublishedEdgeRange {
+            start: 0,
+            len: 1,
+        }))];
         assert_eq!(validate(&rows, &[imported], &[], &[prior]), expected);
     }
     assert!(scratch_bytes(usize::MAX, 0).is_none());
@@ -221,9 +239,9 @@ fn expanded_adjacency_forecast_counts_shared_range_references_before_growth() {
 fn compact_adjacency_refuses_growth_beyond_the_counted_layout() {
     let range = PublishedEdgeRange { start: 0, len: 1 };
     let rows = [
-        empty(),
-        PublishedNode::List(range),
-        PublishedNode::List(range),
+        Some(empty()),
+        Some(PublishedNode::List(range)),
+        Some(PublishedNode::List(range)),
     ];
     let edges = [local(0)];
     let layout = ProjectionLayout {

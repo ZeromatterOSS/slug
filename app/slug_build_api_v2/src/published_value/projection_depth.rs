@@ -37,28 +37,13 @@ pub(in crate::published_value) fn draft_layout(
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
 ) -> Result<ProjectionLayout, PublishedValueError> {
-    count_layout(
-        rows.iter().map(|row| {
-            row.as_ref()
-                .ok_or(PublishedValueError::Invalid("incomplete row"))
-        }),
-        edges,
-        depset_inputs,
-    )
-}
-
-fn count_layout<'a>(
-    rows: impl ExactSizeIterator<Item = Result<&'a PublishedNode, PublishedValueError>>,
-    edges: &[PublishedEdge],
-    depset_inputs: &[u64],
-) -> Result<ProjectionLayout, PublishedValueError> {
     // Several rows may reuse one stored range. Count actual containment
     // references before allocating expanded adjacency, rather than assuming
     // that the stored-edge array bounds its multiplicity.
     let count = rows.len();
     let mut references = 0usize;
     for row in rows {
-        visit_edges(row?, edges, depset_inputs, true, |_| {
+        visit_edges(present(row)?, edges, depset_inputs, true, |_| {
             references = references
                 .checked_add(1)
                 .filter(|n| *n <= EDGE_LIMIT)
@@ -71,15 +56,21 @@ fn count_layout<'a>(
         references,
     })
 }
+fn present(row: &Option<PublishedNode>) -> Result<&PublishedNode, PublishedValueError> {
+    row.as_ref()
+        .ok_or(PublishedValueError::Invalid("incomplete row"))
+}
+
 fn resolve<'a>(
     edge: PublishedEdge,
-    rows: &'a [PublishedNode],
+    rows: &'a [Option<PublishedNode>],
     imports: &'a [PublishedValueArena],
 ) -> Result<&'a PublishedNode, PublishedValueError> {
     match edge {
-        PublishedEdge::Local(id) => rows
-            .get(id.index())
-            .ok_or(PublishedValueError::Invalid("node")),
+        PublishedEdge::Local(id) => present(
+            rows.get(id.index())
+                .ok_or(PublishedValueError::Invalid("node"))?,
+        ),
         PublishedEdge::Imported { arena, node } => imports
             .get(arena.index())
             .ok_or(PublishedValueError::Invalid("import"))?
@@ -88,7 +79,7 @@ fn resolve<'a>(
 }
 fn weighted_edges(
     row: &PublishedNode,
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
@@ -136,7 +127,7 @@ impl ProjectionAdjacency {
 
 pub(super) fn adjacency(
     layout: ProjectionLayout,
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
@@ -150,7 +141,7 @@ pub(super) fn adjacency(
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0);
     for row in rows {
-        weighted_edges(row, rows, edges, depset_inputs, imports, |edge| {
+        weighted_edges(present(row)?, rows, edges, depset_inputs, imports, |edge| {
             if adjacency.len() == layout.references {
                 return Err(PublishedValueError::Invalid("projection reference count"));
             }
@@ -180,7 +171,7 @@ use native::base;
 /// accounts for every enclosing path before applying the row's native height.
 /// The observer receives a row boundary followed by its checked local edges.
 pub(in crate::published_value) fn validate_ordered(
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     adjacency: &ProjectionAdjacency,
     imports: &[PublishedValueArena],
     mut incoming: Vec<u32>,
@@ -203,7 +194,7 @@ pub(in crate::published_value) fn validate_ordered(
         next += 1;
         observe(node, None)?;
         let arrival = usize::from(heights[node.index()]);
-        let local = arrival + base(&rows[node.index()])?;
+        let local = arrival + base(present(&rows[node.index()])?)?;
         if local > DEPTH_LIMIT {
             return Err(PublishedValueError::Limit("projection depth"));
         }

@@ -909,18 +909,18 @@ impl PublishedValueArenaBuilder {
                 self.retained_fact_refusal(local_facts, work, shared.mapping_rows, checked_total)
             })?;
         intrinsic_shape.visits = local_facts.total;
+        let (intrinsic_depth, complete_depth) = projection::validate_complete(
+            depth,
+            &self.rows,
+            &self.edges,
+            &self.depset_inputs,
+            &self.imports,
+        )?;
         let rows = self
             .rows
             .into_iter()
             .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
             .collect::<Result<Box<[_]>, _>>()?;
-        let (intrinsic_depth, complete_depth) = projection::validate_complete(
-            depth,
-            &rows,
-            &self.edges,
-            &self.depset_inputs,
-            &self.imports,
-        )?;
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
         complete_shape.depth = complete_shape.depth.max(complete_depth);
         // Host maps dropped at producer finish, and validators above returned

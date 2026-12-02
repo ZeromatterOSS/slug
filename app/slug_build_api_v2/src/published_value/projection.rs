@@ -262,7 +262,7 @@ fn parameter_bytes(p: &[PublishedParameter]) -> usize {
 }
 pub(super) fn validate_complete(
     layout: ProjectionLayout,
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
@@ -274,7 +274,7 @@ pub(super) fn validate_complete(
 
 pub(super) fn checked_adjacency(
     layout: ProjectionLayout,
-    rows: &[PublishedNode],
+    rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
@@ -284,6 +284,7 @@ pub(super) fn checked_adjacency(
         match e {
             PublishedEdge::Local(n) => rows
                 .get(n.index())
+                .and_then(Option::as_ref)
                 .ok_or(PublishedValueError::Invalid("node")),
             PublishedEdge::Imported { arena, node } => imports
                 .get(arena.index())
@@ -292,7 +293,7 @@ pub(super) fn checked_adjacency(
         }
     };
     for row in rows {
-        if let PublishedNode::RawProviderConstructor { provider, .. } = row {
+        if let Some(PublishedNode::RawProviderConstructor { provider, .. }) = row {
             if !matches!(resolve(*provider)?, PublishedNode::ProviderConstructor(c) if matches!(c.schema,PublishedProviderSchema::Initialized(_)))
             {
                 return Err(PublishedValueError::Invalid("raw provider target"));
