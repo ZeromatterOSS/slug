@@ -321,7 +321,7 @@ impl PublishedValueArenaBuilder {
         self.index_file_backings(&row).inspect_err(|_| {
             self.failed_budget = true;
         })?;
-        self.intern_row_names(&mut row, name_bytes).inspect_err(|_| {
+        self.intern_row_names(id, &mut row, name_bytes).inspect_err(|_| {
             self.failed_budget = true;
         })?;
         self.record_row_facts(id, facts)?;
@@ -595,8 +595,9 @@ impl PublishedValueArenaBuilder {
                 PublishedValueError::Limit("complete visits")
             })?;
         let file_backings = self.finish_file_backings()?;
+        let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (shared, source_body_paid) =
-            self.count_local_backing_reuse(&sources, &file_backings)?;
+            self.count_local_backing_reuse(&sources, &file_backings, &name_rows)?;
         let slot_count = self.slots.len();
         let original_slots = self.finish_original_slots(originals.root_count())?;
         // Count the stored mapping records and interned name bodies. The
@@ -671,6 +672,7 @@ impl PublishedValueArenaBuilder {
             original_slots,
             feature_atoms: self.feature_atoms,
             file_backings,
+            name_rows,
             sources: sources.into(),
             source_body_paid,
         })))

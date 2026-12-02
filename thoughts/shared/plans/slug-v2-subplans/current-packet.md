@@ -77,10 +77,11 @@ reduces repeat visits. [Recent ordered tables][recent-name-tables] reduce
 interning work. [Checked inline arrays][checked-inline-arrays] clear the
 3,561-row seal. [Shared owner file stores][owner-closed-file-stores] admit
 `semver` at 130,474 retained visits. [Accumulated row counts][seal-row-counts]
-clear the 3,911-row seal. The extended run reports a later seal refusal and
-stops [118 facts over the import visit cap][import-visit-census]. Its refused
-closure contains 528 equal ordered name tables in separate allocations. The
-original run reaches its deadline.
+clear the 3,911-row seal. The [import census][import-visit-census] locates
+528 equal ordered name tables in separate allocations. [Shared provider name
+backings][shared-provider-names] clear the previous import boundary. The
+extended run next refuses 134,327 retained facts against 131,072. The original
+run reaches its deadline before `CrateInfo` comparison.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -291,6 +292,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [owner-closed-file-stores]: wp1225-owner-closed-file-stores.json
 [seal-row-counts]: wp1225-seal-row-counts.json
 [import-visit-census]: wp1225-import-visit-census.json
+[shared-provider-names]: wp1225-shared-provider-names.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

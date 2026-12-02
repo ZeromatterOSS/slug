@@ -190,6 +190,7 @@ fn borrowed_provider_fields_visit_mutable_frozen_schema_and_stop_on_error() {
             values: SmallMap::from_iter([(1u32, module.heap().alloc("payload"))]),
         },
     });
+    assert!(provider_instance_header(user).unwrap().field_names.is_none());
     let tool = StarlarkToolchainInfo::alloc_value(
         module.heap(),
         [
@@ -197,6 +198,8 @@ fn borrowed_provider_fields_visit_mutable_frozen_schema_and_stop_on_error() {
             (CompactString::new("second"), module.heap().alloc("two")),
         ],
     );
+    let header = provider_instance_header(tool).unwrap();
+    assert_eq!(header.field_names.unwrap().as_ref(), &["first", "second"]);
     let mut names = Vec::new();
     assert!(
         visit_starlark_provider_fields(user, &mut |name, _| {

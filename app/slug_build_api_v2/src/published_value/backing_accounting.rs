@@ -1,4 +1,4 @@
-//! Compose exact immutable source mappings, feature models and file stores.
+//! Compose exact immutable backings guarded by owners and published rows.
 use super::file_backing_accounting::FileBackings;
 use super::*;
 
@@ -7,6 +7,7 @@ enum Backing {
     Mapping(usize),
     FeatureModel(usize),
     FileStore(usize),
+    NameTable(usize),
     OwnerRunfiles(usize),
     OwnerFileStore(usize),
 }
@@ -16,6 +17,7 @@ pub(super) struct SharedBackingReuse {
     pub(super) mapping_rows: usize,
     feature_visits: usize,
     file_visits: usize,
+    name_visits: usize,
     mapping_bytes: usize,
     owner_body_visits: usize,
 }
@@ -24,7 +26,8 @@ impl SharedBackingReuse {
     pub(super) fn remove_from(self, raw: usize) -> Option<usize> {
         raw.checked_sub(self.mapping_rows)?
             .checked_sub(self.feature_visits)?
-            .checked_sub(self.file_visits)
+            .checked_sub(self.file_visits)?
+            .checked_sub(self.name_visits)
     }
 
     pub(super) fn remove_owner_visits(self, raw: usize) -> Option<usize> {
@@ -45,6 +48,7 @@ impl SharedBackingReuse {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
             Backing::FileStore(_) => &mut self.file_visits,
+            Backing::NameTable(_) => &mut self.name_visits,
             Backing::OwnerRunfiles(_) | Backing::OwnerFileStore(_) => &mut self.owner_body_visits,
         };
         *repeated = repeated
@@ -135,6 +139,12 @@ impl PublishedValueArenaBuilder {
                 self.count_mapping_reuse(source, paid, &mut shared)?;
             }
             self.count_file_reuse(&arena.0.file_backings, &mut shared)?;
+            for id in &arena.0.name_rows {
+                self.charge_visit()?;
+                let (key, facts) = name_tables::name_backing(arena.node(*id)?)
+                    .ok_or(PublishedValueError::Invalid("import name backing proof"))?;
+                self.admit_backing(&mut shared, Backing::NameTable(key), facts, 0)?;
+            }
             for id in &arena.0.feature_atoms {
                 self.charge_visit()?;
                 let (backing, facts) = feature_backing(arena.node(*id)?)?;
@@ -153,6 +163,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         sources: &[CallableSourceAuthority],
         file_backings: &FileBackings,
+        name_rows: &[PublishedNodeId],
     ) -> Result<(SharedBackingReuse, Box<[bool]>), PublishedValueError> {
         // The sealed source list is per arena, including a local authority
         // also present in an import. Its own identity facts remain local.
@@ -176,6 +187,14 @@ impl PublishedValueArenaBuilder {
         }
         let source_body_paid = source_body_paid.into_boxed_slice();
         self.count_file_reuse(file_backings, &mut shared)?;
+        if self.import_visits != 0 {
+            for id in name_rows {
+                self.charge_visit()?;
+                let (key, facts) = name_tables::name_backing(self.node(*id)?)
+                    .ok_or(PublishedValueError::Invalid("local name backing proof"))?;
+                self.admit_backing(&mut shared, Backing::NameTable(key), facts, 0)?;
+            }
+        }
         if self.feature_atoms.len() <= 1 && self.import_visits == 0 {
             return Ok((shared, source_body_paid));
         }

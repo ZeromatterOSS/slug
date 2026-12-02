@@ -147,7 +147,9 @@ producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
 counts imports and owners after shared-backing reuse, plus C. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission,
 owner completion and seal count exact source mappings, certified C++ feature
-models and sealed file-store bodies once across the closure. Each wrapper,
+models and sealed file-store bodies once across the closure. Imports and seals
+use one guarded row per ordered name table. Provider schemas and complete,
+identically ordered field lists reuse their source allocations. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

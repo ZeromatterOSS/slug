@@ -80,7 +80,8 @@ impl PublishedValueArenaBuilder {
         };
         let has_backings = !arena.sources().is_empty()
             || !arena.0.feature_atoms.is_empty()
-            || !arena.0.file_backings.is_empty();
+            || !arena.0.file_backings.is_empty()
+            || !arena.0.name_rows.is_empty();
         let mut shared = self.retained_backings.imported;
         if !has_backings {
             check_visits(self, shared)?;

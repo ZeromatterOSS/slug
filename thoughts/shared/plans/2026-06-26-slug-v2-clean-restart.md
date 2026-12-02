@@ -65,8 +65,9 @@ Git query still reaches the 27-second work deadline before publishing
 adopts all 76 crates and admits `syn`, `serde_derive` and `serde`.
 [Shared owner file stores](./slug-v2-subplans/wp1225-owner-closed-file-stores.json)
 admit `semver`. [Accumulated row counts](./slug-v2-subplans/wp1225-seal-row-counts.json)
-clear the 3,911-row seal. The extended run stops
-[118 facts over the import visit cap](./slug-v2-subplans/wp1225-import-visit-census.json).
+clear the 3,911-row seal. [Shared provider names](./slug-v2-subplans/wp1225-shared-provider-names.json)
+clear the previous import boundary. The extended run next refuses 134,327
+retained facts against the 131,072 cap.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

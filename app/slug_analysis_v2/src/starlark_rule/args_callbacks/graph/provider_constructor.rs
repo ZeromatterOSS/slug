@@ -27,7 +27,7 @@ impl<'v> PublicationBuilder<'v> {
             ProviderConstructorView::Constructor { id, schema, init } => {
                 let id = id.ok_or("unexported provider constructor cannot be published")?;
                 let names = |this: &mut Self,
-                             names: &[CompactString]|
+                             names: &Arc<[CompactString]>|
                  -> Result<Arc<[CompactString]>, String> {
                     this.membership(names.len())?;
                     this.graph
@@ -37,11 +37,12 @@ impl<'v> PublicationBuilder<'v> {
                                 .saturating_mul(std::mem::size_of::<CompactString>()),
                         )
                         .map_err(|e| e.to_string())?;
-                    names
-                        .iter()
-                        .map(|name| this.text(name))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map(Arc::from)
+                    for name in names.iter() {
+                        this.graph
+                            .charge_bytes(name.len())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(names.clone())
                 };
                 let schema = match schema {
                     ProviderSchemaRef::Schemaless => PublishedProviderSchema::Schemaless,

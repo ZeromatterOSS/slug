@@ -45,6 +45,7 @@ pub(super) fn provider_header(
     usize,
     bool,
     Option<&slug_build_api_v2::FilesToRunProvider>,
+    Option<&Arc<[CompactString]>>,
 )> {
     if let Some(header) = slug_loading_v2::provider::provider_instance_header(value) {
         let identity = match header.identity {
@@ -55,10 +56,16 @@ pub(super) fn provider_header(
                 ProviderIdentity::builtin(name)
             }
         };
-        return Some((identity, header.len, header.has_schema, None));
+        return Some((
+            identity,
+            header.len,
+            header.has_schema,
+            None,
+            header.field_names,
+        ));
     }
     crate::analysis_value::published::provider_header(value)
-        .map(|(id, len, hidden)| (id, len, false, hidden))
+        .map(|(id, len, hidden)| (id, len, false, hidden, None))
 }
 pub(super) fn visit_provider_fields<'v>(
     value: Value<'v>,

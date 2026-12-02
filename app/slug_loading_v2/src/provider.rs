@@ -723,9 +723,9 @@ impl<'v> StarlarkValue<'v> for FrozenInitializedUserProviderCallable {
 #[derive(Debug, Clone, Copy)]
 pub enum ProviderSchemaRef<'a> {
     Schemaless,
-    List(&'a [CompactString]),
-    Documented(&'a [CompactString]),
-    Initialized(&'a [CompactString]),
+    List(&'a Arc<[CompactString]>),
+    Documented(&'a Arc<[CompactString]>),
+    Initialized(&'a Arc<[CompactString]>),
 }
 #[derive(Debug, Clone, Copy)]
 pub enum ProviderConstructorView<'v> {
@@ -1001,19 +1001,27 @@ pub struct ProviderInstanceHeader<'v> {
     pub identity: ProviderInstanceIdentityRef<'v>,
     pub has_schema: bool,
     pub len: usize,
+    /// The source allocation is complete when it contains exactly the fields
+    /// present on this instance. Its consumer must preserve its own order.
+    pub field_names: Option<&'v Arc<[CompactString]>>,
 }
 pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHeader<'_>> {
     fn user<V>(v: &LoadingStarlarkUserProviderGen<V>) -> ProviderInstanceHeader<'_> {
-        let (has_schema, len) = match &v.fields {
-            LoadingProviderFieldsGen::Schemaful { values, .. } => (true, values.len()),
+        let (has_schema, len, field_names) = match &v.fields {
+            LoadingProviderFieldsGen::Schemaful { schema, values } => (
+                true,
+                values.len(),
+                (values.len() == schema.len()).then_some(schema),
+            ),
             LoadingProviderFieldsGen::Schemaless(fields) => {
-                (fields.has_schema, fields.values.len())
+                (fields.has_schema, fields.values.len(), Some(&fields.names))
             }
         };
         ProviderInstanceHeader {
             identity: ProviderInstanceIdentityRef::User(&v.id),
             has_schema,
             len,
+            field_names,
         }
     }
     if let Some(v) = LoadingStarlarkUserProvider::from_value(value) {
@@ -1023,20 +1031,22 @@ pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHead
         });
     }
     if let Some(provider) = StarlarkToolchainInfo::from_value(value) {
-        let len = match provider {
-            starlark::__macro_refs::Either::Left(v) => v.values.len(),
-            starlark::__macro_refs::Either::Right(v) => v.values.len(),
+        let field_names = match provider {
+            starlark::__macro_refs::Either::Left(v) => &v.names,
+            starlark::__macro_refs::Either::Right(v) => &v.names,
         };
         return Some(ProviderInstanceHeader {
             identity: ProviderInstanceIdentityRef::Builtin("ToolchainInfo"),
             has_schema: false,
-            len,
+            len: field_names.len(),
+            field_names: Some(field_names),
         });
     }
     Some(ProviderInstanceHeader {
         identity: ProviderInstanceIdentityRef::Builtin("OutputGroupInfo"),
         has_schema: false,
         len: StarlarkOutputGroupInfo::field_count(value)?,
+        field_names: None,
     })
 }
 

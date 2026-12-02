@@ -1,0 +1,38 @@
+{
+  "base": "8dfb926bb",
+  "prior": "wp1225-import-visit-census.json",
+  "change": "Provider constructors and matching ordered provider fields retain the existing name slice. A packed arena index carries one guarded row for each local name allocation. Import and seal reuse name facts only for the same allocation.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 330, "analysis": 216, "loading_provider": 92},
+    "pinned_core": "Existing exact Bazel CrateInfo comparator compiled in the active checkout with native-probe-observer. Diagnostic only extends the test clock.",
+    "native_image_sha256": "f243430a8b799f4b50ab62b9d39c77b0492fbd72815fc2f826e66975d9453d8f"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "cache": "Existing Bazel repository content-addressed store, all 28 pinned objects verified during assembly.",
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27338, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "elapsed_ms": 28519,
+      "previous_refused_raw_import_facts": 154141,
+      "accepted_raw_import_facts": 154272,
+      "next_incoming_local_facts": 4925,
+      "next_adjusted_import_facts": 115025,
+      "raw_owner_facts": 14572,
+      "adjusted_owner_facts": 13679,
+      "certified_shared_facts": 5623,
+      "checked_total_facts": 134327,
+      "limit_facts": 131072,
+      "result": "Later import visit refusal before CrateInfo comparison."
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "ordinary": [1122, "a458654a5c757b8619c21f2da1c4908961519283c7421b98c0945655b6cc65b3"],
+    "diagnostic": [1457, "8490421eee1e113a10f4ad466238c590adf3daa2e6101ad9496fc2b9a0535621"]
+  },
+  "scratch": "One scoped root per trial. Source overlays restored and scratch cleanup verified."
+}

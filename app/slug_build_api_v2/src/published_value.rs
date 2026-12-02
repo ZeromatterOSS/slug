@@ -129,6 +129,8 @@ struct PublishedValueArenaData {
     original_slots: builder::original_slots::OriginalSlots,
     feature_atoms: Vec<PublishedNodeId>,
     file_backings: builder::file_backing_accounting::FileBackings,
+    // One installed row guards each distinct local ordered name allocation.
+    name_rows: Vec<PublishedNodeId>,
     sources: Arc<[CallableSourceAuthority]>,
     // Empty when all sources are paid locally. Otherwise parallel to sources.
     // Imported guards can contribute local source facts without body bytes.

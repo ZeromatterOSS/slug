@@ -379,7 +379,7 @@ impl<'v> PublicationBuilder<'v> {
                 values: self.edges(&edges)?,
             });
         }
-        if let Some((identity, count, has_schema, hidden)) = provider_header(value) {
+        if let Some((identity, count, has_schema, hidden, shared_names)) = provider_header(value) {
             self.membership(count)?;
             let mut fields = Vec::with_capacity(count);
             visit_provider_fields(value, &mut |name, child| {
@@ -387,10 +387,14 @@ impl<'v> PublicationBuilder<'v> {
                 Ok(())
             })?;
             fields.sort_by(|(a, _), (b, _)| a.cmp(b));
-            let mut names = Vec::with_capacity(count);
+            let shared_names =
+                shared_names.filter(|names| names.iter().eq(fields.iter().map(|(name, _)| name)));
+            let mut names = shared_names.is_none().then(|| Vec::with_capacity(count));
             let mut edges = Vec::with_capacity(count);
             for (name, child) in fields {
-                names.push(name);
+                if let Some(names) = &mut names {
+                    names.push(name);
+                }
                 edges.push(self.value(child, lowerer, depth + 1)?);
             }
             let files_to_run = hidden
@@ -403,7 +407,10 @@ impl<'v> PublicationBuilder<'v> {
             return Ok(PublishedNode::Provider(
                 slug_build_api_v2::published_value::PublishedProvider {
                     identity,
-                    names: names.into(),
+                    names: match shared_names {
+                        Some(names) => names.clone(),
+                        None => names.unwrap().into(),
+                    },
                     values: self.edges(&edges)?,
                     has_schema,
                     files_to_run,

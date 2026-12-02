@@ -530,7 +530,7 @@ fn genuine_provider_constructor_views_preserve_schema_init_and_raw_occurrence() 
         panic!("initialized constructor")
     };
     assert!(id.unwrap().to_string().contains("P"));
-    assert_eq!(fields, &[compact_str::CompactString::new("value")]);
+    assert_eq!(fields.as_ref(), &[compact_str::CompactString::new("value")]);
     assert!(starlark::eval::inspect_function_symbol(init).is_some());
     let ProviderConstructorView::Raw {
         provider,
