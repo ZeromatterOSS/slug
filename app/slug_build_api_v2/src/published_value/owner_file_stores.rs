@@ -1,6 +1,7 @@
-//! Borrowed owner audits share successful closed file-store proofs.
+//! Share successful closed file-store proofs during one publication draft.
 use super::*;
 use crate::AnalysisDepset;
+use crate::DepsetStorageCharge;
 use crate::RunfilesSymlinkDepset;
 use crate::providers::FileDepset;
 
@@ -83,7 +84,9 @@ impl StoreGuard {
 #[derive(Debug)]
 struct StoreProof {
     guard: StoreGuard,
+    shape: DepsetStorageCharge,
     relative_depth: usize,
+    owner_admitted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -99,77 +102,119 @@ impl PublishedValueArenaBuilder {
         depth: usize,
         audit: impl FnOnce(&mut Self) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
-        if self.owner_audit {
-            return self.audit_owner_file_store(store, depth, audit);
-        }
-        let before = self.visits;
-        if audit(self)? {
-            // The full strict contribution includes the incoming reference.
-            // That one visit still belongs to each individual occurrence.
-            let visits = (self.visits - before - 1) as u32;
-            self.charge_closure_visit()?;
-            if store.body_visits() != visits && !store.certify_body_visits(visits) {
-                self.failed_budget = true;
-                return Err(PublishedValueError::Invalid(
-                    "native file store certificate",
-                ));
+        if !self.owner_audit && self.strict_file_replayed.is_none() {
+            let before = self.visits;
+            if audit(self)? {
+                self.certify_file_body(store, self.visits - before)?;
             }
+            return Ok(());
         }
-        Ok(())
+        let result = self.audit_shared_file_store(store, depth, audit);
+        if result.is_err() {
+            self.failed_budget = true;
+        }
+        result
     }
 
     /// Audit the whole physical store first, including hidden rows. The audit
     /// returns false when a leaf requires an occurrence-sensitive audit.
-    pub(in crate::published_value) fn audit_owner_file_store(
+    fn audit_shared_file_store(
         &mut self,
         store: FileStore<'_>,
         depth: usize,
         audit: impl FnOnce(&mut Self) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
-        let result = (|| {
-            self.charge_closure_visit()?;
-            let key = store.key();
-            if let Some(proof) = self.owner_file_stores.proofs.get(&key) {
-                if !proof.guard.shares_store_with(store) {
-                    return Err(PublishedValueError::Invalid("owner file store guard"));
-                }
-                let depth = depth.saturating_add(proof.relative_depth);
+        self.charge_closure_visit()?;
+        let key = store.key();
+        if let Some(proof) = self.owner_file_stores.proofs.get(&key) {
+            if !proof.guard.shares_store_with(store) {
+                return Err(PublishedValueError::Invalid("native file store guard"));
+            }
+            let shape = proof.shape;
+            let owner_admitted = proof.owner_admitted;
+            self.observe_depth(depth.saturating_add(proof.relative_depth))?;
+            if self.owner_audit && owner_admitted {
                 self.charge_visit()?;
-                return self.observe_depth(depth);
+            } else if self.owner_audit {
+                // A preceding strict factory only paid for its own certificate.
+                self.charge_storage(shape)?;
+                self.charge_closure_visit()?;
+                self.owner_file_stores
+                    .proofs
+                    .get_mut(&key)
+                    .unwrap()
+                    .owner_admitted = true;
+            } else {
+                self.charge_storage(DepsetStorageCharge { visits: 0, ..shape })?;
+                let replayed = self.strict_file_replayed.as_mut().unwrap();
+                *replayed = replayed
+                    .checked_add(shape.visits)
+                    .filter(|visits| *visits <= NODE_LIMIT)
+                    .ok_or(PublishedValueError::Limit("native certificate visits"))?;
+                if store.body_visits() as usize != shape.visits - 1 {
+                    self.certify_file_body(store, shape.visits)?;
+                }
             }
-
-            let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
-            let audited = audit(self);
-            let observed = self.maximum_depth;
-            self.maximum_depth = outer_depth.max(observed);
-            if !audited? {
-                return Ok(());
-            }
-
-            self.charge_closure_visit()?;
-            let proofs = &self.owner_file_stores.proofs;
-            if proofs.len() == proofs.capacity() {
-                // Pay the new table while the old allocation and its guards live.
-                let buckets = ((proofs.len() + 1) * 4).next_power_of_two().max(4);
-                let bytes = buckets * (std::mem::size_of::<(StoreKey, StoreProof)>() + 1) + 32;
-                self.producer_scratch().charge_bytes(bytes)?;
-                self.owner_file_stores.scratch_bytes += bytes;
-                self.owner_file_stores.proofs.reserve(1);
-            }
-            let prior = self.owner_file_stores.proofs.insert(
-                key,
-                StoreProof {
-                    guard: store.guard(),
-                    relative_depth: observed - depth,
-                },
-            );
-            debug_assert!(prior.is_none());
-            Ok(())
-        })();
-        if result.is_err() {
-            self.failed_budget = true;
+            return Ok(());
         }
-        result
+
+        let before = (self.owner_nodes, self.owner_edges, self.visits, self.bytes);
+        let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
+        let audited = audit(self);
+        let observed = self.maximum_depth;
+        self.maximum_depth = outer_depth.max(observed);
+        if !audited? {
+            return Ok(());
+        }
+        let shape = DepsetStorageCharge {
+            nodes: self.owner_nodes - before.0,
+            edges: self.owner_edges - before.1,
+            visits: self.visits - before.2,
+            bytes: self.bytes - before.3,
+        };
+        if !self.owner_audit {
+            self.certify_file_body(store, shape.visits)?;
+        }
+
+        self.charge_closure_visit()?;
+        let proofs = &self.owner_file_stores.proofs;
+        if proofs.len() == proofs.capacity() {
+            // Pay the new table while the old allocation and its guards live.
+            let buckets = ((proofs.len() + 1) * 4).next_power_of_two().max(4);
+            let bytes = buckets * (std::mem::size_of::<(StoreKey, StoreProof)>() + 1) + 32;
+            self.producer_scratch().charge_bytes(bytes)?;
+            self.owner_file_stores.scratch_bytes += bytes;
+            self.owner_file_stores.proofs.reserve(1);
+        }
+        let prior = self.owner_file_stores.proofs.insert(
+            key,
+            StoreProof {
+                guard: store.guard(),
+                shape,
+                relative_depth: observed - depth,
+                owner_admitted: self.owner_audit,
+            },
+        );
+        debug_assert!(prior.is_none());
+        Ok(())
+    }
+
+    fn certify_file_body(
+        &mut self,
+        store: FileStore<'_>,
+        visits: usize,
+    ) -> Result<(), PublishedValueError> {
+        // Each certificate includes its own store reference. The sealed table
+        // may reuse only the remaining body visits.
+        self.charge_closure_visit()?;
+        let body = (visits - 1) as u32;
+        if store.body_visits() != body && !store.certify_body_visits(body) {
+            self.failed_budget = true;
+            return Err(PublishedValueError::Invalid(
+                "native file store certificate",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -237,6 +282,33 @@ mod tests {
             Err(PublishedValueError::Limit("depth"))
         );
         assert!(b.failed_budget);
+    }
+
+    #[test]
+    fn strict_factory_replays_the_full_shape_with_only_one_store_lookup() {
+        let files = DefaultInfo::from_files(files()).unwrap().files_to_run;
+        let mut b = PublishedValueArenaBuilder::new();
+        let first = b.files_to_run_atom_borrowed(&files).unwrap();
+        let first_shape = b.owner_draft_shape();
+        let paid = b.charged_visits();
+        let second = b.files_to_run_atom_borrowed(&files).unwrap();
+        let second_shape = b.owner_draft_shape();
+
+        assert_eq!(first.retained_visits(), second.retained_visits());
+        assert_eq!(first.ordinary_depth(), second.ordinary_depth());
+        assert_eq!(second_shape.nodes, first_shape.nodes * 2);
+        assert_eq!(second_shape.edges, first_shape.edges * 2);
+        assert_eq!(second_shape.bytes, first_shape.bytes * 2);
+        assert_eq!(b.charged_visits() - paid, 2); // Wrapper and proof lookup.
+
+        b.audit_owner_files_to_run(&files).unwrap();
+        let retained = b.owner_draft_shape();
+        assert_eq!(
+            retained.visits - second_shape.visits,
+            first.retained_visits()
+        );
+        b.audit_owner_files_to_run(&files).unwrap();
+        assert_eq!(b.owner_draft_shape().visits - retained.visits, 2);
     }
 
     #[test]

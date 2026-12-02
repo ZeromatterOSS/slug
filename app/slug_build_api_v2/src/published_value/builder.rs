@@ -52,6 +52,7 @@ pub struct PublishedValueArenaBuilder {
     name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
     owner_file_stores: owner_file_stores::OwnerFileStores,
+    strict_file_replayed: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
 }
@@ -484,21 +485,24 @@ impl PublishedValueArenaBuilder {
         let prior_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let before = self.visits;
         let prior_traversal = self.closure_walk_visits;
+        let prior_file_replayed = self.strict_file_replayed.replace(0);
         let result = (|| {
             // The private certificate is retained wherever the wrapper is
             // embedded; admit it before the owned move or borrowed clone.
             self.charge_bytes(std::mem::size_of::<NativeCertificate>())?;
-            audit(self)
+            audit(self)?;
+            let direct = (self.visits - before) - (self.closure_walk_visits - prior_traversal);
+            direct
+                .checked_add(self.strict_file_replayed.unwrap())
+                .filter(|visits| *visits <= NODE_LIMIT)
+                .ok_or(PublishedValueError::Limit("native certificate visits"))
         })();
+        self.strict_file_replayed = prior_file_replayed;
         let ordinary_depth = self.maximum_depth;
         self.maximum_depth = prior_depth.max(ordinary_depth);
         self.owner_audit = prior;
         match result {
-            Ok(()) => Ok(NativeCertificate::new(
-                (self.visits - before) - (self.closure_walk_visits - prior_traversal),
-                ordinary_depth,
-                0,
-            )),
+            Ok(visits) => Ok(NativeCertificate::new(visits, ordinary_depth, 0)),
             Err(error) => {
                 self.failed_budget = true;
                 Err(error)
@@ -648,6 +652,7 @@ impl PublishedValueArenaBuilder {
         // Producer-only proof guards/backing end before the outward allocation.
         drop(self.source_preparations);
         drop(self.name_tables);
+        drop(self.owner_file_stores);
         Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
             shape: complete_shape,
             local_shape: intrinsic_shape,

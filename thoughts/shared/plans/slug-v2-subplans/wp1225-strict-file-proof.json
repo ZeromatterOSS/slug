@@ -1,0 +1,17 @@
+{
+  "base": "d47e3fb0c",
+  "prior": "wp1225-ordered-name-tables.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker and original native caps. Both runs reserve 3 seconds for cleanup.",
+  "checks": {"Build API": 322, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 27,
+  "layout": "Strict factories reuse verified closed file-store proofs within the builder. Raw certificate visits, bytes, edges, nodes and depth are kept. Proof lookups pay producer work and original-bearing leaves use their established path.",
+  "certified_arena": {"rows": 2792, "seal_entry_before_after": [64253, 50837], "strict_factory_work_before_after": [27922, 14506], "other_memo_work": 12637, "local_certificate_work": 8617, "work_after_local_certificate": 59454, "limit": 65536},
+  "work_clock_27": {"terminal": "RepositoryWorkspace(SourceService(WorkDeadline))", "adopted_of_76": 41, "elapsed_ms": 27418, "stderr": [7256, "b075213982b00da1eba09bf6fdc4a7bc9da0fe6c0ed6c2434f64ebcfb7e71071"]},
+  "diagnostic_clock_54": {"terminal": "Local publication byte admission", "adopted_of_76": 76, "bytes_required": 134263466, "byte_limit": 134217728, "also_refused_import_visits": 131588, "import_visit_limit": 131072, "elapsed_ms": 38223, "stderr": [8080, "425935500874d563f2d52418df60eea312e1641a1cc9c508d4c28c7c28f536bf"]},
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_census": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/publication-work-census.OdhR2V",
+  "census_stderr": [8100, "2c28129a42ff1cefa9d9a88a0833a5d627cb01dacc97ba351fa68bef2592f28e"],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/strict-file-proof.t23Hwm"
+}
