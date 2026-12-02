@@ -129,9 +129,7 @@ impl Projector {
                             provider.value().clone()
                         }
                         PublishedTargetProvider::FileDefault(default) => {
-                            self.budget
-                                .charge(default.projection_bytes(original.arena()).map_err(err)?)?;
-                            default.project(original.arena()).map_err(err)?
+                            self.file_default(original.arena(), *default)?
                         }
                         PublishedTargetProvider::Occurrence(edge) => {
                             let value = self.edge(original, *edge)?;
@@ -145,6 +143,27 @@ impl Projector {
                 AnalysisValue::configured_target(ConfiguredTargetValue::new(
                     identity.clone(),
                     ProviderCollection::new(values).map_err(err)?,
+                ))
+            }
+            PublishedNode::FileTarget(target) => {
+                let arena = original.arena();
+                let identity = match target.identity(arena).map_err(err)? {
+                    PublishedTargetIdentityRef::Full(identity) => identity.clone(),
+                    PublishedTargetIdentityRef::SourceFile(label) => {
+                        let frozen = super::owned_original_root(original)?;
+                        let (target, _) = super::configured_target_view(frozen.value())
+                            .ok_or("file target original is missing its native identity")?;
+                        let identity = target.identity();
+                        if identity.configured().is_some() || identity.label() != label {
+                            return Err("file target original identity mismatch".into());
+                        }
+                        identity.clone()
+                    }
+                };
+                let provider = self.file_default(arena, target.default_view())?;
+                AnalysisValue::configured_target(ConfiguredTargetValue::new(
+                    identity,
+                    ProviderCollection::new(vec![provider]).map_err(err)?,
                 ))
             }
             PublishedNode::Intrinsic(_) => {
@@ -161,6 +180,17 @@ impl Projector {
         self.values.insert(key, result.clone());
         Ok(result)
     }
+
+    fn file_default(
+        &mut self,
+        arena: &PublishedValueArena,
+        default: PublishedFileDefault,
+    ) -> Result<ProviderValue, String> {
+        self.budget
+            .charge(default.projection_bytes(arena).map_err(err)?)?;
+        default.project(arena).map_err(err)
+    }
+
     fn provider(
         &mut self,
         original: &PublishedValueRef,

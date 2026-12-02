@@ -45,18 +45,32 @@ impl<'v> PublicationBuilder<'v> {
             if target.providers().len() != views.len() {
                 return Err("configured target physical/native provider map mismatch".into());
             }
-            let mut providers = Vec::with_capacity(views.len());
+            let mut providers = if views.len() == 1 {
+                Vec::new()
+            } else {
+                Vec::with_capacity(views.len())
+            };
             for (identity, provider) in target.providers().iter() {
                 self.step(depth)?;
                 let view = views
                     .get(identity)
                     .ok_or("configured target is missing a physical provider view")?;
                 let view = self.value(view.to_value(), lowerer, depth + 1)?;
-                providers.push(
-                    self.graph
-                        .target_provider(provider, view)
-                        .map_err(|e| e.to_string())?,
-                );
+                let provider = self
+                    .graph
+                    .target_provider(provider, view)
+                    .map_err(|e| e.to_string())?;
+                if views.len() == 1 {
+                    if let PublishedTargetProvider::FileDefault(default) = provider {
+                        let row = self
+                            .graph
+                            .file_target(target.identity(), default)
+                            .map_err(|e| e.to_string())?;
+                        return Ok(Some(row));
+                    }
+                    providers.reserve_exact(1);
+                }
+                providers.push(provider);
             }
             return Ok(Some(PublishedNode::ConfiguredTarget {
                 identity: target.identity().clone(),

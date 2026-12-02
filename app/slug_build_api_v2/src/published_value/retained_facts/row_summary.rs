@@ -42,6 +42,7 @@ impl<'a> InspectedRow<'a> {
             PublishedNode::Code(code) => return Self::Deferred(Some(code)),
             PublishedNode::Intrinsic(_)
             | PublishedNode::ConfiguredTarget { .. }
+            | PublishedNode::FileTarget(_)
             | PublishedNode::CcVariables(_) => return Self::Deferred(None),
             PublishedNode::Native(atom) => RowFacts::new(1, Some(atom.retained_visits()), 0),
             PublishedNode::Provider(provider) => RowFacts::new(

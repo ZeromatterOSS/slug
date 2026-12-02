@@ -160,7 +160,10 @@ file-backed DefaultInfo from a provider view with the exact file node and
 support, the same executable and the canonical empty runfiles. Replay compares
 the native occurrences and complete provider view. Native DefaultInfo stores
 that shared view directly and allocates details for separate files or runfiles.
-Its executable is borrowed from FilesToRunProvider. Starlark and native runfiles
+Its executable is borrowed from FilesToRunProvider. A published target with
+only that view stores its edge inline. Matching Null identities borrow the
+source label for comparison and project the original target identity.
+Starlark and native runfiles
 wrappers keep their own occurrence and use one tag for the canonical empty
 body. Its containment depth stays checked. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.

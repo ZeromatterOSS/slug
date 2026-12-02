@@ -17,7 +17,9 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
             AnalysisValueType::ToolchainInfo
         }
         PublishedNode::Provider(_) => AnalysisValueType::Struct,
-        PublishedNode::ConfiguredTarget { .. } => AnalysisValueType::ConfiguredTarget,
+        PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_) => {
+            AnalysisValueType::ConfiguredTarget
+        }
         PublishedNode::Depset(_) => AnalysisValueType::Depset,
         PublishedNode::CcVariables(_) => AnalysisValueType::CcToolchainVariables,
         PublishedNode::Native(atom) => atom.value().value_type(),
@@ -92,6 +94,7 @@ pub(super) fn visit_edges(
                 f(p.view())?;
             }
         }
+        PublishedNode::FileTarget(target) => f(target.default_view().view())?,
         PublishedNode::Depset(d) => {
             for input in &*d.successors {
                 f(match input {
@@ -353,6 +356,29 @@ pub(crate) fn validate_value(
         (AnalysisValueKind::Depset(d), PublishedNode::Depset(_)) => validate_depset(d, origin, 0),
         (AnalysisValueKind::CcToolchainVariables(v), PublishedNode::CcVariables(_)) => {
             validate_variables(v, origin, 0)
+        }
+        (AnalysisValueKind::ConfiguredTarget(t), PublishedNode::FileTarget(target)) => {
+            let identity = target.identity(origin.arena())?;
+            if !identity.matches(&PublishedTargetIdentityRef::Full(t.identity()))
+                || t.providers().len() != 1
+            {
+                return Err(PublishedValueError::Invalid("target projection"));
+            }
+            if t.providers().default_info().is_some_and(|actual| {
+                target
+                    .default_view()
+                    .files_in(origin.arena())
+                    .is_some_and(|files| {
+                        actual.publication_parts().publication_eq_with(
+                            crate::providers::DefaultInfoParts::from_file_view(files),
+                            &mut crate::analysis_value::PublicationEqState::default(),
+                        )
+                    })
+            }) {
+                Ok(())
+            } else {
+                Err(PublishedValueError::Invalid("target typed provider"))
+            }
         }
         (
             AnalysisValueKind::ConfiguredTarget(t),

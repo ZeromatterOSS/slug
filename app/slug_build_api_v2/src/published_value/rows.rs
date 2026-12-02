@@ -200,6 +200,7 @@ pub enum PublishedNode {
         identity: AnalysisTargetIdentity,
         providers: Arc<[PublishedTargetProvider]>,
     },
+    FileTarget(PublishedFileTarget),
     Depset(PublishedDepset),
     CcVariables(PublishedCcVariables),
     Native(PurePublishedAtom),
@@ -287,6 +288,61 @@ pub enum PublishedTargetProvider {
 #[derive(Debug, Clone, Copy, Allocative)]
 pub struct PublishedFileDefault(pub(super) PublishedNodeId);
 
+/// A target with one typed DefaultInfo view. A matching source label lives in
+/// that view, so the row needs no separate label guard.
+#[derive(Debug, Clone, Allocative)]
+pub struct PublishedFileTarget {
+    pub(super) identity: Option<AnalysisTargetIdentity>,
+    pub(super) default: PublishedFileDefault,
+}
+
+pub enum PublishedTargetIdentityRef<'a> {
+    Full(&'a AnalysisTargetIdentity),
+    SourceFile(&'a slug_identity_v2::CanonicalLabel),
+}
+
+impl PublishedTargetIdentityRef<'_> {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Full(left), Self::Full(right)) => left == right,
+            (Self::SourceFile(left), Self::SourceFile(right)) => left == right,
+            (Self::SourceFile(file), Self::Full(identity))
+            | (Self::Full(identity), Self::SourceFile(file)) => {
+                identity.configured().is_none() && identity.label() == *file
+            }
+        }
+    }
+}
+
+impl PublishedFileTarget {
+    pub fn default_view(&self) -> PublishedFileDefault {
+        self.default
+    }
+
+    pub fn identity<'a>(
+        &'a self,
+        arena: &'a PublishedValueArena,
+    ) -> Result<PublishedTargetIdentityRef<'a>, PublishedValueError> {
+        if let Some(identity) = &self.identity {
+            return Ok(PublishedTargetIdentityRef::Full(identity));
+        }
+        self.default
+            .files_in(arena)
+            .and_then(Self::source_label)
+            .map(PublishedTargetIdentityRef::SourceFile)
+            .ok_or(PublishedValueError::Invalid("file target source identity"))
+    }
+
+    pub(super) fn source_label(
+        files: &FilesToRunProvider,
+    ) -> Option<&slug_identity_v2::CanonicalLabel> {
+        match files.executable() {
+            Some(crate::AnalysisArtifact::Source(label)) => Some(label),
+            _ => None,
+        }
+    }
+}
+
 impl PublishedFileDefault {
     pub(super) fn view(self) -> PublishedEdge {
         PublishedEdge::Local(self.0)
@@ -336,9 +392,8 @@ impl PublishedFileDefault {
             .files_in(arena)
             .ok_or(PublishedValueError::Invalid("file default view"))?;
         Ok(match files.executable() {
-            Some(crate::AnalysisArtifact::Source(label)) => {
-                let copies = 1 + usize::from(files.executable_file().is_none());
-                copies * label.cloned_text_lengths().into_iter().sum::<usize>()
+            Some(crate::AnalysisArtifact::Source(label)) if files.executable_file().is_none() => {
+                label.cloned_text_lengths().into_iter().sum()
             }
             _ => 0,
         })

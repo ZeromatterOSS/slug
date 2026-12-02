@@ -128,6 +128,15 @@ impl PublishedValueArenaBuilder {
                     self.index_files_to_run(&files.0)?;
                 }
             }
+            PublishedNode::FileTarget(target) => {
+                self.charge_visit()?;
+                let files = self
+                    .file_default_view(target.default_view())
+                    .ok_or(PublishedValueError::Invalid("file target default view"))?;
+                if target.identity.is_none() && PublishedFileTarget::source_label(files).is_none() {
+                    return Err(PublishedValueError::Invalid("file target source identity"));
+                }
+            }
             PublishedNode::ConfiguredTarget { providers, .. } => {
                 for provider in &**providers {
                     self.charge_visit()?;

@@ -64,7 +64,9 @@ pub(super) fn row(row: &PublishedNode) -> PublicationRowKind {
         PublishedNode::Dictionary(_) => R::Dictionary,
         PublishedNode::Struct { .. } => R::Struct,
         PublishedNode::Provider(_) => R::Provider,
-        PublishedNode::ConfiguredTarget { .. } => R::ConfiguredTarget,
+        PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_) => {
+            R::ConfiguredTarget
+        }
         PublishedNode::Depset(_) => R::Depset,
         PublishedNode::CcVariables(_) => R::CcVariables,
         PublishedNode::Native(_) => R::Native,

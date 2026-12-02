@@ -96,6 +96,62 @@ fn code(
             a.name == b.name && a.access == b.access && optional(l, a.value, r, b.value, w)
         })
 }
+fn target_parts<'a>(
+    value: &'a PublishedValueRef,
+    inline: &'a mut Option<PublishedTargetProvider>,
+) -> Option<(
+    PublishedTargetIdentityRef<'a>,
+    &'a [PublishedTargetProvider],
+)> {
+    match value.node() {
+        PublishedNode::ConfiguredTarget {
+            identity,
+            providers,
+        } => Some((PublishedTargetIdentityRef::Full(identity), providers)),
+        PublishedNode::FileTarget(target) => {
+            let identity = target.identity(value.arena()).ok()?;
+            let provider =
+                inline.insert(PublishedTargetProvider::FileDefault(target.default_view()));
+            Some((identity, std::slice::from_ref(provider)))
+        }
+        _ => None,
+    }
+}
+
+fn targets(
+    l: &PublishedValueRef,
+    r: &PublishedValueRef,
+    state: &mut PublicationEqState,
+    w: &mut Vec<(PublishedValueRef, PublishedValueRef)>,
+) -> bool {
+    let mut left_inline = None;
+    let mut right_inline = None;
+    let Some(((a, av), (b, bv))) =
+        target_parts(l, &mut left_inline).zip(target_parts(r, &mut right_inline))
+    else {
+        return false;
+    };
+    a.matches(&b)
+        && av.len() == bv.len()
+        && av.iter().zip(bv).all(|(a, b)| {
+            let typed = match (a, b) {
+                (
+                    PublishedTargetProvider::Occurrence(_),
+                    PublishedTargetProvider::Occurrence(_),
+                ) => true,
+                (
+                    PublishedTargetProvider::Native { provider: a, .. },
+                    PublishedTargetProvider::Native { provider: b, .. },
+                ) => a.value().publication_eq_with(b.value(), state),
+                _ => match (a.default_parts(l.arena()), b.default_parts(r.arena())) {
+                    (Some(a), Some(b)) => a.publication_eq_with(b, state),
+                    _ => false,
+                },
+            };
+            typed && edge(l, a.view(), r, b.view(), w)
+        })
+}
+
 fn row(
     l: &PublishedValueRef,
     r: &PublishedValueRef,
@@ -165,35 +221,9 @@ fn row(
             },
         ) => state.enter_raw_provider_pair(ao.pointer(), bo.pointer()) && edge(l, *a, r, *b, w),
         (
-            PublishedNode::ConfiguredTarget {
-                identity: a,
-                providers: av,
-            },
-            PublishedNode::ConfiguredTarget {
-                identity: b,
-                providers: bv,
-            },
-        ) => {
-            a == b
-                && av.len() == bv.len()
-                && av.iter().zip(bv.iter()).all(|(a, b)| {
-                    let typed = match (a, b) {
-                        (
-                            PublishedTargetProvider::Occurrence(_),
-                            PublishedTargetProvider::Occurrence(_),
-                        ) => true,
-                        (
-                            PublishedTargetProvider::Native { provider: a, .. },
-                            PublishedTargetProvider::Native { provider: b, .. },
-                        ) => a.value().publication_eq_with(b.value(), state),
-                        _ => match (a.default_parts(l.arena()), b.default_parts(r.arena())) {
-                            (Some(a), Some(b)) => a.publication_eq_with(b, state),
-                            _ => false,
-                        },
-                    };
-                    typed && edge(l, a.view(), r, b.view(), w)
-                })
-        }
+            PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_),
+            PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_),
+        ) => targets(l, r, state, w),
         (PublishedNode::Depset(a), PublishedNode::Depset(b)) => {
             state.enter_depset_occurrence_pair(
                 a.occurrence.publication_pointer(),

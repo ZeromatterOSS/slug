@@ -117,6 +117,12 @@ pub(super) fn row<B: checked_backing::Backing>(
                 }
             }
         }
+        PublishedNode::FileTarget(target) => {
+            if let Some(identity) = &target.identity {
+                target_identity(identity, meter)?;
+            }
+            draft.edge(target.default_view().view(), meter)?;
+        }
         PublishedNode::Depset(depset) => {
             B::paired_edges(
                 draft,

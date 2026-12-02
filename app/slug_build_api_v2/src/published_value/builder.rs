@@ -153,6 +153,23 @@ impl PublishedValueArenaBuilder {
         };
         PublishedFileDefault::files_node(self.node(files).ok()?)
     }
+
+    pub fn file_target(
+        &mut self,
+        identity: &crate::AnalysisTargetIdentity,
+        default: PublishedFileDefault,
+    ) -> Result<PublishedNode, PublishedValueError> {
+        self.charge_visit()?;
+        let files = self
+            .file_default_view(default)
+            .ok_or(PublishedValueError::Invalid("file target default view"))?;
+        let borrows_label = identity.configured().is_none()
+            && PublishedFileTarget::source_label(files) == Some(identity.label());
+        Ok(PublishedNode::FileTarget(PublishedFileTarget {
+            identity: (!borrows_label).then(|| identity.clone()),
+            default,
+        }))
+    }
     pub fn native_atom_borrowed(
         &mut self,
         value: &AnalysisValue,

@@ -148,13 +148,27 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
         provider: b.provider_value_atom_borrowed(&value).unwrap(),
         view: PublishedEdge::Local(view),
     };
+    let file_label = CanonicalLabel::parse("@@//pkg:file").unwrap();
+    let identity = crate::AnalysisTargetIdentity::null(file_label.clone());
     let target = |provider| PublishedNode::ConfiguredTarget {
-        identity: crate::AnalysisTargetIdentity::null(
-            CanonicalLabel::parse("@@//pkg:target").unwrap(),
-        ),
+        identity: identity.clone(),
         providers: Arc::from([provider]),
     };
-    let compact = row(&mut b, target(compact));
+    let compact = b.file_target(&identity, descriptor).unwrap();
+    let compact = row(&mut b, compact);
+    let other_identity = crate::AnalysisTargetIdentity::null(
+        slug_identity_v2::ApparentLabel::parse("//pkg:file")
+            .unwrap()
+            .resolve(&slug_identity_v2::RepositoryMapping::new(
+                slug_identity_v2::RepositoryMappingId::new("another-mapping").unwrap(),
+            )),
+    );
+    assert_eq!(
+        identity.label().to_string(),
+        other_identity.label().to_string()
+    );
+    let other = b.file_target(&other_identity, descriptor).unwrap();
+    let other = row(&mut b, other);
     let expanded = row(&mut b, target(native));
     let arena = finish(b).unwrap();
     let ProviderValue::DefaultInfo(projected) = descriptor.project(&arena).unwrap() else {
@@ -164,8 +178,24 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     assert_eq!(projected, default);
     let compact = arena.value(compact).unwrap();
     let expanded = arena.value(expanded).unwrap();
+    let other = arena.value(other).unwrap();
+    let PublishedNode::FileTarget(compact_row) = compact.node() else {
+        panic!("expected inline file default");
+    };
+    assert!(matches!(
+        compact_row.identity(&arena).unwrap(),
+        PublishedTargetIdentityRef::SourceFile(actual) if actual == &file_label
+    ));
+    let PublishedNode::FileTarget(other_row) = other.node() else {
+        panic!("expected inline file default");
+    };
+    assert!(matches!(
+        other_row.identity(&arena).unwrap(),
+        PublishedTargetIdentityRef::Full(actual) if actual == &other_identity
+    ));
     assert!(compact.publication_eq(&expanded));
     assert!(expanded.publication_eq(&compact));
+    assert!(!compact.publication_eq(&other));
 }
 
 #[test]

@@ -106,6 +106,8 @@ Of those dependencies, 501 source-file rows charge 13,560 provider visits.
 Compact native DefaultInfo and separate root reuse credits reduce input
 validity to 31,260 and the closure to 162,347 at 25.83 s on the original O3
 clock. The 41 imported arenas retain 18,599 rows and 24,071 edges.
+Inlining the file-default edge and borrowing matching source labels removes
+2,312 imported facts. The original O3 query reaches 160,035 at 25.73 s.
 `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

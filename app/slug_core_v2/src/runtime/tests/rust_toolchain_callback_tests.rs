@@ -438,7 +438,7 @@ fn check(result: &ConfiguredNodeResult, target: &str, marker: &str, dynamic: boo
     );
     assert!(matches!(
         capture(result, "rust_std").node(),
-        PublishedNode::ConfiguredTarget { .. }
+        PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_)
     ));
     let PublishedNode::Function(function) = callback(result).node() else {
         panic!("actual Def")
