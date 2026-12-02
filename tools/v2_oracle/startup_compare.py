@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+from tools.v2_oracle.scoped_run import scratch_directory, scratch_env, terminating_signals
 from tools.v2_oracle_lib.bounded_process import capture
 
 TOOLS = ("zabel", "bazel", "slug-daemon", "slug-one-shot")
@@ -55,8 +56,8 @@ def _measure(command: list[str], workspace: Path, env: dict[str, str]) -> int:
     return elapsed
 
 
-def _pair(tool: str, options: argparse.Namespace) -> tuple[int, int, tuple[int, int] | None]:
-    with tempfile.TemporaryDirectory(prefix=".startup-", dir=options.scratch_dir) as temp:
+def _pair(tool: str, options: argparse.Namespace, scratch: Path) -> tuple[int, int, tuple[int, int] | None]:
+    with tempfile.TemporaryDirectory(prefix="p-", dir=scratch) as temp:
         root = Path(temp)
         workspace = root / "w"
         home = root / "h"
@@ -64,7 +65,7 @@ def _pair(tool: str, options: argparse.Namespace) -> tuple[int, int, tuple[int, 
         home.mkdir()
         (workspace / "MODULE.bazel").write_text('module(name = "startup_probe")\n')
         (workspace / "BUILD.bazel").write_text('filegroup(name = "probe")\n')
-        env = dict(os.environ, HOME=str(home), LC_ALL="C")
+        env = dict(scratch_env(root), HOME=str(home), LC_ALL="C")
         base = root / "o"
         registry = f"--registry={options.registry.as_uri()}"
         bzlmod = ["--lockfile_mode=off", registry]
@@ -125,13 +126,14 @@ def main() -> int:
         name: _sha256(getattr(options, name)) for name in ("bazel", "slug", "zabel")
     }
 
-    for tool in TOOLS:
-        _pair(tool, options)  # Verify the fixture and warm executable pages.
     samples = {tool: [] for tool in TOOLS}
-    for start in range(ROUNDS):
-        offset = start % len(TOOLS)
-        for tool in TOOLS[offset:] + TOOLS[:offset]:
-            samples[tool].append(_pair(tool, options))
+    with terminating_signals(), scratch_directory(options.scratch_dir) as scratch:
+        for tool in TOOLS:
+            _pair(tool, options, scratch)  # Verify the fixture and warm executable pages.
+        for start in range(ROUNDS):
+            offset = start % len(TOOLS)
+            for tool in TOOLS[offset:] + TOOLS[:offset]:
+                samples[tool].append(_pair(tool, options, scratch))
     for tool in ("bazel", "slug-daemon"):
         if len({row[2] for row in samples[tool]}) != ROUNDS:
             raise RuntimeError(f"fresh {tool} lanes reused a daemon")

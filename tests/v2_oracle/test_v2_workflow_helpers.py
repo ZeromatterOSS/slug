@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -95,6 +97,90 @@ class WorkflowHelpersTest(unittest.TestCase):
                                side_effect=subprocess.TimeoutExpired("harness", 10)):
             self.assertEqual(1, preflight.main([str(harness), "--exact", "owner::one"]))
         self.assertFalse((self.root / "calls").exists())
+
+    def scoped(self, source: str, *options: str) -> subprocess.CompletedProcess[bytes]:
+        command = [sys.executable, "-B", "-m", "tools.v2_oracle.scoped_run",
+                   "--scratch-dir", str(self.root), "--timeout", "1", *options,
+                   "--", sys.executable, "-B", "-c", source]
+        return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=5)
+
+    def test_scoped_run_routes_temp_and_cleans_up_on_exit(self) -> None:
+        result = self.scoped(
+            "import os, tempfile; from pathlib import Path; "
+            "assert tempfile.gettempdir() == os.environ['TEST_TMPDIR']; "
+            "Path(tempfile.gettempdir(), 'data').mkdir(); print('ran'); raise SystemExit(7)"
+        )
+        self.assertEqual(7, result.returncode, result.stderr)
+        self.assertEqual(b"ran\n", result.stdout)
+        self.assertEqual([], list(self.root.iterdir()))
+
+    def test_scoped_run_cleans_up_on_timeout_overflow_and_signal(self) -> None:
+        for source, code, stdout_bytes, diagnostic in (
+            ("import time; time.sleep(30)", 1, 0, b"timed out"),
+            ("print('x' * 32768, flush=True)", 1, 16384, b"exceeded 16384 bytes"),
+            ("import os, signal, time; os.kill(os.getppid(), signal.SIGTERM); time.sleep(30)",
+             143, 0, b""),
+        ):
+            with self.subTest(source=source):
+                result = self.scoped(source)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertEqual(stdout_bytes, len(result.stdout))
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual([], list(self.root.iterdir()))
+
+    def test_scoped_run_rejects_checkout_and_insufficient_space_before_launch(self) -> None:
+        for options, diagnostic in (
+            (("--scratch-dir", str(ROOT)), b"outside the checkout"),
+            (("--min-free-bytes", str(1 << 63)), b"bytes free"),
+        ):
+            result = self.scoped("print('should not run')", *options)
+            self.assertEqual(1, result.returncode)
+            self.assertEqual(b"", result.stdout)
+            self.assertIn(diagnostic, result.stderr)
+            self.assertEqual([], list(self.root.iterdir()))
+
+    def test_startup_lanes_share_a_scope_and_retire_before_the_next_pair(self) -> None:
+        from tools.v2_oracle import startup_compare
+
+        scratch_parent = self.root / "scratch"
+        scratch_parent.mkdir()
+        binary = self.root / "slug"
+        binary.write_text(
+            "#!/bin/sh\nset -eu\n"
+            "test \"$TMPDIR\" = \"$TEST_TMPDIR\"\n"
+            "test \"$TMPDIR/w\" = \"$PWD\"\n"
+            "test \"$TMPDIR/h\" = \"$HOME\"\n"
+            "printf '%s\\n' '//:probe'\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o755)
+        java = self.root / "embedded_tools" / "jdk" / "bin" / "java"
+        java.parent.mkdir(parents=True)
+        java.touch()
+        argv = ["startup_compare", "--scratch-dir", str(scratch_parent), "--registry", str(self.root),
+                "--bazel-install-base", str(self.root)]
+        for tool in ("slug", "bazel", "zabel"):
+            argv.extend((f"--{tool}", str(binary)))
+        pair = startup_compare._pair
+
+        def checked_pair(tool, options, scratch):
+            self.assertEqual([scratch], list(scratch_parent.iterdir()))
+            self.assertEqual([], list(scratch.iterdir()))
+            if tool in ("bazel", "slug-daemon"):
+                return (1, 1, (1, 1))
+            result = pair(tool, options, scratch)
+            self.assertEqual([], list(scratch.iterdir()))
+            return result
+
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(startup_compare, "ROUNDS", 1),
+            mock.patch.object(startup_compare, "_pair", side_effect=checked_pair) as run,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(0, startup_compare.main())
+            self.assertEqual(8, run.call_count)
+        self.assertEqual([], list(scratch_parent.iterdir()))
 
 
 if __name__ == "__main__":

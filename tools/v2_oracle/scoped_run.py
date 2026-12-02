@@ -1,0 +1,96 @@
+"""Run a focused validation command and discard its scratch and bounded logs."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+from tools.v2_oracle_lib.bounded_process import capture
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@contextmanager
+def terminating_signals() -> Iterator[None]:
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {signum: signal.getsignal(signum) for signum in signals}
+
+    def interrupt(signum: int, _frame: object) -> None:
+        for handled in signals:
+            signal.signal(handled, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    try:
+        for signum in signals:
+            signal.signal(signum, interrupt)
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+@contextmanager
+def scratch_directory(parent: Path, min_free_bytes: int = 0) -> Iterator[Path]:
+    parent = parent.resolve(strict=True)
+    if not parent.is_dir() or parent.is_relative_to(REPO_ROOT):
+        raise ValueError("scratch parent must be a directory outside the checkout")
+    free = shutil.disk_usage(parent).free
+    if free < min_free_bytes:
+        raise ValueError(f"scratch parent has {free} bytes free, needs {min_free_bytes}")
+    with tempfile.TemporaryDirectory(prefix="sv2-", dir=parent) as scratch:
+        yield Path(scratch)
+
+
+def scratch_env(root: Path) -> dict[str, str]:
+    return {**os.environ, "TMPDIR": str(root), "TEST_TMPDIR": str(root)}
+
+
+def _write_logs(prefix: Path) -> None:
+    for suffix, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        path = prefix.with_suffix(f".{suffix}")
+        if path.exists():
+            stream.buffer.write(path.read_bytes())
+            stream.buffer.flush()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Use TMPDIR for temporary data and leave Cargo's target directory outside it. "
+        "The command must keep its children in its process group."
+    ))
+    parser.add_argument("--scratch-dir", type=Path, default=Path(tempfile.gettempdir()))
+    parser.add_argument("--min-free-bytes", type=int, default=0)
+    parser.add_argument("--timeout", type=int, required=True, metavar="SECONDS")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command or args.min_free_bytes < 0 or args.timeout <= 0:
+        parser.error("expected a command, a positive timeout, and nonnegative free bytes")
+
+    try:
+        with terminating_signals(), scratch_directory(args.scratch_dir, args.min_free_bytes) as root:
+            logs = root / "command"
+            try:
+                result = capture(command, cwd=Path.cwd(), timeout=args.timeout,
+                                 log_prefix=logs, env=scratch_env(root))
+            finally:
+                _write_logs(logs)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print(f"scoped validation: {exc}", file=sys.stderr)
+        return 1
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

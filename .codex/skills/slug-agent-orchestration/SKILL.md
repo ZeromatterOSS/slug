@@ -168,10 +168,11 @@ Use fresh-root Bazel replays only for state/non-hermetic behavior. Format change
 Rust and always run `git diff --check`.
 
 Run solo validation in the active checkout with one shared Cargo target cache
-and `CARGO_INCREMENTAL=0` for O3. Use one scoped temporary root per batch
-outside the workspace for fresh lanes, `TMPDIR`, and `TEST_TMPDIR`. Check
-free space before launch. On success, failure, or interrupt, shut down lane
-daemons and verify root removal before the next batch. Keep the bounded receipt.
+and `CARGO_INCREMENTAL=0` for O3. Use `python3 -B -m tools.v2_oracle.scoped_run`
+for focused commands with no detached children. Pass the scratch volume's
+free-space requirement for large trials and put temporary results under its
+`TMPDIR`. Daemon runners own shutdown and one disposable root outside the
+workspace. Verify cleanup before the next batch and keep the bounded receipt.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan
