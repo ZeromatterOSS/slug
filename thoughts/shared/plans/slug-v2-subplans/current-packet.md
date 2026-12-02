@@ -70,15 +70,15 @@ tests pass on the prototype. A sealed edge census finds early `CrateInfo`
 roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
 use more than 97% of their arena rows. Split independently retained native
 descriptors while preserving exact frozen provenance and cross-arena aliases.
-Physical row placement and ordered reference rebasing match their independent
-checks on 14 pinned arenas. At `icu_normalizer`, 9,632 of 10,191 rows serve
-multiple providers. Placement adds 21 work units. A separate rebase of 17,697
-references and 15 region imports adds 31,532 work units with 8,870 left.
-Reuse the checked edge traversal and packing work for rebasing. Bind exact
-original anchors into independent regions and release the aggregate index.
-All 730 focused O3 tests passed. The original-clock replay reaches the
-`cargo_util_schemas` owner at 139,463 retained facts against 131,072 in 26.04 s.
-Full `CrateInfo` and artifact short-path parity remain open.
+Row placement during the original-slot walk and ordered rebasing match
+independent checks on 14 pinned arenas. At `icu_normalizer`, placement adds
+21 work units for 10,191 rows. Row admission now supplies 15,398 containment
+references without a seal recount. Moving and rebasing in the same pass in
+place of both original walks would leave an estimated 5,943 extra work units
+against 8,870 available. Prove that fusion with checked per-row edge counts,
+then bind exact anchors and release the aggregate index. All 730 focused O3
+tests passed. The 25.83 s replay reaches the `cargo_util_schemas` owner at
+139,463 retained facts against 131,072. Full `CrateInfo` parity remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
