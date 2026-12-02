@@ -647,6 +647,7 @@ pub(crate) struct AnalysisValueMaterializer<'a> {
     heap: &'a FrozenHeap,
     budget: Option<&'a ExecutionBudget>,
     depth: usize,
+    originals: published::original_roots::OriginalReplay,
     // Owning keys are phase scratch: aliases survive all roots handled by this
     // materializer, and temporary native allocations cannot cause pointer ABA.
     containers: SmallMap<slug_build_api_v2::analysis_value::AnalysisContainerIdentity, FrozenValue>,
@@ -669,6 +670,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             heap,
             budget,
             depth: 0,
+            originals: published::original_roots::OriginalReplay::default(),
             containers: SmallMap::new(),
             cc_variables: SmallMap::new(),
             depsets: SmallMap::new(),
@@ -678,20 +680,33 @@ impl<'a> AnalysisValueMaterializer<'a> {
     }
 
     fn project_original(
-        &self,
+        &mut self,
         original: &slug_build_api_v2::PublishedValueRef,
     ) -> starlark::Result<FrozenValue> {
-        if let Some(budget) = self.budget {
+        use published::original_roots::ReplayError;
+        let budget = self.budget;
+        if let Some(budget) = budget {
             budget.charge(1, 0)?;
-            let root = published::owned_original_root(original).map_err(projection_error)?;
-            // The admitted attachment keeps the exact publication root and its heap alive.
-            Ok(root
-                .owned_value_budgeted(self.heap, budget)?
-                .unpack_frozen()
-                .expect("an owned publication root is frozen"))
-        } else {
-            published::materialize_original(original, self.heap).map_err(projection_error)
         }
+        let root = self
+            .originals
+            .owned_root(original, |work, bytes| {
+                if let Some(budget) = budget {
+                    budget.charge(work, bytes)?;
+                }
+                Ok(())
+            })
+            .map_err(|error| match error {
+                ReplayError::Limit(limit) => limit.into(),
+                ReplayError::Invalid(message) => projection_error(message),
+            })?;
+        let value = match budget {
+            Some(budget) => root.owned_value_budgeted(self.heap, budget)?,
+            None => root.owned_value(self.heap),
+        };
+        Ok(value
+            .unpack_frozen()
+            .expect("an owned publication root is frozen"))
     }
 
     fn project_string(&self, text: &str) -> starlark::Result<FrozenStringValue> {

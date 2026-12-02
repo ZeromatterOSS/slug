@@ -67,15 +67,4 @@ pub(super) fn provider_header(
     crate::analysis_value::published::provider_header(value)
         .map(|(id, len, hidden)| (id, len, false, hidden, None))
 }
-pub(super) fn visit_provider_fields<'v>(
-    value: Value<'v>,
-    visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
-) -> Result<(), String> {
-    if slug_loading_v2::provider::visit_starlark_provider_fields(value, visitor)? {
-        return Ok(());
-    }
-    if crate::analysis_value::published::visit_provider_fields(value, visitor)? {
-        return Ok(());
-    }
-    Err("provider header has no matching borrowed field visitor".into())
-}
+pub(super) use crate::analysis_value::published::visit_original_provider_fields as visit_provider_fields;

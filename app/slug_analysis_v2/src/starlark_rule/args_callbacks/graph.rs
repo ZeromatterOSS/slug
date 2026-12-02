@@ -27,6 +27,8 @@ use starlark_map::unordered_map::UnorderedMap;
 use super::native::NativeApis;
 use super::source::SourceAuthorities;
 use crate::analysis_value::AnalysisValueLowerer;
+use crate::analysis_value::published::original_roots::RootBlock;
+use crate::analysis_value::published::original_roots::RootLayout;
 
 pub(super) struct PublicationBuilder<'v> {
     module: &'v Module,
@@ -38,6 +40,8 @@ pub(super) struct PublicationBuilder<'v> {
     roots: Vec<Value<'v>>,
     value_credit: storage::PeakCredit,
     root_credit: storage::PeakCredit,
+    original_blocks: Vec<RootBlock>,
+    original_block_credit: storage::PeakCredit,
 }
 impl<'v> PublicationBuilder<'v> {
     pub(super) fn new(module: &'v Module) -> Self {
@@ -51,6 +55,8 @@ impl<'v> PublicationBuilder<'v> {
             roots: Vec::new(),
             value_credit: storage::PeakCredit::default(),
             root_credit: storage::PeakCredit::default(),
+            original_blocks: Vec::new(),
+            original_block_credit: storage::PeakCredit::default(),
         }
     }
     pub(super) fn resource_storage(
@@ -110,8 +116,16 @@ impl<'v> PublicationBuilder<'v> {
             })
             .map_err(|e| e.to_string())
     }
+    #[cfg(test)]
     pub(super) fn finish(self) -> (PublishedValueArenaBuilder, Vec<Value<'v>>) {
         (self.graph, self.roots)
+    }
+
+    pub(super) fn finish_publication(
+        mut self,
+    ) -> Result<(PublishedValueArenaBuilder, Vec<Value<'v>>, RootLayout), String> {
+        let layout = RootLayout::pack(self.original_blocks, &mut self.roots, &mut self.graph)?;
+        Ok((self.graph, self.roots, layout))
     }
     fn edges(
         &mut self,
@@ -306,6 +320,34 @@ impl<'v> PublicationBuilder<'v> {
         self.bind_reserved_value(value, id)?;
         Ok(id)
     }
+    /// A new ordinary child receives its slot before descending further. The
+    /// current container was reserved earlier and yields this same occurrence.
+    fn original_child(
+        &mut self,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+    ) -> Result<PublishedNodeId, String> {
+        let slot = self.roots.len();
+        let id = self.value(value, lowerer, depth)?;
+        if self.roots.len() > slot
+            && !matches!(
+                self.graph.node(id).map_err(|e| e.to_string())?,
+                PublishedNode::Function(_)
+                    | PublishedNode::Intrinsic(_)
+                    | PublishedNode::ProviderConstructor(_)
+                    | PublishedNode::RawProviderConstructor { .. }
+            )
+        {
+            let blocks = RootBlock::blocks_for(slot);
+            if blocks > self.original_blocks.len() {
+                self.original_block_credit
+                    .vector::<RootBlock>(&mut self.graph.producer_scratch(), blocks)?;
+            }
+            RootBlock::omit(&mut self.original_blocks, slot);
+        }
+        Ok(id)
+    }
     /// Bind only after the selected caller has admitted map/root peaks and its
     /// ordinary or encounter-composed row. Typed depset frames keep reserve_value.
     fn bind_reserved_value(&mut self, value: Value<'v>, id: PublishedNodeId) -> Result<(), String> {
@@ -345,7 +387,7 @@ impl<'v> PublicationBuilder<'v> {
             self.membership(list.content().len())?;
             let mut edges = Vec::new();
             for child in list.iter() {
-                edges.push(self.value(child, lowerer, depth + 1)?);
+                edges.push(self.original_child(child, lowerer, depth + 1)?);
             }
             return Ok(PublishedNode::List(self.edges(&edges)?));
         }
@@ -353,7 +395,7 @@ impl<'v> PublicationBuilder<'v> {
             self.membership(tuple.len())?;
             let mut edges = Vec::new();
             for child in tuple.iter() {
-                edges.push(self.value(child, lowerer, depth + 1)?);
+                edges.push(self.original_child(child, lowerer, depth + 1)?);
             }
             return Ok(PublishedNode::Tuple(self.edges(&edges)?));
         }
@@ -395,7 +437,7 @@ impl<'v> PublicationBuilder<'v> {
                 if let Some(names) = &mut names {
                     names.push(name);
                 }
-                edges.push(self.value(child, lowerer, depth + 1)?);
+                edges.push(self.original_child(child, lowerer, depth + 1)?);
             }
             let files_to_run = hidden
                 .map(|value| {

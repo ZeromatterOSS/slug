@@ -110,8 +110,9 @@ Inlining the file-default edge and borrowing matching source labels removes
 2,312 imported facts. The original O3 query reaches 160,035 at 25.73 s.
 The O3 root census finds 11,875 of 18,587 originals reachable from earlier
 container or provider roots by exact identity. Only 179 fall in positional
-runs of four or more. Evaluate recovering omitted roots through sealed edges.
-`CrateInfo` comparison remains open.
+runs of four or more. Recovering omitted roots through sealed edges removes
+11,741 retained facts. At 25.91 s on the original O3 clock, `toml_edit` still
+refuses 148,294 against 131,072. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

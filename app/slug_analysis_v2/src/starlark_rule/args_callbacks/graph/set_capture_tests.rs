@@ -58,9 +58,11 @@ async fn mutable_set_capture_keeps_final_membership_aliases_and_original_after_g
     let builder = publisher.seal(&mut lowerer).unwrap();
     drop(lowerer);
     let module = module.freeze().unwrap();
-    let frozen =
-        super::super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap())
-            .unwrap();
+    let frozen = super::super::super::FrozenPublisher::from_draft(
+        builder,
+        module.owned_extra_value().unwrap(),
+    )
+    .unwrap();
     let row = frozen.graph.value(set).unwrap();
     assert_eq!(row.value_type(), slug_build_api_v2::AnalysisValueType::Set);
     let PublishedNode::Set(range) = row.node() else {
@@ -119,9 +121,11 @@ async fn frozen_module_set_capture_executes_original_and_plain_set_inputs_remain
     let builder = publisher.seal(&mut lowerer).unwrap();
     drop(lowerer);
     let module = module.freeze().unwrap();
-    let frozen =
-        super::super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap())
-            .unwrap();
+    let frozen = super::super::super::FrozenPublisher::from_draft(
+        builder,
+        module.owned_extra_value().unwrap(),
+    )
+    .unwrap();
     let function = frozen.value(function).unwrap();
     drop(loaded);
     drop(module);

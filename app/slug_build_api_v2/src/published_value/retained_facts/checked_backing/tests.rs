@@ -22,7 +22,7 @@ fn audit<B: Backing>(
         },
         slots,
         owners,
-        roots,
+        (roots, roots),
         work,
         bytes,
         scratch,

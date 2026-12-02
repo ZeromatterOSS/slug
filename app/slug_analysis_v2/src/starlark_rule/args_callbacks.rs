@@ -29,6 +29,7 @@ use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 
 use crate::analysis_value::published::StarlarkPublishedOriginals;
+use crate::analysis_value::published::original_roots::RootLayout;
 use crate::analysis_value::published::project::Projector;
 
 #[cfg(test)]
@@ -234,20 +235,28 @@ impl<'v> Publisher<'v> {
     pub(super) fn seal(
         mut self,
         lowerer: &mut AnalysisValueLowerer<'v>,
-    ) -> anyhow::Result<PublishedValueArenaBuilder> {
+    ) -> anyhow::Result<DraftPublication> {
         // The producer Module normally has no slots. Every slot is nevertheless
         // audited, including anonymous compiler slots, before retaining it.
         self.graph
             .audit_module(lowerer)
             .map_err(anyhow::Error::msg)?;
-        let (graph, roots) = self.graph.finish();
+        let (graph, roots, layout) = self
+            .graph
+            .finish_publication()
+            .map_err(anyhow::Error::msg)?;
         self.module.set_extra_value(
             self.module
                 .heap()
                 .alloc(starlark::values::tuple::AllocTuple(roots)),
         );
-        Ok(graph)
+        Ok(DraftPublication { graph, layout })
     }
+}
+
+pub(super) struct DraftPublication {
+    graph: PublishedValueArenaBuilder,
+    layout: RootLayout,
 }
 
 pub(super) struct FrozenPublisher {
@@ -256,12 +265,28 @@ pub(super) struct FrozenPublisher {
     projections: std::cell::RefCell<Projector>,
 }
 impl FrozenPublisher {
+    #[cfg(test)]
     pub(super) fn new(
         graph: PublishedValueArenaBuilder,
         roots: OwnedFrozenValue,
     ) -> Result<Self, String> {
-        let originals = Arc::new(StarlarkPublishedOriginals::new(
+        Self::from_draft(
+            DraftPublication {
+                graph,
+                layout: RootLayout::default(),
+            },
             roots,
+        )
+    }
+
+    pub(super) fn from_draft(
+        draft: DraftPublication,
+        roots: OwnedFrozenValue,
+    ) -> Result<Self, String> {
+        let DraftPublication { graph, layout } = draft;
+        let originals = Arc::new(StarlarkPublishedOriginals::with_layout(
+            roots,
+            layout,
             Arc::from(graph.imports()),
         )?);
         let graph = graph.seal(originals.clone()).map_err(|e| e.to_string())?;

@@ -114,7 +114,8 @@ fn native_inputs_preserve_aliases_and_admit_actual_callable_descriptors() {
     drop(lowerer);
     let module = module.freeze().unwrap();
     let frozen =
-        super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap()).unwrap();
+        super::super::FrozenPublisher::from_draft(builder, module.owned_extra_value().unwrap())
+            .unwrap();
     let a = frozen.value(a).unwrap();
     let b = frozen.value(b).unwrap();
     assert!(a.shares_storage_with(&b));
@@ -127,6 +128,81 @@ fn native_inputs_preserve_aliases_and_admit_actual_callable_descriptors() {
             .value(callable)
             .unwrap_err()
             .contains("native API descriptors")
+    );
+}
+
+#[tokio::test]
+async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() {
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    let loaded = support::LoadedSource::new(concat!(
+        "P = provider(fields=['right', 'left'])\n",
+        "def entry(ctx):\n",
+        "    shared = [str(i) for i in range(70)]\n",
+        "    return (P(right=(shared, list(shared)), left=shared), 'tail')\n",
+    ))
+    .await;
+    let module = Module::new();
+    let roots = loaded.invoke(&module, Value::new_none());
+    let provider = TupleRef::from_value(roots).unwrap().content()[0];
+    let mut left = None;
+    visit_provider_fields(provider, &mut |name, child| {
+        if name == "left" {
+            left = Some(child);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&module);
+    let parent = publisher.capture(roots, &mut lowerer).unwrap();
+    let shared = publisher.capture(left.unwrap(), &mut lowerer).unwrap();
+    let last = publisher
+        .capture(
+            ListRef::from_value(left.unwrap()).unwrap().content()[69],
+            &mut lowerer,
+        )
+        .unwrap();
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let module = module.freeze().unwrap();
+    let frozen =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    assert!(frozen.originals.root_count() > 64);
+    assert!(frozen.originals.retained_root_records() < 8);
+    drop(loaded);
+    drop(module);
+
+    let mut replay = OriginalReplay::default();
+    let parent = replay
+        .owned_root(&frozen.graph.value(parent).unwrap(), |_, _| unreachable!())
+        .unwrap();
+    let fields = TupleRef::from_value(parent.value()).unwrap().content()[0];
+    let (mut expected, mut equal_but_distinct) = (None, None);
+    visit_provider_fields(fields, &mut |name, value| {
+        if name == "left" {
+            expected = Some(value);
+        }
+        if name == "right" {
+            equal_but_distinct = Some(TupleRef::from_value(value).unwrap().content()[1]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let shared = replay
+        .owned_root(&frozen.graph.value(shared).unwrap(), |_, _| Ok(()))
+        .unwrap();
+    assert!(shared.value().ptr_eq(expected.unwrap()));
+    assert!(!shared.value().ptr_eq(equal_but_distinct.unwrap()));
+    let last = replay
+        .owned_root(&frozen.graph.value(last).unwrap(), |_, _| unreachable!())
+        .unwrap();
+    assert!(
+        last.value()
+            .ptr_eq(ListRef::from_value(shared.value()).unwrap().content()[69])
     );
 }
 
@@ -167,7 +243,8 @@ fn bounded_cc_variable_inputs_preserve_semantic_seed_and_aliases() {
     drop(lowerer);
     let module = module.freeze().unwrap();
     let frozen =
-        super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap()).unwrap();
+        super::super::FrozenPublisher::from_draft(builder, module.owned_extra_value().unwrap())
+            .unwrap();
     let value = frozen.value(id).unwrap();
     let slug_build_api_v2::AnalysisValueKind::CcToolchainVariables(value) = value.kind() else {
         panic!("variables")
@@ -276,7 +353,8 @@ fn run_environment_inputs_and_module_roots_roundtrip_through_borrowed_native_aud
     drop(lowerer);
     let module = module.freeze().unwrap();
     let frozen =
-        super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap()).unwrap();
+        super::super::FrozenPublisher::from_draft(builder, module.owned_extra_value().unwrap())
+            .unwrap();
     let value = frozen.value(id).unwrap();
     assert!(matches!(
         value.kind(),
@@ -307,7 +385,8 @@ async fn genuine_function_provider_inputs_retain_originals_and_refuse_captured_c
     drop(lowerer);
     let module = module.freeze().unwrap();
     let frozen =
-        super::super::FrozenPublisher::new(builder, module.owned_extra_value().unwrap()).unwrap();
+        super::super::FrozenPublisher::from_draft(builder, module.owned_extra_value().unwrap())
+            .unwrap();
     drop(loaded);
     drop(module);
     let function = frozen.value(function).unwrap();

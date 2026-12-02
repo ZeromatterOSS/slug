@@ -149,7 +149,8 @@ async fn build_info_callback_and_provider_alias_use_same_publication_graph_and_o
     drop(lowerer);
     let frozen = module.freeze().unwrap();
     let roots = frozen.owned_extra_value().unwrap();
-    let publisher = super::super::args_callbacks::FrozenPublisher::new(graph, roots).unwrap();
+    let publisher =
+        super::super::args_callbacks::FrozenPublisher::from_draft(graph, roots).unwrap();
     let retained = complete(&publisher, draft).unwrap();
     let (same, _) = publisher.resource_original(first).unwrap();
     let resource = super::super::resource_set::complete(&publisher, resource_draft).unwrap();

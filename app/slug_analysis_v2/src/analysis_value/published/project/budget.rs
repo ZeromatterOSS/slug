@@ -92,7 +92,7 @@ impl ProjectionBudget {
 /// Pinned hashbrown0.14.5: load/rounding use <4*N buckets (minimum4);
 /// old+new rehash allocations plus controls/alignment fit the conservative8*N
 /// cells below. Inline table header and small/empty minima are included.
-fn map_peak<K, V>(count: usize) -> Result<usize, String> {
+pub(in crate::analysis_value::published) fn map_peak<K, V>(count: usize) -> Result<usize, String> {
     let cell = std::mem::size_of::<(K, V)>()
         .checked_add(16)
         .and_then(|n| n.checked_add(std::mem::align_of::<(K, V)>()))

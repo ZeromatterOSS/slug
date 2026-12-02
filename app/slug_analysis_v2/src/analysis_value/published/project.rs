@@ -3,11 +3,15 @@ use slug_build_api_v2::published_value::*;
 use slug_build_api_v2::*;
 use starlark_map::unordered_map::UnorderedMap;
 
+use super::original_roots::OriginalReplay;
+use super::original_roots::ReplayError;
+
 #[derive(Default)]
 pub(crate) struct Projector {
     values: UnorderedMap<PublishedValueIdentity, AnalysisValue>,
     // Phase-only native typed rows; outward wrappers are made on demand.
     depsets: UnorderedMap<PublishedValueIdentity, AnalysisDepset>,
+    originals: OriginalReplay,
     budget: budget::ProjectionBudget,
 }
 impl Projector {
@@ -150,7 +154,10 @@ impl Projector {
                 let identity = match target.identity(arena).map_err(err)? {
                     PublishedTargetIdentityRef::Full(identity) => identity.clone(),
                     PublishedTargetIdentityRef::SourceFile(label) => {
-                        let frozen = super::owned_original_root(original)?;
+                        let frozen = self
+                            .originals
+                            .owned_root(original, |_, bytes| Ok(self.budget.charge(bytes)?))
+                            .map_err(ReplayError::message)?;
                         let (target, _) = super::configured_target_view(frozen.value())
                             .ok_or("file target original is missing its native identity")?;
                         let identity = target.identity();
@@ -228,4 +235,4 @@ fn err(error: impl std::fmt::Display) -> String {
 
 mod depset;
 
-mod budget;
+pub(super) mod budget;

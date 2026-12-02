@@ -277,7 +277,11 @@ Checked installation accumulates fixed row counts, including native facts and
 inline edges. Seal reads those totals and visits deferred metadata in row order.
 Stored references still use checked immutable lengths and a paid scalar read.
 Seal validates draft slots and emits contiguous mapping spans in one pass
-when cheaper. Original root references and aliases stay exact.
+when cheaper. Before freeze, the producer drops redundant tuple references to
+exact children of earlier list, tuple, provider and target roots. Ranked bitmaps
+preserve logical slots and direct executable roots. With the arena's frozen
+owner alive, a bounded projection phase recovers omitted occurrences through
+the same typed edges in reservation order.
 Ordinary value encounters use a borrow-scoped one-use admission, including an
 optional row header after both map/root storage forecasts. Memo hits remain paid;
 explicit host abort poisons without refund. Existing public reserve and typed

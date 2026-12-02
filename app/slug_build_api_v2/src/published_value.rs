@@ -124,6 +124,10 @@ impl std::error::Error for PublishedValueError {}
 pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn root_count(&self) -> usize;
+    /// Physical root references and records in their lookup layout.
+    fn retained_root_records(&self) -> usize {
+        self.root_count()
+    }
     fn imported_arenas(&self) -> &[PublishedValueArena];
 }
 #[derive(Debug, Default, Clone, Copy, Allocative)]
@@ -177,6 +181,14 @@ impl PublishedValueArena {
             .rows
             .get(node.index())
             .ok_or(PublishedValueError::Invalid("node"))
+    }
+    /// Rows of this arena in the producer's reservation order.
+    pub fn local_nodes(&self) -> impl ExactSizeIterator<Item = (PublishedNodeId, &PublishedNode)> {
+        self.0
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (PublishedNodeId(index as u32), row))
     }
     pub fn edges(
         &self,

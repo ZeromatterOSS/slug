@@ -655,6 +655,7 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Limit("poisoned publication budget"));
         }
         if originals.root_count() > NODE_LIMIT
+            || originals.retained_root_records() > originals.root_count()
             || originals.imported_arenas().len() != self.imports.len()
             || originals
                 .imported_arenas()
@@ -687,7 +688,7 @@ impl PublishedValueArenaBuilder {
         let slot_count = self.slots.len();
         let original_slots = self.finish_original_slots(originals.root_count())?;
         // Count the stored mapping records and interned name bodies. The
-        // original root, row and import references remain fully retained.
+        // Physical original roots, rows and imports remain fully accounted for.
         let local_facts = retained_facts::LocalRetainedFacts {
             total: local_facts.total
                 - (slot_count - original_slots.record_count())

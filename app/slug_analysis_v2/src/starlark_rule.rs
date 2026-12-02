@@ -2644,7 +2644,7 @@ pub(crate) fn evaluate_loaded_rule(
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     drop(preparing_publisher);
-    let graph = publisher
+    let draft = publisher
         .seal(&mut lowerer)
         .map_err(|error| error.to_string())?;
     drop(lowerer);
@@ -2654,7 +2654,7 @@ pub(crate) fn evaluate_loaded_rule(
     let frozen_roots = frozen_module
         .owned_extra_value()
         .ok_or_else(|| "missing frozen Args publication root".to_owned())?;
-    let publisher = args_callbacks::FrozenPublisher::new(graph, frozen_roots)?;
+    let publisher = args_callbacks::FrozenPublisher::from_draft(draft, frozen_roots)?;
     for (index, node) in original_providers {
         let value = publisher.value(node)?;
         let AnalysisValueKind::Provider(provider) = value.kind() else {

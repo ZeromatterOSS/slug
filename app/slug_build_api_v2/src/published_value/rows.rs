@@ -344,7 +344,7 @@ impl PublishedFileTarget {
 }
 
 impl PublishedFileDefault {
-    pub(super) fn view(self) -> PublishedEdge {
+    pub fn view(self) -> PublishedEdge {
         PublishedEdge::Local(self.0)
     }
 
@@ -413,7 +413,7 @@ impl PublishedFileDefault {
 }
 
 impl PublishedTargetProvider {
-    pub(super) fn view(&self) -> PublishedEdge {
+    pub fn view(&self) -> PublishedEdge {
         match self {
             Self::Native { view, .. } | Self::Occurrence(view) => *view,
             Self::FileDefault(default) => default.view(),

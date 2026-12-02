@@ -50,12 +50,16 @@ impl<'v> PublicationBuilder<'v> {
             } else {
                 Vec::with_capacity(views.len())
             };
-            for (identity, provider) in target.providers().iter() {
+            // Both maps use the retained provider order. Replay borrows this
+            // exact positional correspondence from the immutable target view.
+            for ((identity, provider), (visible_identity, view)) in
+                target.providers().iter().zip(views.iter())
+            {
                 self.step(depth)?;
-                let view = views
-                    .get(identity)
-                    .ok_or("configured target is missing a physical provider view")?;
-                let view = self.value(view.to_value(), lowerer, depth + 1)?;
+                if visible_identity != identity {
+                    return Err("configured target physical/native provider order mismatch".into());
+                }
+                let view = self.original_child(view.to_value(), lowerer, depth + 1)?;
                 let provider = self
                     .graph
                     .target_provider(provider, view)

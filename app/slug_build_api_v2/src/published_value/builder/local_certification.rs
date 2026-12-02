@@ -37,7 +37,7 @@ impl PublishedValueArenaBuilder {
                 draft,
                 &self.slots,
                 self.owner_roots.len(),
-                originals.root_count(),
+                (originals.root_count(), originals.retained_root_records()),
                 work,
                 &mut self.bytes,
                 &mut self.producer_scratch_bytes,

@@ -182,7 +182,7 @@ pub(super) fn local_visits(
         },
         slots,
         owner_count,
-        root_count,
+        (root_count, root_count),
         work,
         bytes,
         scratch,
@@ -197,7 +197,7 @@ fn local_visits_with<B: checked_backing::Backing>(
     draft: Draft<'_>,
     slots: &[Option<PublishedRootSlot>],
     owner_count: usize,
-    root_count: usize,
+    (root_count, retained_root_records): (usize, usize),
     work: &mut usize,
     bytes: &mut usize,
     scratch: &mut usize,
@@ -247,7 +247,7 @@ fn local_visits_with<B: checked_backing::Backing>(
         let references = imports
             .len()
             .checked_add(owner_count)
-            .and_then(|n| n.checked_add(root_count))
+            .and_then(|n| n.checked_add(retained_root_records))
             .ok_or(PublishedValueError::Limit("retained reference count"))?;
         if references != 0 {
             meter.work()?;
