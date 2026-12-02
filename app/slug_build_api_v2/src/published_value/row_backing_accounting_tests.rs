@@ -29,6 +29,70 @@ fn row(builder: &mut PublishedValueArenaBuilder, node: PublishedNode) -> Publish
     id
 }
 
+fn file_store_backings(backings: &RowBackings) -> usize {
+    backings
+        .entries
+        .iter()
+        .filter(|entry| entry.body.kind == RowBackingKind::FileStore)
+        .count()
+}
+
+#[test]
+fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
+    let header = |deps: Vec<CcHeaderInfo>| {
+        CcHeaderInfo::create(
+            crate::CcHeaderInfoInput {
+                deps: deps.into(),
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .unwrap()
+    };
+    let publish = |child: CcHeaderInfo| {
+        let value = AnalysisValue::cc_header_info(header(vec![child.clone(), child]));
+        // Checked atoms can be admitted by a different arena than the draft
+        // that produced them. The proof is derived from the installed value.
+        let atom = PublishedValueArenaBuilder::new()
+            .native_atom(value)
+            .unwrap();
+        assert_eq!(atom.retained_visits(), 10);
+        let mut builder = PublishedValueArenaBuilder::new();
+        row(&mut builder, PublishedNode::Native(atom));
+        let arena = finish(builder).unwrap();
+        assert_eq!(arena.0.local_shape.visits - arena.shape().visits, 3);
+        assert_eq!(arena.0.row_backings.entries.len(), 2);
+        assert_eq!(
+            arena
+                .0
+                .row_backings
+                .entries
+                .iter()
+                .map(|row| row.body.visits)
+                .sum::<u32>(),
+            5,
+        );
+        arena
+    };
+
+    let shared = header(vec![header(Vec::new()); 3]);
+    let first = publish(shared.clone());
+    let aliased = publish(shared);
+    let distinct = publish(header(vec![header(Vec::new()); 3]));
+    for (second, repeated) in [(aliased, 3), (distinct, 0)] {
+        let from_imports = first.shape().visits + second.shape().visits;
+        let mut b = PublishedValueArenaBuilder::new();
+        b.import(first.clone()).unwrap();
+        b.import(second).unwrap();
+        let combined = finish(b).unwrap();
+        assert_eq!(
+            combined.shape().visits - combined.0.local_shape.visits,
+            from_imports - repeated,
+        );
+    }
+}
+
 fn hidden_files(
     builder: &mut PublishedValueArenaBuilder,
     files: PurePublishedFilesToRun,
@@ -69,8 +133,8 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, separate.clone());
         let rows = builder.finish_row_backings();
-        assert_eq!(rows.files.len(), 2);
-        assert_eq!(rows.artifacts.len(), 2);
+        assert_eq!(rows.entries.len(), 4);
+        assert_eq!(file_store_backings(&rows), 2);
         assert_eq!(rows.repeated_visits, body);
         // Only the repetition summary and potentially overlapping lookups
         // need work at seal. Unique local rows stay in their original list.
@@ -337,7 +401,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     hidden_files(&mut a, hidden.clone());
     hidden_files(&mut a, hidden.clone());
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.files.len(), 1);
+    assert_eq!(file_store_backings(&a.0.row_backings), 1);
     assert_eq!(a.0.row_backings.repeated_visits, body);
     assert_eq!(a.shape().visits + body, a.0.local_shape.visits);
 
@@ -361,7 +425,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
         },
     );
     let b = finish(b).unwrap();
-    assert_eq!(b.0.row_backings.files.len(), 2);
+    assert_eq!(file_store_backings(&b.0.row_backings), 2);
     assert_eq!(b.shape().visits, b.0.local_shape.visits);
 
     let mut importer = PublishedValueArenaBuilder::new();
@@ -483,7 +547,7 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     install(&mut a, &first_owner, &first_output);
     install(&mut a, &first_owner, &separate_output);
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.artifacts.len(), 3);
+    assert_eq!(a.0.row_backings.entries.len(), 3);
     assert_eq!(a.0.row_backings.repeated_visits, 7);
     assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
 

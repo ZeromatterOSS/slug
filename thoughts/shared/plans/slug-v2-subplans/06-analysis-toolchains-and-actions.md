@@ -164,11 +164,13 @@ Strict file-store capture can reuse the source File proof from its exact
 same-draft anchor. The store certificate carries the direct and replayed facts,
 and admission still pays each label, reference and enclosing depth.
 Strict `CcHeaderInfo` capture audits each exact immutable dependency body once
-per draft. Each occurrence pays its full retained facts, edges, bytes outside
-already admitted configuration backings, and depth at the current offset.
-The builder appends dense backing records during row installation. Seal matches
-local file and artifact proofs against earlier owners and imports. Unmatched
-local proofs stay in the original dense list for future consumers.
+per draft. Each occurrence keeps its complete native certificate, edges, bytes
+outside admitted configuration backings, and depth at the current offset.
+The builder appends file, artifact and header dependency proofs to one dense
+list during row installation. Import and seal count the exact header node's
+immutable child slice once. Every installed root and every distinct parent
+slice keeps its reference charges. Unmatched local proofs stay in the dense
+list for future consumers.
 Configured targets reconstruct
 file-backed DefaultInfo from a provider view with the exact file node and
 support, the same executable and the canonical empty runfiles. Replay compares

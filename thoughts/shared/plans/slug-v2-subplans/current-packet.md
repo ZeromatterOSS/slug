@@ -159,16 +159,15 @@ places it in `idna` action preparation. Opening the depset requests 36
 successors with 18 host visits and 16 producer visits left after 10,516
 original roots. The O3 ledger (25.38 s) accounts for all 65,520 producer
 visits, including 915 strict singleton file stores. Same-draft source File
-proofs clear membership. The next O3 census (25.49 s) exhausts 65,536 visits
-while admitting `_get_crate_root_path`'s BzlLoad owner after 6,530 strict
-`CcHeaderInfo` node inspections. Same-draft header proofs clear that refusal.
-All 664 selected O3 tests pass. The pinned replay (25.19 s) reaches a configured
-owner refusal at 132,211 retained facts against 131,072, comprising 125,599
-adjusted imports, 3,849 adjusted owner facts and 2,763 certified shared facts.
-The O3 census (25.31 s) identifies the incoming `cc-compiler-k8` owner. Its
-21 imports hold 85 header roots with 7,371 node occurrences and 56 exact bodies.
-Compose header body proofs at import and seal while preserving each root charge.
-`CrateInfo` comparison remains open.
+proofs clear membership. Same-draft header proofs clear the BzlLoad producer
+refusal after 6,530 strict node inspections. The next configured owner,
+`cc-compiler-k8`, needs 132,211 retained facts. Its 21 imports hold 85 header
+roots with 7,371 node occurrences and 56 exact bodies (`a0f178cff`).
+One dense backing list now carries exact child-slice proofs into import and
+seal. All 665 selected O3 tests pass. The pinned replay (25.33 s) clears that
+refusal and stops at a later configured owner requiring 136,023 facts against
+131,072. The total comprises 120,648 adjusted imports, 11,948 adjusted owner
+facts and 3,427 certified shared facts. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

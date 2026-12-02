@@ -6,14 +6,21 @@ use super::*;
 use crate::AnalysisArtifact;
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
+use crate::CcHeaderInfo;
 use crate::FilesToRunProvider;
 use crate::ProviderValue;
 use crate::RetainedRunfiles;
 
 #[derive(Debug, Default)]
 pub(super) struct LocalRowBackings {
-    index: fxhash::FxHashMap<usize, u32>,
+    index: fxhash::FxHashMap<usize, LocalBackingIndex>,
     proofs: RowBackings,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LocalBackingIndex {
+    Body(u32),
+    HeaderDependencies(u32),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, allocative::Allocative)]
@@ -22,6 +29,7 @@ pub(super) enum RowBackingKind {
     ArtifactOwner,
     ArtifactOutput,
     SourceArtifact,
+    HeaderDependencies,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -39,21 +47,13 @@ pub(super) struct RowBacking {
 
 #[derive(Debug, Default, allocative::Allocative)]
 pub(in crate::published_value) struct RowBackings {
-    pub(super) files: Vec<RowBacking>,
-    pub(super) artifacts: Vec<RowBacking>,
+    pub(super) entries: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
 }
 
 impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.artifacts.is_empty()
-    }
-
-    fn list_mut(&mut self, kind: RowBackingKind) -> &mut Vec<RowBacking> {
-        match kind {
-            RowBackingKind::FileStore => &mut self.files,
-            _ => &mut self.artifacts,
-        }
+        self.entries.is_empty()
     }
 }
 
@@ -145,6 +145,14 @@ impl PublishedValueArenaBuilder {
                     for backing in RowBacking::artifact(atom.value())?.into_iter().flatten() {
                         self.charge_visit()?;
                         self.index_row_backing(backing)?;
+                    }
+                }
+                AnalysisValueKind::CcHeaderInfo(headers) => {
+                    let dependencies = self.index_header_dependencies(headers)?;
+                    // The native wrapper and root inspection are independent
+                    // of the entries in the dependency slices.
+                    if dependencies as usize + 2 > atom.retained_visits() {
+                        return Err(PublishedValueError::Invalid("header dependency facts"));
                     }
                 }
                 _ => {}
@@ -239,11 +247,14 @@ impl PublishedValueArenaBuilder {
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
         let RowBacking { key, body } = row;
-        let RowBackingBody { kind, visits } = body;
-        let local = &mut self.local_row_backings;
-        if let Some(&index) = local.index.get(&key) {
-            let list = local.proofs.list_mut(kind);
-            if !list
+        if let Some(entry) = self.local_row_backings.index.get(&key).copied() {
+            let LocalBackingIndex::Body(index) = entry else {
+                return Err(PublishedValueError::Invalid("local row backing kind"));
+            };
+            if !self
+                .local_row_backings
+                .proofs
+                .entries
                 .get(index as usize)
                 .is_some_and(|prior| prior.key == key && prior.body == body)
             {
@@ -251,22 +262,79 @@ impl PublishedValueArenaBuilder {
                     "local row backing certificate",
                 ));
             }
-            local.proofs.repeated_visits = local
-                .proofs
-                .repeated_visits
-                .checked_add(visits as usize)
-                .ok_or(PublishedValueError::Limit("local row backing visits"))?;
-            return Ok(());
+            return self.repeat_row_backing_facts(body.visits);
         }
+        self.reserve_row_backing_index()?;
+        let index = self.append_row_backing(row)?;
+        self.local_row_backings
+            .index
+            .insert(key, LocalBackingIndex::Body(index));
+        Ok(())
+    }
+
+    fn index_header_dependencies(
+        &mut self,
+        headers: &CcHeaderInfo,
+    ) -> Result<u32, PublishedValueError> {
+        self.charge_visit()?;
+        let key = headers.occurrence().pointer();
+        if let Some(entry) = self.local_row_backings.index.get(&key).copied() {
+            let LocalBackingIndex::HeaderDependencies(total) = entry else {
+                return Err(PublishedValueError::Invalid(
+                    "header dependency backing kind",
+                ));
+            };
+            // The same immutable node owns the same child slice and all its
+            // descendants. The caller still pays its incoming reference.
+            self.repeat_row_backing_facts(total)?;
+            return Ok(total);
+        }
+        let children = &headers.model().deps;
+        if children.is_empty() {
+            return Ok(0);
+        }
+        let direct = u32::try_from(children.len())
+            .map_err(|_| PublishedValueError::Limit("header dependency facts"))?;
+        let mut total = direct;
+        for child in children {
+            total = total
+                .checked_add(self.index_header_dependencies(child)?)
+                .ok_or(PublishedValueError::Limit("header dependency facts"))?;
+        }
+        self.reserve_row_backing_index()?;
+        self.append_row_backing(RowBacking::new(
+            key,
+            RowBackingKind::HeaderDependencies,
+            direct,
+        ))?;
+        self.local_row_backings
+            .index
+            .insert(key, LocalBackingIndex::HeaderDependencies(total));
+        Ok(total)
+    }
+
+    fn repeat_row_backing_facts(&mut self, visits: u32) -> Result<(), PublishedValueError> {
+        let repeated = &mut self.local_row_backings.proofs.repeated_visits;
+        *repeated = repeated
+            .checked_add(visits as usize)
+            .ok_or(PublishedValueError::Limit("local row backing visits"))?;
+        Ok(())
+    }
+
+    fn reserve_row_backing_index(&mut self) -> Result<(), PublishedValueError> {
         self.charge_visit()?;
         let index = &self.local_row_backings.index;
         if index.len() == index.capacity() {
             let buckets = ((index.len() + 1) * 4).next_power_of_two().max(4);
-            let bytes = buckets * (size_of::<(usize, u32)>() + 1) + 32;
+            let bytes = buckets * (size_of::<(usize, LocalBackingIndex)>() + 1) + 32;
             self.producer_scratch().charge_bytes(bytes)?;
             self.local_row_backings.index.reserve(1);
         }
-        let list = self.local_row_backings.proofs.list_mut(kind);
+        Ok(())
+    }
+
+    fn append_row_backing(&mut self, row: RowBacking) -> Result<u32, PublishedValueError> {
+        let list = &self.local_row_backings.proofs.entries;
         let index = u32::try_from(list.len())
             .map_err(|_| PublishedValueError::Limit("local row backing index"))?;
         let capacity = list.capacity();
@@ -277,12 +345,11 @@ impl PublishedValueArenaBuilder {
                 .charge_parts((next - capacity) * bytes, capacity * bytes)?;
             self.local_row_backings
                 .proofs
-                .list_mut(kind)
+                .entries
                 .reserve_exact(next - capacity);
         }
-        self.local_row_backings.proofs.list_mut(kind).push(row);
-        self.local_row_backings.index.insert(key, index);
-        Ok(())
+        self.local_row_backings.proofs.entries.push(row);
+        Ok(index)
     }
 
     pub(super) fn finish_row_backings(&mut self) -> RowBackings {

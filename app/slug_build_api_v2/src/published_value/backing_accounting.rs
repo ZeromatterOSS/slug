@@ -303,7 +303,7 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
         self.count_repeated_rows(rows, shared)?;
-        for row in rows.files.iter().chain(&rows.artifacts) {
+        for row in &rows.entries {
             self.charge_visit()?;
             self.admit_backing(
                 shared,
@@ -326,7 +326,7 @@ impl PublishedValueArenaBuilder {
         // Only earlier owner/import proofs can overlap this list. Its unmatched
         // entries are already retained in the packed list for future consumers.
         if self.retained_backings.has_row_proofs {
-            for row in rows.files.iter().chain(&rows.artifacts) {
+            for row in &rows.entries {
                 self.charge_visit()?;
                 if row.body.visits != 0 {
                     self.reuse_backing(
