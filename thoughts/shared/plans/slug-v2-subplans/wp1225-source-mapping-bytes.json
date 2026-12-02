@@ -1,0 +1,22 @@
+{
+  "base": "c4f3c5228",
+  "prior": "wp1225-file-store-byte-reuse.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native accounting. Imports charge the fixed array of an exact mapping allocation once where sealed local source payments cover it. Independent arrays, authority references, strings and headers stay charged.",
+  "profile": "Locked nightly-2025-09-14 release O3. Pinned Stage 16 scratch lanes use one DICE worker, the original native caps and a 3-second cleanup reserve.",
+  "checks": {"Build API": 323, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 103,
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 50, "elapsed_ms": 27441, "stderr": [6886, "fc6575b54dd14f98052ccbc961ce4a91f8d0ff2127b044d7938dbb7a08e6775a"]},
+  "diagnostic_clock_54": {
+    "terminal": "Configured function-owner Audit::bytes",
+    "adopted_of_76": 76,
+    "bytes": {"mapping_bytes_reused_at_passing_import_visit_check": 747888, "import_bytes_at_refusal": 76869037, "requested": 60541, "checked_total": 134267767, "limit": 134217728},
+    "producer_work_at_byte_refusal_before_after": [19932, 27639],
+    "import_visit_check": {"total": 131588, "limit": 131072, "mapping_rows_reused": 17363, "mapping_bytes_reused_in_candidate": 833424},
+    "elapsed_ms": 36420,
+    "stderr": [8783, "7f144d6ecc1ca69a735a506b44ab1429f2ba25a4b529255538e635f4c80781d8"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/source-mapping-bytes.QfnvPg"
+}

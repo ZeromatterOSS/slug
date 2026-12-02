@@ -123,6 +123,9 @@ struct PublishedValueArenaData {
     feature_atoms: Vec<PublishedNodeId>,
     file_backings: builder::file_backing_accounting::FileBackings,
     sources: Arc<[CallableSourceAuthority]>,
+    // Empty when all sources are paid locally. Otherwise parallel to sources.
+    // Imported guards can contribute local source facts without body bytes.
+    source_body_paid: Box<[bool]>,
     shape: PublicationShape,
     local_shape: PublicationShape,
 }

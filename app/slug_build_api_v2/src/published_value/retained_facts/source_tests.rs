@@ -103,7 +103,7 @@ fn source_byte_forecast_includes_optional_mapping_id_in_every_identity_slot() {
         let b = CallableSourceAuthority::new(b).unwrap();
         assert_ne!(a, b);
         assert_eq!(b.byte_cost() - a.byte_cost(), mapping.id().as_str().len());
-        let remaining = a.byte_cost() + 4 * std::mem::size_of::<CallableSourceAuthority>();
+        let remaining = a.byte_cost() + SOURCE_REFERENCE_BYTES;
         for (authority, expected_success) in [(a, true), (b, false)] {
             let mut builder = PublishedValueArenaBuilder::new();
             let id = builder.reserve().unwrap();

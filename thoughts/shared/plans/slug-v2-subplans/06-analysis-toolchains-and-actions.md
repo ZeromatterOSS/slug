@@ -146,6 +146,8 @@ intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission
 owner completion and seal count exact source mappings, certified C++ feature
 models and sealed file-store bodies once across the closure. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
+Import byte admission reuses exact mapping array storage from sealed local
+payments. Borrowed source guards supply facts without a local payment.
 Seal loans only W and
 restores V with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and

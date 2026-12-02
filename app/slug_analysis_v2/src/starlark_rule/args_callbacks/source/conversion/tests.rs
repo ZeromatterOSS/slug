@@ -44,7 +44,8 @@ pub(super) fn native_cost(authority: &CallableSourceAuthority) -> usize {
             }),
         )
         .unwrap();
-    builder.charged_bytes() - before - "source".len() - 4 * size_of::<CallableSourceAuthority>()
+    let reference_bytes = 2 * size_of::<CallableSourceAuthority>() + 3 * size_of::<(usize, bool)>();
+    builder.charged_bytes() - before - "source".len() - reference_bytes
 }
 
 #[test]

@@ -3,6 +3,9 @@ use super::*;
 use crate::AnalysisValue;
 use crate::FilesToRunProvider;
 
+const SOURCE_REFERENCE_BYTES: usize =
+    2 * std::mem::size_of::<CallableSourceAuthority>() + 3 * std::mem::size_of::<(usize, bool)>();
+
 #[derive(Debug, Default)]
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
@@ -40,7 +43,8 @@ pub struct PublishedValueArenaBuilder {
     arena_active: fxhash::FxHashSet<PublishedArenaIdentity>,
     import_depth: usize,
     owner_seen: fxhash::FxHashMap<usize, FunctionEvaluationOwner>,
-    source_seen: fxhash::FxHashSet<usize>,
+    // Each key is guarded by sources. True means this draft paid for the body.
+    source_seen: fxhash::FxHashMap<usize, bool>,
     sources: Vec<CallableSourceAuthority>,
     closure_seen: fxhash::FxHashSet<PublishedArenaIdentity>,
     imported_nodes: usize,
@@ -292,14 +296,13 @@ impl PublishedValueArenaBuilder {
             _ => None,
         };
         if let Some(code) = code {
-            if !self.source_seen.contains(&code.source.storage_identity()) {
+            let identity = code.source.storage_identity();
+            if !self.source_seen.contains_key(&identity) {
                 let prepared = self.prepared_source_audit(&code.source)?.is_some();
                 if !prepared {
                     self.charge_bytes(code.source.byte_cost())?;
                 }
-                self.charge_bytes(
-                    std::mem::size_of::<CallableSourceAuthority>().saturating_mul(4),
-                )?;
+                self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
                 // Only an exact same-builder completed native audit replaces
                 // this logical-fact replay. Seal still retains the FULL facts.
                 if !prepared {
@@ -307,7 +310,7 @@ impl PublishedValueArenaBuilder {
                         self.charge_visit()?;
                     }
                 }
-                self.source_seen.insert(code.source.storage_identity());
+                self.source_seen.insert(identity, true);
                 self.sources.push(code.source.clone());
             }
         }
@@ -593,7 +596,8 @@ impl PublishedValueArenaBuilder {
                 PublishedValueError::Limit("complete visits")
             })?;
         let file_backings = self.finish_file_backings()?;
-        let shared = self.count_local_backing_reuse(&sources, &file_backings)?;
+        let (shared, source_body_paid) =
+            self.count_local_backing_reuse(&sources, &file_backings)?;
         let slot_count = self.slots.len();
         let original_slots = self.finish_original_slots(originals.root_count())?;
         // Count the stored mapping records and interned name bodies. The
@@ -635,13 +639,16 @@ impl PublishedValueArenaBuilder {
         // Host maps dropped at producer finish, and validators above returned
         // only scalar heights. Keep their full charges in live B, excluding only
         // the proven local scratch subset from these immutable certificates.
+        let local_mapping_reuse =
+            shared.additional_mapping_bytes(self.retained_backings.imported)?;
         let retained_bytes = intrinsic_shape
             .bytes
             .checked_sub(self.producer_scratch_bytes)
             .zip(
                 complete_shape
                     .bytes
-                    .checked_sub(self.producer_scratch_bytes),
+                    .checked_sub(self.producer_scratch_bytes)
+                    .and_then(|bytes| bytes.checked_sub(local_mapping_reuse)),
             )
             .ok_or_else(|| {
                 self.failed_budget = true;
@@ -665,6 +672,7 @@ impl PublishedValueArenaBuilder {
             feature_atoms: self.feature_atoms,
             file_backings,
             sources: sources.into(),
+            source_body_paid,
         })))
     }
 }

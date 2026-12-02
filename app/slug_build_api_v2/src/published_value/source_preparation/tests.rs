@@ -98,7 +98,7 @@ fn completed_native_audit_skips_only_same_builder_replay_while_foreign_sources_p
     let before = (b.bytes, b.visits);
     bind(&mut b, authority.clone());
     let second = (b.bytes - before.0, b.visits - before.1);
-    assert_eq!(first.0 - second.0, 4 * size_of::<CallableSourceAuthority>());
+    assert_eq!(first.0 - second.0, SOURCE_REFERENCE_BYTES);
     assert_eq!(first.1 - second.1, 2);
     for other in [
         authority.clone(),

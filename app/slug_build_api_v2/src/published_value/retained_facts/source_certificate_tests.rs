@@ -225,6 +225,12 @@ fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
         foreign_seal.shape().visits - shared_seal.shape().visits,
         128
     );
+    let body_bytes =
+        std::mem::size_of_val(first.sources()[0].data().root.repository_mapping.as_ref());
+    assert_eq!(
+        foreign_seal.shape().bytes - shared_seal.shape().bytes,
+        body_bytes
+    );
 
     let owner_visits = |second: &PublishedValueArena| {
         let mut audit = PublishedValueArenaBuilder::new_strict_shared_audit();
@@ -237,4 +243,29 @@ fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
             .visits
     };
     assert_eq!(owner_visits(&foreign) - owner_visits(&shared), 128);
+}
+
+#[test]
+fn imported_source_guard_has_no_local_mapping_byte_credit() {
+    let authority = source(128);
+    let mut leaf = PublishedValueArenaBuilder::new();
+    code(&mut leaf, authority.clone());
+    let leaf = seal(leaf, 0);
+    let mut parent = PublishedValueArenaBuilder::new();
+    parent.import(leaf.clone()).unwrap();
+    code(&mut parent, authority);
+    let parent = seal(parent, 0);
+    assert!(leaf.0.source_body_paid.is_empty());
+    assert_eq!(&*parent.0.source_body_paid, &[false]);
+    for import_leaf_first in [false, true] {
+        let mut consumer = PublishedValueArenaBuilder::new();
+        if import_leaf_first {
+            consumer.import(leaf.clone()).unwrap();
+        }
+        consumer.import(parent.clone()).unwrap();
+        assert_eq!(
+            consumer.import_bytes,
+            parent.0.local_shape.bytes + leaf.shape().bytes
+        );
+    }
 }

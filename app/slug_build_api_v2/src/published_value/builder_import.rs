@@ -61,7 +61,7 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("import visits")
             })?;
-        let check_visits = |this: &mut Self, shared: backing_accounting::SharedBackingVisits| {
+        let check_visits = |this: &mut Self, shared: backing_accounting::SharedBackingReuse| {
             let fits = shared
                 .remove_from(next_import_visits)
                 .and_then(|imports| imports.checked_add(this.owner_payload.visits))
@@ -91,10 +91,17 @@ impl PublishedValueArenaBuilder {
             })?;
             check_visits(self, shared)?;
         }
+        // Keep raw local bytes in the sealed arena so every later closure can
+        // charge the first guard independently of its import order.
+        let reused = shared.additional_mapping_bytes(self.retained_backings.imported)?;
+        let retained_bytes = shape
+            .bytes
+            .checked_sub(reused)
+            .ok_or(PublishedValueError::Invalid("import mapping byte proof"))?;
         self.charge_storage(crate::DepsetStorageCharge {
             nodes: shape.nodes,
             edges: shape.edges,
-            bytes: shape.bytes,
+            bytes: retained_bytes,
             visits: 0,
         })
         .map_err(|error| {
@@ -106,7 +113,7 @@ impl PublishedValueArenaBuilder {
         self.owner_edges -= shape.edges;
         self.imported_nodes += shape.nodes;
         self.imported_edges += shape.edges;
-        self.import_bytes += shape.bytes;
+        self.import_bytes += retained_bytes;
         // Commit only after the complete body storage admission. A later
         // descendant failure poisons the builder; accepted charges stay paid.
         self.import_visits = next_import_visits;
@@ -120,9 +127,10 @@ impl PublishedValueArenaBuilder {
         }
         for source in arena.sources() {
             self.charge_closure_visit()?;
-            if !self.source_seen.contains(&source.storage_identity()) {
-                self.charge_bytes(std::mem::size_of::<CallableSourceAuthority>() * 4)?;
-                self.source_seen.insert(source.storage_identity());
+            let identity = source.storage_identity();
+            if !self.source_seen.contains_key(&identity) {
+                self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
+                self.source_seen.insert(identity, false);
                 self.sources.push(source.clone());
             }
         }

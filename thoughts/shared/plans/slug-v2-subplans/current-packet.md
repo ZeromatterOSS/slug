@@ -52,23 +52,12 @@ query still needs to match the full
 artifact short paths, within the original command budget.
 An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
 retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
-clears that refusal on the focused query. [Configured dependency
-preparation][dependency-preparation] borrows requested keys and retains only
-changed normalizations. [Shared package lookups][declared-package-sharing]
-reach terminal selection after adopting all 76 required crates with 16
-diagnostic workers. The default run stops at 41. Both hit the original
-deadline.
-[Core observation unions][core-observation-unions] reuse validated pairs.
-Their configured traces stop before terminal selection at 47 and 75 of 76 crates.
-[DICE activation history][dice-activation-history] prunes only older rows.
-[Workspace replay][workspace-replay-admission] reuses admitted Process states
-and [completed Archive-to-Process transitions][archive-entry-replay].
-[Selected syscall entry][selected-entry-defer] waits for the guard while the
-task stays stopped. Both pinned lanes pass first Execute and reach the work
-deadline before returning `CrateInfo`.
-[Helper control reads][helper-control-receive] classify closure in one receive.
-The default pinned run reaches its original deadline. A longer diagnostic
-adopts all 76 crates and reaches the `proc_macro2` retained-visit refusal.
+clears that refusal on the focused query. [Borrowed dependency keys][dependency-preparation],
+[shared package lookups][declared-package-sharing] and [observation unions][core-observation-unions]
+preserve configured inputs. [Activation history][dice-activation-history],
+[Process replay][workspace-replay-admission], [Archive transitions][archive-entry-replay],
+[stopped syscall entry][selected-entry-defer] and [control reads][helper-control-receive]
+preserve process ownership. The extended query adopts all 76 crates.
 [Shared feature bodies][feature-model-retained] count once at owner completion
 and seal. [Import admission][canonical-import-visits] uses the same backing
 proofs. The extended query clears `proc_macro2` and stops at `syn` publication.
@@ -78,10 +67,10 @@ reduce retained visits from 146,985 to 140,799. [Sealed file-store proofs][seale
 clear another 7,699. [Packed original slots][packed-original-slots] admit `syn`.
 [Shared ordered names and single-pass slot packing][ordered-name-tables] admit
 `serde_derive` at 128,991. [Strict file-store proofs][strict-file-proof] clear
-producer work for the 2,792-row arena. [Shared store bytes][file-store-byte-reuse]
-reduce the import byte charge by 1.4 MB at the observed refusal. The extended
-run still records publication byte and import-visit refusals. The original
-run reaches its deadline.
+producer work for the 2,792-row arena. [File-store bytes][file-store-byte-reuse]
+and [source mapping bytes][source-mapping-bytes] reuse exact allocations.
+The extended run still records configured owner byte and import-visit
+refusals. The original run reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -281,6 +270,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [ordered-name-tables]: wp1225-ordered-name-tables.json
 [strict-file-proof]: wp1225-strict-file-proof.json
 [file-store-byte-reuse]: wp1225-file-store-byte-reuse.json
+[source-mapping-bytes]: wp1225-source-mapping-bytes.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json
