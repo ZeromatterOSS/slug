@@ -35,6 +35,8 @@ pub use builder::PublicationRetainedFactRefusal;
 pub use builder::PublicationRetainedCertificateWorkRefusal;
 pub use builder::PublicationScratch;
 pub use builder::PublicationSourcePreparation;
+#[doc(hidden)]
+pub use builder::AuditedOwnerRunfiles;
 pub use builder::PublishedValueArenaBuilder;
 pub use ids::*;
 pub use owner::*;

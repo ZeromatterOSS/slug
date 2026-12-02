@@ -70,9 +70,10 @@ clear another 7,699. [Packed original slots][packed-original-slots] admit `syn`.
 producer work for the 2,792-row arena. [File-store][file-store-byte-reuse],
 [source mapping][source-mapping-bytes] and [configuration][owner-config-backings]
 byte accounting reuse exact allocations. [Native file stores][native-file-backings]
-and [generated namespace sharing][generated-mapping-rows] cut `serde` owner
-completion to 136,121 visits. The extended run still refuses that owner,
-and the original run reaches its deadline.
+and [generated namespace sharing][generated-mapping-rows] reduce retained
+visits. [Runfiles mapping reuse across owners][owner-runfiles-backings] admits
+`serde` at 130,272 visits. The extended run reaches the producer work limit
+during a BzlLoad owner audit. The original run reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -276,6 +277,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [owner-config-backings]: wp1225-owner-config-backings.json
 [native-file-backings]: wp1225-native-file-backings.json
 [generated-mapping-rows]: wp1225-generated-mapping-rows.json
+[owner-runfiles-backings]: wp1225-owner-runfiles-backings.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

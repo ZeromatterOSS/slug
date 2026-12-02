@@ -55,6 +55,7 @@ pub struct PublishedValueArenaBuilder {
     local_file_backings: file_backing_accounting::LocalFileBackings,
     name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
+    owner_runfiles_draft: owner_runfiles::OwnerRunfilesDraft,
     owner_file_stores: owner_file_stores::OwnerFileStores,
     strict_file_replayed: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
@@ -85,7 +86,7 @@ impl PublishedValueArenaBuilder {
     }
     fn checked_cached_visits(&self) -> Option<usize> {
         self.cached_import_visits()?
-            .checked_add(self.owner_payload.visits)
+            .checked_add(self.cached_owner_visits()?)
             .and_then(|facts| facts.checked_add(self.certified_shared_visits))
     }
     pub fn new() -> Self {
@@ -619,7 +620,8 @@ impl PublishedValueArenaBuilder {
             self.shared_payload.visits,
             local_facts.total,
         )
-        .and_then(|total| shared.remove_from(total));
+        .and_then(|total| shared.remove_from(total))
+        .and_then(|total| shared.remove_owner_visits(total));
         complete_shape.visits = checked_total
             .filter(|visits| *visits <= RETAINED_FACT_LIMIT)
             .ok_or_else(|| {
@@ -700,6 +702,10 @@ pub(super) mod file_backing_accounting;
 
 #[path = "owner_file_stores.rs"]
 pub(super) mod owner_file_stores;
+
+#[path = "owner_runfiles.rs"]
+mod owner_runfiles;
+pub use owner_runfiles::AuditedOwnerRunfiles;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

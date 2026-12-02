@@ -141,7 +141,7 @@ depth and memo checks remain paid, with raw-first work never refunded or promote
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
-counts admitted imports after shared-backing reuse, plus O and C. Raw local V,
+counts imports and owners after shared-backing reuse, plus C. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission,
 owner completion and seal count exact source mappings, certified C++ feature
 models and sealed file-store bodies once across the closure. Each wrapper,
@@ -156,6 +156,8 @@ Host min(host-remaining, native-remaining) clipping stay unchanged.
 Configured rule drafts charge runfiles mapping entries and canonical
 configuration bytes once per guarded allocation. Keys, contexts and mapping
 references retain their own facts. Memos drop before owner construction.
+Completed owners retain a compact list of audited runfiles mapping guards.
+Each exact array contributes its entry facts once to the retained closure.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.

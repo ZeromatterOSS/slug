@@ -4,8 +4,6 @@ use std::mem::align_of;
 
 use slug_build_api_v2::RunfilesRepositoryMapping;
 use slug_configuration_v2::SlugConfiguration;
-use slug_identity_v2::ApparentRepoName;
-use slug_identity_v2::CanonicalRepoName;
 use starlark_map::unordered_map::UnorderedMap;
 
 use super::*;
@@ -13,7 +11,6 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-type MappingEntries = [(ApparentRepoName, CanonicalRepoName)];
 type BackingMemo<T> = UnorderedMap<usize, Arc<T>>;
 
 /// A phase-local borrowed audit. No semantic identity uses its accounting or
@@ -23,7 +20,6 @@ pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
     pub(super) runfiles_stores:
         slug_build_api_v2::DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
-    runfiles_mappings: BackingMemo<MappingEntries>,
     configurations: BackingMemo<[u8]>,
     configuration_memo_visits: usize,
 }
@@ -31,9 +27,7 @@ pub(super) struct Audit {
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
         let mut shape = self.native.owner_draft_shape();
-        // The draft pays for both memos while they are live.
-        shape.bytes -= backing_memo_bytes::<MappingEntries>(self.runfiles_mappings.len())
-            + backing_memo_bytes::<[u8]>(self.configurations.len());
+        shape.bytes -= backing_memo_bytes::<[u8]>(self.configurations.len());
         shape.visits -= self.configuration_memo_visits;
         shape
     }
@@ -365,28 +359,9 @@ impl Audit {
         if let Some(group) = mapping.compact_group() {
             self.text(group)?;
         }
-        let entries = mapping.entries_owner();
-        let key = Arc::as_ptr(entries).cast::<()>() as usize;
-        if let Some(prior) = self.runfiles_mappings.get(&key) {
-            debug_assert!(Arc::ptr_eq(prior, entries));
-            return Ok(());
-        }
-        self.bytes(2 * size_of::<usize>())?;
-        for (apparent, canonical) in entries.iter() {
-            self.edge()?;
-            self.bytes(size_of::<ApparentRepoName>() + apparent.retained_capacity_bytes())?;
-            self.bytes(size_of::<CanonicalRepoName>() + canonical.retained_capacity_bytes())?;
-        }
-        let count = self.runfiles_mappings.len();
-        let growth = backing_memo_bytes::<MappingEntries>(count + 1)
-            - backing_memo_bytes::<MappingEntries>(count);
         self.native
-            .producer_scratch()
-            .charge_bytes(growth)
-            .map_err(|e| e.to_string())?;
-        self.native.charge_visit().map_err(|e| e.to_string())?;
-        self.runfiles_mappings.insert(key, entries.clone());
-        Ok(())
+            .audit_owner_runfiles_mapping(mapping)
+            .map_err(|e| e.to_string())
     }
 }
 

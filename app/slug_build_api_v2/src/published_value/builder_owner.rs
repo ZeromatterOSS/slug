@@ -63,7 +63,9 @@ impl PublishedValueArenaBuilder {
     pub fn owner_draft_shape(&self) -> PublicationShape {
         let mut shape = self.intrinsic_shape();
         shape.visits -= self.closure_walk_visits;
-        shape.bytes -= self.retained_backings.scratch_bytes + self.owner_file_stores.scratch_bytes;
+        shape.bytes -= self.retained_backings.scratch_bytes
+            + self.owner_file_stores.scratch_bytes
+            + self.owner_runfiles_draft.scratch_bytes;
         shape
     }
 
@@ -157,6 +159,7 @@ impl PublishedValueArenaBuilder {
         // Only the private immutable certificate from a completed Owner::new
         // can use retained admission. Keep actual lookups/children/source paid.
         let shape = owner.intrinsic_shape();
+        self.count_owner_runfiles_reuse(owner.runfiles())?;
         let next = self
             .owner_payload
             .visits
@@ -164,7 +167,12 @@ impl PublishedValueArenaBuilder {
             .zip(self.visits.checked_add(shape.visits))
             .filter(|(owner_visits, _)| {
                 self.cached_import_visits()
-                    .and_then(|imports| imports.checked_add(*owner_visits))
+                    .zip(
+                        self.retained_backings
+                            .imported
+                            .remove_owner_visits(*owner_visits),
+                    )
+                    .and_then(|(imports, owners)| imports.checked_add(owners))
                     .and_then(|facts| facts.checked_add(self.certified_shared_visits))
                     .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
             })

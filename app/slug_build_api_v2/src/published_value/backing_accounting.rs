@@ -7,6 +7,7 @@ enum Backing {
     Mapping(usize),
     FeatureModel(usize),
     FileStore(usize),
+    OwnerRunfiles(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -15,6 +16,7 @@ pub(super) struct SharedBackingReuse {
     feature_visits: usize,
     file_visits: usize,
     mapping_bytes: usize,
+    owner_runfiles_visits: usize,
 }
 
 impl SharedBackingReuse {
@@ -22,6 +24,10 @@ impl SharedBackingReuse {
         raw.checked_sub(self.mapping_rows)?
             .checked_sub(self.feature_visits)?
             .checked_sub(self.file_visits)
+    }
+
+    pub(super) fn remove_owner_visits(self, raw: usize) -> Option<usize> {
+        raw.checked_sub(self.owner_runfiles_visits)
     }
 
     pub(super) fn additional_mapping_bytes(
@@ -38,6 +44,7 @@ impl SharedBackingReuse {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
             Backing::FileStore(_) => &mut self.file_visits,
+            Backing::OwnerRunfiles(_) => &mut self.owner_runfiles_visits,
         };
         *repeated = repeated
             .checked_add(facts)
@@ -65,6 +72,32 @@ impl PublishedValueArenaBuilder {
         self.retained_backings
             .imported
             .remove_from(self.import_visits)
+    }
+
+    pub(super) fn cached_owner_visits(&self) -> Option<usize> {
+        self.retained_backings
+            .imported
+            .remove_owner_visits(self.owner_payload.visits)
+    }
+
+    /// The draft or completed owner guards each exact mapping allocation.
+    /// Keep raw owner and producer totals separate from the retained union.
+    pub(in crate::published_value) fn count_owner_runfiles_reuse(
+        &mut self,
+        backings: &AuditedOwnerRunfiles,
+    ) -> Result<(), PublishedValueError> {
+        let before = self.visits;
+        let result = (|| {
+            let mut shared = self.retained_backings.imported;
+            for (key, visits) in backings.backings() {
+                self.charge_visit()?;
+                self.admit_backing(&mut shared, Backing::OwnerRunfiles(key), visits, 0)?;
+            }
+            self.retained_backings.imported = shared;
+            Ok(())
+        })();
+        self.closure_walk_visits += self.visits - before;
+        result
     }
 
     pub(super) fn index_feature_atom(

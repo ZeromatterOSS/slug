@@ -9,6 +9,7 @@ use slug_build_api_v2::AnalysisTargetIdentity;
 use slug_build_api_v2::ConfiguredTargetValue;
 use slug_build_api_v2::WorkspaceStatusArtifacts;
 use slug_build_api_v2::published_value::FunctionEvaluationOwner;
+#[cfg(test)]
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::PublicationShape;
 use slug_build_api_v2::published_value::PublishedFunctionSymbol;
@@ -239,6 +240,10 @@ pub(super) fn prepare(
             .saturating_mul(size_of::<FunctionEvaluationOwner>())
             .saturating_add(import_count.saturating_mul(size_of::<PublishedValueArena>())),
     )?;
+    let runfiles = audit
+        .native
+        .finish_owner_runfiles()
+        .map_err(|e| e.to_string())?;
 
     // Everything below retains immutable data only after the complete borrowed
     // audit, including all imported publication closures, has succeeded.
@@ -336,13 +341,13 @@ pub(super) fn prepare(
         _original_heaps: heaps.into_ref(),
     };
     drop(audit);
-    let owner = FunctionEvaluationOwner::new(
-        FunctionOwnerDomain::ConfiguredRule,
+    let owner = FunctionEvaluationOwner::new_configured_rule(
         Arc::new(StableKey {
             key: key.clone(),
             shape: stable_shape,
         }),
         Arc::new(validity),
+        runfiles,
     )
     .map_err(|e| format!("{e} (configured rule {})", key.label()))?;
     Ok(slug_loading_v2::function_owner::function_symbol_session(

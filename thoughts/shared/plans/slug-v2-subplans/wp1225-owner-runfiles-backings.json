@@ -1,0 +1,24 @@
+{
+  "base": "7c0c63636",
+  "prior": "wp1225-generated-mapping-rows.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native accounting. Configured owners retain the exact audited runfiles mapping allocations. Cached owner admission and completion count shared entry facts once. Raw shapes and live work stay charged.",
+  "profile": "Locked nightly-2025-09-14 release O3. Stage 16 scratch lanes use one DICE worker, original native caps and a 3-second cleanup reserve. The 54-second baseline disables cross-owner mapping reuse in the same binary.",
+  "checks": {"Build API": 325, "Analysis": 216, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 77,
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 41, "elapsed_ms": 27435, "stderr": [7300, "718d66f4b0db04b20e5e58957071ccc130cab0521ed27ffb815c1ea65d221955"]},
+  "diagnostic_clock_54": {
+    "adopted_of_76_both": 76,
+    "serde_owner_visits_baseline_candidate": [136041, 130272],
+    "serde_reused_entry_visits": 5769,
+    "serde_owner_visit_limit": 131072,
+    "candidate_terminal": "Producer work refusal while auditing a BzlLoad owner",
+    "producer_work": {"entry": 65245, "admitted_in_owner_audit": 291, "limit": 65536, "local_nodes": 9301},
+    "elapsed_ms_baseline_candidate": [38293, 39389],
+    "baseline_stderr": [9611, "40251d48a705c5a5f4fb7f4946b22d0b8e5b4a34cdb86a9f490409a16f3c17f8"],
+    "candidate_stderr": [8441, "0699ae558422fcec8b1128865d18a17ad07d4355b024b3c1fcf88ed2ca2a486b"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-runfiles-backings.L16biH"
+}
