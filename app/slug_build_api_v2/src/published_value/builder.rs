@@ -1,5 +1,5 @@
-use super::edge_backing::LOCAL_EDGES_PER_WORD;
-use super::edge_backing::LocalEdgeWords;
+use super::edge_backing::EdgeWordLayout;
+use super::edge_backing::PackedEdgeWords;
 use super::rows::NativeCertificate;
 use super::*;
 use crate::AnalysisValue;
@@ -399,12 +399,21 @@ impl PublishedValueArenaBuilder {
         Ok(range)
     }
 
-    fn pack_local_edge_backing(&mut self) -> Result<Option<LocalEdgeWords>, PublishedValueError> {
-        if !self.pack_edge_backing || self.has_imported_backing_edges {
+    fn pack_edge_words(&mut self) -> Result<Option<PackedEdgeWords>, PublishedValueError> {
+        if !self.pack_edge_backing {
             return Ok(None);
         }
+        let layout = if self.has_imported_backing_edges {
+            if self.imports.len() > u16::MAX as usize {
+                return Ok(None);
+            }
+            EdgeWordLayout::Mixed
+        } else {
+            EdgeWordLayout::Local
+        };
+        let lanes = layout.lanes();
         let len = self.edges.len();
-        let records = len.div_ceil(LOCAL_EDGES_PER_WORD);
+        let records = len.div_ceil(lanes);
         let bytes = records * std::mem::size_of::<u64>();
         if records >= len
             || records > NODE_LIMIT - self.charged_visits()
@@ -415,22 +424,20 @@ impl PublishedValueArenaBuilder {
         // Both arrays remain covered by the live ledger until validation ends.
         self.charge_bytes(bytes)?;
         let mut words = Vec::with_capacity(records);
-        for start in (0..len).step_by(LOCAL_EDGES_PER_WORD) {
+        for start in (0..len).step_by(lanes) {
             self.charge_visit()?;
-            let end = (start + LOCAL_EDGES_PER_WORD).min(len);
+            let end = (start + lanes).min(len);
             let mut word = 0u64;
-            for (lane, edge) in self.edges[start..end].iter().enumerate() {
-                let PublishedEdge::Local(node) = edge else {
-                    return Err(PublishedValueError::Invalid("local edge backing"));
-                };
-                word |= u64::from(node.0) << (lane as u32 * u16::BITS);
+            for (lane, &edge) in self.edges[start..end].iter().enumerate() {
+                word |= layout.encode(edge)? << (lane as u32 * layout.lane_bits());
             }
             words.push(word);
         }
         self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
-        Ok(Some(LocalEdgeWords {
+        Ok(Some(PackedEdgeWords {
             words: words.into_boxed_slice(),
             len,
+            layout,
         }))
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
@@ -860,7 +867,7 @@ impl PublishedValueArenaBuilder {
         let original_slots = self.finish_original_slots(originals.root_count())?;
         // Ordinary publication work has been paid. If the optional conversion
         // cannot fit the remaining work or peak bytes, retain the checked array.
-        let packed_edges = self.pack_local_edge_backing()?;
+        let packed_edges = self.pack_edge_words()?;
         let replaced_edge_records = packed_edges
             .as_ref()
             .map_or(0, |edges| edges.len - edges.words.len());
@@ -932,7 +939,7 @@ impl PublishedValueArenaBuilder {
         let edges = match packed_edges {
             Some(packed) => {
                 drop(self.edges);
-                ArenaEdges::Local(packed)
+                ArenaEdges::Packed(packed)
             }
             None => ArenaEdges::Stored(self.edges.into_boxed_slice()),
         };

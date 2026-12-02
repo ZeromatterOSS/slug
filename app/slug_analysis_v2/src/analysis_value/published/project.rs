@@ -17,6 +17,12 @@ pub(crate) struct Projector {
 impl Projector {
     pub(crate) fn value(&mut self, original: &PublishedValueRef) -> Result<AnalysisValue, String> {
         self.budget.admit_arena(original.arena())?;
+        self.project_value(original)
+    }
+
+    // The public entry paid the sealed arena's complete closure. Every call
+    // below starts at that root or follows a checked edge in its closure.
+    fn project_value(&mut self, original: &PublishedValueRef) -> Result<AnalysisValue, String> {
         let key = original.identity();
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
@@ -220,7 +226,7 @@ impl Projector {
         parent: &PublishedValueRef,
         edge: PublishedEdge,
     ) -> Result<AnalysisValue, String> {
-        self.value(&parent.arena().resolve(edge).map_err(err)?)
+        self.project_value(&parent.arena().resolve(edge).map_err(err)?)
     }
     fn children(
         &mut self,

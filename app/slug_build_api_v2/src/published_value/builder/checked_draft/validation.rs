@@ -71,7 +71,7 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     };
     let (packed, packed_root, packed_range) = build(true);
     let (stored, stored_root, stored_range) = build(false);
-    let ArenaEdges::Local(words) = &packed.0.edges else {
+    let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
     assert_eq!((words.len, words.words.len()), (10, 3));
@@ -84,6 +84,63 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     assert_eq!(
         packed.edges(packed_range).unwrap(),
         stored.edges(stored_range).unwrap()
+    );
+    assert!(
+        packed
+            .value(packed_root)
+            .unwrap()
+            .publication_eq(&stored.value(stored_root).unwrap())
+    );
+}
+
+#[test]
+fn packed_mixed_backing_preserves_order_and_import_domains() {
+    let left = seal(builder(0));
+    let right = seal(builder(0));
+    let build = |pack: bool| {
+        let mut b = PublishedValueArenaBuilder::new();
+        let local = PublishedEdge::Local(cell(&mut b));
+        let left = PublishedEdge::Imported {
+            arena: b.import(left.clone()).unwrap(),
+            node: PublishedNodeId::new(0).unwrap(),
+        };
+        let right = PublishedEdge::Imported {
+            arena: b.import(right.clone()).unwrap(),
+            node: PublishedNodeId::new(0).unwrap(),
+        };
+        b.append_edges(&[right]).unwrap();
+        let edges = [local, left, right, local, right, left];
+        let range = if pack {
+            b.compact_edges(&edges)
+        } else {
+            b.append_edges(&edges)
+        }
+        .unwrap();
+        let root = b.reserve().unwrap();
+        b.set_node(root, PublishedNode::List(range)).unwrap();
+        b.set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let originals = binding(&b, 1);
+        let arena = b.seal(originals).unwrap();
+        let view = arena.edges(range).unwrap();
+        assert!(view.iter().eq(edges));
+        assert!(view.iter().rev().eq(edges.into_iter().rev()));
+        assert_eq!(view.get(edges.len()), None);
+        (arena, root)
+    };
+
+    let (packed, packed_root) = build(true);
+    let (stored, stored_root) = build(false);
+    let ArenaEdges::Packed(words) = &packed.0.edges else {
+        panic!("packed backing");
+    };
+    assert!(matches!(words.layout, EdgeWordLayout::Mixed));
+    assert_eq!((words.len, words.words.len()), (7, 4));
+    assert_eq!(packed.shape().edges, stored.shape().edges);
+    assert_eq!(stored.shape().visits - packed.shape().visits, 3);
+    assert_eq!(
+        stored.shape().bytes - packed.shape().bytes,
+        7 * std::mem::size_of::<PublishedEdge>() - 4 * std::mem::size_of::<u64>()
     );
     assert!(
         packed

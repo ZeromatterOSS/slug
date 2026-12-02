@@ -81,7 +81,8 @@ membership refusal. Header dependency proofs clear the BzlLoad producer and
 the nightly `rust_toolchain`. Shared runfiles bodies, dense ordinal successors
 and typed provider layouts admit the `cargo_util_schemas` owner at 128,943
 retained facts against 131,072. Its rule capture reaches the 65,536-visit
-producer limit. `CrateInfo` parity remains open.
+producer limit. An O3 recheck after mixed edge packing and projection
+admission reaches the same gate. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

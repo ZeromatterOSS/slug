@@ -24,7 +24,6 @@ impl Projector {
         result
     }
     fn depset_inner(&mut self, root: &PublishedValueRef) -> Result<AnalysisValue, String> {
-        self.budget.admit_arena(root.arena())?;
         if let Some(value) = self.depsets.get(&root.identity()) {
             let value = AnalysisValue::with_original_origin(
                 AnalysisValue::depset(value.clone()),
@@ -47,7 +46,6 @@ impl Projector {
             .reserve_forecast(&mut batch_credit, || budget::caller_peak(0, 0))?;
         stack.push((root.clone(), false));
         while let Some((original, exiting)) = stack.pop() {
-            self.budget.admit_arena(original.arena())?;
             visits = visits
                 .checked_add(1)
                 .filter(|n| *n <= NODE_LIMIT)
@@ -86,7 +84,7 @@ impl Projector {
                         if matches!(child.node(), PublishedNode::Depset(_)) {
                             stack.push((child, false));
                         } else {
-                            let projected = self.value(&child)?;
+                            let projected = self.project_value(&child)?;
                             if !matches!(projected.kind(), AnalysisValueKind::Depset(_)) {
                                 return Err("invalid transitive depset projection".into());
                             }
@@ -110,7 +108,7 @@ impl Projector {
                     } else if let Some(child) = self.depsets.get(&child.identity()) {
                         AnalysisDepsetGraphInput::External(child.clone())
                     } else {
-                        let value = self.value(&child)?;
+                        let value = self.project_value(&child)?;
                         let AnalysisValueKind::Depset(child) = value.kind() else {
                             return Err("invalid completed transitive depset".into());
                         };

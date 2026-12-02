@@ -178,6 +178,46 @@ mod tests {
         assert_eq!(b.arenas.len(), 2);
     }
     #[test]
+    fn projection_covers_an_imported_child_with_the_admitted_root_closure() {
+        let child = arena();
+        let mut b = PublishedValueArenaBuilder::new();
+        let import = b.import(child.clone()).unwrap();
+        let root = b.reserve().unwrap();
+        let edges = b
+            .append_edges(&[PublishedEdge::Imported {
+                arena: import,
+                node: PublishedNodeId::new(0).unwrap(),
+            }])
+            .unwrap();
+        b.set_node(root, PublishedNode::List(edges)).unwrap();
+        b.set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        #[derive(Debug)]
+        struct ImportedOriginals(PublishedValueArena);
+        impl PublishedOriginalBinding for ImportedOriginals {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn root_count(&self) -> usize {
+                1
+            }
+            fn imported_arenas(&self) -> &[PublishedValueArena] {
+                std::slice::from_ref(&self.0)
+            }
+        }
+        let parent = b.seal(Arc::new(ImportedOriginals(child))).unwrap();
+        let mut projector = Projector::default();
+        projector.budget.admit_arena(&parent).unwrap();
+        projector
+            .budget
+            .charge(BYTE_LIMIT - projector.budget.used)
+            .unwrap();
+        let projected = projector.value(&parent.value(root).unwrap()).unwrap();
+        assert!(matches!(projected.kind(), AnalysisValueKind::List(values) if values.len() == 1));
+        assert_eq!(projector.budget.used, BYTE_LIMIT);
+        assert_eq!(projector.budget.arenas.len(), 1);
+    }
+    #[test]
     fn phase_budget_carries_nested_and_completed_peaks_without_extra_pool() {
         let first = arena();
         let mut b = ProjectionBudget::default();

@@ -58,18 +58,15 @@ backing bytes separately bounded. Typed source anchors derive their certificate
 from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
 and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
-owner retention from 138,110 to 128,943, within the 131,072 limit. All 721
-selected O3 tests pass. The original-clock replay admits that owner in the
-25.34 s run and stops during rule capture at 65,536 producer visits. The next
-25.32 s trace locates the refusal inside the returned 24-field `CrateInfo`,
-before action preparation. The `deps` field starts at visit 646 and exhausts
-the capture budget. One exact restored dependency `CrateInfo` costs 14,220
-visits and 3,225 new rows. Before another dependency is captured, its sealed
-graph already shares 1,238 exact File occurrences and 288 exact Targets with
-the draft. The reuse path must use frozen-value provenance, preserve alias
-classes across local and imported graphs, and pay the existing closure limits.
-At the original limit the draft has 14,513 rows and 1,298 distinct source
-anchors. A target-only diagnostic reaches 98,304 visits without sealing.
+owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing
+and root-closure projection admission pass 724 focused O3 tests. A 25.34 s
+original-clock replay reaches the same 65,536-visit capture refusal in
+`CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
+A later dependency shares 1,238 exact File occurrences and 288 exact Targets
+with the draft. The whole-arena reuse prototype reaches an earlier
+`icu_properties` owner refusal at 132,609 retained facts. Reuse needs exact
+frozen provenance, cross-arena alias preservation and a narrower retained
+closure under the existing limits.
 Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
