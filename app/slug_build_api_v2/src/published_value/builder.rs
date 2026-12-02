@@ -172,6 +172,45 @@ impl PublishedValueArenaBuilder {
             default,
         }))
     }
+
+    /// Borrow the exact singleton File already audited behind the current
+    /// arena's visible provider. A typed view from elsewhere supplies no local
+    /// payment, even when its provider has equal values.
+    pub fn reuse_source_file_target(
+        &mut self,
+        target: &SourceFileTarget<'_>,
+        view: PublishedNodeId,
+        depth: usize,
+    ) -> Result<Option<PublishedNode>, PublishedValueError> {
+        self.charge_visit()?;
+        let default = PublishedFileDefault(view);
+        let Some(files) = self.file_default_view(default) else {
+            return Ok(None);
+        };
+        if files.support.is_some()
+            || files.executable_file().is_none()
+            || !target.files.shares_node_with(files.files())
+            || target.identity != target.source
+        {
+            return Ok(None);
+        }
+        let Some(body_depth) = self.checked_file_store_depth(target.files)? else {
+            return Ok(None);
+        };
+        // Target, DefaultInfo, and FilesToRun enclose the checked file store.
+        // The original target still retains its own label and shares the store.
+        self.observe_depth(depth.saturating_add(3).saturating_add(body_depth))?;
+        self.charge_bytes(
+            std::mem::size_of::<AnalysisValue>() + std::mem::size_of::<crate::ProviderValue>(),
+        )?;
+        native::charge_label_storage(self, target.identity)?;
+        self.charge_owner_edge()?;
+        Ok(Some(PublishedNode::FileTarget(PublishedFileTarget {
+            identity: None,
+            default,
+        })))
+    }
+
     pub fn native_atom_borrowed(
         &mut self,
         value: &AnalysisValue,
@@ -605,15 +644,7 @@ impl PublishedValueArenaBuilder {
         // Inspect its fixed shape once and carry every text record into the
         // certificate, with the complete edge and byte obligations paid here.
         self.charge_visit()?;
-        let (records, bytes) =
-            native::label_texts(label).fold((0, 0usize), |(records, bytes), text| {
-                let bytes = bytes
-                    .saturating_add(text.len())
-                    .saturating_add(std::mem::size_of::<compact_str::CompactString>());
-                (records + 1, bytes)
-            });
-        self.charge_owner_edges(records)?;
-        self.charge_bytes(bytes)?;
+        let records = native::charge_label_storage(self, label)?;
         self.record_strict_native_visits(records - 1)?;
         Ok(true)
     }

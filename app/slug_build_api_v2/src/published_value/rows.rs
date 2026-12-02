@@ -381,6 +381,36 @@ pub struct PublishedFileTarget {
     pub(super) default: PublishedFileDefault,
 }
 
+/// A borrowed native source target eligible for a checked file view.
+pub struct SourceFileTarget<'a> {
+    pub(super) identity: &'a slug_identity_v2::CanonicalLabel,
+    pub(super) source: &'a slug_identity_v2::CanonicalLabel,
+    pub(super) files: &'a crate::AnalysisDepset,
+}
+
+impl<'a> SourceFileTarget<'a> {
+    pub fn from_target(target: &'a crate::ConfiguredTargetValue) -> Option<Self> {
+        let identity = target.identity();
+        if identity.configured().is_some() || target.providers().len() != 1 {
+            return None;
+        }
+        let (_, crate::ProviderValue::DefaultInfo(default)) = target.providers().iter().next()?
+        else {
+            return None;
+        };
+        let files = default.files_to_run();
+        if default.has_details() || files.support.is_some() {
+            return None;
+        }
+        let (_, source) = files.executable_file()?.source_artifact_backing()?;
+        Some(Self {
+            identity: identity.label(),
+            source,
+            files: files.files(),
+        })
+    }
+}
+
 pub enum PublishedTargetIdentityRef<'a> {
     Full(&'a AnalysisTargetIdentity),
     SourceFile(&'a slug_identity_v2::CanonicalLabel),

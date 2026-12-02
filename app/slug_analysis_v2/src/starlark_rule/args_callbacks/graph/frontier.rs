@@ -38,9 +38,12 @@ impl<'v> PublicationBuilder<'v> {
         if let Some((target, views)) =
             crate::analysis_value::published::configured_target_view(value)
         {
-            self.graph
-                .audit_owner_configured_target_at_depth(target, depth)
-                .map_err(|e| e.to_string())?;
+            let source_file = SourceFileTarget::from_target(target);
+            if source_file.is_none() {
+                self.graph
+                    .audit_owner_configured_target_at_depth(target, depth)
+                    .map_err(|e| e.to_string())?;
+            }
             self.membership(target.providers().len())?;
             if target.providers().len() != views.len() {
                 return Err("configured target physical/native provider map mismatch".into());
@@ -60,6 +63,18 @@ impl<'v> PublicationBuilder<'v> {
                     return Err("configured target physical/native provider order mismatch".into());
                 }
                 let view = self.original_child(view.to_value(), lowerer, depth + 1)?;
+                if let Some(source) = &source_file {
+                    if let Some(row) = self
+                        .graph
+                        .reuse_source_file_target(source, view, depth)
+                        .map_err(|e| e.to_string())?
+                    {
+                        return Ok(Some(row));
+                    }
+                    self.graph
+                        .audit_owner_configured_target_at_depth(target, depth)
+                        .map_err(|e| e.to_string())?;
+                }
                 let provider = self
                     .graph
                     .target_provider(provider, view)

@@ -170,7 +170,10 @@ the native occurrences and complete provider view. Native DefaultInfo stores
 that shared view directly and allocates details for separate files or runfiles.
 Its executable is borrowed from FilesToRunProvider. A published target with
 only that view stores its edge inline. Matching Null identities borrow the
-source label for comparison and project the original target identity.
+source label and project the original target identity. A singleton source
+target reuses the visible provider's same-draft file-store proof when the
+node and canonical label match. It charges both native wrappers, the label,
+the store reference and full depth. Other targets use the complete native audit.
 Starlark and native runfiles wrappers keep their own occurrence. Published
 rows store canonical-empty occurrences, strings, booleans and None directly.
 The runfiles tag selects the canonical body and preserves its containment depth.

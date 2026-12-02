@@ -72,8 +72,9 @@ clears that gate. Exact source File sharing admits the `toml_edit` owner at
 130,384 facts. Fixed provider field layouts, borrowed depset traversal and
 the final backing merge clear the preceding pinned producer refusal. Packed
 depset successors and exact root edges admit the `toml` owner at 127,188
-retained facts. Its producer then exhausts visits while packing original roots.
-`CrateInfo` parity remains open.
+retained facts. A shared source target file proof clears its producer gate.
+The pinned run reaches import byte admission and needs 138,054,258 bytes
+against 134,217,728. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

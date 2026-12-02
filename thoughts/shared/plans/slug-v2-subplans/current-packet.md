@@ -130,10 +130,14 @@ source and 92,018 other raw facts across 25,900 rows and 30,036 stored edges.
 Packed depset ranges remove 7,951 facts with the same rows and ordinary edges.
 All 1,892 focused O3 tests pass. The pinned run needs 134,758 facts for `toml`
 at 25.45 s. Exact depset root edges reduce the owner to 127,188 retained
-facts. All 314 selected O3 tests pass. The pinned retry stops at 26.58 s,
-and the diagnostic (26.79 s) places the next producer refusal in
-`toml`'s `RootLayout::pack` after 10,498 rows and 9,448 ordinary edges.
-`CrateInfo` comparison remains open.
+facts. The O3 census at `toml`'s original-root packing accounts for all
+65,536 producer visits and finds 986 source targets whose native store is
+also in the visible provider. Same-draft file-store proof reuse clears that
+producer gate. All 656 selected O3 tests pass. The pinned retry stops at
+25.32 s on import byte admission, with 138,054,258 needed against 134,217,728.
+Its 9,474,142-byte request follows 119,734,539 imported bytes and 5,525,899
+shared bytes. Attribute that closure before changing storage. `CrateInfo`
+comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

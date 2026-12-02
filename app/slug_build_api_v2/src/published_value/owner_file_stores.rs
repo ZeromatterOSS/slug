@@ -199,6 +199,21 @@ impl PublishedValueArenaBuilder {
         result
     }
 
+    pub(super) fn checked_file_store_depth(
+        &mut self,
+        files: &crate::AnalysisDepset,
+    ) -> Result<Option<usize>, PublishedValueError> {
+        self.charge_closure_visit()?;
+        let store = FileStore::Files(files);
+        let Some(proof) = self.owner_file_stores.proofs.get(&store.key()) else {
+            return Ok(None);
+        };
+        if !proof.guard.shares_store_with(store) {
+            return Err(PublishedValueError::Invalid("native file store guard"));
+        }
+        Ok(Some(proof.relative_depth))
+    }
+
     /// Audit the whole physical store first, including hidden rows. The audit
     /// returns false when a leaf requires an occurrence-sensitive audit.
     fn audit_shared_file_store(

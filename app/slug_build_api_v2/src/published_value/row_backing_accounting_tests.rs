@@ -123,6 +123,45 @@ fn singleton_executable_reuses_the_file_payload_and_keeps_logical_equality() {
     assert_eq!(audit(&explicit), audit(&compact) + visits);
 }
 
+fn install_file_default_view(
+    b: &mut PublishedValueArenaBuilder,
+    files_to_run: PurePublishedFilesToRun,
+) -> PublishedNodeId {
+    let atom = b.native_atom(AnalysisValue::none()).unwrap();
+    let placeholder = row(b, PublishedNode::Native(atom));
+    let values = b.append_edges(&[]).unwrap();
+    let file_view = row(
+        b,
+        PublishedNode::Provider(PublishedProvider {
+            identity: crate::ProviderIdentity::builtin("FilesToRunProvider"),
+            names: Arc::from([]),
+            values,
+            has_schema: false,
+            files_to_run: Some(files_to_run),
+        }),
+    );
+    let values = b
+        .append_edges(&[
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(file_view),
+        ])
+        .unwrap();
+    row(
+        b,
+        PublishedNode::Provider(PublishedProvider {
+            identity: crate::ProviderIdentity::builtin("DefaultInfo"),
+            names: ["data_runfiles", "default_runfiles", "files", "files_to_run"]
+                .map(Into::into)
+                .into(),
+            values,
+            has_schema: false,
+            files_to_run: None,
+        }),
+    )
+}
+
 #[test]
 fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file").unwrap());
@@ -142,42 +181,10 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
         default.files_to_run().executable().unwrap(),
     ));
     let mut b = PublishedValueArenaBuilder::new();
-    let atom = b.native_atom(AnalysisValue::none()).unwrap();
-    let placeholder = row(&mut b, PublishedNode::Native(atom));
     let files_to_run = b
         .files_to_run_atom_borrowed(default.files_to_run())
         .unwrap();
-    let values = b.append_edges(&[]).unwrap();
-    let file_view = row(
-        &mut b,
-        PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("FilesToRunProvider"),
-            names: Arc::from([]),
-            values,
-            has_schema: false,
-            files_to_run: Some(files_to_run),
-        }),
-    );
-    let values = b
-        .append_edges(&[
-            PublishedEdge::Local(placeholder),
-            PublishedEdge::Local(placeholder),
-            PublishedEdge::Local(placeholder),
-            PublishedEdge::Local(file_view),
-        ])
-        .unwrap();
-    let view = row(
-        &mut b,
-        PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("DefaultInfo"),
-            names: ["data_runfiles", "default_runfiles", "files", "files_to_run"]
-                .map(Into::into)
-                .into(),
-            values,
-            has_schema: false,
-            files_to_run: None,
-        }),
-    );
+    let view = install_file_default_view(&mut b, files_to_run);
     let value = ProviderValue::DefaultInfo(default.clone());
     let compact = b.target_provider(&value, view).unwrap();
     let PublishedTargetProvider::FileDefault(descriptor) = compact else {
@@ -240,6 +247,72 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     assert!(compact.publication_eq(&expanded));
     assert!(expanded.publication_eq(&compact));
     assert!(!compact.publication_eq(&other));
+}
+
+#[test]
+fn source_target_requires_a_matching_same_builder_file_store_proof() {
+    let label = CanonicalLabel::parse("@@//pkg:file").unwrap();
+    let artifact = AnalysisArtifact::Source(label.clone());
+    let default = DefaultInfo::from_file_target(artifact.clone());
+    let target = |default, label| {
+        crate::ConfiguredTargetValue::new(
+            crate::AnalysisTargetIdentity::null(label),
+            crate::ProviderCollection::new(vec![ProviderValue::DefaultInfo(default)]).unwrap(),
+        )
+    };
+    let original = target(default.clone(), label.clone());
+    let separate = target(DefaultInfo::from_file_target(artifact), label.clone());
+    let different_label = target(
+        default.clone(),
+        CanonicalLabel::parse("@@//pkg:other").unwrap(),
+    );
+    let borrowed = SourceFileTarget::from_target(&original).unwrap();
+    let mut builder = PublishedValueArenaBuilder::new();
+    let files = builder
+        .files_to_run_atom_borrowed(default.files_to_run())
+        .unwrap();
+    let mut foreign_builder = PublishedValueArenaBuilder::new();
+    let foreign_view = install_file_default_view(&mut foreign_builder, files.clone());
+    assert!(
+        foreign_builder
+            .reuse_source_file_target(&borrowed, foreign_view, 0)
+            .unwrap()
+            .is_none()
+    );
+    let view = install_file_default_view(&mut builder, files);
+    for unmatched in [&separate, &different_label] {
+        assert!(
+            builder
+                .reuse_source_file_target(
+                    &SourceFileTarget::from_target(unmatched).unwrap(),
+                    view,
+                    0
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut reference = PublishedValueArenaBuilder::new();
+    reference
+        .audit_owner_configured_target_at_depth(&original, 0)
+        .unwrap();
+    let relative_depth = reference.local_shape().depth;
+    let before = builder.charged_visits();
+    let fast = builder
+        .reuse_source_file_target(&borrowed, view, DEPTH_LIMIT - relative_depth)
+        .unwrap()
+        .unwrap();
+    assert_eq!(builder.charged_visits() - before, 2);
+    assert_eq!(builder.local_shape().depth, DEPTH_LIMIT);
+    let PublishedNode::FileTarget(fast) = fast else {
+        panic!("expected a source file target");
+    };
+    assert!(fast.identity.is_none());
+    assert_eq!(fast.default_view().view(), PublishedEdge::Local(view));
+    assert!(matches!(
+        builder.reuse_source_file_target(&borrowed, view, DEPTH_LIMIT - relative_depth + 1),
+        Err(PublishedValueError::Limit("depth"))
+    ));
 }
 
 #[test]
