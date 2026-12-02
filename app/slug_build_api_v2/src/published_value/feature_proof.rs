@@ -135,6 +135,8 @@ impl PublishedValueArenaBuilder {
             });
         }
         let before = self.local_shape();
+        let before_configuration = self.configuration_body_bytes + self.configuration_scratch_bytes;
+        let before_visits = self.direct_visits();
         let prior = std::mem::replace(&mut self.maximum_depth, 0);
         // Actual enclosing depth is enforced throughout the original full walk.
         let result = native::features(self, model, depth);
@@ -142,12 +144,16 @@ impl PublishedValueArenaBuilder {
         self.maximum_depth = prior.max(observed);
         result?;
         let after = self.local_shape();
+        // Model replay shares the same draft's configuration guards and never
+        // repeats their body payment, memo allocation or lookups.
+        let configuration_bytes =
+            self.configuration_body_bytes + self.configuration_scratch_bytes - before_configuration;
         let proof = FeatureModelProof {
             canonical: PublicationShape {
                 nodes: after.nodes - before.nodes,
                 edges: after.edges - before.edges,
-                bytes: after.bytes - before.bytes,
-                visits: after.visits - before.visits,
+                bytes: after.bytes - before.bytes - configuration_bytes,
+                visits: self.direct_visits() - before_visits,
                 depth: observed - depth,
             },
         };

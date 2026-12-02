@@ -140,8 +140,11 @@ including the refused body. Each row pays 192 storage bytes and 328 projected
 bytes. Rows, slots and edges explain 208,204 of that body's 9,559,276 raw
 bytes. The O3 charge ledger (25.56 s) reconciles the complete body. Derived
 artifact keys and output roots account for 8,717,904 bytes across 144
-configuration encounters. Audit exact canonical byte allocations once per
-draft. `CrateInfo` comparison remains open.
+configuration encounters. Guarded canonical bytes clear import admission.
+All 769 selected O3 tests pass. The pinned run reaches `icu_provider` at
+25.48 s. Its configured owner needs 146,235 facts against 131,072, with
+177,753 raw facts in 45 imported arenas and 31,807 stored rows. Attribute
+that closure before changing retention. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

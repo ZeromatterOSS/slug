@@ -192,9 +192,12 @@ restores V with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
 Host min(host-remaining, native-remaining) clipping stay unchanged.
-Configured rule drafts charge runfiles mapping entries and canonical
-configuration bytes once per guarded allocation. Keys, contexts and mapping
-references retain their own facts. Memos drop before owner construction.
+Native artifact keys and roots, C++ fragments and configured rule inputs
+charge canonical configuration bytes through one guarded draft memo. Each
+exact allocation pays once, and configured rule inputs retain one body fact.
+File-store and feature-model certificates omit memo work, and feature replay
+uses the same paid backing. Keys, contexts and mapping references retain their
+own facts. Draft memos drop before publication or owner construction.
 The owner and evaluator share one ordered slice of audited dependency rows.
 Each row keeps its original key, providers and optional executable. Joint
 publication equality checks aliases across these rows and remaining value roots.

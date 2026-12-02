@@ -1,17 +1,12 @@
 //! Complete borrowed owner input frontier and phase-local quota accounting.
 
-use std::mem::align_of;
-
 use slug_build_api_v2::RunfilesRepositoryMapping;
 use slug_configuration_v2::SlugConfiguration;
-use starlark_map::unordered_map::UnorderedMap;
 
 use super::*;
 
 #[cfg(test)]
 mod tests;
-
-type BackingMemo<T> = UnorderedMap<usize, Arc<T>>;
 
 /// A phase-local borrowed audit. No semantic identity uses its accounting or
 /// pointer memo; they only prevent retaining inputs beyond publication limits.
@@ -20,16 +15,11 @@ pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
     pub(super) runfiles_stores:
         slug_build_api_v2::DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
-    configurations: BackingMemo<[u8]>,
-    configuration_memo_visits: usize,
 }
 
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
-        let mut shape = self.native.owner_draft_shape();
-        shape.bytes -= backing_memo_bytes::<[u8]>(self.configurations.len());
-        shape.visits -= self.configuration_memo_visits;
-        shape
+        self.native.owner_draft_shape()
     }
 
     pub(super) fn bytes(&mut self, bytes: usize) -> Result<(), String> {
@@ -98,27 +88,9 @@ impl Audit {
         Ok(())
     }
     pub(super) fn configuration(&mut self, config: &SlugConfiguration) -> Result<(), String> {
-        self.native.charge_visit().map_err(|e| e.to_string())?;
-        let bytes = config.canonical_bytes();
-        let key = bytes.as_ptr() as usize;
-        if let Some(prior) = self.configurations.get(&key) {
-            debug_assert!(std::ptr::eq(prior.as_ref(), bytes));
-            // The enclosing key/context row carries the reference. Only a
-            // repeat lookup is performed here, so it stays in producer work.
-            self.configuration_memo_visits += 1;
-            return Ok(());
-        }
-        self.native.charge_visit().map_err(|e| e.to_string())?;
-        let count = self.configurations.len();
-        let growth = backing_memo_bytes::<[u8]>(count + 1) - backing_memo_bytes::<[u8]>(count);
         self.native
-            .producer_scratch()
-            .charge_parts(bytes.len(), growth)
-            .map_err(|e| e.to_string())?;
-        self.configurations
-            .insert(key, config.shared_canonical_bytes());
-        self.configuration_memo_visits += 1; // Memo insertion.
-        Ok(())
+            .audit_owner_configuration_bytes(config)
+            .map_err(|e| e.to_string())
     }
     pub(super) fn node_key(&mut self, key: &ConfiguredNodeKey) -> Result<(), String> {
         match key {
@@ -363,14 +335,4 @@ impl Audit {
             .audit_owner_runfiles_mapping(mapping)
             .map_err(|e| e.to_string())
     }
-}
-
-fn backing_memo_bytes<T: ?Sized>(count: usize) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    // Cover the table's minimum size, control bytes, alignment, and rehash peak.
-    // Each entry already paid at least one visit under the publication cap.
-    let cell = size_of::<(usize, Arc<T>)>() + 16 + align_of::<(usize, Arc<T>)>();
-    size_of::<BackingMemo<T>>() + count.max(4) * 8 * cell
 }

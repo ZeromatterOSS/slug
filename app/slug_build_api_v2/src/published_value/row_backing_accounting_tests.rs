@@ -473,9 +473,9 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
             owner: owner.clone(),
             output: output.clone(),
         });
-        let before = b.charged_visits();
+        let before = b.direct_visits();
         let atom = b.native_atom(value).unwrap();
-        assert_eq!(b.charged_visits() - before, 5); // Both fixed label shapes are inspected once.
+        assert_eq!(b.direct_visits() - before, 5); // Both fixed label shapes are inspected once.
         assert_eq!(atom.retained_visits(), 10); // Wrapper, artifact, seven owner fields, output.
         row(b, PublishedNode::Native(atom));
     };

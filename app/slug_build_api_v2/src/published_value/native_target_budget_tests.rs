@@ -45,7 +45,7 @@ fn target_shape(target: &ConfiguredTargetValue, depth: usize) -> PublicationShap
         .unwrap();
     b.local_shape()
 }
-fn derived(key: AnalysisConfiguredTargetKey) -> AnalysisValue {
+fn default_configuration() -> slug_configuration_v2::SlugConfiguration {
     use slug_configuration_v2::native::host::AutoCpuToken;
     use slug_configuration_v2::native::host::HostConversionInputs;
     use slug_configuration_v2::native::host::HostPathFlavor;
@@ -57,7 +57,17 @@ fn derived(key: AnalysisConfiguredTargetKey) -> AnalysisValue {
         Arc::from([]),
     )
     .unwrap();
-    let config = slug_configuration_v2::SlugConfiguration::default_target(&host).unwrap();
+    slug_configuration_v2::SlugConfiguration::default_target(&host).unwrap()
+}
+
+fn derived(key: AnalysisConfiguredTargetKey) -> AnalysisValue {
+    derived_with_configuration(key, default_configuration())
+}
+
+fn derived_with_configuration(
+    key: AnalysisConfiguredTargetKey,
+    config: slug_configuration_v2::SlugConfiguration,
+) -> AnalysisValue {
     AnalysisValue::artifact(AnalysisArtifact::Derived {
         owner: key,
         output: crate::ActionOutput::new(
@@ -67,6 +77,120 @@ fn derived(key: AnalysisConfiguredTargetKey) -> AnalysisValue {
         ),
     })
 }
+
+#[test]
+fn native_artifact_reuses_only_the_exact_configuration_allocation() {
+    let configuration = default_configuration();
+    let make_artifact = |bytes: Arc<[u8]>| {
+        derived_with_configuration(
+            AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+                bytes,
+            ),
+            configuration.clone(),
+        )
+    };
+    let shared = make_artifact(configuration.shared_canonical_bytes());
+    let distinct = make_artifact(Arc::from(configuration.canonical_bytes()));
+
+    let audit = |artifact| {
+        let mut b = PublishedValueArenaBuilder::new();
+        let atom = b.native_atom(artifact).unwrap();
+        let shape = b.owner_draft_shape();
+        b.audit_configuration_bytes(&configuration).unwrap();
+        for _ in 0..2 {
+            b.audit_owner_configuration_bytes(&configuration).unwrap();
+            let owner = b.owner_draft_shape();
+            assert_eq!(owner.bytes, shape.bytes);
+            assert_eq!(owner.visits, shape.visits + 1);
+        }
+        (shape, atom.retained_visits())
+    };
+    let (shared, shared_facts) = audit(shared);
+    let (distinct, distinct_facts) = audit(distinct);
+    assert_eq!(
+        distinct.bytes - shared.bytes,
+        configuration.canonical_bytes().len()
+    );
+    assert_eq!(distinct.edges, shared.edges);
+    assert_eq!(distinct.depth, shared.depth);
+    assert_eq!(distinct.visits, shared.visits);
+    assert_eq!(distinct_facts, shared_facts);
+}
+
+#[test]
+fn derived_file_store_facts_ignore_prior_configuration_payment() {
+    let config = default_configuration();
+    let artifact = derived_with_configuration(
+        AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+            config.shared_canonical_bytes(),
+        ),
+        config.clone(),
+    );
+    let files =
+        crate::AnalysisDepset::new(crate::DepsetOrder::Default, vec![artifact], vec![]).unwrap();
+    let mut cold = PublishedValueArenaBuilder::new();
+    let mut warm = PublishedValueArenaBuilder::new();
+    warm.audit_configuration_bytes(&config).unwrap();
+    let first = cold.depset_atom_borrowed(&files).unwrap();
+    let second = warm.depset_atom_borrowed(&files).unwrap();
+    assert_eq!(first.retained_visits(), second.retained_visits());
+    assert_eq!(first.ordinary_depth(), second.ordinary_depth());
+}
+
+#[test]
+fn feature_model_replay_excludes_prior_configuration_payments() {
+    use crate::cc_features::*;
+
+    let config = default_configuration();
+    let artifact = derived_with_configuration(
+        AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+            config.shared_canonical_bytes(),
+        ),
+        config.clone(),
+    );
+    let crate::AnalysisValueKind::Artifact(artifact) = artifact.kind() else {
+        unreachable!();
+    };
+    let tool = CcTool::new(
+        None,
+        Some(artifact.clone()),
+        CcSet::new(),
+        CcSet::new(),
+        CcExecOs::Linux,
+    )
+    .unwrap();
+    let model = CcToolchainFeatures::new(
+        vec![],
+        vec![CcActionConfig {
+            action_name: "compile".into(),
+            enabled: false,
+            tools: Box::new([tool]),
+            flag_sets: Box::new([]),
+            implies: Box::new([]),
+        }],
+        vec![],
+        "tools",
+        CcExecOs::Linux,
+    )
+    .unwrap();
+    let value = AnalysisValue::cc_toolchain_features(model);
+    let audit = |prewarm: bool| {
+        let mut b = PublishedValueArenaBuilder::new();
+        if prewarm {
+            b.audit_configuration_bytes(&config).unwrap();
+        }
+        let first = b.native_atom_borrowed(&value).unwrap();
+        let before = b.charged_bytes();
+        let replay = b.native_atom_borrowed(&value).unwrap();
+        assert_eq!(first.retained_visits(), replay.retained_visits());
+        (first.retained_visits(), b.charged_bytes() - before)
+    };
+    assert_eq!(audit(false), audit(true));
+}
+
 #[test]
 fn configured_keys_forecast_full_platform_mapping_id_for_artifacts_and_targets() {
     let plain_key = key(platform(false));

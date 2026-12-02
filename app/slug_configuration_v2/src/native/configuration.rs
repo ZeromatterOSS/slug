@@ -1283,12 +1283,17 @@ impl SlugConfiguration {
     /// Exact bytes fed to the Slug-native configuration projection.  These are
     /// not Bazel checksum or ActionKey bytes.
     pub fn canonical_bytes(&self) -> &[u8] {
+        self.canonical_bytes_backing()
+    }
+
+    /// Borrow the allocation that owns the complete canonical encoding.
+    pub fn canonical_bytes_backing(&self) -> &Arc<[u8]> {
         &self.0.canonical_bytes
     }
 
     /// Share the retained bytes returned by [`Self::canonical_bytes`].
     pub fn shared_canonical_bytes(&self) -> Arc<[u8]> {
-        Arc::clone(&self.0.canonical_bytes)
+        Arc::clone(self.canonical_bytes_backing())
     }
 
     pub fn option_count(&self) -> usize {

@@ -71,6 +71,7 @@ impl PublishedValueArenaBuilder {
         let mut shape = self.intrinsic_shape();
         shape.visits -= self.closure_walk_visits;
         shape.bytes -= self.retained_backings.scratch_bytes
+            + self.configuration_scratch_bytes
             + self.owner_file_stores.scratch_bytes
             + self.owner_runfiles_draft.scratch_bytes;
         shape
@@ -79,6 +80,63 @@ impl PublishedValueArenaBuilder {
     pub(super) fn charge_closure_visit(&mut self) -> Result<(), PublishedValueError> {
         self.charge_visit()?;
         self.closure_walk_visits += 1;
+        Ok(())
+    }
+
+    /// Admit one exact immutable canonical byte allocation in this draft.
+    pub(in crate::published_value) fn audit_configuration_bytes(
+        &mut self,
+        configuration: &slug_configuration_v2::SlugConfiguration,
+    ) -> Result<(), PublishedValueError> {
+        self.audit_configuration_backing(configuration.canonical_bytes_backing(), false)
+    }
+
+    /// Admit the configured input's canonical allocation and its owner fact.
+    pub fn audit_owner_configuration_bytes(
+        &mut self,
+        configuration: &slug_configuration_v2::SlugConfiguration,
+    ) -> Result<(), PublishedValueError> {
+        self.audit_configuration_backing(configuration.canonical_bytes_backing(), true)
+    }
+
+    pub(in crate::published_value) fn audit_configuration_backing(
+        &mut self,
+        bytes: &Arc<[u8]>,
+        owner_fact: bool,
+    ) -> Result<(), PublishedValueError> {
+        self.charge_visit()?;
+        let key = bytes.as_ptr() as usize;
+        if let Some(prior) = self.configuration_backings.get_mut(&key) {
+            // The guard owns the allocation for the full lifetime of the memo.
+            debug_assert!(Arc::ptr_eq(&prior.bytes, bytes));
+            let first_owner_fact = owner_fact && !prior.owner_fact;
+            prior.owner_fact |= owner_fact;
+            self.closure_walk_visits += usize::from(!first_owner_fact);
+            return Ok(());
+        }
+        // The first configured input contributes one body fact. Native alias
+        // checks and all memo insertions remain in the producer-work budget.
+        self.closure_walk_visits += usize::from(!owner_fact);
+        self.charge_closure_visit()?;
+        let memo = &self.configuration_backings;
+        let scratch = if memo.len() == memo.capacity() {
+            let buckets = ((memo.len() + 1) * 4).next_power_of_two().max(4);
+            buckets * (std::mem::size_of::<(usize, AuditedConfiguration)>() + 1) + 32
+        } else {
+            0
+        };
+        // First admission carries the existing body forecast and prepays any
+        // table growth. Repeat lookups only reuse the allocation's own bytes.
+        self.producer_scratch().charge_parts(bytes.len(), scratch)?;
+        self.configuration_body_bytes += bytes.len();
+        self.configuration_scratch_bytes += scratch;
+        self.configuration_backings.insert(
+            key,
+            AuditedConfiguration {
+                bytes: Arc::clone(bytes),
+                owner_fact,
+            },
+        );
         Ok(())
     }
 

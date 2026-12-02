@@ -86,7 +86,7 @@ fn configured_key_with_labels(
     audit_label: AuditLabel,
 ) -> Result<(), PublishedValueError> {
     audit_label(b, key.label())?;
-    b.charge_bytes(key.configuration().len())?;
+    b.audit_configuration_backing(key.configuration_backing(), false)?;
     if let Some(platform) = key.toolchain_execution_platform() {
         audit_label(b, platform)?;
     }
@@ -120,7 +120,7 @@ fn artifact_with_labels(
         AnalysisArtifact::Derived { owner, output } => {
             configured_key_with_labels(b, owner, audit_label)?;
             text(b, output.path())?;
-            b.charge_bytes(output.root().configuration().canonical_bytes().len())
+            b.audit_configuration_bytes(output.root().configuration())
         }
         AnalysisArtifact::WorkspaceStatus(a) => b.charge_bytes(
             a.root()
@@ -177,14 +177,14 @@ pub(super) fn audit(
         AnalysisValueKind::ArtifactRoot(r) => match r {
             crate::AnalysisArtifactRoot::Source(repo) => text(b, repo.as_str()),
             crate::AnalysisArtifactRoot::Derived(r) => {
-                b.charge_bytes(r.configuration().canonical_bytes().len())
+                b.audit_configuration_bytes(r.configuration())
             }
             crate::AnalysisArtifactRoot::WorkspaceStatus(r) => {
                 b.charge_bytes(r.workspace().as_path().as_os_str().as_encoded_bytes().len())
             }
         },
         AnalysisValueKind::CppFragment(p) => {
-            b.charge_bytes(p.projection().configuration_ref().canonical_bytes().len())
+            b.audit_configuration_bytes(p.projection().configuration_ref())
         }
         AnalysisValueKind::CcHeaderInfo(h) => headers(b, h, depth + 1),
         AnalysisValueKind::PackageSpecificationInfo(v) => owner::package_groups(b, v, depth + 1),

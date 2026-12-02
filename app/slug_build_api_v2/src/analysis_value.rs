@@ -330,6 +330,10 @@ impl AnalysisConfiguredTargetKey {
     }
 
     pub fn configuration(&self) -> &[u8] {
+        self.configuration_backing()
+    }
+
+    pub(crate) fn configuration_backing(&self) -> &Arc<[u8]> {
         &self.0.configuration
     }
 

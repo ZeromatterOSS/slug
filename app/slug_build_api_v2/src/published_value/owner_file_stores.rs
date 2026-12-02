@@ -186,9 +186,9 @@ impl PublishedValueArenaBuilder {
         audit: impl FnOnce(&mut Self) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         if !self.owner_audit && self.strict_replayed_visits.is_none() {
-            let before = self.visits;
+            let before = self.direct_visits();
             if audit(self)? {
-                self.certify_file_body(store, self.visits - before)?;
+                self.certify_file_body(store, self.direct_visits() - before)?;
             }
             return Ok(());
         }
@@ -254,7 +254,7 @@ impl PublishedValueArenaBuilder {
             return Ok(());
         }
 
-        let before = (self.owner_nodes, self.owner_edges, self.visits);
+        let before = (self.owner_nodes, self.owner_edges, self.direct_visits());
         let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let audited = audit(self);
         let observed = self.maximum_depth;
@@ -265,7 +265,7 @@ impl PublishedValueArenaBuilder {
         let shape = DepsetStorageCharge {
             nodes: self.owner_nodes - before.0,
             edges: self.owner_edges - before.1,
-            visits: self.visits - before.2,
+            visits: self.direct_visits() - before.2,
             // The first audit has paid for the immutable store and its leaves.
             // The guard keeps that allocation live in this draft. Callers
             // account for their enclosing wrappers separately.

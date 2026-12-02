@@ -6,6 +6,12 @@ use crate::FilesToRunProvider;
 const SOURCE_REFERENCE_BYTES: usize =
     2 * std::mem::size_of::<CallableSourceAuthority>() + 3 * std::mem::size_of::<(usize, bool)>();
 
+#[derive(Debug)]
+struct AuditedConfiguration {
+    bytes: Arc<[u8]>,
+    owner_fact: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
@@ -59,6 +65,9 @@ pub struct PublishedValueArenaBuilder {
     retained_backings: backing_accounting::RetainedBackings,
     owner_runfiles_draft: owner_runfiles::OwnerRunfilesDraft,
     owner_file_stores: owner_file_stores::OwnerFileStores,
+    configuration_backings: fxhash::FxHashMap<usize, AuditedConfiguration>,
+    configuration_body_bytes: usize,
+    configuration_scratch_bytes: usize,
     strict_replayed_visits: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
@@ -85,6 +94,10 @@ impl PublishedValueArenaBuilder {
         self.visits
             .checked_sub(self.owner_payload.visits)
             .and_then(|work| work.checked_sub(self.certified_shared_visits))
+    }
+    // Closure lookup work is paid by the producer and carries no body facts.
+    fn direct_visits(&self) -> usize {
+        self.visits - self.closure_walk_visits
     }
     fn checked_cached_visits(&self) -> Option<usize> {
         retained_fact_refusal::checked_cached_total(
@@ -665,15 +678,14 @@ impl PublishedValueArenaBuilder {
         let prior = self.owner_audit;
         self.owner_audit = false;
         let prior_depth = std::mem::replace(&mut self.maximum_depth, 0);
-        let before = self.visits;
-        let prior_traversal = self.closure_walk_visits;
+        let before = self.direct_visits();
         let prior_replayed_visits = self.strict_replayed_visits.replace(0);
         let result = (|| {
             // The private certificate is retained wherever the wrapper is
             // embedded; admit it before the owned move or borrowed clone.
             self.charge_bytes(std::mem::size_of::<NativeCertificate>())?;
             audit(self)?;
-            let direct = (self.visits - before) - (self.closure_walk_visits - prior_traversal);
+            let direct = self.direct_visits() - before;
             direct
                 .checked_add(self.strict_replayed_visits.unwrap())
                 .filter(|visits| *visits <= NODE_LIMIT)
@@ -843,6 +855,7 @@ impl PublishedValueArenaBuilder {
         drop(self.source_preparations);
         drop(self.name_tables);
         drop(self.owner_file_stores);
+        drop(self.configuration_backings);
         drop(self.source_artifact_rows);
         Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
             shape: complete_shape,
