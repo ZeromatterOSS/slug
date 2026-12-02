@@ -118,7 +118,10 @@ now share ordered names and store DefaultInfo and PlatformInfo fields inline.
 Typed depset capture now borrows the actual successors and stages resolved
 edges in one buffer, preserving the ordered DAG and all host checks. All 1,889
 focused O3 tests pass. The pinned retry still refuses producer visits at
-27.07 s. `CrateInfo` comparison remains open.
+27.07 s. The follow-up O3 census reaches 10,089 rows and 9,046 edges at
+27.36 s. Charged sites account for 63,396 visits and the completed local
+certificate for 2,140. Check the final backing merge against the draft's
+already indexed rows. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
