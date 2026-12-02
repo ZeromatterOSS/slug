@@ -50,132 +50,16 @@ of an exact sealed Archive member while copying all bytes. The pinned Git
 query still needs to match the full
 [Bazel 9.2 batch `CrateInfo` projection][configured-frontier], including both
 artifact short paths, within the original command budget.
-An earlier 16-worker run adopted all 76 crates and hit the `serde_core`
-retained-visit limit. [Shared source mapping accounting][source-mapping-facts]
-clears that refusal on the focused query. [Borrowed dependency keys][dependency-preparation],
-[shared package lookups][declared-package-sharing] and [observation unions][core-observation-unions]
-preserve configured inputs. [Activation history][dice-activation-history],
-[Process replay][workspace-replay-admission], [Archive transitions][archive-entry-replay],
-[stopped syscall entry][selected-entry-defer] and [control reads][helper-control-receive]
-preserve process ownership. The extended query adopts all 76 crates.
-[Shared feature bodies][feature-model-retained] count once at owner completion
-and seal. [Import admission][canonical-import-visits] uses the same backing
-proofs. The extended query clears `proc_macro2` and stops at `syn` publication.
-[Runfiles leaf sharing][syn-owner-attribution] reduces distinct singleton stores
-at `syn`'s collector input from 115 to 12. [Owner file-store audits][owner-file-stores]
-reduce retained visits from 146,985 to 140,799. [Sealed file-store proofs][sealed-file-backings]
-clear another 7,699. [Packed original slots][packed-original-slots] admit `syn`.
-[Shared ordered names and single-pass slot packing][ordered-name-tables] admit
-`serde_derive` at 128,991. [Strict file-store proofs][strict-file-proof] clear
-producer work for the 2,792-row arena. [File-store][file-store-byte-reuse],
-[source mapping][source-mapping-bytes] and [configuration][owner-config-backings]
-byte accounting reuse exact allocations. [Native file stores][native-file-backings]
-and [generated namespace sharing][generated-mapping-rows] reduce retained
-visits. [Runfiles mapping reuse across owners][owner-runfiles-backings] admits
-`serde` at 130,272 visits. A [single guarded owner memo][owner-root-memo]
-reduces repeat visits. [Recent ordered tables][recent-name-tables] reduce
-interning work. [Checked inline arrays][checked-inline-arrays] clear the
-3,561-row seal. [Shared owner file stores][owner-closed-file-stores] admit
-`semver` at 130,474 retained visits. [Accumulated row counts][seal-row-counts]
-clear the 3,911-row seal. The [import census][import-visit-census] locates
-528 equal ordered name tables in separate allocations. [Shared provider name
-backings][shared-provider-names] clear the previous import boundary. [Derived
-artifact backing reuse][derived-artifact-backings] removes 2,491 more facts.
-[Shared source artifact backing][source-artifact-backings] clears that import
-refusal. Rooted read buffers have their own frames so nonincremental O3 fits
-the worker's 256 KiB stack. Reconstructing typed file defaults from their
-published view clears the `serde_untagged` owner. Sharing the canonical empty
-runfiles body clears the 136,462-fact import refusal on both pinned O3 clocks.
-Borrowing singleton executables clears the nightly Rust toolchain certificate
-on the 54 s diagnostic clock. The three Loading source tables share 51–57
-exact provenance rows per pair. Moving copy-volume counts into shared mapping
-bodies and reusing ordered declarations reduce cached admission to 131,268.
-Borrowing effective filenames from provenance clears that source table.
-The refused 67-row mapping matched 10 admitted Loading mappings and 96
-callable references. Sharing selected routes' ordered arrays clears the
-mapping refusal. The next import reaches 131,895 against 131,072 at 25.63 s
-on the original O3 retry and 26.02 s diagnostically. The 27-arena census
-finds 1,156 singleton executables. Sharing their exact artifact bodies clears
-that import. The `toml_edit` owner reaches 174,276 retained visits against
-131,072, with 519 dependency rows including 501 source files. Shared prepared
-rows, compact DefaultInfo and inline file views bring it to 160,035.
-Exact owning edges recover 11,875 of 18,587 original roots and remove 11,741
-facts after bitmap costs. The 41 arenas hold 18,599 rows and 24,071 edges.
-Only 428 edges repeat in identical arrays and contiguous runs save 415 records.
-Of 57,668 raw native facts, source artifacts account for 23,465, singleton
-file views 12,716, canonical-empty runfiles 4,624 and strings 3,924. Existing
-row-backing credits remove 23,726 facts across the closure. Inline leaf rows
-remove 8,598 more. The original O3 query reaches 139,696 at 25.96 s.
-The source census finds 4,693 rows for 601 exact payloads, including 544
-also held by singleton file stores. First-owning rows share those payloads
-and preserve each original. `toml_edit` owner completes at 130,384 facts.
-The original O3 run refuses producer work at 26.89 s. The O3 census (27.10 s
-with the diagnostic deadline) attributes all 65,536 visits to `toml_edit`
-provider capture after 8,907 rows and 8,098 edges with no imports. Record
-encounters account for 12,031, name-table comparisons and memo work for
-10,094, and the two depset traversal sites for 5,104. Fixed built-in views
-now share ordered names and store DefaultInfo and PlatformInfo fields inline.
-Typed depset capture now borrows the actual successors and stages resolved
-edges in one buffer, preserving the ordered DAG and all host checks. All 1,889
-focused O3 tests pass. The pinned retry still refuses producer visits at
-27.07 s. The follow-up O3 census reaches 10,089 rows and 9,046 edges at
-27.36 s. Charged sites account for 63,396 visits and the completed local
-certificate for 2,140. Seal now matches local backing proofs against the
-existing closure index and retains each unmatched proof in its dense list.
-All 1,890 focused O3 tests pass. The pinned run clears producer admission
-and stops at the `toml` configured owner in 25.53 s. Its 40 imported arenas
-have 155,684 raw facts and the owner needs 142,709 retained facts against
-131,072. The bounded O3 census (25.46 s) accounts for 43,607 native, 20,059
-source and 92,018 other raw facts across 25,900 rows and 30,036 stored edges.
-Packed depset ranges remove 7,951 facts with the same rows and ordinary edges.
-All 1,892 focused O3 tests pass. The pinned run needs 134,758 facts for `toml`
-at 25.45 s. Exact depset root edges reduce the owner to 127,188 retained
-facts. The O3 census at `toml`'s original-root packing accounts for all
-65,536 producer visits and finds 986 source targets whose native store is
-also in the visible provider. Same-draft file-store proof reuse clears that
-producer gate. All 656 selected O3 tests pass. The pinned retry stops at
-25.32 s on import byte admission, with 138,054,258 needed against 134,217,728.
-The failure-only O3 census (25.27 s) counts 27,325 rows across 20 arenas,
-including the refused body. Each row pays 192 storage bytes and 328 projected
-bytes. Rows, slots and edges explain 208,204 of that body's 9,559,276 raw
-bytes. The O3 charge ledger (25.56 s) reconciles the complete body. Derived
-artifact keys and output roots account for 8,717,904 bytes across 144
-configuration encounters. Guarded canonical bytes clear import admission.
-All 769 selected O3 tests pass. The pinned run reaches `icu_provider` at
-25.48 s. Its configured owner needs 146,235 facts against 131,072, with
-177,753 raw facts in 45 imported arenas and 31,807 stored rows. The O3 layout
-census (25.36 s) finds 2,443 anchors and 55 slot records. All 37,187 edges
-in ordinary ranges are local, including 15,414 in short DefaultInfo and
-FilesToRunProvider ranges. Inlining short local ranges clears `icu_provider`.
-All 660 selected O3 tests pass. The pinned retry reaches `icu_properties`
-at 25.32 s. Its configured owner needs 141,501 facts against 131,072, with
-36,299 rows and 21,957 ordinary edges in 43 imported arenas. `CrateInfo`
-comparison remains open. The O3 census (25.40 s) identifies all 21,957 as
-local across 1,487 ranges. Candidate inline patterns cover 1,168 edges and
-identical ranges cover 868. The sealed backing now packs four local IDs per
-word. All 661 selected O3 tests pass. The pinned replay at 25.15 s stops on
-the borrowed Args container membership check. O3 attribution (25.23 s)
-places it in `idna` action preparation. Opening the depset requests 36
-successors with 18 host visits and 16 producer visits left after 10,516
-original roots. The O3 ledger (25.38 s) accounts for all 65,520 producer
-visits, including 915 strict singleton file stores. Same-draft source File
-proofs clear membership. Same-draft header proofs clear the BzlLoad producer
-refusal after 6,530 strict node inspections. The next configured owner,
-`cc-compiler-k8`, needs 132,211 retained facts. Its 21 imports hold 85 header
-roots with 7,371 node occurrences and 56 exact bodies (`a0f178cff`).
-One dense backing list carries exact child-slice proofs into import and seal.
-The next refusal is the nightly `rust_toolchain` owner at 136,023 facts.
-Its 22 imports contain 15,277 local depset successors across 4,534 rows
-(`5aad5d67c`). Inline short ranges and packed local successor words clear it.
-The next refusal is `cargo_util_schemas` owner completion at 149,173 facts.
-The runfiles census finds 163 stores, 4,022 successors, 3,630 external handles
-and 392 leaf slots with 87 exact packages (`558982e28`). Package-body proofs
-and producer-only revisit accounting reduce the closure to 144,266 facts.
-Dense ordinal successor backing moves it to 138,110 against 131,072, with
-12,951 intrinsic facts and 180,928 raw import facts. All 669 selected O3 tests
-pass. The pinned replay (25.17 s) still stops before `CrateInfo` comparison.
-The provider census (25.22 s) counts 9,203 rows and 238 distinct identity
-descriptors summed across the 44 imported arenas.
+The 16-worker diagnostic adopted all 76 required crates. Shared source and
+file proofs, exact original edges and packed successor storage cleared the
+configured owners through the nightly `rust_toolchain`. [Owner admission][canonical-import-visits]
+and [row certificates][seal-row-counts] keep producer work, retained facts and
+backing bytes separately bounded. The latest original-clock replay stops on
+`cargo_util_schemas` at 25.17 s. Its owner needs 138,110 retained facts against
+131,072, with 12,951 intrinsic and 180,928 raw import facts. All 669 selected
+O3 tests pass. In 25.22 s the provider census counts 9,203 rows and 238 distinct
+identity descriptors summed across 44 imported arenas. Full `CrateInfo` and
+artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -317,6 +201,10 @@ Receipts at `7f99dd867`. [Archive writer][archive-writes],
 [Loading][loading], [Process views][process-views], [Admission][admission]
 and [BuildInfo][buildinfo].
 
+Configured closure chronology is in `current-packet.md` at `09b9a74d6`,
+lines 53–178. It covers source mappings, file stores, provider and depset
+backings, producer refusals, and per-owner replay receipts.
+
 Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
 - `current-packet.md`, lines 6–184 for XZ, glob, body representation, archive
@@ -356,40 +244,10 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [detector-profile]: wp1225-configured-detector-profile.json
 [detector-retirement]: wp1225-configured-detector-retirement.json
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
-[source-mapping-facts]: wp1225-source-mapping-retained-facts.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
-[dependency-preparation]: wp1225-configured-dependency-preparation.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
-[declared-package-sharing]: wp1225-declared-package-sharing.json
-[core-observation-unions]: wp1225-core-observation-unions.json
-[dice-activation-history]: wp1225-dice-activation-history-storage.json
-[workspace-replay-admission]: wp1225-workspace-replay-admission.json
-[selected-entry-defer]: wp1225-selected-entry-defer.json
-[helper-control-receive]: wp1225-helper-control-receive.json
-[feature-model-retained]: wp1225-feature-model-retained.json
 [canonical-import-visits]: wp1225-canonical-import-visits.json
-[syn-owner-attribution]: wp1225-syn-owner-attribution.json
-[owner-file-stores]: wp1225-owner-file-stores.json
-[sealed-file-backings]: wp1225-sealed-file-backings.json
-[packed-original-slots]: wp1225-packed-original-slots.json
-[ordered-name-tables]: wp1225-ordered-name-tables.json
-[strict-file-proof]: wp1225-strict-file-proof.json
-[file-store-byte-reuse]: wp1225-file-store-byte-reuse.json
-[source-mapping-bytes]: wp1225-source-mapping-bytes.json
-[owner-config-backings]: wp1225-owner-config-backings.json
-[native-file-backings]: wp1225-native-file-backings.json
-[generated-mapping-rows]: wp1225-generated-mapping-rows.json
-[owner-runfiles-backings]: wp1225-owner-runfiles-backings.json
-[owner-root-memo]: wp1225-owner-root-memo.json
-[recent-name-tables]: wp1225-recent-name-tables.json
-[checked-inline-arrays]: wp1225-checked-inline-arrays.json
-[owner-closed-file-stores]: wp1225-owner-closed-file-stores.json
 [seal-row-counts]: wp1225-seal-row-counts.json
-[import-visit-census]: wp1225-import-visit-census.json
-[shared-provider-names]: wp1225-shared-provider-names.json
-[derived-artifact-backings]: wp1225-derived-artifact-backings.json
-[source-artifact-backings]: wp1225-source-artifact-backings.json
-[archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json
 [distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
