@@ -70,6 +70,10 @@ tests pass on the prototype. A sealed edge census finds early `CrateInfo`
 roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
 use more than 97% of their arena rows. Split independently retained native
 descriptors while preserving exact frozen provenance and cross-arena aliases.
+The packed partition prototype finds 9,141 shared rows of 10,191 at
+`icu_normalizer`. It preserves local backing ties and original row order.
+The standalone planner takes 124,837 work units and 330,784 scratch bytes.
+Reuse the existing checked traversal for partitioning within the producer cap.
 Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
