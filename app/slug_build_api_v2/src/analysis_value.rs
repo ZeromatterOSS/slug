@@ -1571,6 +1571,20 @@ impl AnalysisValue {
         Self::new(AnalysisValueData::Artifact(value))
     }
 
+    /// Fixed allocation for an owned artifact, excluding any cloned text.
+    pub fn artifact_storage_bytes() -> usize {
+        arc_allocation_bytes::<AnalysisValueData>()
+    }
+
+    pub(crate) fn source_artifact_backing(&self) -> Option<(usize, &CanonicalLabel)> {
+        match self.0.as_ref() {
+            AnalysisValueData::Artifact(AnalysisArtifact::Source(label)) => {
+                Some((Arc::as_ptr(&self.0) as usize, label))
+            }
+            _ => None,
+        }
+    }
+
     pub fn artifact_root(value: crate::AnalysisArtifactRoot) -> Self {
         Self::new(AnalysisValueData::ArtifactRoot(value))
     }

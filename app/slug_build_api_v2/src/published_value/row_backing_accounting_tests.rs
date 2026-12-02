@@ -68,7 +68,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     hidden_files(&mut a, hidden.clone());
     hidden_files(&mut a, hidden.clone());
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.stores.len(), 1);
+    assert_eq!(a.0.row_backings.files.len(), 1);
     assert_eq!(a.0.row_backings.repeated_visits, body);
     assert_eq!(a.shape().visits + body, a.0.local_shape.visits);
 
@@ -92,7 +92,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
         },
     );
     let b = finish(b).unwrap();
-    assert_eq!(b.0.row_backings.stores.len(), 2);
+    assert_eq!(b.0.row_backings.files.len(), 2);
     assert_eq!(b.shape().visits, b.0.local_shape.visits);
 
     let mut importer = PublishedValueArenaBuilder::new();
@@ -214,7 +214,7 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     install(&mut a, &first_owner, &first_output);
     install(&mut a, &first_owner, &separate_output);
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.stores.len(), 3);
+    assert_eq!(a.0.row_backings.artifacts.len(), 3);
     assert_eq!(a.0.row_backings.repeated_visits, 7);
     assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
 
@@ -234,6 +234,44 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
         assert_eq!(
             combined.shape().visits,
             raw + combined.0.local_shape.visits - 16
+        );
+    }
+}
+
+#[test]
+fn source_artifact_labels_share_the_actual_backing_across_seals_and_imports() {
+    let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
+    let retained = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
+    let separate = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+    assert_eq!(retained, separate);
+    let install = |builder: &mut PublishedValueArenaBuilder, value: &AnalysisValue| {
+        let atom = builder.native_atom_borrowed(value).unwrap();
+        assert_eq!(atom.retained_visits(), 5);
+        row(builder, PublishedNode::Native(atom));
+    };
+    let seal = |values: &[&AnalysisValue]| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        for value in values {
+            install(&mut builder, value);
+        }
+        finish(builder).unwrap()
+    };
+    let first = seal(&[&retained, &retained]);
+    let second = seal(&[&retained, &separate]);
+    assert_eq!(first.shape().visits + 3, first.0.local_shape.visits);
+    assert_eq!(second.shape().visits, second.0.local_shape.visits);
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.import(a.clone()).unwrap();
+        importer.import(b.clone()).unwrap();
+        let raw = a.0.local_shape.visits + b.0.local_shape.visits;
+        assert_eq!(importer.cached_import_visits(), Some(raw - 6));
+        install(&mut importer, &retained);
+        let combined = finish(importer).unwrap();
+        assert_eq!(combined.shape().nodes, 5);
+        assert_eq!(
+            combined.shape().visits,
+            raw + combined.0.local_shape.visits - 9
         );
     }
 }

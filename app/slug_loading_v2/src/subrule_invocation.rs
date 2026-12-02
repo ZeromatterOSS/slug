@@ -26,6 +26,8 @@ use compact_str::CompactString;
 use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::RetainedParamFileFormat;
 use slug_build_api_v2::RetainedScalarArg;
 use slug_build_api_v2::RetainedScalarValue;
@@ -617,15 +619,30 @@ fn validate_scalar_format(format: &str) -> anyhow::Result<()> {
 
 #[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct AnalysisArtifactValue {
-    artifact: AnalysisArtifact,
+    value: AnalysisValue,
 }
 
 impl AnalysisArtifactValue {
     pub fn new(artifact: AnalysisArtifact) -> Self {
-        Self { artifact }
+        Self {
+            value: AnalysisValue::artifact(artifact),
+        }
     }
 
-    /// Project an artifact without copying text from shared derived or status owners.
+    /// Reuse the already-owned payload of an origin-free artifact.
+    pub fn from_analysis_value(value: &AnalysisValue) -> Option<Self> {
+        (value.original_origin().is_none()
+            && matches!(value.kind(), AnalysisValueKind::Artifact(_)))
+        .then(|| Self {
+            value: value.clone(),
+        })
+    }
+
+    pub fn analysis_value(&self) -> &AnalysisValue {
+        &self.value
+    }
+
+    /// Admit a new payload and any source text copies before boxing a raw artifact.
     pub fn alloc_frozen_budgeted(
         heap: &FrozenHeap,
         budget: &ExecutionBudget,
@@ -635,6 +652,7 @@ impl AnalysisArtifactValue {
             AnalysisArtifact::Source(label) => label.cloned_text_lengths(),
             AnalysisArtifact::Derived { .. } | AnalysisArtifact::WorkspaceStatus(_) => [0; 4],
         };
+        budget.charge(0, AnalysisValue::artifact_storage_bytes())?;
         heap.alloc_budgeted_simple_with_cloned_text(budget, &lengths, || {
             Self::new(artifact.clone())
         })
@@ -645,14 +663,17 @@ impl AnalysisArtifactValue {
     }
 
     pub fn artifact(&self) -> &AnalysisArtifact {
-        &self.artifact
+        match self.value.kind() {
+            AnalysisValueKind::Artifact(artifact) => artifact,
+            _ => unreachable!("File owns an AnalysisValue artifact"),
+        }
     }
 
     pub fn output_for_owner(
         &self,
         expected: &AnalysisConfiguredTargetKey,
     ) -> Option<&ActionOutput> {
-        match &self.artifact {
+        match self.artifact() {
             AnalysisArtifact::Derived { owner, output } if owner == expected => Some(output),
             AnalysisArtifact::Source(_)
             | AnalysisArtifact::Derived { .. }
@@ -661,11 +682,11 @@ impl AnalysisArtifactValue {
     }
 
     fn path(&self) -> Cow<'_, str> {
-        self.artifact.path()
+        self.artifact().path()
     }
 
     fn basename(&self) -> &str {
-        let path = match &self.artifact {
+        let path = match self.artifact() {
             AnalysisArtifact::Source(label) => label.target().as_str(),
             AnalysisArtifact::Derived { output, .. } => output.path(),
             AnalysisArtifact::WorkspaceStatus(status) => status.path(),
@@ -674,7 +695,7 @@ impl AnalysisArtifactValue {
     }
 
     fn dirname(&self) -> String {
-        self.artifact.dirname()
+        self.artifact().dirname()
     }
 }
 
@@ -703,12 +724,12 @@ const FILE_ATTRS: [&str; 11] = [
 #[starlark_value(type = "File")]
 impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        self.artifact.hash(hasher);
+        self.artifact().hash(hasher);
         Ok(())
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
-        Ok(Self::from_value(other).is_some_and(|other| self.artifact == other.artifact))
+        Ok(Self::from_value(other).is_some_and(|other| self.artifact() == other.artifact()))
     }
 
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
@@ -716,15 +737,15 @@ impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
             "path" => Some(heap.alloc_str(&self.path()).to_value()),
             "root" => Some(crate::artifact_root::alloc_artifact_root(
                 heap,
-                self.artifact.root(),
+                self.artifact().root(),
             )),
-            "short_path" => Some(heap.alloc_str(&self.artifact.short_path()).to_value()),
+            "short_path" => Some(heap.alloc_str(&self.artifact().short_path()).to_value()),
             "basename" => Some(heap.alloc_str(&self.basename()).to_value()),
             "extension" => {
                 // Artifact.getExtension delegates to PathFragment's full exec-path
                 // scan, excluding position zero. In particular `.h` and `pkg/.h`
                 // differ; scanning only the basename loses that distinction.
-                let path = self.artifact.path();
+                let path = self.artifact().path();
                 let mut extension = "";
                 for index in (1..path.len()).rev() {
                     match path.as_bytes()[index] {
@@ -740,23 +761,25 @@ impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
             }
             "dirname" => Some(heap.alloc_str(&self.dirname()).to_value()),
             "is_directory" => Some(Value::new_bool(matches!(
-                &self.artifact,
+                self.artifact(),
                 AnalysisArtifact::Derived { output, .. } if output.kind() == slug_build_api_v2::ActionOutputKind::Directory
             ))),
             "is_source" => Some(Value::new_bool(matches!(
-                self.artifact,
+                self.artifact(),
                 AnalysisArtifact::Source(_)
             ))),
             "is_symlink" => Some(Value::new_bool(matches!(
-                &self.artifact,
+                self.artifact(),
                 AnalysisArtifact::Derived { output, .. } if output.kind() == slug_build_api_v2::ActionOutputKind::Symlink
             ))),
-            "label" | "owner" if matches!(self.artifact, AnalysisArtifact::WorkspaceStatus(_)) => {
+            "label" | "owner"
+                if matches!(self.artifact(), AnalysisArtifact::WorkspaceStatus(_)) =>
+            {
                 Some(Value::new_none())
             }
             "label" | "owner" => Some(alloc_starlark_label(
                 heap,
-                match &self.artifact {
+                match self.artifact() {
                     AnalysisArtifact::Source(label) => label.clone(),
                     AnalysisArtifact::Derived { owner, .. } => owner.label().clone(),
                     AnalysisArtifact::WorkspaceStatus(_) => unreachable!("status owner is None"),
@@ -773,7 +796,7 @@ impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
         budget: &ExecutionBudget,
     ) -> starlark::Result<Option<Value<'v>>> {
         if name == "short_path" {
-            let parts = self.artifact.short_path_parts();
+            let parts = self.artifact().short_path_parts();
             return Ok(Some(
                 heap.alloc_budgeted_str_parts(parts.as_slice())?.to_value(),
             ));

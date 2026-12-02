@@ -60,15 +60,16 @@ Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
 issued write clears the Semver refusal within the native caps. The configured
 query passes toolchain registration. The focused `serde_core` query clears
 the retained-visit refusal after shared mapping accounting. The full pinned
-Git query reaches import admission under the 27-second work clock. A
+Git query clears the previous import refusal under the 27-second work clock. A
 [separate O3 diagnostic](./slug-v2-subplans/wp1225-owner-runfiles-backings.json)
 adopts all 76 crates and admits `syn`, `serde_derive` and `serde`.
 [Shared owner file stores](./slug-v2-subplans/wp1225-owner-closed-file-stores.json)
 admit `semver`. [Accumulated row counts](./slug-v2-subplans/wp1225-seal-row-counts.json)
 clear the 3,911-row seal. [Shared provider names](./slug-v2-subplans/wp1225-shared-provider-names.json)
 clear the previous import boundary. [Derived artifact backing reuse](./slug-v2-subplans/wp1225-derived-artifact-backings.json)
-reduces the next refusal to 131,836 retained facts against the 131,072 cap on
-both clocks. `CrateInfo` parity remains open.
+reduces the next refusal to 131,836. [Shared source artifact backing](./slug-v2-subplans/wp1225-source-artifact-backings.json)
+clears that gate. Both clocks refuse `serde_untagged` at owner completion with
+143,796 retained facts against 131,072. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

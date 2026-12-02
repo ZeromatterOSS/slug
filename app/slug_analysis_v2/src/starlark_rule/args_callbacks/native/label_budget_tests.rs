@@ -84,26 +84,64 @@ fn refuses_before_lowering<'v>(
     }
 }
 
+fn file_retention_pays_label_and_output_bytes<'v>(
+    module: &'v Module,
+    plain: Value<'v>,
+    expanded: Value<'v>,
+    added: usize,
+) {
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+
+    assert_eq!(bytes(module, plain), bytes(module, expanded));
+    let plain = AnalysisArtifactValue::from_starlark(plain)
+        .unwrap()
+        .analysis_value();
+    let expanded = AnalysisArtifactValue::from_starlark(expanded)
+        .unwrap()
+        .analysis_value();
+    let retained_bytes = |value| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.native_atom_borrowed(value).unwrap();
+        builder.charged_bytes()
+    };
+    let baseline = retained_bytes(plain);
+    assert_eq!(retained_bytes(expanded) - baseline, added);
+    for (value, succeeds) in [(plain, true), (expanded, false)] {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder
+            .charge_bytes(slug_build_api_v2::published_value::BYTE_LIMIT - baseline - added / 2)
+            .unwrap();
+        assert_eq!(builder.native_atom_borrowed(value).is_ok(), succeeds);
+    }
+}
+
 #[test]
-fn borrowed_label_and_file_preflight_covers_full_owner_and_platform_mapping_ids() {
+fn labels_pay_text_copies_and_files_pay_complete_mapping_ids_at_retention() {
     let module = Module::new();
     let (plain, mapped, added) = labels();
-    for route in 0..4 {
-        refuses_before_lowering(
+    refuses_before_lowering(
+        &module,
+        value(&module, plain.clone(), 0, "pkg/output"),
+        value(&module, mapped.clone(), 0, "pkg/output"),
+        added,
+    );
+    let mapping_record = added + std::mem::size_of::<compact_str::CompactString>();
+    for route in 1..4 {
+        file_retention_pays_label_and_output_bytes(
             &module,
             value(&module, plain.clone(), route, "pkg/output"),
             value(&module, mapped.clone(), route, "pkg/output"),
-            added,
+            mapping_record,
         );
     }
 }
 
 #[test]
-fn borrowed_derived_file_preflight_covers_output_path_before_the_lowerer_copy() {
+fn shared_derived_file_pays_its_full_output_path_at_retention() {
     let module = Module::new();
     let (label, _, _) = labels();
     let long_path = "pkg/".to_owned() + &"output".repeat(128);
-    refuses_before_lowering(
+    file_retention_pays_label_and_output_bytes(
         &module,
         value(&module, label.clone(), 2, "pkg/output"),
         value(&module, label, 2, &long_path),

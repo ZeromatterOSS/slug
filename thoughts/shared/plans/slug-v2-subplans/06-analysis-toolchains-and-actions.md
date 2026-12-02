@@ -152,7 +152,10 @@ use one guarded row per ordered name table. Provider schemas and complete,
 identically ordered field lists reuse their source allocations. Direct derived
 artifact rows share the exact configured owner label records and action output
 path. The strict root artifact audit admits fixed label fields together and
-carries their full retained counts. Each wrapper,
+carries their full retained counts. Starlark `File` keeps its native artifact
+handle through materialization and lowering. The builder appends dense backing
+records during row installation. Local seals merge artifact records only when
+the closure has imports. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

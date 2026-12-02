@@ -10,6 +10,7 @@ enum Backing {
     FileStore(usize),
     ArtifactOwner(usize),
     ArtifactOutput(usize),
+    SourceArtifact(usize),
     NameTable(usize),
     OwnerRunfiles(usize),
     OwnerFileStore(usize),
@@ -50,9 +51,10 @@ impl SharedBackingReuse {
         let repeated = match backing {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
-            Backing::FileStore(_) | Backing::ArtifactOwner(_) | Backing::ArtifactOutput(_) => {
-                &mut self.row_backing_visits
-            }
+            Backing::FileStore(_)
+            | Backing::ArtifactOwner(_)
+            | Backing::ArtifactOutput(_)
+            | Backing::SourceArtifact(_) => &mut self.row_backing_visits,
             Backing::NameTable(_) => &mut self.name_visits,
             Backing::OwnerRunfiles(_) | Backing::OwnerFileStore(_) => &mut self.owner_body_visits,
         };
@@ -143,7 +145,7 @@ impl PublishedValueArenaBuilder {
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
                 self.count_mapping_reuse(source, paid, &mut shared)?;
             }
-            self.count_row_backing_reuse(&arena.0.row_backings, &mut shared)?;
+            self.count_row_backing_reuse(&arena.0.row_backings, true, &mut shared)?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -191,7 +193,9 @@ impl PublishedValueArenaBuilder {
             }
         }
         let source_body_paid = source_body_paid.into_boxed_slice();
-        self.count_row_backing_reuse(row_backings, &mut shared)?;
+        // Local artifact repetitions were counted during row installation.
+        // Artifact records can meet another backing only through an import.
+        self.count_row_backing_reuse(row_backings, self.import_visits != 0, &mut shared)?;
         if self.import_visits != 0 {
             for id in name_rows {
                 self.charge_visit()?;
@@ -241,9 +245,10 @@ impl PublishedValueArenaBuilder {
     fn count_row_backing_reuse(
         &mut self,
         rows: &RowBackings,
+        include_artifacts: bool,
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
-        if rows.stores.is_empty() {
+        if rows.is_empty() {
             return Ok(());
         }
         self.charge_visit()?;
@@ -251,12 +256,18 @@ impl PublishedValueArenaBuilder {
             .row_backing_visits
             .checked_add(rows.repeated_visits)
             .ok_or(PublishedValueError::Limit("shared row backing visits"))?;
-        for row in &rows.stores {
+        let artifacts = if include_artifacts {
+            rows.artifacts.as_slice()
+        } else {
+            &[]
+        };
+        for row in rows.files.iter().chain(artifacts) {
             self.charge_visit()?;
             let backing = match row.body.kind {
                 RowBackingKind::FileStore => Backing::FileStore(row.key),
                 RowBackingKind::ArtifactOwner => Backing::ArtifactOwner(row.key),
                 RowBackingKind::ArtifactOutput => Backing::ArtifactOutput(row.key),
+                RowBackingKind::SourceArtifact => Backing::SourceArtifact(row.key),
             };
             self.admit_backing(shared, backing, row.body.visits as usize, 0)?;
         }

@@ -81,9 +81,10 @@ clear the 3,911-row seal. The [import census][import-visit-census] locates
 528 equal ordered name tables in separate allocations. [Shared provider name
 backings][shared-provider-names] clear the previous import boundary. [Derived
 artifact backing reuse][derived-artifact-backings] removes 2,491 more facts.
-Both clocks now reach the same import refusal at 131,836 against 131,072.
-The census finds enough repeated source label records to investigate actual
-backing reuse. `CrateInfo` comparison remains open.
+[Shared source artifact backing][source-artifact-backings] clears that import
+refusal on both clocks. `serde_untagged` next refuses 143,796 retained facts
+against 131,072 at configured owner completion. `CrateInfo` comparison remains
+open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -296,6 +297,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [import-visit-census]: wp1225-import-visit-census.json
 [shared-provider-names]: wp1225-shared-provider-names.json
 [derived-artifact-backings]: wp1225-derived-artifact-backings.json
+[source-artifact-backings]: wp1225-source-artifact-backings.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

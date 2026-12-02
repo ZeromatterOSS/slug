@@ -177,6 +177,8 @@ pub(super) fn pure_candidate<'v>(
                 || slug_loading_v2::cc_toolchain_features_ref(value).is_some()
                 || slug_loading_v2::cc_feature_configuration_ref(value).is_some()
                 || slug_loading_v2::analysis_fragments::cpp_fragment_ref(value).is_some()
+                || slug_loading_v2::subrule_invocation::AnalysisArtifactValue::from_starlark(value)
+                    .is_some()
             {
                 self.graph
                     .charge_bytes(std::mem::size_of::<AnalysisValue>())
@@ -199,23 +201,6 @@ pub(super) fn pure_candidate<'v>(
             if let Some(label) = label {
                 self.label(label)?;
             }
-            let file =
-                slug_loading_v2::subrule_invocation::AnalysisArtifactValue::from_starlark(value);
-            if let Some(file) = file {
-                match file.artifact() {
-                    slug_build_api_v2::AnalysisArtifact::Source(label) => self.label(label)?,
-                    slug_build_api_v2::AnalysisArtifact::Derived { owner, output } => {
-                        self.label(owner.label())?;
-                        if let Some(platform) = owner.toolchain_execution_platform() {
-                            self.label(platform)?;
-                        }
-                        self.graph
-                            .charge_bytes(output.path().len())
-                            .map_err(|e| e.to_string())?;
-                    }
-                    slug_build_api_v2::AnalysisArtifact::WorkspaceStatus(_) => {}
-                }
-            }
             let root = slug_loading_v2::artifact_root_value_ref(value);
             if let Some(slug_build_api_v2::AnalysisArtifactRoot::Source(repository)) = root {
                 self.graph
@@ -232,7 +217,6 @@ pub(super) fn pure_candidate<'v>(
                     .downcast_ref::<starlark::values::float::StarlarkFloat>()
                     .is_some()
                 || label.is_some()
-                || file.is_some()
                 || root.is_some();
             if let Some(text) = value.unpack_str() {
                 pure = true;

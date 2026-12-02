@@ -79,11 +79,14 @@ fn configured_key_with_labels(
 }
 /// Visits from the label records in the exact configured key allocation.
 pub(super) fn configured_key_label_visits(key: &crate::AnalysisConfiguredTargetKey) -> u32 {
-    let label_visits = |label: &slug_identity_v2::CanonicalLabel| label_texts(label).count() as u32;
     label_visits(key.label())
         + key
             .toolchain_execution_platform()
             .map_or(0, |label| label_visits(label))
+}
+
+pub(super) fn label_visits(label: &slug_identity_v2::CanonicalLabel) -> u32 {
+    label_texts(label).count() as u32
 }
 fn artifact(
     b: &mut PublishedValueArenaBuilder,

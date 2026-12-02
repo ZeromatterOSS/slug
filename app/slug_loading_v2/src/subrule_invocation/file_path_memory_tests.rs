@@ -70,6 +70,7 @@ fn frozen_file_admits_source_clones_and_reuses_shared_owners() {
     values.push(AnalysisArtifact::Source(source.resolve(&mapping)));
     for artifact in values {
         let bytes = object_bytes
+            + AnalysisValue::artifact_storage_bytes()
             + match &artifact {
                 AnalysisArtifact::Source(label) => label.cloned_text_lengths().iter().sum(),
                 AnalysisArtifact::Derived { .. } | AnalysisArtifact::WorkspaceStatus(_) => 0,
@@ -108,12 +109,12 @@ fn file_helpers_borrow_existing_path_and_basename_owners() {
     for artifact in &values {
         let value = AnalysisArtifactValue::new(artifact.clone());
         let path = value.path();
-        if let std::borrow::Cow::Borrowed(expected) = value.artifact.path() {
+        if let std::borrow::Cow::Borrowed(expected) = value.artifact().path() {
             borrowed_paths += 1;
             assert_eq!(path.as_ref() as &str, expected);
             path_matches += usize::from(path.as_ptr() == expected.as_ptr());
         }
-        let source = match &value.artifact {
+        let source = match value.artifact() {
             AnalysisArtifact::Source(label) => label.target().as_str(),
             AnalysisArtifact::Derived { output, .. } => output.path(),
             AnalysisArtifact::WorkspaceStatus(status) => status.path(),

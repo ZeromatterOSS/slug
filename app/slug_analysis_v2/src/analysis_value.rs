@@ -1381,7 +1381,10 @@ impl<'a> AnalysisValueMaterializer<'a> {
             AnalysisValueKind::String(value) => self.project_string(value)?.to_frozen_value(),
             AnalysisValueKind::Label(value) => self.project_label(value)?,
             AnalysisValueKind::ConfiguredTarget(value) => self.project_target(value)?,
-            AnalysisValueKind::Artifact(value) => self.project_artifact(value)?,
+            AnalysisValueKind::Artifact(_) => self.project_simple(|| {
+                AnalysisArtifactValue::from_analysis_value(value)
+                    .expect("an origin-free artifact was selected for projection")
+            })?,
             AnalysisValueKind::ArtifactRoot(value) => match self.budget {
                 Some(budget) => {
                     slug_loading_v2::alloc_budgeted_frozen_artifact_root(self.heap, budget, value)?
@@ -1565,7 +1568,7 @@ impl<'v> AnalysisValueLowerer<'v> {
             return Ok(AnalysisValue::label(value));
         }
         if let Some(value) = AnalysisArtifactValue::from_starlark(value) {
-            return Ok(AnalysisValue::artifact(value.artifact().clone()));
+            return Ok(value.analysis_value().clone());
         }
         if let Some(root) = slug_loading_v2::artifact_root_value(value) {
             return Ok(AnalysisValue::artifact_root(root));
@@ -1908,6 +1911,23 @@ mod tests {
     use starlark::values::list::ListRef;
 
     use super::*;
+
+    #[test]
+    fn source_file_materialization_and_lowering_keep_the_original_native_backing() {
+        let native = AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@repo+//pkg:leaf").unwrap(),
+        ));
+        for _ in 0..2 {
+            let heap = FrozenHeap::new();
+            let file = AnalysisValueMaterializer::new(&heap)
+                .value(&native)
+                .unwrap();
+            let lowered = AnalysisValueLowerer::default()
+                .lower(file.to_value(), "$file")
+                .unwrap();
+            assert!(lowered.shares_storage_with(&native));
+        }
+    }
 
     fn builtin<'a>(
         target: &'a AnalysisConfiguredTargetValue,

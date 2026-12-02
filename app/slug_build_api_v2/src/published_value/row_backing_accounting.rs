@@ -11,8 +11,8 @@ use crate::RetainedRunfiles;
 
 #[derive(Debug, Default)]
 pub(super) struct LocalRowBackings {
-    stores: fxhash::FxHashMap<usize, RowBackingBody>,
-    repeated_visits: usize,
+    index: fxhash::FxHashMap<usize, u32>,
+    proofs: RowBackings,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -20,6 +20,7 @@ pub(super) enum RowBackingKind {
     FileStore,
     ArtifactOwner,
     ArtifactOutput,
+    SourceArtifact,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -35,15 +36,23 @@ pub(super) struct RowBacking {
     pub(super) body: RowBackingBody,
 }
 
-#[derive(Debug, allocative::Allocative)]
+#[derive(Debug, Default, allocative::Allocative)]
 pub(in crate::published_value) struct RowBackings {
-    pub(super) stores: Vec<RowBacking>,
+    pub(super) files: Vec<RowBacking>,
+    pub(super) artifacts: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
 }
 
 impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
-        self.stores.is_empty()
+        self.files.is_empty() && self.artifacts.is_empty()
+    }
+
+    fn list_mut(&mut self, kind: RowBackingKind) -> &mut Vec<RowBacking> {
+        match kind {
+            RowBackingKind::FileStore => &mut self.files,
+            _ => &mut self.artifacts,
+        }
     }
 }
 
@@ -72,6 +81,18 @@ impl PublishedValueArenaBuilder {
                         output.storage_identity(),
                         RowBackingKind::ArtifactOutput,
                         1,
+                    )?;
+                }
+                AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
+                    self.charge_visit()?;
+                    let (key, label) = atom
+                        .value()
+                        .source_artifact_backing()
+                        .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
+                    self.index_row_backing(
+                        key,
+                        RowBackingKind::SourceArtifact,
+                        super::super::native::label_visits(label),
                     )?;
                 }
                 _ => {}
@@ -150,51 +171,58 @@ impl PublishedValueArenaBuilder {
         visits: u32,
     ) -> Result<(), PublishedValueError> {
         let body = RowBackingBody { kind, visits };
-        let stores = &self.local_row_backings.stores;
-        if let Some(prior) = stores.get(&key) {
-            if *prior != body {
+        let local = &mut self.local_row_backings;
+        if let Some(&index) = local.index.get(&key) {
+            let list = local.proofs.list_mut(kind);
+            if !list
+                .get(index as usize)
+                .is_some_and(|prior| prior.key == key && prior.body == body)
+            {
                 return Err(PublishedValueError::Invalid(
                     "local row backing certificate",
                 ));
             }
-            self.local_row_backings.repeated_visits = self
-                .local_row_backings
+            local.proofs.repeated_visits = local
+                .proofs
                 .repeated_visits
                 .checked_add(visits as usize)
                 .ok_or(PublishedValueError::Limit("local row backing visits"))?;
             return Ok(());
         }
         self.charge_visit()?;
-        let stores = &self.local_row_backings.stores;
-        if stores.len() == stores.capacity() {
-            let buckets = ((stores.len() + 1) * 4).next_power_of_two().max(4);
-            let bytes = buckets * (size_of::<(usize, RowBackingBody)>() + 1) + 32;
+        let index = &self.local_row_backings.index;
+        if index.len() == index.capacity() {
+            let buckets = ((index.len() + 1) * 4).next_power_of_two().max(4);
+            let bytes = buckets * (size_of::<(usize, u32)>() + 1) + 32;
             self.producer_scratch().charge_bytes(bytes)?;
-            self.local_row_backings.stores.reserve(1);
+            self.local_row_backings.index.reserve(1);
         }
-        self.local_row_backings.stores.insert(key, body);
+        let list = self.local_row_backings.proofs.list_mut(kind);
+        let index = u32::try_from(list.len())
+            .map_err(|_| PublishedValueError::Limit("local row backing index"))?;
+        let capacity = list.capacity();
+        if list.len() == capacity {
+            let next = (capacity * 2).max(2);
+            let bytes = size_of::<RowBacking>();
+            self.producer_scratch()
+                .charge_parts((next - capacity) * bytes, capacity * bytes)?;
+            self.local_row_backings
+                .proofs
+                .list_mut(kind)
+                .reserve_exact(next - capacity);
+        }
+        self.local_row_backings
+            .proofs
+            .list_mut(kind)
+            .push(RowBacking { key, body });
+        self.local_row_backings.index.insert(key, index);
         Ok(())
     }
 
-    pub(super) fn finish_row_backings(&mut self) -> Result<RowBackings, PublishedValueError> {
-        let local = std::mem::take(&mut self.local_row_backings);
-        // Hash iteration scans empty buckets. Pay the complete scan and the
-        // compact result before allocating, while the scratch map lives.
-        for _ in 0..local.stores.capacity().saturating_mul(2) {
-            self.charge_visit()?;
-        }
-        self.charge_bytes(local.stores.len() * size_of::<RowBacking>())?;
-        let mut stores = Vec::with_capacity(local.stores.len());
-        stores.extend(
-            local
-                .stores
-                .into_iter()
-                .map(|(key, body)| RowBacking { key, body }),
-        );
-        Ok(RowBackings {
-            stores,
-            repeated_visits: local.repeated_visits,
-        })
+    pub(super) fn finish_row_backings(&mut self) -> RowBackings {
+        // Dense records were admitted and stored during row installation.
+        // Only the producer's address-to-index lookup drops here.
+        std::mem::take(&mut self.local_row_backings).proofs
     }
 }
 
