@@ -167,7 +167,10 @@ One dense backing list now carries exact child-slice proofs into import and
 seal. All 665 selected O3 tests pass. The pinned replay (25.33 s) clears that
 refusal and stops at a later configured owner requiring 136,023 facts against
 131,072. The total comprises 120,648 adjusted imports, 11,948 adjusted owner
-facts and 3,427 certified shared facts. `CrateInfo` comparison remains open.
+facts and 3,427 certified shared facts. The O3 census (25.43 s) names the
+nightly `rust_toolchain` owner. Its 22 imports contain 15,277 local depset
+successors across 4,534 rows. Short local ranges cover 4,174 successors.
+`CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
