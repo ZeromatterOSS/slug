@@ -40,6 +40,18 @@ impl PublishedValueArenaBuilder {
         }
         Ok(())
     }
+    pub(in crate::published_value) fn charge_accounted_depset_storage(
+        &mut self,
+        retained: crate::DepsetStorageCharge,
+        extra_work: usize,
+    ) -> Result<(), PublishedValueError> {
+        self.charge_storage(retained)?;
+        for _ in 0..extra_work {
+            self.charge_closure_visit()?;
+        }
+        Ok(())
+    }
+
     pub fn local_shape(&self) -> PublicationShape {
         PublicationShape {
             nodes: self.rows.len().saturating_add(self.owner_nodes),

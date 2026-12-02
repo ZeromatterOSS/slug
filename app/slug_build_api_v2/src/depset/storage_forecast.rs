@@ -44,6 +44,7 @@ pub(super) fn dense<T, M>(nodes: usize, edges: usize) -> Option<usize> {
         .checked_add(2 * std::mem::size_of::<usize>())?;
     // Assume every reference independently needs a leaf, successor and external
     // handle; every row may additionally own an external canonical row.
+    // A packed successor transfer uses at most the explicit boxed array size.
     for array in [
         vector_peak::<DenseDepsetNodeInput<T, M>>(nodes)?,
         input_edges_peak::<DenseDepsetInput<T, M>>(nodes, edges)?,
@@ -97,7 +98,7 @@ mod tests {
         let actual_retained = std::mem::size_of::<DenseDepsetStore<u64, ()>>()
             + 2 * std::mem::size_of::<usize>()
             + std::mem::size_of_val(store.nodes.as_ref())
-            + std::mem::size_of_val(store.successors.as_ref())
+            + store.successors.retained_bytes()
             + std::mem::size_of_val(store.leaves.as_ref())
             + std::mem::size_of_val(store.external_depsets.as_ref())
             + std::mem::size_of_val(store.external_rows.as_ref())

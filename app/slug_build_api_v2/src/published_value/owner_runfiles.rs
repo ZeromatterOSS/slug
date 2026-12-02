@@ -7,7 +7,6 @@ use starlark_map::small_map::SmallMap;
 
 use super::owner_file_stores::AuditedFileStore;
 use super::*;
-use crate::DepsetStorageEvent;
 use crate::DepsetStorageVisitError;
 use crate::DepsetStorageVisitSet;
 use crate::RunfilesPackageDepset;
@@ -93,20 +92,12 @@ impl PublishedValueArenaBuilder {
         let mut stores = std::mem::take(&mut self.owner_runfiles_draft.stores);
         let result =
             packages.visit_storage_accounted_with(&mut stores, depth, |event| match event {
-                AccountedStorageEvent::Body(DepsetStorageEvent::Charge(charge)) => {
-                    self.charge_storage(charge)
-                }
-                AccountedStorageEvent::Revisit(charge) => {
-                    self.charge_bytes(charge.bytes)?;
-                    for _ in 0..charge.visits {
-                        self.charge_closure_visit()?;
-                    }
-                    Ok(())
-                }
-                AccountedStorageEvent::Body(DepsetStorageEvent::Node { depth, .. }) => {
-                    self.observe_depth(depth)
-                }
-                AccountedStorageEvent::Body(DepsetStorageEvent::Value { value, depth }) => {
+                AccountedStorageEvent::Charge {
+                    retained,
+                    extra_work,
+                } => self.charge_accounted_depset_storage(retained, extra_work),
+                AccountedStorageEvent::Node { depth, .. } => self.observe_depth(depth),
+                AccountedStorageEvent::Value { value, depth } => {
                     self.observe_depth(depth)?;
                     self.audit_owner_runfiles_package(value)
                 }

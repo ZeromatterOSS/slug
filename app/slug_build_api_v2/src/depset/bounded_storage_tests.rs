@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn derived_successor_indexes_reduce_retained_records_and_keep_logical_work() {
+    let depset = Depset::from_direct(DepsetOrder::Default, (0..130).collect()).unwrap();
+    let mut accounted = None;
+    depset
+        .visit_storage_accounted(|event| {
+            if let AccountedStorageEvent::Charge {
+                retained,
+                extra_work,
+            } = event
+            {
+                accounted = Some((retained, extra_work));
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    let (retained, extra_work) = accounted.unwrap();
+    assert_eq!(depset.successors().len(), 130);
+    assert_eq!(retained.edges, 130);
+    assert_eq!(retained.visits, 132);
+    assert_eq!(extra_work, 130);
+    depset
+        .visit_storage_bounded(|event| {
+            if let DepsetStorageEvent::Charge(charge) = event {
+                assert_eq!(charge.visits, retained.visits + extra_work);
+                assert_eq!(charge.edges, retained.edges);
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn low_leaf_high_node_store_refuses_before_any_node_or_payload_visit() {
     let rows = (0..64)
         .map(|_| DenseDepsetNodeInput::<u8, ()> {
@@ -43,7 +75,7 @@ fn foreign_chain(count: usize) -> Depset<u8> {
                     metadata: (),
                 }]
                 .into_boxed_slice(),
-                successors: Box::new([]),
+                successors: DenseSuccessors::new(Vec::new()),
                 leaves: Box::new([]),
                 external_depsets: Box::new([]),
                 external_rows: vec![DenseExternalRow {

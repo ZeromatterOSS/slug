@@ -224,6 +224,10 @@ package and mapping array supplies its retained facts once in the closure.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.
+Dense native depsets derive successor indexes when each child array is
+referenced in slot order. A bitmap with prefix ranks preserves interleaving.
+Nonsequential shapes keep explicit successors. Preflight pays the full
+logical work and edge counts. Retained facts count the stored records.
 Configured-owner audits reuse closed artifact, symlink and filename store
 proofs by exact allocation. Each reference pays one visit and rechecks depth.
 The complete first audit covers hidden rows. Imported leaves follow their

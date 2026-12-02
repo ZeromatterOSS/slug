@@ -1248,16 +1248,31 @@ impl AnalysisDepset {
         &'a self,
         mut visitor: impl FnMut(crate::DepsetStorageEvent<'a, AnalysisValue, ()>) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.0.visit_storage_bounded(|event| {
+        self.visit_storage_accounted(|event| visitor(event.into_event()))
+    }
+
+    pub(crate) fn visit_storage_accounted<'a, E>(
+        &'a self,
+        mut visitor: impl FnMut(
+            crate::depset::AccountedStorageEvent<'a, AnalysisValue, ()>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
+        use crate::depset::AccountedStorageEvent as Event;
+
+        self.0.visit_storage_accounted(|event| {
             visitor(match event {
-                crate::DepsetStorageEvent::Charge(c) => crate::DepsetStorageEvent::Charge(c),
-                crate::DepsetStorageEvent::Node { depth, .. } => crate::DepsetStorageEvent::Node {
+                Event::Charge {
+                    retained,
+                    extra_work,
+                } => Event::Charge {
+                    retained,
+                    extra_work,
+                },
+                Event::Node { depth, .. } => Event::Node {
                     metadata: &(),
                     depth,
                 },
-                crate::DepsetStorageEvent::Value { value, depth } => {
-                    crate::DepsetStorageEvent::Value { value, depth }
-                }
+                Event::Value { value, depth } => Event::Value { value, depth },
             })
         })
     }

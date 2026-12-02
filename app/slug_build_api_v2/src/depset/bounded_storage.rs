@@ -19,15 +19,32 @@ pub enum DepsetStorageEvent<'a, T, M> {
 }
 
 pub(crate) enum AccountedStorageEvent<'a, T, M> {
-    Body(DepsetStorageEvent<'a, T, M>),
-    Revisit(DepsetStorageCharge),
+    Charge {
+        retained: DepsetStorageCharge,
+        extra_work: usize,
+    },
+    Node {
+        metadata: &'a M,
+        depth: usize,
+    },
+    Value {
+        value: &'a T,
+        depth: usize,
+    },
 }
 
 impl<'a, T, M> AccountedStorageEvent<'a, T, M> {
-    fn into_event(self) -> DepsetStorageEvent<'a, T, M> {
+    pub(crate) fn into_event(self) -> DepsetStorageEvent<'a, T, M> {
         match self {
-            Self::Body(event) => event,
-            Self::Revisit(charge) => DepsetStorageEvent::Charge(charge),
+            Self::Charge {
+                mut retained,
+                extra_work,
+            } => {
+                retained.visits = retained.visits.saturating_add(extra_work);
+                DepsetStorageEvent::Charge(retained)
+            }
+            Self::Node { metadata, depth } => DepsetStorageEvent::Node { metadata, depth },
+            Self::Value { value, depth } => DepsetStorageEvent::Value { value, depth },
         }
     }
 }
@@ -93,9 +110,14 @@ impl<T, M> Depset<T, M> {
         &'a self,
         mut visitor: impl FnMut(DepsetStorageEvent<'a, T, M>) -> Result<(), E>,
     ) -> Result<(), E> {
-        inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut |event| {
-            visitor(event.into_event())
-        })
+        self.visit_storage_accounted(|event| visitor(event.into_event()))
+    }
+
+    pub(crate) fn visit_storage_accounted<'a, E>(
+        &'a self,
+        mut visitor: impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut visitor)
     }
     /// Reuse a physical audit session across roots. The enclosing depth is an
     /// audit context, not a semantic depset identity. At a greater enclosing
@@ -144,16 +166,16 @@ fn inspect<'a, T, M, E>(
         let mut maximum_depth = 0;
         for node in &store.nodes {
             maximum_depth = maximum_depth.max(node.depth);
-            visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Node {
+            visitor(AccountedStorageEvent::Node {
                 metadata: &node.metadata,
                 depth: enclosing_depth.saturating_add(node.depth),
-            }))?;
+            })?;
         }
         for value in &store.leaves {
-            visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Value {
+            visitor(AccountedStorageEvent::Value {
                 value,
                 depth: enclosing_depth.saturating_add(maximum_depth),
-            }))?;
+            })?;
         }
         for value in &store.external_depsets {
             discover(&value.store, seen, enclosing_depth, &mut pending, visitor)?;
@@ -174,10 +196,10 @@ fn discover<'a, T, M, E>(
     let identity = Arc::as_ptr(store) as usize;
     let previous = seen.stores.get(&identity).map(|s| s.enclosing_depth);
     if previous.is_some_and(|depth| depth >= enclosing_depth) {
-        return visitor(AccountedStorageEvent::Revisit(DepsetStorageCharge {
-            visits: 1,
-            ..DepsetStorageCharge::default()
-        }));
+        return visitor(AccountedStorageEvent::Charge {
+            retained: DepsetStorageCharge::default(),
+            extra_work: 1,
+        });
     }
     let foreign = store
         .external_depsets
@@ -198,19 +220,23 @@ fn discover<'a, T, M, E>(
         charge.edges = store.successors.len().saturating_add(foreign);
         charge.bytes = std::mem::size_of::<DenseDepsetStore<T, M>>()
             .saturating_add(std::mem::size_of_val(store.nodes.as_ref()))
-            .saturating_add(std::mem::size_of_val(store.successors.as_ref()))
+            .saturating_add(store.successors.retained_bytes())
             .saturating_add(std::mem::size_of_val(store.leaves.as_ref()))
             .saturating_add(std::mem::size_of_val(store.external_depsets.as_ref()))
             .saturating_add(std::mem::size_of_val(store.external_rows.as_ref()))
             .saturating_add(8 * std::mem::size_of::<usize>());
     }
-    if previous.is_some() {
-        visitor(AccountedStorageEvent::Revisit(charge))?;
+    // Logical references remain paid even when their indexes are implicit.
+    let extra_work = if previous.is_some() {
+        charge.visits
     } else {
-        visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Charge(
-            charge,
-        )))?;
-    }
+        store.successors.len() - store.successors.retained_records()
+    };
+    charge.visits -= extra_work;
+    visitor(AccountedStorageEvent::Charge {
+        retained: charge,
+        extra_work,
+    })?;
     if let Some(entry) = seen.stores.get_mut(&identity) {
         entry.enclosing_depth = enclosing_depth;
     } else {

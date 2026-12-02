@@ -461,11 +461,14 @@ fn files(
     depth: usize,
 ) -> Result<(), PublishedValueError> {
     depset::class_depth(d.depth())?;
-    let share = matches!(d.element_type(), AnalysisValueType::Artifact | AnalysisValueType::Empty);
+    let share = matches!(
+        d.element_type(),
+        AnalysisValueType::Artifact | AnalysisValueType::Empty
+    );
     let inspect = |b: &mut PublishedValueArenaBuilder| {
         b.observe_depth(depth)?;
         let mut closed = share;
-        d.visit_storage_bounded(|event| {
+        d.visit_storage_accounted(|event| {
             depset::event(b, event, depth, &mut |b, v, depth| {
                 closed = closed
                     && v.original_origin().is_none()

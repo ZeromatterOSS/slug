@@ -170,9 +170,10 @@ Its 22 imports contain 15,277 local depset successors across 4,534 rows
 The next refusal is `cargo_util_schemas` owner completion at 149,173 facts.
 The runfiles census finds 163 stores, 4,022 successors, 3,630 external handles
 and 392 leaf slots with 87 exact packages (`558982e28`). Package-body proofs
-and producer-only revisit accounting reduce intrinsic facts from 21,591 to
-16,879. All 667 selected O3 tests pass. The pinned replay (25.32 s) requires
-144,266 retained facts against 131,072. `CrateInfo` comparison remains open.
+and producer-only revisit accounting reduce the closure to 144,266 facts.
+Dense ordinal successor backing moves it to 138,110 against 131,072, with
+12,951 intrinsic facts and 180,928 raw import facts. All 669 selected O3 tests
+pass. The pinned replay (25.17 s) still stops before `CrateInfo` comparison.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
