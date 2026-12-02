@@ -38,7 +38,7 @@ pub(super) fn fixture(
         .unwrap()
         .with_runfiles_support(support.clone())
         .unwrap()
-        .files_to_run;
+        .into_files_to_run();
     let actions = vec![
         write_for(owner, "exe"),
         spawn(

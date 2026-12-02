@@ -84,10 +84,25 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file").unwrap());
     let default = DefaultInfo::from_file_target(artifact.clone());
     let same_contents = DefaultInfo::from_file_target(artifact);
+    assert!(!default.has_details());
+    assert!(std::ptr::eq(
+        default.files(),
+        default.files_to_run().files()
+    ));
+    assert!(std::ptr::eq(
+        default.default_runfiles(),
+        default.data_runfiles()
+    ));
+    assert!(std::ptr::eq(
+        default.executable().unwrap(),
+        default.files_to_run().executable().unwrap(),
+    ));
     let mut b = PublishedValueArenaBuilder::new();
     let atom = b.native_atom(AnalysisValue::none()).unwrap();
     let placeholder = row(&mut b, PublishedNode::Native(atom));
-    let files_to_run = b.files_to_run_atom_borrowed(&default.files_to_run).unwrap();
+    let files_to_run = b
+        .files_to_run_atom_borrowed(default.files_to_run())
+        .unwrap();
     let values = b.append_edges(&[]).unwrap();
     let file_view = row(
         &mut b,
@@ -161,7 +176,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     assert!(!shared.shares_store_with(&distinct));
     let mut producer = PublishedValueArenaBuilder::new();
     let certify = |b: &mut PublishedValueArenaBuilder, files| {
-        b.files_to_run_atom(DefaultInfo::from_files(files).unwrap().files_to_run)
+        b.files_to_run_atom(DefaultInfo::from_files(files).unwrap().into_files_to_run())
             .unwrap()
     };
     let hidden = certify(&mut producer, shared.clone());
@@ -183,7 +198,7 @@ fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     let view = hidden_files(&mut b, unrelated);
     let provider = b
         .provider_value_atom(ProviderValue::FilesToRunProvider(
-            DefaultInfo::from_files(shared).unwrap().files_to_run,
+            DefaultInfo::from_files(shared).unwrap().into_files_to_run(),
         ))
         .unwrap();
     row(
@@ -247,7 +262,7 @@ fn standalone_native_rows_share_closed_store_bodies_with_hidden_providers() {
     let depset = b.native_atom(AnalysisValue::depset(distinct)).unwrap();
     row(&mut b, PublishedNode::Native(depset));
     let provider = b
-        .files_to_run_atom(DefaultInfo::from_files(shared).unwrap().files_to_run)
+        .files_to_run_atom(DefaultInfo::from_files(shared).unwrap().into_files_to_run())
         .unwrap();
     hidden_files(&mut b, provider);
     let b = finish(b).unwrap();

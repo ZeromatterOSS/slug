@@ -158,7 +158,9 @@ records during row installation. Local seals merge artifact records when the
 closure has imports or configured owners. Configured targets reconstruct
 file-backed DefaultInfo from a provider view with the exact file node and
 support, the same executable and the canonical empty runfiles. Replay compares
-the native occurrences and complete provider view. Starlark and native runfiles
+the native occurrences and complete provider view. Native DefaultInfo stores
+that shared view directly and allocates details for separate files or runfiles.
+Its executable is borrowed from FilesToRunProvider. Starlark and native runfiles
 wrappers keep their own occurrence and use one tag for the canonical empty
 body. Its containment depth stays checked. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
@@ -192,6 +194,7 @@ Completion, import admission and seal share those bodies across owners and
 arenas. When a store has one local leaf, both routes split its artifact backing
 from the store certificate so a standalone File can share it. The partition
 depends on the allocation. Each wrapper and reference retains its own facts.
+Root-local reuse is applied at owner completion where the root body is charged.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

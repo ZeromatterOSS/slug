@@ -192,17 +192,17 @@ fn executable_default_info_uses_the_executable_for_implicit_files_and_runfiles()
 
     assert_eq!(default_paths(&info), ["pkg/tool"]);
     assert_eq!(
-        info.executable.as_ref().map(|value| value.path()),
+        info.executable().map(|value| value.path()),
         Some("pkg/tool".into())
     );
-    assert_eq!(info.files_to_run.executable(), info.executable.as_ref());
-    assert!(info.files_to_run.support.is_none());
-    assert_eq!(runfiles_paths(&info.default_runfiles), ["pkg/tool"]);
-    assert_eq!(runfiles_paths(&info.data_runfiles), ["pkg/tool"]);
-    assert!(info.files_to_run.runfiles_manifest().is_none());
-    assert!(info.files_to_run.repo_mapping_manifest().is_none());
-    assert!(info.default_runfiles.symlinks.is_empty());
-    assert!(info.data_runfiles.symlinks.is_empty());
+    assert_eq!(info.files_to_run().executable(), info.executable());
+    assert!(info.files_to_run().support.is_none());
+    assert_eq!(runfiles_paths(info.default_runfiles()), ["pkg/tool"]);
+    assert_eq!(runfiles_paths(info.data_runfiles()), ["pkg/tool"]);
+    assert!(info.files_to_run().runfiles_manifest().is_none());
+    assert!(info.files_to_run().repo_mapping_manifest().is_none());
+    assert!(info.default_runfiles().symlinks.is_empty());
+    assert!(info.data_runfiles().symlinks.is_empty());
 }
 
 #[test]
@@ -210,18 +210,18 @@ fn file_target_files_to_run_is_a_supportless_typed_singleton() {
     let artifact = source_artifact("pkg/input.txt");
     let info = DefaultInfo::from_file_target(artifact.clone());
 
-    assert_eq!(info.executable, Some(artifact.clone()));
-    assert_eq!(info.files_to_run.executable(), Some(&artifact));
-    assert!(info.files_to_run.support.is_none());
+    assert_eq!(info.executable(), Some(&artifact));
+    assert_eq!(info.files_to_run().executable(), Some(&artifact));
+    assert!(info.files_to_run().support.is_none());
     assert_eq!(
-        info.files_to_run.files().element_type(),
+        info.files_to_run().files().element_type(),
         AnalysisValueType::Artifact
     );
     assert!(matches!(
-        info.files_to_run.files().singleton_value().map(AnalysisValue::kind),
+        info.files_to_run().files().singleton_value().map(AnalysisValue::kind),
         Some(slug_build_api_v2::AnalysisValueKind::Artifact(value)) if value == &artifact
     ));
-    assert!(info.default_runfiles.files.is_empty());
+    assert!(info.default_runfiles().files.is_empty());
 }
 
 #[test]
@@ -262,14 +262,14 @@ fn files_to_run_private_carrier_preserves_support_topology_and_hash_law() {
         Some(artifact_files(&["pkg/default-a", "pkg/default-b"])),
     )
     .unwrap();
-    let pre_support = info.files_to_run.clone();
+    let pre_support = info.files_to_run().clone();
     let pre_support_round_trip =
         FilesToRunProvider::from_occurrence(&pre_support.to_occurrence()).unwrap();
     assert_eq!(pre_support_round_trip, pre_support);
     assert!(pre_support_round_trip.support.is_none());
     let support = Arc::new(RunfilesSupport {
         launch_environment: Default::default(),
-        runfiles: info.default_runfiles.clone(),
+        runfiles: info.default_runfiles().clone(),
         tree: derived_artifact("pkg/tool.runfiles", ActionOutputKind::RunfilesTree),
         input_manifest: derived_artifact("pkg/tool.runfiles_manifest", ActionOutputKind::File),
         manifest: Some(derived_artifact(
@@ -284,7 +284,7 @@ fn files_to_run_private_carrier_preserves_support_topology_and_hash_law() {
     let provider = info
         .with_runfiles_support(support.clone())
         .unwrap()
-        .files_to_run;
+        .into_files_to_run();
     let provider_paths = provider
         .files()
         .to_list()
@@ -544,7 +544,7 @@ fn executable_default_info_preserves_an_explicit_files_override() {
 
     assert_eq!(default_paths(&info), ["pkg/explicit.txt"]);
     let mut files_to_run = info
-        .files_to_run
+        .files_to_run()
         .files()
         .to_list()
         .into_iter()
@@ -555,8 +555,8 @@ fn executable_default_info_preserves_an_explicit_files_override() {
         .collect::<Vec<_>>();
     files_to_run.sort();
     assert_eq!(files_to_run, ["pkg/explicit.txt", "pkg/tool"]);
-    assert_eq!(runfiles_paths(&info.default_runfiles), ["pkg/tool"]);
-    assert_eq!(runfiles_paths(&info.data_runfiles), ["pkg/tool"]);
+    assert_eq!(runfiles_paths(info.default_runfiles()), ["pkg/tool"]);
+    assert_eq!(runfiles_paths(info.data_runfiles()), ["pkg/tool"]);
 }
 
 #[test]

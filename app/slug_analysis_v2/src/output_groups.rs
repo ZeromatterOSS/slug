@@ -72,7 +72,7 @@ pub(crate) fn complete_rule_output_groups(
     let default = providers
         .default_info()
         .expect("checked provider collection");
-    let hidden = if let Some(support) = &default.files_to_run.support {
+    let hidden = if let Some(support) = &default.files_to_run().support {
         AnalysisDepset::new(
             DepsetOrder::Default,
             vec![AnalysisValue::artifact(support.tree.clone())],
@@ -81,7 +81,7 @@ pub(crate) fn complete_rule_output_groups(
     } else {
         // Bazel Runfiles.getAllArtifacts preserves the files graph and adds
         // symlink targets directly. Empty filenames have no artifact producer.
-        let runfiles = &default.default_runfiles;
+        let runfiles = default.default_runfiles();
         let symlink_targets = runfiles
             .symlinks
             .to_list()

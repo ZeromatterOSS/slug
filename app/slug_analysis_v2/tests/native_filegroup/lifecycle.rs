@@ -28,7 +28,7 @@ async fn native_files_and_prerequisite_providers_restore_in_one_dice() {
             .unwrap();
         assert_ne!(first, changed);
         assert_eq!(
-            paths(&info(&changed).default_runfiles.files),
+            paths(&info(&changed).default_runfiles().files),
             source_paths(external, &["d.txt"])
         );
         fs::write(&build_path, &original).unwrap();
@@ -58,7 +58,7 @@ async fn native_files_and_prerequisite_providers_restore_in_one_dice() {
             .unwrap();
         assert_ne!(single, changed);
         assert_eq!(
-            info(&changed).executable.as_ref().unwrap().path().as_ref(),
+            info(&changed).executable().unwrap().path().as_ref(),
             source_paths(external, &["b.txt"])[0]
         );
         fs::write(&build_path, &original).unwrap();

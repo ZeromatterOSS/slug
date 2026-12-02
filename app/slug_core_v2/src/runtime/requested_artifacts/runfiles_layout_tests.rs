@@ -16,7 +16,7 @@ fn check_layout<'a>(
         .find(|analysis| analysis.key().label().target().as_str() == "binary")
         .unwrap();
     let info = analysis.providers().default_info().unwrap();
-    let support = info.files_to_run.support.as_ref().unwrap();
+    let support = info.files_to_run().support.as_ref().unwrap();
     let layout = support.layout().unwrap();
     assert!(std::ptr::eq(layout.support(), support.as_ref()));
     assert!(layout.diagnostics().is_empty());
@@ -32,7 +32,7 @@ fn check_layout<'a>(
     };
     assert_eq!(&selection.artifacts()[*tree], &support.tree);
 
-    let executable = info.executable.as_ref().unwrap();
+    let executable = info.executable().unwrap();
     let AnalysisArtifact::Derived { owner, output } = executable else {
         panic!("configured executable must be derived")
     };

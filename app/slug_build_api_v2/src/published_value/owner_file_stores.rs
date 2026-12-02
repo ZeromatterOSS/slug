@@ -333,7 +333,7 @@ mod tests {
         b.audit_owner_provider_value(&provider).unwrap();
         let first = b.owner_draft_shape();
         let paid = b.charged_visits();
-        b.audit_owner_files_to_run(&default.files_to_run).unwrap();
+        b.audit_owner_files_to_run(default.files_to_run()).unwrap();
         let repeated = b.owner_draft_shape();
         assert_eq!(repeated.visits, first.visits + 2);
         assert_eq!(repeated.nodes, first.nodes);
@@ -343,7 +343,7 @@ mod tests {
         let separate = DefaultInfo::from_files(self::files()).unwrap();
         assert_eq!(files.to_list(), separate.files().to_list());
         assert!(!files.shares_store_with(separate.files()));
-        b.audit_owner_files_to_run(&separate.files_to_run).unwrap();
+        b.audit_owner_files_to_run(separate.files_to_run()).unwrap();
         let distinct = b.owner_draft_shape();
         assert!(distinct.nodes > repeated.nodes);
         assert!(distinct.visits > repeated.visits + 2);
@@ -373,7 +373,9 @@ mod tests {
 
     #[test]
     fn strict_factory_replays_facts_and_reuses_paid_store_bytes() {
-        let files = DefaultInfo::from_files(files()).unwrap().files_to_run;
+        let files = DefaultInfo::from_files(files())
+            .unwrap()
+            .into_files_to_run();
         let mut b = PublishedValueArenaBuilder::new();
         let first = b.files_to_run_atom_borrowed(&files).unwrap();
         let first_shape = b.owner_draft_shape();
@@ -400,7 +402,9 @@ mod tests {
         b.audit_owner_files_to_run(&files).unwrap();
         assert_eq!(b.owner_draft_shape().visits - retained.visits, 2);
 
-        let distinct = DefaultInfo::from_files(self::files()).unwrap().files_to_run;
+        let distinct = DefaultInfo::from_files(self::files())
+            .unwrap()
+            .into_files_to_run();
         b.files_to_run_atom_borrowed(&distinct).unwrap();
         assert_eq!(
             b.owner_draft_shape().bytes - retained.bytes,

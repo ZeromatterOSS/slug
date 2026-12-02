@@ -33,7 +33,7 @@ pub(crate) fn complete_runfiles_support(
     let info = providers
         .default_info()
         .expect("ProviderCollection requires DefaultInfo");
-    let Some(executable) = &info.executable else {
+    let Some(executable) = info.executable() else {
         return Ok(providers);
     };
     let AnalysisArtifact::Derived {
@@ -46,7 +46,7 @@ pub(crate) fn complete_runfiles_support(
     if executable_owner != owner || output.kind() != ActionOutputKind::File {
         return Err("DefaultInfo executable must be an owner-created regular File".to_owned());
     }
-    if info.default_runfiles.is_empty() {
+    if info.default_runfiles().is_empty() {
         return Err("executable or test rule must define nonempty runfiles".to_owned());
     }
     let (path_flavor, environment) = configuration?;
@@ -78,7 +78,7 @@ pub(crate) fn complete_runfiles_support(
         },
     );
     let support = Arc::new(RunfilesSupport {
-        runfiles: info.default_runfiles.clone(),
+        runfiles: info.default_runfiles().clone(),
         launch_environment,
         tree: artifact(
             format!("{executable_path}.runfiles"),

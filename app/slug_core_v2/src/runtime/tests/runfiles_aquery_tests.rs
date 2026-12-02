@@ -133,7 +133,7 @@ async fn runfiles_aquery_real_support_fields_and_scopes() {
     let evaluation = runfiles_evaluation(&outcome);
     let owner = tool_owner(evaluation);
     assert_eq!(owner.actions().len(), 5);
-    let provider = &owner.providers().default_info().unwrap().files_to_run;
+    let provider = &owner.providers().default_info().unwrap().files_to_run();
     let support = provider.support.as_ref().unwrap();
     let target = "//:tool";
     let configuration = owner.configured_target_key().unwrap().configuration();
@@ -272,7 +272,7 @@ async fn runfiles_aquery_restores_owned_results() {
         .providers()
         .default_info()
         .unwrap()
-        .files_to_run
+        .files_to_run()
         .support
         .as_ref()
         .unwrap()

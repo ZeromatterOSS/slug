@@ -524,84 +524,113 @@ impl FilesToRunProvider {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Allocative)]
+#[derive(Debug, Clone, Allocative)]
 pub struct DefaultInfo {
+    files_to_run: FilesToRunProvider,
+    // The file view already owns the default files and executable.
+    details: Option<Arc<DefaultInfoDetails>>,
+}
+
+#[derive(Debug, Allocative)]
+pub(crate) struct DefaultInfoDetails {
     files: AnalysisDepset,
-    pub default_runfiles: RetainedRunfiles,
-    pub data_runfiles: RetainedRunfiles,
-    pub executable: Option<AnalysisArtifact>,
-    pub files_to_run: FilesToRunProvider,
+    default_runfiles: RetainedRunfiles,
+    data_runfiles: RetainedRunfiles,
 }
 
 impl DefaultInfo {
     pub(crate) fn shares_file_view(&self, files: &FilesToRunProvider) -> bool {
-        self.files.shares_node_with(files.files())
-            && self.executable.as_ref() == files.executable()
-            && self.files_to_run.shares_file_view(files)
-            && self.default_runfiles.shares_canonical_empty()
-            && self.data_runfiles.shares_canonical_empty()
+        self.details.is_none() && self.files_to_run.shares_file_view(files)
     }
 
     pub(crate) fn from_file_view(files: &FilesToRunProvider) -> Self {
         Self {
-            files: files.files.clone(),
-            default_runfiles: RetainedRunfiles::empty(),
-            data_runfiles: RetainedRunfiles::empty(),
-            executable: files.executable().cloned(),
             files_to_run: files.clone(),
+            details: None,
         }
     }
 
     pub fn empty() -> Self {
         Self {
-            files: AnalysisDepset::empty(DepsetOrder::Default),
-            default_runfiles: RetainedRunfiles::empty(),
-            data_runfiles: RetainedRunfiles::empty(),
-            executable: None,
             files_to_run: FilesToRunProvider::empty(),
+            details: None,
         }
     }
 
     pub fn from_files(files: AnalysisDepset) -> Result<Self, ProviderError> {
         Self::ensure_artifact_files(&files)?;
         Ok(Self {
-            files: files.clone(),
             files_to_run: FilesToRunProvider::from_files(files),
-            ..Self::empty()
+            details: None,
         })
     }
 
     pub fn from_file_target(artifact: AnalysisArtifact) -> Self {
-        let files_to_run = FilesToRunProvider::single_executable_without_support(artifact.clone());
         Self {
-            files: files_to_run.files.clone(),
-            executable: Some(artifact),
-            files_to_run,
-            ..Self::empty()
+            files_to_run: FilesToRunProvider::single_executable_without_support(artifact),
+            details: None,
         }
     }
 
     pub fn files(&self) -> &AnalysisDepset {
-        &self.files
+        match &self.details {
+            Some(details) => &details.files,
+            None => self.files_to_run.files(),
+        }
+    }
+
+    pub fn default_runfiles(&self) -> &RetainedRunfiles {
+        match &self.details {
+            Some(details) => &details.default_runfiles,
+            None => RetainedRunfiles::canonical_empty(),
+        }
+    }
+
+    pub fn data_runfiles(&self) -> &RetainedRunfiles {
+        match &self.details {
+            Some(details) => &details.data_runfiles,
+            None => RetainedRunfiles::canonical_empty(),
+        }
+    }
+
+    pub fn executable(&self) -> Option<&AnalysisArtifact> {
+        self.files_to_run.executable()
+    }
+
+    pub fn files_to_run(&self) -> &FilesToRunProvider {
+        &self.files_to_run
+    }
+
+    pub fn into_files_to_run(self) -> FilesToRunProvider {
+        self.files_to_run
+    }
+
+    pub(crate) fn has_details(&self) -> bool {
+        self.details.is_some()
     }
 
     pub fn with_runfiles_support(
         &self,
         support: Arc<RunfilesSupport>,
     ) -> Result<Self, ProviderError> {
+        let files_to_run = self
+            .files_to_run
+            .with_support(self.files().clone(), support)?;
+        let details = self.details.clone().unwrap_or_else(|| {
+            Arc::new(DefaultInfoDetails {
+                files: self.files().clone(),
+                default_runfiles: RetainedRunfiles::empty(),
+                data_runfiles: RetainedRunfiles::empty(),
+            })
+        });
         Ok(Self {
-            files: self.files.clone(),
-            default_runfiles: self.default_runfiles.clone(),
-            data_runfiles: self.data_runfiles.clone(),
-            executable: self.executable.clone(),
-            files_to_run: self
-                .files_to_run
-                .with_support(self.files.clone(), support)?,
+            files_to_run,
+            details: Some(details),
         })
     }
 
     pub fn file_artifacts(&self) -> Vec<AnalysisArtifact> {
-        self.files
+        self.files()
             .to_list()
             .into_iter()
             .map(|value| match value.kind() {
@@ -642,14 +671,15 @@ impl DefaultInfo {
             .with_artifact(executable_artifact.clone())
             .expect("an executable is a valid runfiles Artifact");
         Ok(Self {
-            files: effective_files,
-            default_runfiles: runfiles.clone(),
-            data_runfiles: runfiles,
-            executable: Some(executable_artifact.clone()),
             files_to_run: FilesToRunProvider::executable_without_support(
                 files_to_run,
                 executable_artifact,
             ),
+            details: Some(Arc::new(DefaultInfoDetails {
+                files: effective_files,
+                default_runfiles: runfiles.clone(),
+                data_runfiles: runfiles,
+            })),
         })
     }
 
@@ -672,12 +702,19 @@ impl DefaultInfo {
             }
             None => FilesToRunProvider::from_files(files.clone()),
         };
+        let details = (!(files.shares_node_with(files_to_run.files())
+            && default_runfiles.shares_canonical_empty()
+            && data_runfiles.shares_canonical_empty()))
+        .then(|| {
+            Arc::new(DefaultInfoDetails {
+                files,
+                default_runfiles,
+                data_runfiles,
+            })
+        });
         Ok(Self {
-            files,
-            default_runfiles,
-            data_runfiles,
-            executable,
             files_to_run,
+            details,
         })
     }
 
@@ -714,15 +751,24 @@ impl DefaultInfo {
 
     pub(crate) fn publication_parts(&self) -> DefaultInfoParts<'_> {
         DefaultInfoParts {
-            files: &self.files,
-            default_runfiles: &self.default_runfiles,
-            data_runfiles: &self.data_runfiles,
-            executable: self.executable.as_ref(),
-            files_to_run: &self.files_to_run,
+            files: self.files(),
+            default_runfiles: self.default_runfiles(),
+            data_runfiles: self.data_runfiles(),
+            executable: self.executable(),
+            files_to_run: self.files_to_run(),
         }
     }
 }
 
+impl PartialEq for DefaultInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.publication_parts() == other.publication_parts()
+    }
+}
+
+impl Eq for DefaultInfo {}
+
+#[derive(PartialEq, Eq)]
 pub(crate) struct DefaultInfoParts<'a> {
     files: &'a AnalysisDepset,
     default_runfiles: &'a RetainedRunfiles,

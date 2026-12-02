@@ -1088,9 +1088,9 @@ impl<'a> AnalysisValueMaterializer<'a> {
                 ["files", "default_runfiles", "data_runfiles", "files_to_run"],
                 |state, name| match name {
                     "files" => state.project_depset(info.files()),
-                    "default_runfiles" => state.project_runfiles(&info.default_runfiles, None),
-                    "data_runfiles" => state.project_runfiles(&info.data_runfiles, None),
-                    "files_to_run" => state.files_to_run(&info.files_to_run),
+                    "default_runfiles" => state.project_runfiles(info.default_runfiles(), None),
+                    "data_runfiles" => state.project_runfiles(info.data_runfiles(), None),
+                    "files_to_run" => state.files_to_run(info.files_to_run()),
                     _ => unreachable!("fixed DefaultInfo field table"),
                 },
             )?,
@@ -2271,7 +2271,7 @@ mod tests {
         )
         .unwrap();
         let info = DefaultInfo::from_executable(executable.clone(), Some(files.clone())).unwrap();
-        assert_eq!(info.files_to_run.executable(), Some(&executable));
+        assert_eq!(info.files_to_run().executable(), Some(&executable));
         let heap = FrozenHeap::new();
         let mut materializer = AnalysisValueMaterializer::new(&heap);
         let value = materializer

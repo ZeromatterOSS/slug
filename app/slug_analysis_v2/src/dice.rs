@@ -2305,7 +2305,7 @@ fn configured_executable_provider(
     let provider = result
         .providers()
         .default_info()
-        .map(|info| info.files_to_run.clone())
+        .map(|info| info.files_to_run().clone())
         .ok_or_else(|| {
             AnalysisError::message(format!(
                 "configured dependency {} did not retain FilesToRunProvider",

@@ -102,6 +102,10 @@ refuses 174,276 retained visits against 131,072. Its 519 dependency rows
 and resolved attributes account for 24,660 visits. Sharing the prepared rows
 between evaluation and the owner reduces input validity from 42,559 to 38,909
 and the closure to 170,245 at 25.99 s on the original O3 clock.
+Of those dependencies, 501 source-file rows charge 13,560 provider visits.
+Compact native DefaultInfo and separate root reuse credits reduce input
+validity to 31,260 and the closure to 162,347 at 25.83 s on the original O3
+clock. The 41 imported arenas retain 18,599 rows and 24,071 edges.
 `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

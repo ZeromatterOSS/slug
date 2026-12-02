@@ -29,20 +29,14 @@ async fn native_implicit_nested_data_sources_preserve_selection_macro_guards_and
                 assert!(first.actions().is_empty());
                 let default = info(&first);
                 assert_eq!(paths(default.files()), source_paths(external, &["a.txt"]));
+                assert_eq!(default.executable(), default.file_artifacts().first());
+                assert_eq!(default.files_to_run().executable(), default.executable());
                 assert_eq!(
-                    default.executable.as_ref(),
-                    default.file_artifacts().first()
-                );
-                assert_eq!(
-                    default.files_to_run.executable(),
-                    default.executable.as_ref()
-                );
-                assert_eq!(
-                    paths(&default.default_runfiles.files),
+                    paths(&default.default_runfiles().files),
                     source_paths(external, &["nested/data-only.txt"])
                 );
                 assert_eq!(
-                    paths(&default.data_runfiles.files),
+                    paths(&default.data_runfiles().files),
                     source_paths(external, &["a.txt", "nested/data-only.txt"])
                 );
                 let data = first.edges().iter().filter(|edge| matches!(edge.kind(), ConfiguredEdgeKind::Attribute { attribute, index: 0, .. } if attribute == "data")).collect::<Vec<_>>();
@@ -106,7 +100,7 @@ async fn native_implicit_nested_data_sources_preserve_selection_macro_guards_and
                 let changed = request("data_implicit").await.unwrap();
                 assert_ne!(changed, first);
                 assert_eq!(
-                    paths(&info(&changed).default_runfiles.files),
+                    paths(&info(&changed).default_runfiles().files),
                     source_paths(external, &["nested/data-alt.txt"])
                 );
                 fs::write(&build, &original).unwrap();
@@ -184,14 +178,8 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                         assert!(result.actions().is_empty());
                         let default = info(&result);
                         assert_eq!(paths(default.files()), source_paths(external, &["a.txt"]));
-                        assert_eq!(
-                            default.executable.as_ref(),
-                            default.file_artifacts().first()
-                        );
-                        assert_eq!(
-                            default.files_to_run.executable(),
-                            default.executable.as_ref()
-                        );
+                        assert_eq!(default.executable(), default.file_artifacts().first());
+                        assert_eq!(default.files_to_run().executable(), default.executable());
                         let mut expected_default = vec!["c.txt"];
                         if include {
                             expected_default.push("b.txt");
@@ -206,14 +194,14 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                             expected_data.push("data.txt");
                         }
                         assert_eq!(
-                            paths(&default.default_runfiles.files),
+                            paths(&default.default_runfiles().files),
                             source_paths(external, &expected_default)
                         );
                         assert_eq!(
-                            paths(&default.data_runfiles.files),
+                            paths(&default.data_runfiles().files),
                             source_paths(external, &expected_data)
                         );
-                        for runfiles in [&default.default_runfiles, &default.data_runfiles] {
+                        for runfiles in [default.default_runfiles(), default.data_runfiles()] {
                             assert_eq!(runfiles.files.order(), DepsetOrder::Postorder);
                             assert!(runfiles.empty_filenames.is_empty());
                             assert_eq!(
@@ -222,9 +210,9 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                             );
                         }
                         for (runfiles, expected) in [
-                            (&default.default_runfiles, vec!["d.txt", "default.txt"]),
+                            (default.default_runfiles(), vec!["d.txt", "default.txt"]),
                             (
-                                &default.data_runfiles,
+                                default.data_runfiles(),
                                 if src_data {
                                     vec!["d.txt", "data.txt"]
                                 } else {
@@ -292,14 +280,14 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                     let default = info(&result);
                     assert!(result.actions().is_empty());
                     assert!(default.files().is_empty());
-                    assert!(default.executable.is_none());
-                    assert!(default.files_to_run.executable().is_none());
+                    assert!(default.executable().is_none());
+                    assert!(default.files_to_run().executable().is_none());
                     assert_eq!(
-                        paths(&default.default_runfiles.files),
+                        paths(&default.default_runfiles().files),
                         source_paths(external, &expected)
                     );
                     assert_eq!(
-                        paths(&default.data_runfiles.files),
+                        paths(&default.data_runfiles().files),
                         source_paths(external, &expected)
                     );
                 }
@@ -312,11 +300,11 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                     source_paths(external, &["a.txt"])
                 );
                 assert_eq!(
-                    paths(&info(&simple).default_runfiles.files),
+                    paths(&info(&simple).default_runfiles().files),
                     source_paths(external, &["data.txt"])
                 );
                 assert_eq!(
-                    paths(&info(&simple).data_runfiles.files),
+                    paths(&info(&simple).data_runfiles().files),
                     source_paths(external, &["a.txt", "data.txt"])
                 );
                 if !external {
@@ -325,7 +313,7 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                             .request_data(&dice, observed, false, "data_generated", config.clone())
                             .await
                             .unwrap();
-                        let files = info(&result).default_runfiles.files.to_list();
+                        let files = info(&result).default_runfiles().files.to_list();
                         assert_eq!(files.len(), 1);
                         let AnalysisArtifact::Derived { output, .. } = artifact(&files[0]) else {
                             panic!("generated data File")
@@ -336,8 +324,8 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                         );
                         assert_eq!(output.root_relative_path(), "data_generated.txt");
                         assert!(info(&result).files().is_empty());
-                        assert!(info(&result).executable.is_none());
-                        assert_eq!(info(&result).data_runfiles.files.to_list(), files);
+                        assert!(info(&result).executable().is_none());
+                        assert_eq!(info(&result).data_runfiles().files.to_list(), files);
                         assert!(result.actions().is_empty());
                     }
                 }
@@ -358,7 +346,7 @@ async fn native_selected_data_edges_keep_attribute_indices_and_restore_configura
                 .await
                 .unwrap();
             assert_eq!(
-                paths(&info(&selected).default_runfiles.files),
+                paths(&info(&selected).default_runfiles().files),
                 source_paths(external, &["b.txt"])
             );
             assert!(
@@ -377,7 +365,7 @@ async fn native_selected_data_edges_keep_attribute_indices_and_restore_configura
                 .await
                 .unwrap();
             assert_eq!(
-                paths(&info(&concatenated).default_runfiles.files),
+                paths(&info(&concatenated).default_runfiles().files),
                 source_paths(external, &["a.txt", "b.txt"])
             );
             let attributes = original
@@ -421,9 +409,9 @@ async fn native_selected_data_edges_keep_attribute_indices_and_restore_configura
                     paths(info(&result).files()),
                     source_paths(external, &["a.txt", "b.txt"])
                 );
-                assert!(info(&result).executable.is_none());
+                assert!(info(&result).executable().is_none());
                 assert_eq!(
-                    paths(&info(&result).default_runfiles.files),
+                    paths(&info(&result).default_runfiles().files),
                     source_paths(external, &expected)
                 );
                 if expected == ["d.txt"] {
@@ -497,7 +485,7 @@ async fn native_data_provider_source_and_guard_errors_restore_in_one_dice() {
                     .unwrap();
                 assert_ne!(changed, first);
                 assert_eq!(
-                    paths(&info(&changed).default_runfiles.files),
+                    paths(&info(&changed).default_runfiles().files),
                     source_paths(external, &expected)
                 );
                 fs::write(&build, &original).unwrap();
@@ -575,7 +563,7 @@ async fn native_data_provider_source_and_guard_errors_restore_in_one_dice() {
                 .await
                 .unwrap();
             assert_eq!(
-                paths(&info(&source_alias).data_runfiles.files),
+                paths(&info(&source_alias).data_runfiles().files),
                 source_paths(external, &["a.txt"])
             );
             let public = workspace

@@ -182,13 +182,15 @@ fn files_to_run_provider(executable: &str) -> FilesToRunProvider {
     let info = DefaultInfo::from_executable(executable, None).unwrap();
     let support = Arc::new(RunfilesSupport {
         launch_environment: Default::default(),
-        runfiles: info.default_runfiles.clone(),
+        runfiles: info.default_runfiles().clone(),
         tree: derived_artifact("pkg/tool.runfiles", ActionOutputKind::RunfilesTree),
         input_manifest: derived_artifact("pkg/tool.runfiles_manifest", ActionOutputKind::File),
         manifest: None,
         repo_mapping_manifest: None,
     });
-    info.with_runfiles_support(support).unwrap().files_to_run
+    info.with_runfiles_support(support)
+        .unwrap()
+        .into_files_to_run()
 }
 
 fn default_vector_options() -> RetainedVectorOptions {

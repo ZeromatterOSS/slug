@@ -161,7 +161,7 @@ binary = rule(implementation = _binary, executable = True)
         .analyze(&Dice::builder().build(DetectCycles::Enabled), "binary")
         .await;
     let default = result.providers().default_info().unwrap();
-    let support = default.files_to_run.support.as_ref().unwrap();
+    let support = default.files_to_run().support.as_ref().unwrap();
     let hidden = artifacts(&result, HIDDEN);
     assert_eq!(hidden.len(), 2);
     assert!(hidden.contains(&support.tree));

@@ -543,7 +543,7 @@ fn providers(
                 } else {
                     None
                 };
-                runfiles(files, [&info.data_runfiles])
+                runfiles(files, [info.data_runfiles()])
             }
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -551,7 +551,7 @@ fn providers(
         None,
         data_runfiles
             .iter()
-            .chain(defaults.iter().map(|info| &info.default_runfiles)),
+            .chain(defaults.iter().map(|info| info.default_runfiles())),
     )?;
     let data_runfiles = runfiles(
         Some(files.clone()),
@@ -559,7 +559,7 @@ fn providers(
             defaults
                 .iter()
                 .filter(|_| data_policy)
-                .map(|info| &info.data_runfiles),
+                .map(|info| info.data_runfiles()),
         ),
     )?;
     let default = DefaultInfo::from_effective(files, default_runfiles, data_runfiles, executable)

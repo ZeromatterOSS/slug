@@ -56,10 +56,10 @@ async fn native_filegroup_rejects_unadmitted_own_attribute_capabilities() {
         assert_eq!(info(&result).file_artifacts().len(), 1);
         assert_eq!(info(&result).file_artifacts()[0].path().as_ref(), source[0]);
         assert_eq!(
-            info(&result).executable.as_ref().unwrap().path().as_ref(),
+            info(&result).executable().unwrap().path().as_ref(),
             source[0]
         );
-        assert_eq!(paths(&info(&result).data_runfiles.files), source);
+        assert_eq!(paths(&info(&result).data_runfiles().files), source);
     }
 }
 

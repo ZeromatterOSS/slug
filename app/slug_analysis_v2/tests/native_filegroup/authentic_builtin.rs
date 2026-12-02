@@ -179,16 +179,16 @@ async fn authentic_builtin_def_parser_forwards_linux_target_exec_and_refuses_win
         ));
         let default = info(&first);
         assert_eq!(default.file_artifacts(), [expected_file.clone()]);
-        assert_eq!(default.executable.as_ref(), Some(&expected_file));
-        assert_eq!(default.files_to_run.executable(), Some(&expected_file));
+        assert_eq!(default.executable(), Some(&expected_file));
+        assert_eq!(default.files_to_run().executable(), Some(&expected_file));
         assert_eq!(
-            default.files_to_run.files().to_list(),
+            default.files_to_run().files().to_list(),
             [AnalysisValue::artifact(expected_file.clone())]
         );
-        assert!(default.files_to_run.support.is_none());
-        assert!(default.default_runfiles.files.is_empty());
+        assert!(default.files_to_run().support.is_none());
+        assert!(default.default_runfiles().files.is_empty());
         assert_eq!(
-            paths(&default.data_runfiles.files),
+            paths(&default.data_runfiles().files),
             ["external/bazel_tools/tools/def_parser/no_op.bat"]
         );
         assert_eq!(
@@ -270,13 +270,13 @@ async fn authentic_builtin_module_tool_filegroups_select_linux_executables() {
 
         let default = info(&result);
         assert_eq!(default.file_artifacts(), [expected_file.clone()]);
-        assert_eq!(default.executable.as_ref(), Some(&expected_file));
-        assert_eq!(default.files_to_run.executable(), Some(&expected_file));
+        assert_eq!(default.executable(), Some(&expected_file));
+        assert_eq!(default.files_to_run().executable(), Some(&expected_file));
         assert_eq!(
-            default.files_to_run.files().to_list(),
+            default.files_to_run().files().to_list(),
             [AnalysisValue::artifact(expected_file.clone())]
         );
-        assert!(default.files_to_run.support.is_none());
+        assert!(default.files_to_run().support.is_none());
         assert_eq!(
             expected_file.short_path().as_ref(),
             format!("../bazel_tools/tools/cpp/modules_tools/{tool}")
@@ -297,6 +297,6 @@ async fn authentic_builtin_module_tool_filegroups_select_linux_executables() {
             .unwrap();
         assert!(restored.actions().is_empty());
         assert_eq!(info(&restored).file_artifacts(), [expected_file.clone()]);
-        assert_eq!(info(&restored).executable.as_ref(), Some(&expected_file));
+        assert_eq!(info(&restored).executable(), Some(&expected_file));
     }
 }

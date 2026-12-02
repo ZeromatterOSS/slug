@@ -889,8 +889,8 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
     let actual_default = actual_owner.providers().default_info().unwrap();
     assert!(actual_owner.providers().output_group_info().is_some());
     assert_eq!(actual_owner.providers().len(), 2);
-    assert!(actual_default.files_to_run.support.is_some());
-    assert!(actual_default.files_to_run.runfiles_manifest().is_some());
+    assert!(actual_default.files_to_run().support.is_some());
+    assert!(actual_default.files_to_run().runfiles_manifest().is_some());
     assert!(actual_owner.actions().len() > 1);
     assert_eq!(
         analyzed.resolved_run_semantic_view().unwrap_err(),
@@ -908,9 +908,9 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
     use slug_build_api_v2::AnalysisArtifact;
     use slug_build_api_v2::DefaultInfo;
     use slug_build_api_v2::DerivedArtifactRoot;
-    use slug_build_api_v2::FilesToRunProvider;
     use slug_build_api_v2::ProviderCollection;
     use slug_build_api_v2::ProviderValue;
+    use slug_build_api_v2::RetainedRunfiles;
     use slug_build_api_v2::RunfilesPackageDepset;
     let owner_key = actual_owner.configured_target_key().unwrap().clone();
     let root = DerivedArtifactRoot::bin(
@@ -922,17 +922,30 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
     )
     .unwrap();
     let output = ActionOutput::new(root.clone(), "legacy-write.txt", ActionOutputKind::File);
-    let AnalysisArtifact::Derived { owner, .. } = actual_default.executable.as_ref().unwrap()
-    else {
+    let AnalysisArtifact::Derived { owner, .. } = actual_default.executable().unwrap() else {
         panic!("the scaffold executable must be derived")
     };
     let artifact = AnalysisArtifact::Derived {
         owner: owner.clone(),
         output: output.clone(),
     };
-    let mut info = DefaultInfo::from_file_target(artifact.clone());
-    info.default_runfiles.files = info.files().clone();
-    info.data_runfiles.files = info.files().clone();
+    let files = DefaultInfo::from_file_target(artifact.clone())
+        .files()
+        .clone();
+    let runfiles = RetainedRunfiles {
+        files: files.clone(),
+        ..RetainedRunfiles::empty()
+    };
+    let make_default = |files, default_runfiles, data_runfiles| {
+        DefaultInfo::from_effective(
+            files,
+            default_runfiles,
+            data_runfiles,
+            Some(artifact.clone()),
+        )
+        .unwrap()
+    };
+    let info = make_default(files.clone(), runfiles.clone(), runfiles.clone());
     let action = |output, executable| {
         ActionSpec::new(
             ActionKind::Write {
@@ -992,16 +1005,14 @@ async fn resolved_run_view_reuses_exact_executable_filewrite_relation() {
         owner.providers().default_info().unwrap()
     ));
 
-    let mut empty_files = DefaultInfo::empty();
-    empty_files.executable = Some(artifact.clone());
-    empty_files.files_to_run = FilesToRunProvider::single_executable_without_support(artifact);
-    empty_files.default_runfiles = info.default_runfiles.clone();
-    empty_files.data_runfiles = info.data_runfiles.clone();
-    let mut empty_default_runfiles = info.clone();
-    empty_default_runfiles.default_runfiles.files =
-        slug_build_api_v2::AnalysisDepset::empty(slug_build_api_v2::DepsetOrder::Default);
-    let mut empty_data_runfiles = info.clone();
-    empty_data_runfiles.data_runfiles = empty_default_runfiles.default_runfiles.clone();
+    let empty_files = make_default(
+        DefaultInfo::empty().files().clone(),
+        runfiles.clone(),
+        runfiles.clone(),
+    );
+    let empty_default_runfiles =
+        make_default(files.clone(), RetainedRunfiles::empty(), runfiles.clone());
+    let empty_data_runfiles = make_default(files, runfiles, RetainedRunfiles::empty());
     for invalid in [empty_files, empty_default_runfiles, empty_data_runfiles] {
         let invalid_owner = node(providers(invalid), vec![write.clone()]);
         assert_eq!(

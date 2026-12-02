@@ -223,23 +223,23 @@ async fn native_singletons_nested_aliases_and_consumers_preserve_target_exec_fil
                     source_paths(external, &expected)
                 );
                 assert_eq!(
-                    info(&result).executable.as_ref(),
+                    info(&result).executable(),
                     if files.len() == 1 {
                         files.first()
                     } else {
                         None
                     }
                 );
-                assert!(info(&result).default_runfiles.files.is_empty());
+                assert!(info(&result).default_runfiles().files.is_empty());
                 assert_eq!(
-                    paths(&info(&result).data_runfiles.files),
+                    paths(&info(&result).data_runfiles().files),
                     source_paths(external, &expected)
                 );
                 assert_eq!(
-                    info(&result).files_to_run.executable(),
-                    info(&result).executable.as_ref()
+                    info(&result).files_to_run().executable(),
+                    info(&result).executable()
                 );
-                assert!(info(&result).files_to_run.support.is_none());
+                assert!(info(&result).files_to_run().support.is_none());
                 let instrumented = result
                     .providers()
                     .occurrences()
@@ -315,11 +315,11 @@ async fn native_runfiles_policies_keep_distinct_contents_order_and_output_groups
                     source_paths(external, &["a.txt"])
                 );
                 assert_eq!(
-                    paths(&info.default_runfiles.files),
+                    paths(&info.default_runfiles().files),
                     source_paths(external, &["default.txt"])
                 );
                 assert_eq!(
-                    paths(&info.data_runfiles.files),
+                    paths(&info.data_runfiles().files),
                     source_paths(
                         external,
                         if enabled {
@@ -329,19 +329,22 @@ async fn native_runfiles_policies_keep_distinct_contents_order_and_output_groups
                         }
                     )
                 );
-                assert_eq!(info.default_runfiles.files.order(), DepsetOrder::Postorder);
-                assert_eq!(info.data_runfiles.files.order(), DepsetOrder::Postorder);
-                assert_eq!(info.default_runfiles.symlinks.to_list().len(), 1);
-                assert_eq!(info.default_runfiles.root_symlinks.to_list().len(), 1);
                 assert_eq!(
-                    info.data_runfiles.symlinks.to_list().len(),
+                    info.default_runfiles().files.order(),
+                    DepsetOrder::Postorder
+                );
+                assert_eq!(info.data_runfiles().files.order(), DepsetOrder::Postorder);
+                assert_eq!(info.default_runfiles().symlinks.to_list().len(), 1);
+                assert_eq!(info.default_runfiles().root_symlinks.to_list().len(), 1);
+                assert_eq!(
+                    info.data_runfiles().symlinks.to_list().len(),
                     usize::from(enabled)
                 );
                 assert_eq!(
-                    info.data_runfiles.root_symlinks.to_list().len(),
+                    info.data_runfiles().root_symlinks.to_list().len(),
                     usize::from(enabled)
                 );
-                assert!(info.default_runfiles.empty_filenames.is_empty());
+                assert!(info.default_runfiles().empty_filenames.is_empty());
                 assert_eq!(
                     group_paths(&result, "_hidden_top_level_INTERNAL_"),
                     source_paths(external, &["default.txt"])

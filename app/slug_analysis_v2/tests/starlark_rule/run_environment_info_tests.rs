@@ -143,7 +143,7 @@ async fn executable_and_nested_consumers_preserve_snapshot_and_fresh_getters() {
                 .providers()
                 .default_info()
                 .unwrap()
-                .files_to_run
+                .files_to_run()
                 .support
                 .is_some()
         );
@@ -299,7 +299,7 @@ async fn launch_channels_preserve_overlap_without_changing_symlink_tree_environm
             .providers()
             .default_info()
             .unwrap()
-            .files_to_run
+            .files_to_run()
             .support
             .as_ref()
             .unwrap();

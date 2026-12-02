@@ -2701,7 +2701,7 @@ pub(crate) fn evaluate_loaded_rule(
         .is_some_and(|capability| capability.executable)
         && providers
             .default_info()
-            .is_some_and(|default_info| default_info.executable.is_none())
+            .is_some_and(|default_info| default_info.executable().is_none())
     {
         return Err(LoadedRuleError::ExecutableRuleMissingExecutable {
             rule_class: rule_capability

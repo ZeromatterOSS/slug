@@ -141,10 +141,12 @@ impl PublishedValueArenaBuilder {
                     };
                     match provider.value() {
                         ProviderValue::DefaultInfo(default) => {
-                            self.index_file_store(FileStore::Files(default.files()))?;
-                            self.index_runfiles(&default.default_runfiles)?;
-                            self.index_runfiles(&default.data_runfiles)?;
-                            self.index_files_to_run(&default.files_to_run)?;
+                            if default.has_details() {
+                                self.index_file_store(FileStore::Files(default.files()))?;
+                                self.index_runfiles(default.default_runfiles())?;
+                                self.index_runfiles(default.data_runfiles())?;
+                            }
+                            self.index_files_to_run(default.files_to_run())?;
                         }
                         ProviderValue::FilesToRunProvider(files) => {
                             self.index_files_to_run(files)?

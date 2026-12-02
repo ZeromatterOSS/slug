@@ -552,13 +552,20 @@ pub(super) fn provider_value(
             strings(b, v.inherited_environment())
         }
         P::DefaultInfo(v) => {
-            files(b, v.files(), depth + 1)?;
-            runfiles(b, &v.default_runfiles, depth + 1)?;
-            runfiles(b, &v.data_runfiles, depth + 1)?;
-            if let Some(a) = &v.executable {
-                artifact(b, a)?;
+            if v.has_details() {
+                b.charge_visit()?;
+                b.charge_bytes(
+                    std::mem::size_of::<crate::providers::DefaultInfoDetails>()
+                        + 2 * std::mem::size_of::<usize>(),
+                )?;
+                files(b, v.files(), depth + 1)?;
+                runfiles(b, v.default_runfiles(), depth + 1)?;
+                runfiles(b, v.data_runfiles(), depth + 1)?;
+            } else {
+                // The canonical empty runfiles still project at this depth.
+                b.observe_depth(depth + 2)?;
             }
-            files_to_run(b, &v.files_to_run, depth + 1)
+            files_to_run(b, v.files_to_run(), depth + 1)
         }
         P::FilesToRunProvider(v) => files_to_run(b, v, depth + 1),
         P::OutputGroupInfo(v) => {

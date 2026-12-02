@@ -11390,16 +11390,16 @@ bad_default_info = rule(implementation = _bad_default_info)
     let info = result.providers().default_info().unwrap();
     assert!(info.files().is_empty());
     let data_path = expected_output_path(key.configuration(), "data.txt");
-    assert_eq!(runfiles_paths(&info.default_runfiles), [data_path.clone()]);
-    let symlinks = info.default_runfiles.symlinks.to_list();
+    assert_eq!(runfiles_paths(info.default_runfiles()), [data_path.clone()]);
+    let symlinks = info.default_runfiles().symlinks.to_list();
     assert_eq!(symlinks.len(), 1);
     assert_eq!(symlinks[0].path, "logical/data.txt");
     assert_eq!(symlinks[0].artifact.path().as_ref(), data_path);
     assert_eq!(
-        info.default_runfiles.root_symlinks.to_list()[0].path,
+        info.default_runfiles().root_symlinks.to_list()[0].path,
         "root-data.txt"
     );
-    assert!(info.data_runfiles.is_empty());
+    assert!(info.data_runfiles().is_empty());
 
     for (target, expected) in [
         ("bad_collect_data", "collect_data and collect_default"),
@@ -11527,15 +11527,12 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
     let path = |relative: &str| expected_output_path(key("implicit").configuration(), relative);
     assert_eq!(default_file_paths(implicit), [path("implicit")]);
     assert_eq!(
-        implicit.executable.as_ref().map(|value| value.path()),
+        implicit.executable().map(|value| value.path()),
         Some(path("implicit").into())
     );
-    assert_eq!(
-        implicit.files_to_run.executable(),
-        implicit.executable.as_ref()
-    );
-    assert!(implicit.files_to_run.support.is_some());
-    let support = implicit.files_to_run.support.as_ref().unwrap();
+    assert_eq!(implicit.files_to_run().executable(), implicit.executable());
+    assert!(implicit.files_to_run().support.is_some());
+    let support = implicit.files_to_run().support.as_ref().unwrap();
     assert_eq!(support.tree.path(), path("implicit.runfiles"));
     assert!(matches!(
         &support.tree,
@@ -11555,10 +11552,10 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
         path("implicit.repo_mapping")
     );
     assert_eq!(
-        runfiles_paths(&implicit.default_runfiles),
+        runfiles_paths(implicit.default_runfiles()),
         [path("implicit")]
     );
-    assert_eq!(runfiles_paths(&implicit.data_runfiles), [path("implicit")]);
+    assert_eq!(runfiles_paths(implicit.data_runfiles()), [path("implicit")]);
 
     let consumer = analyze_request(&dice, &workspace, &key("consumer"), None, false)
         .await
@@ -11575,14 +11572,14 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
     let explicit = explicit.providers().default_info().unwrap();
     assert_eq!(default_file_paths(explicit), [path("explicit.txt")]);
     assert_eq!(
-        explicit.executable.as_ref().map(|value| value.path()),
+        explicit.executable().map(|value| value.path()),
         Some(path("explicit").into())
     );
     assert_eq!(
-        runfiles_paths(&explicit.default_runfiles),
+        runfiles_paths(explicit.default_runfiles()),
         [path("explicit")]
     );
-    assert_eq!(runfiles_paths(&explicit.data_runfiles), [path("explicit")]);
+    assert_eq!(runfiles_paths(explicit.data_runfiles()), [path("explicit")]);
 
     let implicit_result = analyze_request(&dice, &workspace, &key("implicit"), None, false)
         .await
@@ -11605,7 +11602,7 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
         .providers()
         .default_info()
         .unwrap()
-        .files_to_run
+        .files_to_run()
         .support
         .as_ref()
         .unwrap();
@@ -11689,7 +11686,7 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
             .providers()
             .default_info()
             .unwrap()
-            .files_to_run
+            .files_to_run()
             .support
             .is_none()
     );
@@ -11825,7 +11822,13 @@ async fn executable_default_info_recomputes_and_restores_structural_results() {
         [expected_output_path(key.configuration(), "probe.txt")]
     );
     assert_eq!(
-        runfiles_paths(&changed.providers().default_info().unwrap().default_runfiles),
+        runfiles_paths(
+            &changed
+                .providers()
+                .default_info()
+                .unwrap()
+                .default_runfiles()
+        ),
         ["probe.txt", "probe"].map(|path| expected_output_path(key.configuration(), path))
     );
     assert_ne!(initial, changed);
@@ -11907,7 +11910,7 @@ probe(name = "clear", suffix = ".unrelated")
             .providers()
             .default_info()
             .unwrap()
-            .files_to_run
+            .files_to_run()
             .support
             .is_some()
     );

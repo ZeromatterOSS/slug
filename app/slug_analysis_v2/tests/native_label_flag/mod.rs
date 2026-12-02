@@ -171,8 +171,7 @@ async fn label_flags_forward_real_providers_files_and_exec_without_actions() {
                 flag.providers()
                     .default_info()
                     .unwrap()
-                    .executable
-                    .as_ref()
+                    .executable()
                     .unwrap()
             );
             let changed = with_label(
