@@ -46,15 +46,26 @@ impl WorkspaceStatusArtifact {
         self.kind == WorkspaceStatusArtifactKind::Volatile
     }
     pub fn path(&self) -> &'static str {
-        match self.kind {
-            WorkspaceStatusArtifactKind::Stable => "bazel-out/stable-status.txt",
-            WorkspaceStatusArtifactKind::Volatile => "bazel-out/volatile-status.txt",
-        }
+        self.paths().0
     }
     pub fn short_path(&self) -> &'static str {
+        self.paths().1
+    }
+
+    fn paths(&self) -> (&'static str, &'static str) {
+        // Named byte arrays provide one backing for the path and basename,
+        // independent of compiler string pooling.
+        static STABLE: [u8; 27] = *b"bazel-out/stable-status.txt";
+        static VOLATILE: [u8; 29] = *b"bazel-out/volatile-status.txt";
+        const fn split(bytes: &'static [u8]) -> (&'static str, &'static str) {
+            let Ok(path) = std::str::from_utf8(bytes) else {
+                panic!("invalid workspace status path");
+            };
+            (path, path.split_at("bazel-out/".len()).1)
+        }
         match self.kind {
-            WorkspaceStatusArtifactKind::Stable => "stable-status.txt",
-            WorkspaceStatusArtifactKind::Volatile => "volatile-status.txt",
+            WorkspaceStatusArtifactKind::Stable => const { split(&STABLE) },
+            WorkspaceStatusArtifactKind::Volatile => const { split(&VOLATILE) },
         }
     }
 }
