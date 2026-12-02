@@ -108,6 +108,9 @@ validity to 31,260 and the closure to 162,347 at 25.83 s on the original O3
 clock. The 41 imported arenas retain 18,599 rows and 24,071 edges.
 Inlining the file-default edge and borrowing matching source labels removes
 2,312 imported facts. The original O3 query reaches 160,035 at 25.73 s.
+The O3 root census finds 11,875 of 18,587 originals reachable from earlier
+container or provider roots by exact identity. Only 179 fall in positional
+runs of four or more. Evaluate recovering omitted roots through sealed edges.
 `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
