@@ -72,6 +72,10 @@ adopts all 76 crates and reaches the `proc_macro2` retained-visit refusal.
 [Shared feature bodies][feature-model-retained] count once at owner completion
 and seal. [Import admission][canonical-import-visits] uses the same backing
 proofs. The extended query clears `proc_macro2` and stops at `syn` publication.
+[Runfiles leaf sharing][syn-owner-attribution] reduces distinct singleton stores
+at `syn`'s collector input from 115 to 12. The final closure's storage counts
+and the visit refusal match in both lanes. The trace identifies shared `DefaultInfo`
+and `FilesToRunProvider` file stores in 216 dependency rows.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -264,6 +268,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [helper-control-receive]: wp1225-helper-control-receive.json
 [feature-model-retained]: wp1225-feature-model-retained.json
 [canonical-import-visits]: wp1225-canonical-import-visits.json
+[syn-owner-attribution]: wp1225-syn-owner-attribution.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

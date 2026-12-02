@@ -11,6 +11,7 @@ impl Workspace {
         let path = scratch();
         fs::write(path.join("MODULE.bazel"), "module(name = 'root')\n").unwrap();
         fs::write(path.join("source.txt"), "source\n").unwrap();
+        fs::write(path.join("peer.txt"), "peer\n").unwrap();
         fs::write(
             path.join("defs.bzl"),
             DEFINITIONS.replace("VALIDATION_NAME", "validation_a"),
@@ -62,7 +63,7 @@ generator = rule(implementation = _generator, cfg = change, attrs = {
 
 const BUILD: &str = r#"
 load(":defs.bzl", "capture", "suffix", "skip_suffix", "generator", "setting")
-exports_files(["source.txt"])
+exports_files(["source.txt", "peer.txt"])
 alias(name = "source_inner", actual = ":source.txt")
 alias(name = "source_alias.rs", actual = ":source_inner")
 capture(name = "source_consumer", dep = ":source_alias.rs", single = ":source_alias.rs")
@@ -125,6 +126,16 @@ async fn source_and_alias_publish_canonical_singleton_providers() {
     );
     assert_eq!(singleton(&source), AnalysisArtifact::Source(label.clone()));
     assert!(source.providers().output_group_info().is_none());
+    let peer = analyze_request(&dice, &workspace.0, &key("peer.txt"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(peer.kind(), &ConfiguredNodeKind::SourceFile);
+    assert_ne!(singleton(&source), singleton(&peer));
+    assert!(
+        source
+            .runfiles_packages()
+            .shares_node_with(peer.runfiles_packages())
+    );
     let alias = analyze_request(&dice, &workspace.0, &key("source_alias.rs"), None, false)
         .await
         .unwrap();

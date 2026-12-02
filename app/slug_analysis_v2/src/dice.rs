@@ -2222,12 +2222,16 @@ fn native_configured_result(
     children: &[Arc<ConfiguredNodeResult>],
     extra_rows: &[RunfilesPackageClosureRow],
 ) -> Result<ConfiguredNodeResult, AnalysisError> {
-    let runfiles_packages = collect_runfiles_packages(
-        package,
-        &edges,
-        children.iter().map(Arc::as_ref),
-        extra_rows.iter().cloned(),
-    )?;
+    let runfiles_packages = if edges.is_empty() && children.is_empty() && extra_rows.is_empty() {
+        package.runfiles_package_leaf().clone()
+    } else {
+        collect_runfiles_packages(
+            package,
+            &edges,
+            children.iter().map(Arc::as_ref),
+            extra_rows.iter().cloned(),
+        )?
+    };
     Ok(
         ConfiguredNodeResult::new_native(key, kind, providers, rule_capability, runfiles_packages)
             .with_edges(edges),

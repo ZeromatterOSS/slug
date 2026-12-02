@@ -20,7 +20,10 @@ use std::sync::Arc;
 use allocative::Allocative;
 use compact_str::CompactString;
 use dupe::Dupe;
+use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::DepsetSuccessor;
 use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::RunfilesPackageDepset;
 use slug_build_api_v2::RunfilesPackageMetadata;
 use slug_build_api_v2::RunfilesRepositoryMapping;
 use slug_bzlmod_v2::BuiltinBazelToolsSnapshot;
@@ -211,7 +214,7 @@ impl Eq for PackageEvaluation {}
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct LoadedPackage {
     evaluation: PackageEvaluation,
-    runfiles_package: Arc<RunfilesPackageMetadata>,
+    runfiles_package_leaf: RunfilesPackageDepset,
 }
 
 /// Pre-Host evaluator result. This cannot enter complete-metadata consumers.
@@ -239,7 +242,15 @@ impl Deref for LegacyLoadedPackage {
 
 impl LoadedPackage {
     pub fn runfiles_package(&self) -> &Arc<RunfilesPackageMetadata> {
-        &self.runfiles_package
+        let Some(DepsetSuccessor::Direct(package)) = self.runfiles_package_leaf.successors().next()
+        else {
+            unreachable!("a loaded package owns one direct runfiles package")
+        };
+        package
+    }
+
+    pub fn runfiles_package_leaf(&self) -> &RunfilesPackageDepset {
+        &self.runfiles_package_leaf
     }
 }
 
@@ -2403,10 +2414,14 @@ impl PackageRecorder {
         };
         LoadedPackage {
             evaluation,
-            runfiles_package: Arc::new(RunfilesPackageMetadata::new(
-                package_identifier,
-                repository_mapping,
-            )),
+            runfiles_package_leaf: RunfilesPackageDepset::from_direct(
+                DepsetOrder::Default,
+                vec![Arc::new(RunfilesPackageMetadata::new(
+                    package_identifier,
+                    repository_mapping,
+                ))],
+            )
+            .expect("one direct runfiles package fits the depset limits"),
         }
     }
 

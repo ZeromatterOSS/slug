@@ -1,0 +1,32 @@
+{
+  "base": "3bd643332",
+  "prior": "wp1225-canonical-import-visits.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker and the existing native caps. Capture one owner snapshot from each run.",
+  "layout": "Each host-loaded package keeps one singleton depset. A native target with no contributing inputs borrows this backing for its package closure.",
+  "checks": {"Loading": 1238, "Analysis": 215, "file_providers": 3, "runfiles_aquery": 4, "installed_lifecycle": 3},
+  "installed_build_seconds": 65,
+  "owner_intrinsic_visits": {"stable_key": 7, "implementation": 5818, "callables": 3, "dependencies": 14976, "execution": 2408, "configuration": 5859, "declarations": 1},
+  "dependency_rows": 217,
+  "default_info_visits": 9982,
+  "default_info_with_shared_file_store": 216,
+  "default_info_with_empty_runfiles": 216,
+  "configured_runfiles_visits": 5652,
+  "collector_columns": ["rows", "distinct_roots", "singleton_rows", "distinct_singleton_roots", "distinct_singleton_metadata"],
+  "control_collector": [273, 176, 212, 115, 2],
+  "candidate_collector": [273, 73, 212, 12, 2],
+  "final_closure_each": {"stores": 91, "nodes": 91, "successors": 542, "leaves": 242, "external_depsets": 300},
+  "diagnostic_clock_54": {
+    "terminal": "syn retained publication refusal in both runs",
+    "complete_visits": 146985,
+    "limit_visits": 131072,
+    "adopted_each": 76,
+    "control_stderr": [9462, "3b5074aa47d2b293e6c2d61fc3d2cdcb4ea3b898aa37311b3a7ebe1c07409be9"],
+    "candidate_stderr": [9462, "c40d9ef0279930616745989ea2bafbc328ef486c97739ccfe47328c915c6c4b4"]
+  },
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted": 64, "stderr": [7732, "ef8b5f63652013bc75ed61b6271114acd8db87edbe2836cbb55d23f9817bc0e1"]},
+  "raw_control": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/syn-runfiles-control.w15t7Z",
+  "raw_candidate": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/syn-runfiles-stores.gr0gpm",
+  "raw_qualification": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/package-runfiles-leaf.hCOsz8"
+}

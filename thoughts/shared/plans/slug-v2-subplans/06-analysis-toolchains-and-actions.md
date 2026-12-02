@@ -156,6 +156,9 @@ Host min(host-remaining, native-remaining) clipping stay unchanged.
 Configured rule drafts charge runfiles mapping entries once per guarded
 backing slice. Mapping occurrences and group facts remain paid. The audit
 memo drops before owner construction. Distinct arrays retain their full cost.
+A loaded package owns its singleton runfiles depset. Native leaves reuse that
+store. Configured package closure assembly still validates keys, mappings and
+contributing edges before joining children.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

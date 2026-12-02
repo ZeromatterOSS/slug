@@ -8723,7 +8723,7 @@ mod module_extension_definition_loading_tests {
         assert_eq!(
             std::mem::size_of::<LoadedPackage>(),
             std::mem::size_of::<crate::PackageEvaluation>()
-                + std::mem::size_of::<std::sync::Arc<slug_build_api_v2::RunfilesPackageMetadata>>()
+                + std::mem::size_of::<slug_build_api_v2::RunfilesPackageDepset>()
         );
     }
 
