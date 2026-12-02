@@ -1,0 +1,20 @@
+{
+  "base": "eb4c5d24f",
+  "prior": "wp1225-packed-original-slots.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker, original native caps and 3 seconds of cleanup in both runs.",
+  "checks": {"Build API": 321, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 65,
+  "layout": "Equal ordered names share arena-local allocation. Slot spans are emitted during the existing validation pass, with paid storage and one work visit per emitted span.",
+  "serde_name_census": {"tables": 1811, "entries": 11500, "same_arena_repeat_entries": 10315, "cross_arena_inclusive_repeat_entries": 11023},
+  "additional_census_local_equal_atoms": {"artifact_body_visits": 4868, "label_body_visits": 42, "string_body_visits": 369},
+  "retained_visits_base_names_only_combined": {"syn": [125409, 118884, 116568], "serde_derive": [139306, 131307, 128991], "limit": 131072},
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 47, "elapsed_ms": 27430, "stderr": [7028, "b3c35ab58404f7482f823d0409fc01bd60e2443c64995f7b22d42449ec600a76"]},
+  "diagnostic_clock_54": {"terminal": "RetainedCertificateWork at Rows", "adopted_of_76": 76, "entry_work": 64253, "limit": 65536, "rows": 2792, "elapsed_ms": 41917, "stderr": [7827, "63e0d8002b8790b8724db8d4045d834f3ef9009ecf8b3ad9b5e36555adf5f212"]},
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_census": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/serde-retained-layout.ekDl9b",
+  "census_stderr": [9450, "2dddd184a06b1bd699f7fb8362e9319840b07341e81e70d9147a6bf2903cb3d3"],
+  "raw_names_only": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/ordered-name-tables.T48iqr",
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/ordered-names-single-pass.QVWw1g"
+}

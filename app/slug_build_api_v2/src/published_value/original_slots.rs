@@ -10,7 +10,7 @@ pub(in crate::published_value) enum OriginalSlots {
     Empty,
     Absent,
     Span(SlotSpan),
-    Spans(Box<[SlotSpan]>),
+    Spans(Vec<SlotSpan>),
     Dense(Box<[Option<PublishedRootSlot>]>),
 }
 
@@ -76,59 +76,78 @@ impl PublishedValueArenaBuilder {
         &mut self,
         root_count: usize,
     ) -> Result<OriginalSlots, PublishedValueError> {
+        let dense_bytes = self.slots.len() * size_of::<Option<PublishedRootSlot>>();
+        let max_spans = dense_bytes.saturating_sub(1) / size_of::<SlotSpan>();
         let mut current = None;
-        let mut spans = 0;
-        for (index, (row, slot)) in self.rows.iter().zip(&self.slots).enumerate() {
+        let mut spans = Some(Vec::new());
+        for index in 0..self.slots.len() {
+            let slot = self.slots[index];
             if slot.is_some_and(|slot| slot.index() >= root_count) {
                 return Err(PublishedValueError::Invalid("original slot"));
             }
             if slot.is_none()
                 && !matches!(
-                    row,
+                    self.rows[index],
                     Some(PublishedNode::Code(_) | PublishedNode::Cell { .. })
                 )
             {
                 return Err(PublishedValueError::Invalid("missing original slot"));
             }
-            spans += usize::from(SlotSpan::push(&mut current, index as u32, *slot).is_some());
-        }
-        spans += usize::from(current.is_some());
-        let dense_bytes = self.slots.len() * size_of::<Option<PublishedRootSlot>>();
-
-        let packed = if spans <= 1 {
-            match current {
-                Some(span) => OriginalSlots::Span(span),
-                None if self.slots.is_empty() => OriginalSlots::Empty,
-                None => OriginalSlots::Absent,
-            }
-        } else {
-            let span_bytes = spans * size_of::<SlotSpan>();
-            if span_bytes >= dense_bytes
-                || span_bytes > BYTE_LIMIT - self.bytes
-                || self.slots.len() > NODE_LIMIT - self.charged_visits()
+            if let Some(packed) = &mut spans
+                && let Some(completed) = SlotSpan::push(&mut current, index as u32, slot)
+                && !self.append_slot_span(packed, completed, max_spans)?
             {
-                return Ok(OriginalSlots::Dense(
-                    std::mem::take(&mut self.slots).into_boxed_slice(),
-                ));
+                // Keep validating the original cells after the dense choice.
+                self.producer_scratch_bytes += packed.capacity() * size_of::<SlotSpan>();
+                spans = None;
             }
-            // A second pass is needed only for multi-span storage. Pay its
-            // entire work and allocation while the original draft is live.
-            for _ in 0..self.slots.len() {
+        }
+
+        let Some(mut spans) = spans else {
+            return Ok(OriginalSlots::Dense(
+                std::mem::take(&mut self.slots).into_boxed_slice(),
+            ));
+        };
+        let packed = match current {
+            None if self.slots.is_empty() => OriginalSlots::Empty,
+            None => OriginalSlots::Absent,
+            Some(span) if spans.is_empty() => OriginalSlots::Span(span),
+            Some(span) => {
+                // The preceding append left capacity and work for this tail.
                 self.charge_visit()?;
+                spans.push(span);
+                OriginalSlots::Spans(spans)
             }
-            self.charge_bytes(span_bytes)?;
-            let mut packed = Vec::with_capacity(spans);
-            let mut current = None;
-            for (row, slot) in self.slots.iter().copied().enumerate() {
-                packed.extend(SlotSpan::push(&mut current, row as u32, slot));
-            }
-            packed.extend(current);
-            debug_assert_eq!(packed.len(), spans);
-            OriginalSlots::Spans(packed.into_boxed_slice())
         };
         // reserve paid every draft slot. Its storage ends here for these forms.
         self.producer_scratch_bytes += dense_bytes;
         self.slots = Vec::new();
         Ok(packed)
+    }
+
+    fn append_slot_span(
+        &mut self,
+        spans: &mut Vec<SlotSpan>,
+        completed: SlotSpan,
+        max_spans: usize,
+    ) -> Result<bool, PublishedValueError> {
+        let needed = spans.len() + 2; // Include the new unfinished span.
+        if needed > max_spans || NODE_LIMIT - self.charged_visits() < 2 {
+            return Ok(false);
+        }
+        let capacity = spans.capacity();
+        if needed > capacity {
+            let next = (2 * capacity).max(needed).min(max_spans);
+            let cell = size_of::<SlotSpan>();
+            if next * cell > BYTE_LIMIT - self.bytes {
+                return Ok(false);
+            }
+            self.producer_scratch()
+                .charge_parts((next - capacity) * cell, capacity * cell)?;
+            spans.reserve_exact(next - spans.len());
+        }
+        self.charge_visit()?;
+        spans.push(completed);
+        Ok(true)
     }
 }

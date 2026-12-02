@@ -148,7 +148,7 @@ pub(super) fn inspect_row(
     row: &PublishedNode,
     edges: &[PublishedEdge],
     mut check: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
-) -> Result<(usize, usize), PublishedValueError> {
+) -> Result<(usize, usize, usize), PublishedValueError> {
     let mut count = 0usize;
     visit_edges(row, edges, false, |e| {
         count = count
@@ -181,16 +181,15 @@ pub(super) fn inspect_row(
         Ok(bytes)
     };
     let mut bytes = 0usize;
+    let mut name_bytes = 0usize;
     match row {
         PublishedNode::Dictionary(r) if range(edges, *r)?.len() % 2 != 0 => {
             return Err(PublishedValueError::Invalid("dictionary pairs"));
         }
-        PublishedNode::Struct { names: n, values } => {
-            bytes = bytes.saturating_add(names(n, *values)?)
-        }
-        PublishedNode::Provider(p) => bytes = bytes.saturating_add(names(&p.names, p.values)?),
+        PublishedNode::Struct { names: n, values } => name_bytes = names(n, *values)?,
+        PublishedNode::Provider(p) => name_bytes = names(&p.names, p.values)?,
         PublishedNode::Function(f) => {
-            bytes = bytes.saturating_add(names(&f.capture_names, f.captures)?);
+            name_bytes = names(&f.capture_names, f.captures)?;
             bytes = bytes.saturating_add(code_bytes(&f.code));
             bytes = bytes.saturating_add(parameter_bytes(&f.parameters));
         }
@@ -215,7 +214,7 @@ pub(super) fn inspect_row(
                 if !seen.insert(name) {
                     return Err(PublishedValueError::Invalid("constructor schema"));
                 }
-                bytes = bytes
+                name_bytes = name_bytes
                     .saturating_add(name.len())
                     .saturating_add(std::mem::size_of::<compact_str::CompactString>());
             }
@@ -250,10 +249,11 @@ pub(super) fn inspect_row(
         }
         _ => {}
     }
+    let bytes = bytes.saturating_add(name_bytes);
     if bytes > BYTE_LIMIT {
         return Err(PublishedValueError::Limit("row bytes"));
     }
-    Ok((bytes, count))
+    Ok((bytes, count, name_bytes))
 }
 fn code_bytes(c: &PublishedCode) -> usize {
     c.globals.iter().fold(c.name.len(), |n, g| {

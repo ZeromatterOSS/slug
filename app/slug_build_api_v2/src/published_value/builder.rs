@@ -49,6 +49,7 @@ pub struct PublishedValueArenaBuilder {
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
     local_file_backings: file_backing_accounting::LocalFileBackings,
+    name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
     owner_file_stores: owner_file_stores::OwnerFileStores,
     feature_models: feature_proof::FeatureModelAudits,
@@ -257,12 +258,12 @@ impl PublishedValueArenaBuilder {
     pub fn set_node(
         &mut self,
         id: PublishedNodeId,
-        row: PublishedNode,
+        mut row: PublishedNode,
     ) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
             return Err(PublishedValueError::Invalid("initialized node"));
         }
-        let (bytes, edges) =
+        let (bytes, edges, name_bytes) =
             match projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge)) {
                 Ok(cost) => cost,
                 Err(e) => {
@@ -316,6 +317,9 @@ impl PublishedValueArenaBuilder {
             self.index_feature_atom(id)?;
         }
         self.index_file_backings(&row).inspect_err(|_| {
+            self.failed_budget = true;
+        })?;
+        self.intern_row_names(&mut row, name_bytes).inspect_err(|_| {
             self.failed_budget = true;
         })?;
         self.inline_edges += edges;
@@ -584,16 +588,18 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
-        let slot_count = self.slots.len();
-        let original_slots = self.finish_original_slots(originals.root_count())?;
-        // Replace only the draft mapping cells. The original root and import
-        // references counted by the local certificate remain fully retained.
-        let local_facts = retained_facts::LocalRetainedFacts {
-            total: local_facts.total - (slot_count - original_slots.record_count()),
-            ..local_facts
-        };
         let file_backings = self.finish_file_backings()?;
         let shared = self.count_local_backing_reuse(&sources, &file_backings)?;
+        let slot_count = self.slots.len();
+        let original_slots = self.finish_original_slots(originals.root_count())?;
+        // Count the stored mapping records and interned name bodies. The
+        // original root, row and import references remain fully retained.
+        let local_facts = retained_facts::LocalRetainedFacts {
+            total: local_facts.total
+                - (slot_count - original_slots.record_count())
+                - self.name_tables.repeated_records,
+            ..local_facts
+        };
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
@@ -641,6 +647,7 @@ impl PublishedValueArenaBuilder {
         complete_shape.bytes = retained_bytes.1;
         // Producer-only proof guards/backing end before the outward allocation.
         drop(self.source_preparations);
+        drop(self.name_tables);
         Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
             shape: complete_shape,
             local_shape: intrinsic_shape,
@@ -668,6 +675,9 @@ mod shared_input_accounting;
 
 #[path = "backing_accounting.rs"]
 mod backing_accounting;
+
+#[path = "name_tables.rs"]
+mod name_tables;
 
 #[path = "original_slots.rs"]
 pub(super) mod original_slots;

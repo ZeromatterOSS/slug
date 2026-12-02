@@ -99,7 +99,7 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
 
 #[test]
 fn packed_slot_ranges_preserve_aliases_holes_and_dense_fallback() {
-    for (ordinals, root_count, records) in [
+    for (ordinals, root_count, records, tight_work) in [
         (
             &[
                 Some(2),
@@ -113,8 +113,9 @@ fn packed_slot_ranges_preserve_aliases_holes_and_dense_fallback() {
             ][..],
             5,
             3,
+            true,
         ),
-        (&[Some(2), Some(1), Some(0)][..], 3, 3),
+        (&[Some(2), Some(1), Some(0)][..], 3, 3, false),
     ] {
         let mut b = cells(ordinals.len());
         for (index, &slot) in ordinals.iter().enumerate() {
@@ -124,6 +125,14 @@ fn packed_slot_ranges_preserve_aliases_holes_and_dense_fallback() {
                     PublishedRootSlot::new(slot).unwrap(),
                 )
                 .unwrap();
+            }
+        }
+        if tight_work {
+            // Exact work for the checked draft and the emitted span records.
+            // There is insufficient credit to scan the eight slots twice.
+            let remaining = 8 + ordinals.len() + 4 + records;
+            while b.charged_visits() < NODE_LIMIT - remaining {
+                b.charge_visit().unwrap();
             }
         }
         let originals = binding(&b, root_count);

@@ -1,13 +1,10 @@
 # Stage 6: Analysis, Toolchains, and Actions
 
-Canonical certification counts immutable capture names, provider-schema names,
-struct names and provider field names through one paid length read per group,
-including empty groups. Each full length still contributes to retained facts;
-name/edge/range validation and complete equality remain independent. The read
-prepays one work operation and a scalar byte allowance before accessing length.
-Work, byte and retained-fact failures poison normally. A fixed scalar-only
-failure report at seal distinguishes entry producer work from certification
-work without retaining sources or changing successful publication storage.
+Canonical certification reads one paid length per capture, schema, struct or
+provider name group. Within each arena, equal ordered name tables share one
+immutable allocation after row validation. Original values, row references
+and field order stay intact. The producer pays the full draft forecast and
+the bounded interning work. Seal counts each stored name body once.
 
 
 ## Executable environment publication
@@ -235,8 +232,8 @@ composition share exact mapping backings across retained source authorities,
 with a prepaid temporary table and lookup work. Complete Data equality, source
 references, import forecasts and the retained limit stay intact.
 Stored references use checked immutable lengths and a paid scalar read. Seal
-validates every draft slot, packs contiguous mappings when cheaper, and counts
-the stored mapping records. Original root references and aliases stay exact.
+validates draft slots and emits contiguous mapping spans in one pass when
+cheaper. Original root references and aliases stay exact.
 Ordinary value encounters use a borrow-scoped one-use admission, including an
 optional row header after both map/root storage forecasts. Memo hits remain paid;
 explicit host abort poisons without refund. Existing public reserve and typed
