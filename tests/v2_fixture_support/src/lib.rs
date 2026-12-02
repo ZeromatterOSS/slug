@@ -68,35 +68,27 @@ pub fn assemble_configured_registry(package_dir: &Path, destination: &Path) -> R
 
 impl FixtureWorkspace {
     pub fn new(workspace: &str) -> Result<Self, String> {
-        valid_path(workspace)?;
-        let entries = parse(PAYLOAD)?;
-        if hex_sha256(PAYLOAD) != PAYLOAD_SHA256 {
-            return Err("fixture payload digest mismatch".to_owned());
-        }
-        let entries: Vec<_> = entries
-            .into_iter()
-            .filter(|entry| {
-                entry.path == workspace || entry.path.starts_with(&format!("{workspace}/"))
-            })
-            .collect();
-        let expected = PROJECTIONS
-            .iter()
-            .find_map(|(name, digest)| (*name == workspace).then_some(*digest))
-            .ok_or_else(|| format!("unknown fixture workspace {workspace}"))?;
-        if entries.first().map(|entry| (entry.path, entry.directory)) != Some((workspace, true)) {
-            return Err(format!("missing fixture workspace {workspace}"));
-        }
-        if hex_sha256(&encode(&entries)) != expected {
-            return Err(format!(
-                "fixture projection digest mismatch for {workspace}"
-            ));
-        }
-        let root = fresh_root(workspace)?;
-        if let Err(error) = materialize(&root, workspace, &entries) {
-            let _ = fs::remove_dir_all(&root);
-            return Err(error);
-        }
-        Ok(Self { root })
+        let entries = checked_projection(workspace)?;
+        let fixture = Self::empty(workspace)?;
+        materialize(fixture.path(), workspace, &entries)?;
+        Ok(fixture)
+    }
+
+    pub fn empty(name: &str) -> Result<Self, String> {
+        Ok(Self {
+            root: fresh_root(name)?,
+        })
+    }
+
+    #[allow(dead_code)] // CLI tests place fixtures and daemon state under one owner.
+    pub fn restore_workspace(&self, workspace: &str) -> Result<PathBuf, String> {
+        let entries = checked_projection(workspace)?;
+        let destination = self.root.join(workspace);
+        fs::create_dir(&destination)
+            .map_err(|error| format!("create {}: {error}", destination.display()))?;
+        set_mode(&destination, 0o755)?;
+        materialize(&destination, workspace, &entries)?;
+        Ok(destination)
     }
 
     pub fn path(&self) -> &Path {
@@ -123,6 +115,32 @@ impl Drop for FixtureWorkspace {
     }
 }
 
+fn checked_projection(workspace: &str) -> Result<Vec<Entry<'static>>, String> {
+    valid_path(workspace)?;
+    let entries = parse(PAYLOAD)?;
+    if hex_sha256(PAYLOAD) != PAYLOAD_SHA256 {
+        return Err("fixture payload digest mismatch".to_owned());
+    }
+    let prefix = format!("{workspace}/");
+    let entries: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| entry.path == workspace || entry.path.starts_with(&prefix))
+        .collect();
+    let expected = PROJECTIONS
+        .iter()
+        .find_map(|(name, digest)| (*name == workspace).then_some(*digest))
+        .ok_or_else(|| format!("unknown fixture workspace {workspace}"))?;
+    if entries.first().map(|entry| (entry.path, entry.directory)) != Some((workspace, true)) {
+        return Err(format!("missing fixture workspace {workspace}"));
+    }
+    if hex_sha256(&encode(&entries)) != expected {
+        return Err(format!(
+            "fixture projection digest mismatch for {workspace}"
+        ));
+    }
+    Ok(entries)
+}
+
 fn fresh_root(workspace: &str) -> Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::var_os("TEST_TMPDIR")
@@ -137,7 +155,10 @@ fn fresh_root(workspace: &str) -> Result<PathBuf, String> {
         let root = parent.join(format!("slug-v2-fixture-{workspace}-{nanos}-{id}"));
         match fs::create_dir(&root) {
             Ok(()) => {
-                set_mode(&root, 0o755)?;
+                if let Err(error) = set_mode(&root, 0o755) {
+                    let _ = fs::remove_dir(&root);
+                    return Err(error);
+                }
                 return Ok(root);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,

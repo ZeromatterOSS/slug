@@ -76,12 +76,6 @@ def _slug_binary() -> Path:
     return _target_dir() / "debug" / "slug"
 
 
-def _unique_run_root() -> Path:
-    root = REPO_ROOT / "target" / "v2p"
-    root.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="p", dir=root))
-
-
 def _daemon_socket_path(run_root: Path, fixture: Fixture) -> Path:
     return run_root / "ob" / fixture.name / "slug" / "slugd.sock"
 
@@ -171,9 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        with _packet_lock():
-            run_root = _unique_run_root()
-            print(f"artifacts: {run_root}")
+        with _packet_lock(), tempfile.TemporaryDirectory(prefix="sv2-") as scratch:
+            run_root = Path(scratch)
             daemon_path_failures = _validate_daemon_socket_paths(selected, run_root)
             if daemon_path_failures:
                 for failure in daemon_path_failures:

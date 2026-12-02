@@ -9,7 +9,8 @@
  */
 
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::Duration;
+use std::time::Instant;
 
 use slug_commands_v2::build::BuildRequest;
 use slug_commands_v2::normalize_bzlmod_environment_value;
@@ -70,14 +71,14 @@ fn startup_output_base_preserves_last_complete_option_and_argument_order() {
     }
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("slug-cli-{name}-{nanos}"));
-    std::fs::create_dir_all(&root).unwrap();
-    root
+fn scratch() -> FixtureWorkspace {
+    FixtureWorkspace::empty("cli").unwrap()
+}
+
+fn scratch_dir(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = root.join(name);
+    std::fs::create_dir(&path).unwrap();
+    path
 }
 
 fn write(path: impl AsRef<std::path::Path>, content: &str) {
@@ -106,8 +107,8 @@ fn assert_slug_cquery_label(stdout: &[u8], label: &str) -> String {
 
 // Reuse the verified authentic registry and archive mirror for configured CLI
 // fixtures. The smoke's authored MODULE/BUILD files remain its semantic input.
-fn configured_cli_fixture(name: &str) -> std::path::PathBuf {
-    let destination = scratch(name).join("fixture");
+fn configured_cli_fixture(root: &std::path::Path) -> std::path::PathBuf {
+    let destination = root.join("inputs");
     fixture_support::assemble_configured_registry(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
         &destination,
@@ -123,8 +124,8 @@ fn configured_cli_registry_arg(assembly: &std::path::Path) -> String {
     )
 }
 
-fn offline_cquery_workspace(name: &str, module: &str) -> (std::path::PathBuf, String) {
-    let workspace = scratch(name);
+fn offline_cquery_workspace(root: &std::path::Path, module: &str) -> (std::path::PathBuf, String) {
+    let workspace = scratch_dir(root, "workspace");
     let registry = source_staging_workspace::write_local_module(&workspace, module);
     (workspace, format!("--registry={registry}"))
 }
@@ -759,8 +760,11 @@ struct DaemonCleanup(std::path::PathBuf);
 impl Drop for DaemonCleanup {
     fn drop(&mut self) {
         let socket = slug_server_v2::socket_path(&self.0);
-        if socket.exists() {
-            let _ = slug_server_v2::send_shutdown(&socket);
+        if slug_server_v2::send_shutdown(&socket).is_ok() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while socket.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }
@@ -902,11 +906,10 @@ fn build_file_loading_fixture_reaches_package_loading_before_analysis() {
 
 #[test]
 fn typed_build_activation_publishes_cold_events_without_warm_daemon_replay() {
-    let inputs = configured_cli_fixture(
-        "typed_build_activation_publishes_cold_events_without_warm_daemon_replay",
-    );
+    let scratch = scratch();
+    let inputs = configured_cli_fixture(&scratch);
     let registry = configured_cli_registry_arg(&inputs);
-    let workspace = scratch("typed-build-activation");
+    let workspace = scratch_dir(&scratch, "workspace");
     let package = workspace.join("pkg");
     write(
         workspace.join("MODULE.bazel"),
@@ -944,7 +947,7 @@ fn typed_build_activation_publishes_cold_events_without_warm_daemon_replay() {
     assert!(stderr.contains("\"analyzed_target_count\":1"));
     assert!(stderr.contains("\"runtime_mode\":\"one-shot\""));
 
-    let output_base = scratch("typed-build-activation-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     for index in 0..2 {
@@ -984,7 +987,8 @@ fn typed_build_activation_publishes_cold_events_without_warm_daemon_replay() {
 
 #[test]
 fn requested_build_rejects_loading_only_native_filegroups() {
-    let workspace = scratch("typed-build-reapi-projector");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
     write(
         workspace.join("MODULE.bazel"),
         "module(name = \"typed_build\")\n",
@@ -993,7 +997,7 @@ fn requested_build_rejects_loading_only_native_filegroups() {
         workspace.join("pkg/BUILD.bazel"),
         "filegroup(name = \"probe\")\n",
     );
-    let output_base = scratch("typed-build-reapi-projector-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
 
@@ -1033,7 +1037,8 @@ fn requested_build_rejects_loading_only_native_filegroups() {
 
 #[test]
 fn invalid_build_distdir_stops_before_workspace_observation_or_daemon_startup() {
-    let workspace = scratch("invalid-build-distdir");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
     // No MODULE or BUILD file is needed for rejection.
     let output_base = workspace.join("daemon");
     let output_base_arg = format!("--output_base={}", output_base.display());
@@ -1079,11 +1084,12 @@ fn missing_build_target_is_structured_parse_error() {
 
 #[test]
 fn cquery_label_and_starlark_modes_match_success_and_missing_contracts() {
-    let inputs = configured_cli_fixture(
-        "cquery_label_and_starlark_modes_match_success_and_missing_contracts",
-    );
+    let scratch = scratch();
+    let inputs = configured_cli_fixture(&scratch);
     let registry = configured_cli_registry_arg(&inputs);
-    let workspace = fixture_workspace("recursive-custom-rule-providers-actions");
+    let workspace = scratch
+        .restore_workspace("recursive-custom-rule-providers-actions")
+        .unwrap();
     let default = slug()
         .current_dir(&workspace)
         .args(["cquery", "//parent:parent"])
@@ -1155,9 +1161,10 @@ fn cquery_label_and_starlark_modes_match_success_and_missing_contracts() {
 
 #[test]
 fn cquery_starlark_file_projects_providers_and_recovers_in_both_routes() {
-    let assembly = configured_cli_fixture("cquery-starlark-file-registry");
+    let scratch = scratch();
+    let assembly = configured_cli_fixture(&scratch);
     let registry = configured_cli_registry_arg(&assembly);
-    let root = scratch("cquery-starlark-file");
+    let root = scratch_dir(&scratch, "workspace");
     let workspace = root.join("workspace");
     let caller = root.join("caller");
     std::fs::create_dir(&caller).unwrap();
@@ -1297,10 +1304,8 @@ probe(name = "lib", message = "library", srcs = ["data.txt"])
 
 #[test]
 fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-set-expression-workspace",
-        "module(name = \"sets\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"sets\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -1355,7 +1360,7 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
     assert!(empty_one_shot.stdout.is_empty());
     assert!(empty_one_shot.stderr.is_empty());
 
-    let output_base = scratch("cquery-set-expression-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let daemon = slug()
@@ -1452,8 +1457,8 @@ fn cquery_set_and_some_expressions_match_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
-    let (workspace, registry) =
-        offline_cquery_workspace("cquery-deps-workspace", "module(name = \"deps\")\n");
+    let scratch = scratch();
+    let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"deps\")\n");
     write(
         &workspace.join("defs.bzl"),
         "def _impl(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + \".sh\")\n    ctx.actions.write(out, \"#!/bin/sh\\n\")\n    return [DefaultInfo(executable = out)]\nnode = rule(implementation = _impl, executable = True, attrs = {\"deps\": attr.label_list()})\n",
@@ -1512,7 +1517,7 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
     assert_eq!(shorthand.stdout, b"@@//pkg:pkg\n");
     assert!(shorthand.stderr.is_empty());
 
-    let output_base = scratch("cquery-deps-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     for without_tools in [false, true] {
@@ -1774,8 +1779,8 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
-    let (workspace, registry) =
-        offline_cquery_workspace("cquery-graph-workspace", "module(name = \"deps\")\n");
+    let scratch = scratch();
+    let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"deps\")\n");
     write(
         &workspace.join("defs.bzl"),
         "def _impl(ctx):\n    out = ctx.actions.declare_file(ctx.label.name + \".sh\")\n    ctx.actions.write(out, \"#!/bin/sh\\n\")\n    return [DefaultInfo(executable = out)]\nnode = rule(implementation = _impl, executable = True, attrs = {\"deps\": attr.label_list()})\n",
@@ -1813,7 +1818,7 @@ fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
     );
     assert!(one_shot.stderr.is_empty());
 
-    let output_base = scratch("cquery-graph-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let daemon = run(Some(&output_base), "deps(//:root)");
@@ -1925,10 +1930,8 @@ fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
 
 #[test]
 fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-filter-expression-workspace",
-        "module(name = \"filters\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"filters\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -1968,7 +1971,7 @@ fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
     assert!(empty_one_shot.stdout.is_empty());
     assert!(empty_one_shot.stderr.is_empty());
 
-    let output_base = scratch("cquery-filter-expression-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let anchored_daemon = run(Some(&output_base), anchored);
@@ -1987,10 +1990,9 @@ fn cquery_filter_matches_apparent_labels_in_one_shot_and_daemon() {
 
 #[test]
 fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-siblings-post-analysis-terminal-workspace",
-        "module(name = \"siblings_terminal\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) =
+        offline_cquery_workspace(&scratch, "module(name = \"siblings_terminal\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -2034,7 +2036,7 @@ fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
             .contains("\"message\":\"siblings() not supported for post analysis queries\"")
     );
 
-    let output_base = scratch("cquery-siblings-post-analysis-terminal-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let empty_daemon = run(Some(&output_base), empty, &starlark);
@@ -2057,10 +2059,9 @@ fn cquery_siblings_post_analysis_terminal_matches_one_shot_and_daemon() {
 
 #[test]
 fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-visible-vacuous-post-analysis-workspace",
-        "module(name = \"visible_terminal\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) =
+        offline_cquery_workspace(&scratch, "module(name = \"visible_terminal\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -2107,7 +2108,7 @@ fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
             .contains("\"message\":\"visible() is not supported on configured targets\"")
     );
 
-    let output_base = scratch("cquery-visible-vacuous-post-analysis-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let empty_daemon = run(Some(&output_base), empty, &starlark);
@@ -2130,10 +2131,9 @@ fn cquery_visible_vacuous_post_analysis_matches_one_shot_and_daemon() {
 
 #[test]
 fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-loading-files-post-analysis-terminal-workspace",
-        "module(name = \"loading_files_terminal\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) =
+        offline_cquery_workspace(&scratch, "module(name = \"loading_files_terminal\")\n");
     write(
         &workspace.join("pkg/defs.bzl"),
         "def _impl(ctx):\n    return [DefaultInfo(files = depset([]))]\nprobe = rule(implementation = _impl)\n",
@@ -2172,7 +2172,7 @@ fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
     let loadfiles_one_shot = run(None, loadfiles, &starlark);
     assert_terminal(&loadfiles_one_shot);
 
-    let output_base = scratch("cquery-loading-files-post-analysis-terminal-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base = format!("--output_base={}", output_base.display());
     let buildfiles_daemon = run(Some(&output_base), buildfiles, &[]);
@@ -2185,10 +2185,13 @@ fn cquery_loading_files_post_analysis_terminals_match_one_shot_and_daemon() {
 
 #[test]
 fn cquery_starlark_label_daemon_recovers_after_missing() {
-    let inputs = configured_cli_fixture("cquery-starlark-label-recovery-registry");
+    let scratch = scratch();
+    let inputs = configured_cli_fixture(&scratch);
     let registry = configured_cli_registry_arg(&inputs);
-    let workspace = fixture_workspace("recursive-custom-rule-providers-actions");
-    let output_base = scratch("cquery-starlark-output-base");
+    let workspace = scratch
+        .restore_workspace("recursive-custom-rule-providers-actions")
+        .unwrap();
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let invoke = |target: &str| {
@@ -2234,8 +2237,9 @@ fn cquery_starlark_label_daemon_recovers_after_missing() {
 
 #[test]
 fn default_cquery_refuses_repository_execute_in_both_runtime_modes() {
+    let scratch = scratch();
     let (workspace, registry) = offline_cquery_workspace(
-        "repository-execute-policy",
+        &scratch,
         "module(name = 'execute_policy')\nextension = use_extension('//:ext.bzl', 'extension')\nuse_repo(extension, 'proof')\n",
     );
     write(
@@ -2258,7 +2262,7 @@ extension = module_extension(implementation = _extension)
 "#,
     );
     let output_base = workspace.join("daemon");
-    let cleanup = DaemonCleanup(output_base.clone());
+    let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     for (startup, mode) in [
         (None, "one-shot"),
@@ -2283,16 +2287,13 @@ extension = module_extension(implementation = _extension)
             "{diagnostic}"
         );
     }
-    drop(cleanup);
-    std::fs::remove_dir_all(workspace).unwrap();
 }
 
 #[test]
 fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
-    let (workspace, registry) = offline_cquery_workspace(
-        "cquery-label-configuration-workspace",
-        "module(name = \"cquery_label\")\n",
-    );
+    let scratch = scratch();
+    let (workspace, registry) =
+        offline_cquery_workspace(&scratch, "module(name = \"cquery_label\")\n");
     write(
         workspace.join("settings.bzl"),
         "def _setting(ctx): return []\nstring_setting = rule(implementation = _setting, build_setting = config.string(flag = True))\n",
@@ -2321,7 +2322,7 @@ fn cquery_one_shot_and_retained_daemon_restore_label_projection() {
     assert!(one_shot.stderr.is_empty());
     let c0_one_shot = assert_slug_cquery_label(&one_shot.stdout, "//pkg:probe");
 
-    let output_base = scratch("cquery-label-configuration-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let invoke = |extra: &[&str]| {
@@ -2395,11 +2396,10 @@ fn query_prints_text_labels_in_auto_and_full_order() {
 
 #[test]
 fn typed_query_activation_publishes_cold_events_without_warm_daemon_replay() {
-    let inputs = configured_cli_fixture(
-        "typed_query_activation_publishes_cold_events_without_warm_daemon_replay",
-    );
+    let scratch = scratch();
+    let inputs = configured_cli_fixture(&scratch);
     let registry = configured_cli_registry_arg(&inputs);
-    let workspace = scratch("typed-query-activation");
+    let workspace = scratch_dir(&scratch, "workspace");
     let package = workspace.join("pkg");
     write(
         workspace.join("MODULE.bazel"),
@@ -2431,7 +2431,7 @@ fn typed_query_activation_publishes_cold_events_without_warm_daemon_replay() {
     assert_eq!(one_shot.stdout, b"//pkg:probe\n");
     assert_eq!(String::from_utf8(one_shot.stderr).unwrap(), event_stderr,);
 
-    let output_base = scratch("typed-query-activation-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     for index in 0..2 {
@@ -2520,8 +2520,11 @@ fn visible_fixture_matches_exact_twenty_five_rows_one_shot() {
 
 #[test]
 fn visible_fixture_matches_exact_twenty_five_rows_through_one_daemon() {
-    let workspace = fixture_workspace("query-visible-visibility");
-    let output_base = scratch("visible-query-output-base");
+    let scratch = scratch();
+    let workspace = scratch
+        .restore_workspace("query-visible-visibility")
+        .unwrap();
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let cases = visible_oracle_cases();
@@ -2540,8 +2543,9 @@ fn visible_fixture_matches_exact_twenty_five_rows_through_one_daemon() {
 
 #[test]
 fn tests_query_expansion_fixture_matches_all_twenty_one_function_rows_through_daemon() {
-    let workspace = fixture_workspace("tests-query-expansion");
-    let output_base = scratch("tests-query-output-base");
+    let scratch = scratch();
+    let workspace = scratch.restore_workspace("tests-query-expansion").unwrap();
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let cases = tests_function_oracle_cases();
@@ -3566,8 +3570,9 @@ fn executables_rule_capability_fixture_matches_all_thirty_two_non_label_kind_baz
 
 #[test]
 fn output_base_executables_reuses_one_daemon_across_capability_transitions() {
-    let workspace = scratch("executables-capability-workspace");
-    let output_base = scratch("executables-capability-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     let defs = workspace.join("pkg/defs.bzl");
@@ -4275,8 +4280,9 @@ fn some_selection_fixture_covers_all_forty_two_bazel_rows_through_cli() {
 
 #[test]
 fn output_base_query_reuses_one_daemon_across_build_edits() {
-    let workspace = scratch("query-workspace");
-    let output_base = scratch("query-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(
@@ -4321,7 +4327,8 @@ fn output_base_query_reuses_one_daemon_across_build_edits() {
 
 #[test]
 fn direct_external_module_cycle_is_typed_for_query_and_build() {
-    let workspace = scratch("external-module-cycle");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
     write(
         workspace.join("MODULE.bazel"),
         "print(\"ROOT_EVENT\")\nmodule(name = \"demo\")\nbazel_dep(name = \"dep\", version = \"1.0.0\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n",
@@ -4408,8 +4415,9 @@ fn direct_external_module_cycle_is_typed_for_query_and_build() {
 
 #[test]
 fn direct_external_exported_source_build_has_exact_one_shot_and_daemon_terminals() {
-    let workspace = scratch("external-build-source");
-    let output_base = scratch("external-build-source-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(
         workspace.join("MODULE.bazel"),
@@ -4463,8 +4471,9 @@ fn direct_external_exported_source_build_has_exact_one_shot_and_daemon_terminals
 
 #[test]
 fn direct_external_query_matches_one_shot_and_retained_daemon_output_and_events() {
-    let workspace = scratch("external-query-workspace");
-    let output_base = scratch("external-query-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(
         workspace.join("MODULE.bazel"),
@@ -4862,8 +4871,9 @@ fn direct_external_query_matches_one_shot_and_retained_daemon_output_and_events(
 
 #[test]
 fn bzlmod_environment_is_captured_per_one_shot_and_daemon_query_child() {
-    let workspace = scratch("bzlmod-env-workspace");
-    let output_base = scratch("bzlmod-env-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(
@@ -4924,8 +4934,9 @@ fn bzlmod_environment_is_captured_per_one_shot_and_daemon_query_child() {
 
 #[test]
 fn equality_form_registry_reaches_one_shot_and_daemon_build_and_query() {
-    let workspace = scratch("registry-command-transport");
-    let output_base = scratch("registry-command-transport-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(workspace.join("BUILD.bazel"), "");
@@ -4933,7 +4944,7 @@ fn equality_form_registry_reaches_one_shot_and_daemon_build_and_query() {
         workspace.join("pkg/BUILD.bazel"),
         "filegroup(name = \"probe\")\n",
     );
-    let assembly = configured_cli_fixture("registry-command-transport-inputs");
+    let assembly = configured_cli_fixture(&scratch);
     let empty_registry = assembly.join("empty-registry");
     std::fs::create_dir(&empty_registry).unwrap();
     let registry_a = format!("--registry=file://{}/", empty_registry.display());
@@ -5002,8 +5013,9 @@ fn equality_form_registry_reaches_one_shot_and_daemon_build_and_query() {
 
 #[test]
 fn bzlmod_environment_is_captured_per_one_shot_and_daemon_build_child() {
-    let workspace = scratch("bzlmod-build-env-workspace");
-    let output_base = scratch("bzlmod-build-env-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(workspace.join("BUILD.bazel"), "");
@@ -5055,9 +5067,10 @@ fn bzlmod_environment_is_captured_per_one_shot_and_daemon_build_child() {
 #[cfg(unix)]
 #[test]
 fn non_unicode_client_environment_is_rejected_before_one_shot_evaluation() {
+    let scratch = scratch();
     use std::os::unix::ffi::OsStringExt;
 
-    let workspace = scratch("bzlmod-env-non-unicode");
+    let workspace = scratch_dir(&scratch, "workspace");
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -5080,8 +5093,9 @@ fn non_unicode_client_environment_is_rejected_before_one_shot_evaluation() {
 
 #[test]
 fn only_package_loading_query_errors_receive_evaluation_context() {
-    let workspace = scratch("query-error-context");
-    let output_base = scratch("query-error-context-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(workspace.join("BUILD.bazel"), "filegroup(name = \"one\")\n");
@@ -5137,8 +5151,9 @@ fn only_package_loading_query_errors_receive_evaluation_context() {
 
 #[test]
 fn rust_native_regex_query_diagnostics_fail_before_operand_evaluation_one_shot_and_daemon() {
-    let workspace = scratch("regex-query-diagnostics");
-    let output_base = scratch("regex-query-diagnostics-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(workspace.join("BUILD.bazel"), "filegroup(name = \"one\")\n");
@@ -5180,8 +5195,9 @@ fn rust_native_regex_query_diagnostics_fail_before_operand_evaluation_one_shot_a
 
 #[test]
 fn output_base_labels_reuses_one_daemon_across_metadata_semantic_transitions() {
-    let workspace = scratch("labels-metadata-workspace");
-    let output_base = scratch("labels-metadata-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     let defs = workspace.join("pkg/defs.bzl");
@@ -5356,7 +5372,8 @@ fn package_output_matches_the_three_accepted_bazel_rows() {
 
 #[test]
 fn explicit_label_output_matches_bazel_and_text_is_rejected() {
-    let workspace = fixture_workspace("query-path-topology");
+    let scratch = scratch();
+    let workspace = scratch.restore_workspace("query-path-topology").unwrap();
     let expression = "allpaths(//:linear_start, //:linear_end)";
     let cases = [
         (
@@ -5384,7 +5401,7 @@ fn explicit_label_output_matches_bazel_and_text_is_rejected() {
         );
     }
 
-    let output_base = scratch("explicit-label-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     for (order, expected) in cases {
@@ -5424,7 +5441,8 @@ fn explicit_label_output_matches_bazel_and_text_is_rejected() {
 
 #[test]
 fn aquery_text_keeps_root_order_across_one_shot_and_retained_daemon_restoration() {
-    let workspace = scratch("aquery-filewrite-text");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
     write(
         workspace.join("MODULE.bazel"),
         r#"module(name = "aquery_filewrite_text")
@@ -5493,7 +5511,7 @@ root_rule(name = "root", deps = [":left", ":right"])
 "#,
     );
 
-    let output_base = scratch("aquery-filewrite-text-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let run = |args: &[&str]| {
@@ -5621,10 +5639,11 @@ root_rule(name = "root", deps = [":left", ":right"])
 
 #[test]
 fn aquery_spawn_text_matches_one_shot_and_daemon() {
-    let workspace = scratch("aquery-spawn");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
     source_staging_workspace::write(&workspace);
     let registry = format!("--registry=file://{}/empty-registry", workspace.display());
-    let output_base = scratch("aquery-spawn-daemon");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let run = |base: Option<&str>| {
@@ -5673,8 +5692,8 @@ writer(name = "writer_b", content = "same")
 root_rule(name = "root", deps = [":writer_a", ":writer_b"])
 "#;
 
-    fn workspace() -> std::path::PathBuf {
-        configured_cli_fixture("configured-action-conflicts").join("workspace")
+    fn workspace(scratch: &std::path::Path) -> std::path::PathBuf {
+        configured_cli_fixture(scratch).join("workspace")
     }
 
     fn registry_flag(workspace: &std::path::Path) -> String {
@@ -5992,7 +6011,8 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
     }
 
     fn one_shot_case(command: &str) {
-        let workspace = workspace();
+        let scratch = scratch();
+        let workspace = workspace(&scratch);
         let outputs = sentinel_outputs(&workspace);
         let baseline = aquery(&workspace, None);
         let probe = TransportProbe::new();
@@ -6028,7 +6048,8 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
 
     #[test]
     fn validated_shared_closure_keeps_semantic_owners_and_lowers_one_reapi_plan() {
-        let workspace = workspace();
+        let scratch = scratch();
+        let workspace = workspace(&scratch);
         let registry = registry_flag(&workspace);
         let request =
             BuildRequest::parse(&[registry.as_str(), "//:writer_a", "//:writer_b"]).unwrap();
@@ -6081,15 +6102,17 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
 
     #[test]
     fn validated_shared_closure_aquery_keeps_both_owners() {
-        let workspace = workspace();
+        let scratch = scratch();
+        let workspace = workspace(&scratch);
         let output = aquery(&workspace, None);
         assert!(String::from_utf8_lossy(&output).contains("shared.txt"));
     }
 
     fn stable_daemon_case(command: &str) {
-        let workspace = workspace();
+        let scratch = scratch();
+        let workspace = workspace(&scratch);
         let outputs = sentinel_outputs(&workspace);
-        let output_base = scratch("configured-action-conflicts-daemon");
+        let output_base = scratch_dir(&scratch, "out");
         let _cleanup = DaemonCleanup(output_base.clone());
         let base = format!("--output_base={}", output_base.display());
         let baseline = aquery(&workspace, Some(&base));
@@ -6138,8 +6161,9 @@ root_rule(name = "root", deps = [":writer_a", ":writer_b"])
 
 #[test]
 fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
+    let scratch = scratch();
     let (workspace, registry) = offline_cquery_workspace(
-        "command-module-overrides",
+        &scratch,
         "module(name = 'command_overrides')\nbazel_dep(name = 'dep', version = '1.0.0')\nlocal_path_override(module_name = 'dep', path = 'deps/original')\n",
     );
     write(
@@ -6225,7 +6249,7 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
     );
     assert!(!run_stderr.contains("command_parse_error"), "{run_stderr}");
 
-    let output_base = scratch("command-module-overrides-output-base");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let cases: &[(&str, &[&str])] = &[
@@ -6289,8 +6313,9 @@ fn command_module_overrides_work_one_shot_and_isolate_in_one_daemon() {
 
 #[test]
 fn repository_environment_capture_and_transport_never_echo_values() {
-    let workspace = scratch("repository-environment-redaction");
-    let output_base = scratch("repository-environment-redaction-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(
@@ -6353,8 +6378,9 @@ fn repository_environment_capture_and_transport_never_echo_values() {
 
 #[test]
 fn equality_form_registry_reaches_one_shot_and_daemon_run() {
-    let workspace = scratch("run-registry-command-transport");
-    let output_base = scratch("run-registry-command-transport-output-base");
+    let scratch = scratch();
+    let workspace = scratch_dir(&scratch, "workspace");
+    let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
     write(

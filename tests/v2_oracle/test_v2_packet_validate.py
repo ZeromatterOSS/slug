@@ -96,6 +96,9 @@ class PacketValidateTest(unittest.TestCase):
         self.assertEqual(["cargo", "build", "-p", "slug_cli_v2"], run.call_args_list[0].args[0])
         oracle_calls = [call.args[0] for call in run.call_args_list[1:]]
         self.assertEqual(["second", "first"], [call[-1] for call in oracle_calls])
+        run_roots = [Path(argv[argv.index("--run-root") + 1]) for argv in oracle_calls]
+        self.assertEqual(run_roots[0], run_roots[1])
+        self.assertFalse(run_roots[0].exists())
         for argv in oracle_calls:
             self.assertEqual(
                 [
@@ -155,6 +158,8 @@ class PacketValidateTest(unittest.TestCase):
         self.assertEqual(1, result)
         self.assertEqual(3, run.call_count)
         self.assertEqual("second", run.call_args_list[-1].args[0][-1])
+        argv = run.call_args_list[-1].args[0]
+        self.assertFalse(Path(argv[argv.index("--run-root") + 1]).exists())
 
     def test_missing_or_nonexecutable_binary_fails_before_fixtures(self) -> None:
         self.fixture("one")

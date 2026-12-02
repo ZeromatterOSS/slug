@@ -118,11 +118,11 @@ estimates and operation caps.
   preparation from runtime or select a smaller discriminating check; do not
   silently raise a user ceiling or treat timeout as a semantic test failure.
 
-Keep unfinished substantial candidates on a local review branch/worktree with
-base revision and validation receipt. Do not restore and reconstruct code for
-routine validation failures. A preservation commit is not acceptance and must
-not be merged as such. Reconcile landed prerequisites before continuing;
-record evidence against the source, toolchain/features and environment tested.
+Record the base revision and validation receipt for unfinished substantial
+candidates. Use the active checkout for solo integration on `main`. Preserve
+unfinished changes across routine validation failures. Merge only after
+acceptance. Reconcile landed prerequisites before continuing and record the
+source, toolchain, features, and environment tested.
 Preserve passing results unless relevant inputs change. Keep coupled semantic
 activation atomic at integration; no partial landing to bypass an unmet gate.
 
@@ -167,12 +167,11 @@ command, exit status, selected/pass count, elapsed time, and failure output.
 Use fresh-root Bazel replays only for state/non-hermetic behavior. Format changed
 Rust and always run `git diff --check`.
 
-Use the active checkout and one shared Cargo target cache for local trials.
-Put any required fresh lanes under one scoped temporary root on a filesystem
-with room for the run. Shut down lane daemons and remove the root when the
-trial exits, including on failures and interrupts. Keep only the bounded
-receipt outside scratch. Check free space and verify the root is gone before
-starting another trial.
+Reuse the active checkout and one shared Cargo target cache. Keep run scratch
+out of the workspace. Put fresh lanes and `TEST_TMPDIR` under one scoped
+temporary root. Shut down lane daemons and remove the root on exit, failure,
+and interrupt. Keep only the bounded receipt. Check free space and verify the
+root is gone before starting another trial.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan

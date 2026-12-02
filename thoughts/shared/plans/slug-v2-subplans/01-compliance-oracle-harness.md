@@ -929,6 +929,8 @@ requires an explicit ordered fixture list, rejects unknown, duplicate, or
 ungenerated oracle evidence before building, takes one nonblocking repository
 lock, builds `slug_cli_v2` once with one Cargo job, and invokes the existing
 Slug oracle CLI sequentially with an explicit binary and unique artifact root.
+The packet wrapper removes its scratch root at exit. Direct oracle runs can
+retain evidence with an explicit run root.
 It does not discover a default suite, update expected output, invoke Bazel, or
 duplicate fixture parsing/comparison semantics.
 
