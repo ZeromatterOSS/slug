@@ -167,6 +167,13 @@ command, exit status, selected/pass count, elapsed time, and failure output.
 Use fresh-root Bazel replays only for state/non-hermetic behavior. Format changed
 Rust and always run `git diff --check`.
 
+Use the active checkout and one shared Cargo target cache for local trials.
+Put any required fresh lanes under one scoped temporary root on a filesystem
+with room for the run. Shut down lane daemons and remove the root when the
+trial exits, including on failures and interrupts. Keep only the bounded
+receipt outside scratch. Check free space and verify the root is gone before
+starting another trial.
+
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan
 status checker. Commit accepted chunks with a compact receipt naming the gate,
