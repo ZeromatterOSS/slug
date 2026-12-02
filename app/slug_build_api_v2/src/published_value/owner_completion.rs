@@ -121,6 +121,7 @@ impl PublishedValueArenaBuilder {
             .and_then(|n| n.checked_add(references))
             .and_then(|n| shared.remove_from(n))
             .and_then(|n| shared.remove_owner_visits(n))
+            .and_then(|n| shared.remove_root_owner_visits(n))
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::Limit("owner complete visits")

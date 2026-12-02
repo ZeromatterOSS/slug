@@ -180,6 +180,47 @@ mod tests {
     }
 
     #[test]
+    fn root_backing_reuse_does_not_reduce_incoming_owner_visits() {
+        use crate::AnalysisArtifact;
+        use crate::AnalysisDepset;
+        use crate::DepsetOrder;
+
+        let label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:source").unwrap();
+        let label_visits = super::super::super::native::label_visits(&label) as usize;
+        let file = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+        let mut draft = PublishedValueArenaBuilder::new();
+        for _ in 0..2 {
+            let files =
+                AnalysisDepset::new(DepsetOrder::Default, vec![file.clone()], vec![]).unwrap();
+            draft
+                .audit_owner_native(&AnalysisValue::depset(files))
+                .unwrap();
+        }
+        let backings = draft.finish_owner_backings().unwrap();
+        let part = || {
+            Arc::new(Part {
+                shape: PublicationShape::default(),
+                parents: Vec::new(),
+            })
+        };
+        let parent =
+            FunctionEvaluationOwner::new(FunctionOwnerDomain::BzlLoad, part(), part()).unwrap();
+        let root = FunctionEvaluationOwner::new_configured_rule(
+            part(),
+            Arc::new(Part {
+                shape: draft.owner_draft_shape(),
+                parents: vec![parent],
+            }),
+            backings,
+        )
+        .unwrap();
+        assert_eq!(
+            root.retained_shape().visits + label_visits,
+            root.intrinsic_shape().visits + 1
+        );
+    }
+
+    #[test]
     fn closed_file_stores_share_across_owner_and_arena_routes() {
         use crate::AnalysisArtifact;
         use crate::AnalysisDepset;

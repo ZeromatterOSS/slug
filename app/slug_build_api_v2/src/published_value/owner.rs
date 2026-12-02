@@ -136,7 +136,9 @@ impl FunctionEvaluationOwner {
             visits: intrinsic.visits,
         })?;
         audit.observe_depth(intrinsic.depth)?;
-        audit.count_owner_backing_reuse(&backings)?;
+        // Root backings can share with dependencies during the walk. Reuse
+        // inside the root stays with its intrinsic facts until completion.
+        audit.count_root_owner_backing_reuse(&backings)?;
         for part in [&stable_key, &input_validity] {
             for input in part.shared_inputs() {
                 audit.audit_shared_input(input, 1)?;

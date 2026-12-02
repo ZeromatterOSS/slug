@@ -17,6 +17,7 @@ enum Backing {
 enum BackingRoute {
     Arena,
     Owner,
+    RootOwner,
 }
 
 impl From<&RowBacking> for Backing {
@@ -33,6 +34,7 @@ pub(super) struct SharedBackingReuse {
     name_visits: usize,
     mapping_bytes: usize,
     owner_body_visits: usize,
+    root_owner_body_visits: usize,
 }
 
 impl SharedBackingReuse {
@@ -45,6 +47,10 @@ impl SharedBackingReuse {
 
     pub(super) fn remove_owner_visits(self, raw: usize) -> Option<usize> {
         raw.checked_sub(self.owner_body_visits)
+    }
+
+    pub(super) fn remove_root_owner_visits(self, raw: usize) -> Option<usize> {
+        raw.checked_sub(self.root_owner_body_visits)
     }
 
     pub(super) fn additional_mapping_bytes(
@@ -64,6 +70,7 @@ impl SharedBackingReuse {
     ) -> Result<(), PublishedValueError> {
         let repeated = match (route, backing) {
             (BackingRoute::Owner, _) => &mut self.owner_body_visits,
+            (BackingRoute::RootOwner, _) => &mut self.root_owner_body_visits,
             (_, Backing::Mapping(_)) => &mut self.mapping_rows,
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
@@ -108,22 +115,31 @@ impl PublishedValueArenaBuilder {
 
     /// The draft or completed owner guards each exact backing allocation.
     /// Keep raw owner and producer totals separate from the retained union.
-    pub(in crate::published_value) fn count_owner_backing_reuse(
+    pub(super) fn count_owner_backing_reuse(
         &mut self,
         backings: &AuditedOwnerBackings,
+    ) -> Result<(), PublishedValueError> {
+        self.count_owner_backings(backings, BackingRoute::Owner)
+    }
+
+    pub(in crate::published_value) fn count_root_owner_backing_reuse(
+        &mut self,
+        backings: &AuditedOwnerBackings,
+    ) -> Result<(), PublishedValueError> {
+        self.count_owner_backings(backings, BackingRoute::RootOwner)
+    }
+
+    fn count_owner_backings(
+        &mut self,
+        backings: &AuditedOwnerBackings,
+        route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
             for (key, visits) in backings.runfiles_mappings() {
                 self.charge_visit()?;
-                self.admit_backing(
-                    &mut shared,
-                    Backing::OwnerRunfiles(key),
-                    visits,
-                    0,
-                    BackingRoute::Owner,
-                )?;
+                self.admit_backing(&mut shared, Backing::OwnerRunfiles(key), visits, 0, route)?;
             }
             for store in backings.file_stores() {
                 for row in store.backings()? {
@@ -133,7 +149,7 @@ impl PublishedValueArenaBuilder {
                         Backing::from(&row),
                         row.body.visits as usize,
                         0,
-                        BackingRoute::Owner,
+                        route,
                     )?;
                 }
             }
