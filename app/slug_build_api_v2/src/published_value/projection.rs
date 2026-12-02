@@ -42,9 +42,12 @@ pub(super) fn visit_edges(
     containment: bool,
     mut f: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
+    if containment && is_symbolic(row) {
+        return Ok(());
+    }
     let mut ranges = [None, None];
     match row {
-        PublishedNode::Function(fun) if !containment => {
+        PublishedNode::Function(fun) => {
             ranges = [Some(fun.code.dependencies), Some(fun.captures)];
             for global in &*fun.code.globals {
                 if let Some(e) = global.value {
@@ -56,7 +59,7 @@ pub(super) fn visit_edges(
                 f(e)?;
             }
         }
-        PublishedNode::Intrinsic(i) if !containment => {
+        PublishedNode::Intrinsic(i) => {
             parameters(&i.parameters, &mut f)?;
             if let Some(e) = i.return_annotation {
                 f(e)?;
@@ -65,7 +68,7 @@ pub(super) fn visit_edges(
                 f(e)?;
             }
         }
-        PublishedNode::Code(c) if !containment => {
+        PublishedNode::Code(c) => {
             ranges[0] = Some(c.dependencies);
             for global in &*c.globals {
                 if let Some(e) = global.value {
@@ -73,13 +76,13 @@ pub(super) fn visit_edges(
                 }
             }
         }
-        PublishedNode::Cell { contents: Some(e) } if !containment => f(*e)?,
-        PublishedNode::ProviderConstructor(c) if !containment => {
+        PublishedNode::Cell { contents: Some(e) } => f(*e)?,
+        PublishedNode::ProviderConstructor(c) => {
             if let Some(e) = c.init {
                 f(e)?;
             }
         }
-        PublishedNode::RawProviderConstructor { provider, .. } if !containment => f(*provider)?,
+        PublishedNode::RawProviderConstructor { provider, .. } => f(*provider)?,
         PublishedNode::Set(r)
         | PublishedNode::List(r)
         | PublishedNode::Tuple(r)
@@ -125,6 +128,18 @@ pub(super) fn visit_edges(
     }
     Ok(())
 }
+pub(super) fn is_symbolic(row: &PublishedNode) -> bool {
+    matches!(
+        row,
+        PublishedNode::Function(_)
+            | PublishedNode::Intrinsic(_)
+            | PublishedNode::Code(_)
+            | PublishedNode::ProviderConstructor(_)
+            | PublishedNode::RawProviderConstructor { .. }
+            | PublishedNode::Cell { .. }
+    )
+}
+
 fn parameters(
     params: &[PublishedParameter],
     f: &mut impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
@@ -542,5 +557,4 @@ use projection_children::validate_variables;
 mod depth;
 pub(super) use depth::ProjectionAdjacency;
 pub(super) use depth::ProjectionLayout;
-pub(super) use depth::draft_layout as draft_depth_layout;
 pub(super) use depth::validate_ordered;

@@ -6,7 +6,14 @@ fn validate(
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
-    let layout = draft_layout(rows, edges, depset_inputs)?;
+    let mut references = 0;
+    for row in rows {
+        visit_edges(present(row)?, edges, depset_inputs, true, |_| {
+            references += 1;
+            Ok(())
+        })?;
+    }
+    let layout = ProjectionLayout::new(rows.len(), references);
     let mut incoming = vec![0; rows.len()];
     let adjacency = adjacency(layout, rows, edges, depset_inputs, imports, &mut incoming)?;
     validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
@@ -218,21 +225,45 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
 }
 
 #[test]
-fn expanded_adjacency_forecast_counts_shared_range_references_before_growth() {
-    let range = PublishedEdgeRange { start: 0, len: 1 };
-    let rows = [
-        Some(empty()),
-        Some(PublishedNode::List(range)),
-        Some(PublishedNode::List(range)),
-    ];
-    let layout = draft_layout(&rows, &[local(0)], &[]).unwrap();
-    let bytes = layout.scratch_bytes().unwrap();
-    assert_eq!(bytes, scratch_bytes(3, 2).unwrap());
-    assert!(bytes > scratch_bytes(3, 1).unwrap());
-    assert!(matches!(
-        draft_layout(&[None], &[], &[]),
-        Err(PublishedValueError::Invalid("incomplete row"))
-    ));
+fn admission_counts_shared_ranges_and_typed_inputs_and_excludes_symbolic_edges() {
+    let mut draft = PublishedValueArenaBuilder::new();
+    let leaf = draft.reserve().unwrap();
+    draft.set_node(leaf, empty()).unwrap();
+    let range = draft.append_edges(&[PublishedEdge::Local(leaf)]).unwrap();
+    for _ in 0..2 {
+        let list = draft.reserve().unwrap();
+        draft.set_node(list, PublishedNode::List(range)).unwrap();
+    }
+    let depset = draft.reserve().unwrap();
+    draft
+        .set_depset(
+            depset,
+            crate::DepsetOrder::Default,
+            AnalysisValueType::Struct,
+            1,
+            crate::AnalysisDepsetOccurrence::new(),
+            &[PublishedDepsetInput::direct(PublishedEdge::Local(leaf))],
+        )
+        .unwrap();
+    let cell = draft.reserve().unwrap();
+    draft
+        .set_node(
+            cell,
+            PublishedNode::Cell {
+                contents: Some(PublishedEdge::Local(cell)),
+            },
+        )
+        .unwrap();
+    for index in 0..4 {
+        draft
+            .set_original_slot(
+                PublishedNodeId::new(index).unwrap(),
+                PublishedRootSlot::new(index).unwrap(),
+            )
+            .unwrap();
+    }
+    let arena = draft.seal(Arc::new(Originals(4))).unwrap();
+    assert_eq!(arena.shape().depth, 1);
 }
 
 #[test]

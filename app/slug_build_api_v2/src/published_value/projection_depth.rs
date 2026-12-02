@@ -18,44 +18,24 @@ fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
         .checked_add(rows)?
         .checked_add(5 * std::mem::size_of::<Vec<u32>>())
 }
-/// The exact number of expanded containment references, counted before
-/// allocating the validator. A stored range can be used by more than one row.
+/// Exact expanded containment references counted as rows are installed.
+/// A stored range can contribute once for each row that uses it.
 pub(in crate::published_value) struct ProjectionLayout {
     rows: usize,
     references: usize,
 }
 
 impl ProjectionLayout {
+    pub(in crate::published_value) fn new(rows: usize, references: usize) -> Self {
+        Self { rows, references }
+    }
+
     pub(in crate::published_value) fn scratch_bytes(&self) -> Result<usize, PublishedValueError> {
         scratch_bytes(self.rows, self.references)
             .ok_or(PublishedValueError::Limit("projection scratch"))
     }
 }
 
-pub(in crate::published_value) fn draft_layout(
-    rows: &[Option<PublishedNode>],
-    edges: &[PublishedEdge],
-    depset_inputs: &[u64],
-) -> Result<ProjectionLayout, PublishedValueError> {
-    // Several rows may reuse one stored range. Count actual containment
-    // references before allocating expanded adjacency, rather than assuming
-    // that the stored-edge array bounds its multiplicity.
-    let count = rows.len();
-    let mut references = 0usize;
-    for row in rows {
-        visit_edges(present(row)?, edges, depset_inputs, true, |_| {
-            references = references
-                .checked_add(1)
-                .filter(|n| *n <= EDGE_LIMIT)
-                .ok_or(PublishedValueError::Limit("projection references"))?;
-            Ok(())
-        })?;
-    }
-    Ok(ProjectionLayout {
-        rows: count,
-        references,
-    })
-}
 fn present(row: &Option<PublishedNode>) -> Result<&PublishedNode, PublishedValueError> {
     row.as_ref()
         .ok_or(PublishedValueError::Invalid("incomplete row"))

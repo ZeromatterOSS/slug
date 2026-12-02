@@ -39,6 +39,7 @@ pub struct PublishedValueArenaBuilder {
     strict_shared_audit: bool,
     pub(super) owner_audit: bool,
     inline_edges: usize,
+    containment_references: usize,
     owner_edges: usize,
     owner_nodes: usize,
     maximum_depth: usize,
@@ -489,6 +490,7 @@ impl PublishedValueArenaBuilder {
         self.record_row_facts(id, retained_facts::InspectedRow::inspect(&row).into_facts())?;
         successors.append(inputs, &mut self.depset_inputs);
         self.inline_edges += inputs.len();
+        self.containment_references += inputs.len();
         self.rows[id.index()] = Some(row);
         Ok(())
     }
@@ -551,6 +553,9 @@ impl PublishedValueArenaBuilder {
         })?;
         self.record_row_facts(id, facts)?;
         self.inline_edges += edges;
+        if !projection::is_symbolic(&row) {
+            self.containment_references += edges;
+        }
         self.rows[id.index()] = Some(row);
         Ok(())
     }
@@ -853,7 +858,7 @@ impl PublishedValueArenaBuilder {
     ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
         // Precharge every simultaneously retained validator array before any
         // allocation, in the same ledger as canonical sources/final seal arrays.
-        let depth = projection::draft_depth_layout(&self.rows, &self.edges, &self.depset_inputs)?;
+        let depth = projection::ProjectionLayout::new(self.rows.len(), self.containment_references);
         self.producer_scratch()
             .charge_bytes(depth.scratch_bytes()?)?;
         // Inspect the borrowed, fully assembled draft before any final row/edge
