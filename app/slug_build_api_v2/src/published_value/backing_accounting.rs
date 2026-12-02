@@ -8,6 +8,7 @@ enum Backing {
     FeatureModel(usize),
     FileStore(usize),
     OwnerRunfiles(usize),
+    OwnerFileStore(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -16,7 +17,7 @@ pub(super) struct SharedBackingReuse {
     feature_visits: usize,
     file_visits: usize,
     mapping_bytes: usize,
-    owner_runfiles_visits: usize,
+    owner_body_visits: usize,
 }
 
 impl SharedBackingReuse {
@@ -27,7 +28,7 @@ impl SharedBackingReuse {
     }
 
     pub(super) fn remove_owner_visits(self, raw: usize) -> Option<usize> {
-        raw.checked_sub(self.owner_runfiles_visits)
+        raw.checked_sub(self.owner_body_visits)
     }
 
     pub(super) fn additional_mapping_bytes(
@@ -44,7 +45,7 @@ impl SharedBackingReuse {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
             Backing::FileStore(_) => &mut self.file_visits,
-            Backing::OwnerRunfiles(_) => &mut self.owner_runfiles_visits,
+            Backing::OwnerRunfiles(_) | Backing::OwnerFileStore(_) => &mut self.owner_body_visits,
         };
         *repeated = repeated
             .checked_add(facts)
@@ -80,18 +81,22 @@ impl PublishedValueArenaBuilder {
             .remove_owner_visits(self.owner_payload.visits)
     }
 
-    /// The draft or completed owner guards each exact mapping allocation.
+    /// The draft or completed owner guards each exact backing allocation.
     /// Keep raw owner and producer totals separate from the retained union.
-    pub(in crate::published_value) fn count_owner_runfiles_reuse(
+    pub(in crate::published_value) fn count_owner_backing_reuse(
         &mut self,
-        backings: &AuditedOwnerRunfiles,
+        backings: &AuditedOwnerBackings,
     ) -> Result<(), PublishedValueError> {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
-            for (key, visits) in backings.backings() {
+            for (key, visits) in backings.runfiles_mappings() {
                 self.charge_visit()?;
                 self.admit_backing(&mut shared, Backing::OwnerRunfiles(key), visits, 0)?;
+            }
+            for (key, visits) in backings.file_stores() {
+                self.charge_visit()?;
+                self.admit_backing(&mut shared, Backing::OwnerFileStore(key), visits, 0)?;
             }
             self.retained_backings.imported = shared;
             Ok(())
@@ -244,7 +249,13 @@ impl PublishedValueArenaBuilder {
         if facts == 0 {
             return Ok(());
         }
-        if let Some(prior) = self.retained_backings.seen.get_mut(&backing) {
+        // Owners and arenas can hold the same certified file store. The
+        // occurrence's route selects which raw contribution to deduct from.
+        let key = match backing {
+            Backing::OwnerFileStore(id) => Backing::FileStore(id),
+            backing => backing,
+        };
+        if let Some(prior) = self.retained_backings.seen.get_mut(&key) {
             if prior.visits as usize != facts {
                 return Err(PublishedValueError::Invalid("shared backing visit proof"));
             }
@@ -271,7 +282,7 @@ impl PublishedValueArenaBuilder {
             self.retained_backings.seen.reserve(1);
         }
         self.retained_backings.seen.insert(
-            backing,
+            key,
             BackingProof {
                 visits: u32::try_from(facts)
                     .map_err(|_| PublishedValueError::Limit("shared backing visits"))?,

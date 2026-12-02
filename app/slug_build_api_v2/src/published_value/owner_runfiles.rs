@@ -1,10 +1,11 @@
-//! Audited mapping allocations owned by a configured function owner.
+//! Audited immutable backing allocations owned by a configured function owner.
 use std::mem::size_of;
 
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
 use starlark_map::small_map::SmallMap;
 
+use super::owner_file_stores::AuditedFileStore;
 use super::*;
 
 type Entries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
@@ -13,16 +14,21 @@ const VISITS_PER_ENTRY: usize = 3;
 
 #[doc(hidden)]
 #[derive(Debug, Default, allocative::Allocative)]
-pub struct AuditedOwnerRunfiles {
+pub struct AuditedOwnerBackings {
     entries: Box<[Entries]>,
+    files: Box<[AuditedFileStore]>,
     pub(in crate::published_value) visits: usize,
 }
 
-impl AuditedOwnerRunfiles {
-    pub(super) fn backings(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+impl AuditedOwnerBackings {
+    pub(super) fn runfiles_mappings(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.entries
             .iter()
             .map(|entries| (identity(entries), entries.len() * VISITS_PER_ENTRY))
+    }
+
+    pub(super) fn file_stores(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.files.iter().map(AuditedFileStore::backing)
     }
 }
 
@@ -89,15 +95,16 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    /// Transfer the exact charged mapping guards into an owner proof.
+    /// Transfer the exact charged mapping and file-store guards into an owner proof.
     #[doc(hidden)]
-    pub fn finish_owner_runfiles(&mut self) -> Result<AuditedOwnerRunfiles, PublishedValueError> {
+    pub fn finish_owner_backings(&mut self) -> Result<AuditedOwnerBackings, PublishedValueError> {
         if self.owner_runfiles_draft.finished {
             self.failed_budget = true;
             return Err(PublishedValueError::Invalid(
                 "finished runfiles mapping draft",
             ));
         }
+        let (files, file_visits) = self.finish_audited_file_stores()?;
         let count = self.owner_runfiles_draft.entries.len();
         self.charge_bytes(count * size_of::<Entries>())?;
         for _ in 0..count {
@@ -107,9 +114,10 @@ impl PublishedValueArenaBuilder {
             .into_values()
             .collect();
         self.owner_runfiles_draft.finished = true;
-        Ok(AuditedOwnerRunfiles {
+        Ok(AuditedOwnerBackings {
             entries,
-            visits: self.owner_runfiles_draft.visits,
+            files,
+            visits: self.owner_runfiles_draft.visits + file_visits,
         })
     }
 }
@@ -149,7 +157,7 @@ mod tests {
         draft
             .audit_owner_runfiles_mapping(&RunfilesRepositoryMapping::new(entries, None))
             .unwrap();
-        let runfiles = draft.finish_owner_runfiles().unwrap();
+        let backings = draft.finish_owner_backings().unwrap();
         FunctionEvaluationOwner::new_configured_rule(
             Arc::new(Part {
                 shape: PublicationShape::default(),
@@ -159,7 +167,7 @@ mod tests {
                 shape: draft.owner_draft_shape(),
                 parents,
             }),
-            runfiles,
+            backings,
         )
         .unwrap()
     }
@@ -169,6 +177,78 @@ mod tests {
             ApparentRepoName::new("dependency").unwrap(),
             CanonicalRepoName::new("dependency+").unwrap(),
         )])
+    }
+
+    #[test]
+    fn closed_file_stores_share_across_owner_and_arena_routes() {
+        use crate::AnalysisArtifact;
+        use crate::AnalysisDepset;
+        use crate::DepsetOrder;
+
+        let files = || {
+            AnalysisDepset::new(
+                DepsetOrder::Default,
+                vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                    slug_identity_v2::CanonicalLabel::parse("@@//pkg:source").unwrap(),
+                ))],
+                vec![],
+            )
+            .unwrap()
+        };
+        let owner = |files: AnalysisDepset, parents| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft
+                .audit_owner_native(&AnalysisValue::depset(files))
+                .unwrap();
+            let backings = draft.finish_owner_backings().unwrap();
+            FunctionEvaluationOwner::new_configured_rule(
+                Arc::new(Part {
+                    shape: PublicationShape::default(),
+                    parents: Vec::new(),
+                }),
+                Arc::new(Part {
+                    shape: draft.owner_draft_shape(),
+                    parents,
+                }),
+                backings,
+            )
+            .unwrap()
+        };
+        let shared = files();
+        let first = owner(shared.clone(), vec![]);
+        let visits = first.backings().file_stores().next().unwrap().1;
+        let repeated = owner(shared.clone(), vec![first.clone()]);
+        let distinct = owner(files(), vec![first.clone()]);
+        assert_eq!(
+            repeated.intrinsic_shape().visits,
+            distinct.intrinsic_shape().visits
+        );
+        // Each owner still contributes its wrapper and stored reference.
+        assert_eq!(
+            distinct.retained_shape().visits - repeated.retained_shape().visits,
+            visits
+        );
+
+        let mut producer = PublishedValueArenaBuilder::new();
+        let id = producer.reserve().unwrap();
+        let atom = producer.depset_atom_borrowed(&shared).unwrap();
+        producer.set_node(id, PublishedNode::Native(atom)).unwrap();
+        producer
+            .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let arena = super::super::import_accounting::tests::finish(producer).unwrap();
+        let raw = first.intrinsic_shape().visits + arena.0.local_shape.visits;
+        for owner_first in [true, false] {
+            let mut consumer = PublishedValueArenaBuilder::new();
+            if owner_first {
+                consumer.audit_owner_shape(&first).unwrap();
+                consumer.import(arena.clone()).unwrap();
+            } else {
+                consumer.import(arena.clone()).unwrap();
+                consumer.audit_owner_shape(&first).unwrap();
+            }
+            assert_eq!(consumer.checked_cached_visits(), Some(raw - visits));
+        }
     }
 
     #[test]

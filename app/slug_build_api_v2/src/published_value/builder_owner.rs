@@ -168,7 +168,7 @@ impl PublishedValueArenaBuilder {
         // Only the private immutable certificate from a completed Owner::new
         // can use retained admission. Keep actual lookups/children/source paid.
         let shape = owner.intrinsic_shape();
-        self.count_owner_runfiles_reuse(owner.runfiles())?;
+        self.count_owner_backing_reuse(owner.backings())?;
         let next = self
             .owner_payload
             .visits

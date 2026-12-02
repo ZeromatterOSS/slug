@@ -1,0 +1,31 @@
+{
+  "base": "bb80f8930",
+  "prior": "wp1225-checked-inline-arrays.json",
+  "change": "Configured owners retain exact closed file-store proofs. Owner and arena admission count the same body once across the closure. Every wrapper, reference and depth check remains paid.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 328, "analysis": 216, "core_runfiles_aquery": 4, "installed_lifecycle": 3},
+    "installed_sha256": "29429ae48424c7f78fa5718d6cf05f793938cab9eae15444186511170703e7b6"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "limits": "1 DICE worker, 512 MiB, 512 FDs, 8 GiB backing, 256 KiB stack, Source64",
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27410, "adopted": 47, "required": 76, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "adopted": 76,
+      "retained_visit_limit": 131072,
+      "serde_retained_visits_prior_and_current": [130272, 129418],
+      "semver_retained_visits_prior_and_current": [131296, 130474],
+      "refusal": {"phase": "Rows", "rows": 3911, "edges": 3825, "entry_work": 59731, "work_at_refusal": 65536, "separate_seal_work": 9667},
+      "result": "Full CrateInfo parity remains open."
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "ordinary": [6756, "4d8f3ea25a4578375a7d619f266848648ea64bad5613d45f50c44a17b39450c7"],
+    "extended": [8123, "1bc6eae4eb53cb8257b2e320bae9f82dbaee2fe9db694db3ddc5a5b507cce5d6"]
+  }
+}

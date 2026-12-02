@@ -157,8 +157,8 @@ Host min(host-remaining, native-remaining) clipping stay unchanged.
 Configured rule drafts charge runfiles mapping entries and canonical
 configuration bytes once per guarded allocation. Keys, contexts and mapping
 references retain their own facts. Memos drop before owner construction.
-Completed owners retain a compact list of audited runfiles mapping guards.
-Each exact array contributes its entry facts once to the retained closure.
+Completed owners retain compact guards for audited runfiles mappings and
+closed file stores. Each exact mapping contributes its entry facts once.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.
@@ -170,8 +170,8 @@ replay node, edge and certificate visit facts at the current depth. A draft
 pays backing bytes once per guarded store and charges each wrapper separately.
 Closed stores cache their strict body count. Each arena seals a dense index
 of distinct stores guarded by its provider, depset and runfiles rows.
-Import admission and seal share those bodies across arenas and keep each
-wrapper and reference paid.
+Completion, import admission and seal share those bodies across owners and
+arenas. Each wrapper and reference retains its own facts.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

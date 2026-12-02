@@ -240,9 +240,9 @@ pub(super) fn prepare(
             .saturating_mul(size_of::<FunctionEvaluationOwner>())
             .saturating_add(import_count.saturating_mul(size_of::<PublishedValueArena>())),
     )?;
-    let runfiles = audit
+    let backings = audit
         .native
-        .finish_owner_runfiles()
+        .finish_owner_backings()
         .map_err(|e| e.to_string())?;
 
     // Everything below retains immutable data only after the complete borrowed
@@ -347,7 +347,7 @@ pub(super) fn prepare(
             shape: stable_shape,
         }),
         Arc::new(validity),
-        runfiles,
+        backings,
     )
     .map_err(|e| format!("{e} (configured rule {})", key.label()))?;
     Ok(slug_loading_v2::function_owner::function_symbol_session(

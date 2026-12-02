@@ -55,7 +55,7 @@ struct OwnerData {
     complete: super::PublicationShape,
     stable_key: Arc<dyn StructuralFunctionOwnerPart>,
     input_validity: Arc<dyn StructuralFunctionOwnerPart>,
-    runfiles: super::AuditedOwnerRunfiles,
+    backings: super::AuditedOwnerBackings,
 }
 // No detached scalar or public input can construct this completion witness.
 // The original private OwnerData owns both immutable declaration/guard slices.
@@ -79,37 +79,37 @@ impl FunctionEvaluationOwner {
         stable_key: Arc<dyn StructuralFunctionOwnerPart>,
         input_validity: Arc<dyn StructuralFunctionOwnerPart>,
     ) -> Result<Self, PublishedValueError> {
-        Self::new_with_runfiles(domain, stable_key, input_validity, Default::default())
+        Self::new_with_backings(domain, stable_key, input_validity, Default::default())
     }
 
-    /// Seal the mapping proof with the configured input part that paid for it.
+    /// Seal the backing proofs with the configured input part that paid for them.
     #[doc(hidden)]
     pub fn new_configured_rule(
         stable_key: Arc<dyn StructuralFunctionOwnerPart>,
         input_validity: Arc<dyn StructuralFunctionOwnerPart>,
-        runfiles: super::AuditedOwnerRunfiles,
+        backings: super::AuditedOwnerBackings,
     ) -> Result<Self, PublishedValueError> {
-        Self::new_with_runfiles(
+        Self::new_with_backings(
             FunctionOwnerDomain::ConfiguredRule,
             stable_key,
             input_validity,
-            runfiles,
+            backings,
         )
     }
 
-    fn new_with_runfiles(
+    fn new_with_backings(
         domain: FunctionOwnerDomain,
         stable_key: Arc<dyn StructuralFunctionOwnerPart>,
         input_validity: Arc<dyn StructuralFunctionOwnerPart>,
-        runfiles: super::AuditedOwnerRunfiles,
+        backings: super::AuditedOwnerBackings,
     ) -> Result<Self, PublishedValueError> {
         let a = stable_key.retained_shape();
         let b = input_validity.retained_shape();
         if a.bytes != stable_key.retained_bytes() || b.bytes != input_validity.retained_bytes() {
             return Err(PublishedValueError::Invalid("owner shape bytes"));
         }
-        if runfiles.visits > b.visits {
-            return Err(PublishedValueError::Invalid("owner runfiles shape"));
+        if backings.visits > b.visits {
+            return Err(PublishedValueError::Invalid("owner backing shape"));
         }
         let intrinsic = super::PublicationShape {
             nodes: a.nodes.saturating_add(b.nodes),
@@ -136,7 +136,7 @@ impl FunctionEvaluationOwner {
             visits: intrinsic.visits,
         })?;
         audit.observe_depth(intrinsic.depth)?;
-        audit.count_owner_runfiles_reuse(&runfiles)?;
+        audit.count_owner_backing_reuse(&backings)?;
         for part in [&stable_key, &input_validity] {
             for input in part.shared_inputs() {
                 audit.audit_shared_input(input, 1)?;
@@ -170,11 +170,11 @@ impl FunctionEvaluationOwner {
             complete,
             stable_key,
             input_validity,
-            runfiles,
+            backings,
         })))
     }
-    pub(in crate::published_value) fn runfiles(&self) -> &super::AuditedOwnerRunfiles {
-        &self.0.runfiles
+    pub(in crate::published_value) fn backings(&self) -> &super::AuditedOwnerBackings {
+        &self.0.backings
     }
     pub fn domain(&self) -> FunctionOwnerDomain {
         self.0.domain

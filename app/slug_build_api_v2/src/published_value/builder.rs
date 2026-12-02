@@ -704,7 +704,7 @@ pub(super) mod owner_file_stores;
 
 #[path = "owner_runfiles.rs"]
 mod owner_runfiles;
-pub use owner_runfiles::AuditedOwnerRunfiles;
+pub use owner_runfiles::AuditedOwnerBackings;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

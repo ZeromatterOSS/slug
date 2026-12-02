@@ -75,8 +75,9 @@ visits. [Runfiles mapping reuse across owners][owner-runfiles-backings] admits
 `serde` at 130,272 visits. A [single guarded owner memo][owner-root-memo]
 reduces repeat visits. [Recent ordered tables][recent-name-tables] reduce
 interning work. [Checked inline arrays][checked-inline-arrays] clear the
-3,561-row seal. The extended run reaches a later seal refusal and stops at
-the `semver` owner's retained-visit limit. The original run reaches its deadline.
+3,561-row seal. [Shared owner file stores][owner-closed-file-stores] admit
+`semver` at 130,474 retained visits. The extended run stops at the 3,911-row
+seal work limit. The original run reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -284,6 +285,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [owner-root-memo]: wp1225-owner-root-memo.json
 [recent-name-tables]: wp1225-recent-name-tables.json
 [checked-inline-arrays]: wp1225-checked-inline-arrays.json
+[owner-closed-file-stores]: wp1225-owner-closed-file-stores.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

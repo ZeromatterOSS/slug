@@ -19,7 +19,7 @@ enum StoreKey {
     Names(usize),
 }
 
-#[derive(Debug)]
+#[derive(Debug, allocative::Allocative)]
 enum StoreGuard {
     Files(AnalysisDepset),
     Symlinks(RunfilesSymlinkDepset),
@@ -79,6 +79,14 @@ impl StoreGuard {
             _ => false,
         }
     }
+
+    fn store(&self) -> FileStore<'_> {
+        match self {
+            Self::Files(files) => FileStore::Files(files),
+            Self::Symlinks(symlinks) => FileStore::Symlinks(symlinks),
+            Self::Names(names) => FileStore::Names(names),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -92,10 +100,61 @@ struct StoreProof {
 #[derive(Debug, Default)]
 pub(super) struct OwnerFileStores {
     proofs: fxhash::FxHashMap<StoreKey, StoreProof>,
+    retained_count: usize,
+    retained_visits: usize,
     pub(super) scratch_bytes: usize,
 }
 
+#[derive(Debug, allocative::Allocative)]
+pub(super) struct AuditedFileStore {
+    guard: StoreGuard,
+    visits: u32,
+}
+
+impl AuditedFileStore {
+    pub(super) fn backing(&self) -> (usize, usize) {
+        (self.guard.store().identity(), self.visits as usize)
+    }
+}
+
+impl OwnerFileStores {
+    fn admit_owner_body(&mut self, visits: usize) {
+        if visits > 1 {
+            self.retained_count += 1;
+            self.retained_visits += visits - 1;
+        }
+    }
+}
+
 impl PublishedValueArenaBuilder {
+    pub(super) fn finish_audited_file_stores(
+        &mut self,
+    ) -> Result<(Box<[AuditedFileStore]>, usize), PublishedValueError> {
+        let count = self.owner_file_stores.retained_count;
+        let visits = self.owner_file_stores.retained_visits;
+        if count == 0 {
+            return Ok((Box::default(), 0));
+        }
+        // Pay the full hash-table scan, the exact retained guard array and
+        // its transfer while the original proofs still own the stores.
+        let work = 2 * self.owner_file_stores.proofs.capacity() + 1;
+        for _ in 0..work {
+            self.charge_closure_visit()?;
+        }
+        self.charge_bytes(count * std::mem::size_of::<AuditedFileStore>())?;
+        let mut stores = Vec::with_capacity(count);
+        for proof in std::mem::take(&mut self.owner_file_stores.proofs).into_values() {
+            if proof.owner_admitted && proof.shape.visits > 1 {
+                stores.push(AuditedFileStore {
+                    guard: proof.guard,
+                    visits: (proof.shape.visits - 1) as u32,
+                });
+            }
+        }
+        debug_assert_eq!(stores.len(), count);
+        Ok((stores.into_boxed_slice(), visits))
+    }
+
     pub(in crate::published_value) fn audit_file_store(
         &mut self,
         store: FileStore<'_>,
@@ -145,6 +204,7 @@ impl PublishedValueArenaBuilder {
                     .get_mut(&key)
                     .unwrap()
                     .owner_admitted = true;
+                self.owner_file_stores.admit_owner_body(shape.visits);
             } else {
                 self.charge_storage(DepsetStorageCharge { visits: 0, ..shape })?;
                 let replayed = self.strict_file_replayed.as_mut().unwrap();
@@ -200,6 +260,9 @@ impl PublishedValueArenaBuilder {
             },
         );
         debug_assert!(prior.is_none());
+        if self.owner_audit {
+            self.owner_file_stores.admit_owner_body(shape.visits);
+        }
         Ok(())
     }
 
