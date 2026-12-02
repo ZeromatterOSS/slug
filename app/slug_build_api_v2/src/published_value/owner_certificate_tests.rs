@@ -146,6 +146,21 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
                 assert_eq!(b.charged_visits(), 6);
                 assert_eq!(b.complete_shape().unwrap().visits, RETAINED_FACT_LIMIT + 6);
             } else {
+                if !owner_first {
+                    let Err(PublishedValueError::OwnerCertificateVisitBudget(report)) = &result
+                    else {
+                        panic!("expected owner certificate visit report");
+                    };
+                    assert_eq!(report.domain, FunctionOwnerDomain::ConfiguredRule);
+                    assert_eq!(report.prior_raw_imports, RETAINED_FACT_LIMIT - 5);
+                    assert_eq!(report.adjusted_imports, Some(RETAINED_FACT_LIMIT - 5));
+                    assert_eq!(report.prior_raw_owner_facts, 0);
+                    assert_eq!(report.incoming_owner_facts, 6);
+                    assert_eq!(report.adjusted_owners, Some(6));
+                    assert_eq!(report.certified_shared_facts, 0);
+                    assert_eq!(report.checked_total_facts, Some(RETAINED_FACT_LIMIT + 1));
+                    assert_eq!(report.limit_facts, RETAINED_FACT_LIMIT);
+                }
                 assert_eq!(
                     (b.owner_payload.visits, b.import_visits),
                     (before_o, before_i)

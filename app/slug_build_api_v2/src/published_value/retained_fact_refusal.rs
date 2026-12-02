@@ -1,4 +1,4 @@
-//! Complete scalar contributions at the final canonical retained-fact gate.
+//! Scalar contributions at retained-fact admission gates.
 use super::*;
 
 /// Scalar context for a prospective import rejected before committing its body.
@@ -11,6 +11,21 @@ pub struct PublicationImportVisitRefusal {
     pub adjusted_owners: Option<usize>,
     pub certified_shared_facts: usize,
     pub checked_total_facts: Option<usize>,
+    pub limit_facts: usize,
+}
+
+/// Prospective retained facts at a certified owner body admission.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PublicationOwnerCertificateVisitRefusal {
+    pub domain: FunctionOwnerDomain,
+    pub prior_raw_imports: usize,
+    pub adjusted_imports: Option<usize>,
+    pub prior_raw_owner_facts: usize,
+    pub incoming_owner_facts: usize,
+    pub adjusted_owners: Option<usize>,
+    pub certified_shared_facts: usize,
+    pub checked_total_facts: Option<usize>,
+    pub checked_legacy_visits: Option<usize>,
     pub limit_facts: usize,
 }
 

@@ -809,6 +809,7 @@ pub use retained_work_refusal::PublicationRetainedCertificateWorkRefusal;
 mod retained_fact_refusal;
 pub use retained_fact_refusal::PublicationRetainedFactRefusal;
 pub use retained_fact_refusal::PublicationImportVisitRefusal;
+pub use retained_fact_refusal::PublicationOwnerCertificateVisitRefusal;
 
 #[path = "owner_retained_visit_refusal.rs"]
 mod owner_retained_visit_refusal;

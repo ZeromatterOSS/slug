@@ -97,6 +97,7 @@ impl PublishedValueError {
                 | Self::EdgeBudget(_)
                 | Self::RetainedFactBudget(_)
                 | Self::ImportRetainedVisitBudget(_)
+                | Self::OwnerCertificateVisitBudget(_)
                 | Self::RetainedCertificateWork(_)
                 | Self::OwnerRetainedVisitBudget(_)
         )

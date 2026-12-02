@@ -169,25 +169,34 @@ impl PublishedValueArenaBuilder {
         // can use retained admission. Keep actual lookups/children/source paid.
         let shape = owner.intrinsic_shape();
         self.count_owner_backing_reuse(owner.backings())?;
-        let next = self
-            .owner_payload
-            .visits
-            .checked_add(shape.visits)
-            .zip(self.visits.checked_add(shape.visits))
-            .filter(|(owner_visits, _)| {
-                self.cached_import_visits()
-                    .zip(
-                        self.retained_backings
-                            .imported
-                            .remove_owner_visits(*owner_visits),
-                    )
-                    .and_then(|(imports, owners)| imports.checked_add(owners))
-                    .and_then(|facts| facts.checked_add(self.certified_shared_visits))
-                    .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
-            })
+        let owner_visits = self.owner_payload.visits.checked_add(shape.visits);
+        let legacy_visits = self.visits.checked_add(shape.visits);
+        let adjusted_imports = self.cached_import_visits();
+        let adjusted_owners = owner_visits
+            .and_then(|visits| self.retained_backings.imported.remove_owner_visits(visits));
+        let total = adjusted_imports
+            .zip(adjusted_owners)
+            .and_then(|(imports, owners)| imports.checked_add(owners))
+            .and_then(|facts| facts.checked_add(self.certified_shared_visits));
+        let next = owner_visits
+            .zip(legacy_visits)
+            .filter(|_| total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT))
             .ok_or_else(|| {
                 self.failed_budget = true;
-                PublishedValueError::Limit("owner certificate visits")
+                PublishedValueError::OwnerCertificateVisitBudget(Box::new(
+                    PublicationOwnerCertificateVisitRefusal {
+                        domain: owner.domain(),
+                        prior_raw_imports: self.import_visits,
+                        adjusted_imports,
+                        prior_raw_owner_facts: self.owner_payload.visits,
+                        incoming_owner_facts: shape.visits,
+                        adjusted_owners,
+                        certified_shared_facts: self.certified_shared_visits,
+                        checked_total_facts: total,
+                        checked_legacy_visits: legacy_visits,
+                        limit_facts: RETAINED_FACT_LIMIT,
+                    },
+                ))
             })?;
         // The local caller retains the Arc while the bounded recursive frame is
         // active. Completed entries retain independent owning guards.
