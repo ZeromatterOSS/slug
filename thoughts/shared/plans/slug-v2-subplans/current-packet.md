@@ -138,8 +138,10 @@ producer gate. All 656 selected O3 tests pass. The pinned retry stops at
 The failure-only O3 census (25.27 s) counts 27,325 rows across 20 arenas,
 including the refused body. Each row pays 192 storage bytes and 328 projected
 bytes. Rows, slots and edges explain 208,204 of that body's 9,559,276 raw
-bytes. Trace the remaining charges before changing row storage. `CrateInfo`
-comparison remains open.
+bytes. The O3 charge ledger (25.56 s) reconciles the complete body. Derived
+artifact keys and output roots account for 8,717,904 bytes across 144
+configuration encounters. Audit exact canonical byte allocations once per
+draft. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
