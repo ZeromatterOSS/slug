@@ -260,6 +260,16 @@ impl Check {
                     self.left_native.push(l.value().clone());
                     self.right_native.push(r.value().clone());
                 }
+                (CallableNode::Leaf(l), CallableNode::Leaf(r)) => {
+                    self.left_native.push(l.project());
+                    self.right_native.push(r.project());
+                }
+                (CallableNode::SourceArtifact(l), CallableNode::SourceArtifact(r)) => {
+                    self.left_native
+                        .push(left.source_artifact(l).unwrap().clone());
+                    self.right_native
+                        .push(right.source_artifact(r).unwrap().clone());
+                }
                 (CallableNode::Function(l), CallableNode::Function(r)) => {
                     assert_eq!(l.symbol.name(), r.symbol.name());
                     assert_eq!(l.symbol.owner().domain(), r.symbol.owner().domain());
@@ -364,6 +374,10 @@ impl Check {
                                 PublishedTargetProvider::Occurrence(r),
                             ) => assert_eq!(l, r),
                             (
+                                PublishedTargetProvider::FileDefault(l),
+                                PublishedTargetProvider::FileDefault(r),
+                            ) => assert_eq!(l.view(), r.view()),
+                            (
                                 PublishedTargetProvider::Native {
                                     provider: l,
                                     view: lv,
@@ -378,6 +392,20 @@ impl Check {
                             }
                             _ => panic!("typed target provider variant changed"),
                         }
+                    }
+                }
+                (CallableNode::FileTarget(l), CallableNode::FileTarget(r)) => {
+                    assert_eq!(l.default_view().view(), r.default_view().view());
+                    match (l.identity(left).unwrap(), r.identity(right).unwrap()) {
+                        (
+                            PublishedTargetIdentityRef::Full(l),
+                            PublishedTargetIdentityRef::Full(r),
+                        ) => assert_eq!(l, r),
+                        (
+                            PublishedTargetIdentityRef::SourceFile(l),
+                            PublishedTargetIdentityRef::SourceFile(r),
+                        ) => assert_eq!(l, r),
+                        _ => panic!("file target identity kind changed"),
                     }
                 }
                 (CallableNode::Depset(l), CallableNode::Depset(r)) => {
@@ -420,7 +448,11 @@ impl Check {
                         }
                     }
                 }
-                _ => panic!("graph node kind changed at {index}"),
+                _ => panic!(
+                    "unexpected graph node pair at {index}: {:?}, {:?}",
+                    std::mem::discriminant(l),
+                    std::mem::discriminant(r),
+                ),
             }
         }
     }
