@@ -1,9 +1,17 @@
 //! Actual VM encounters compose one optional row without changing graph facts.
+use slug_build_api_v2::AnalysisDepsetOccurrence;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::published_value::*;
+use slug_loading_v2::provider::StarlarkDepsetSuccessorGen::Direct;
+use slug_loading_v2::provider::StarlarkDepsetSuccessorGen::Transitive;
+use slug_loading_v2::provider::alloc_starlark_depset_parts;
 use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
+use starlark::values::FrozenHeap;
+use starlark::values::ValueLike;
 
 use super::*;
 
@@ -18,6 +26,82 @@ impl PublishedOriginalBinding for Originals {
     }
     fn imported_arenas(&self) -> &[PublishedValueArena] {
         &[]
+    }
+}
+
+#[test]
+fn depset_record_composes_transitive_diamond_without_replaying_edges() {
+    let heap = FrozenHeap::new();
+    let depset = |depth, successors| {
+        alloc_starlark_depset_parts(
+            &heap,
+            DepsetOrder::Preorder,
+            Some("string".into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            depth,
+            successors,
+        )
+    };
+    let shared = depset(1, vec![Direct(heap.alloc("shared"))]);
+    let left = depset(2, vec![Transitive(shared)]);
+    let right = depset(2, vec![Transitive(shared)]);
+    let root = depset(
+        3,
+        vec![
+            Direct(heap.alloc("first")),
+            Transitive(left),
+            Direct(heap.alloc("last")),
+            Transitive(right),
+        ],
+    );
+    let module = Module::new();
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut builder = PublicationBuilder::new(&module);
+    let root_id = builder.add_value(root.to_value(), &mut lowerer).unwrap();
+    assert_eq!(builder.graph.charged_visits(), 11);
+    assert_eq!(builder.remaining, CALLABLE_GRAPH_NODE_LIMIT - 23);
+    assert_eq!(builder.roots.len(), 7);
+    let id = |value: starlark::values::FrozenValue| builder.values[&value.to_value().identity()];
+    let left_id = id(left);
+    let right_id = id(right);
+    let shared_id = id(shared);
+    let (graph, roots) = builder.finish();
+    let arena = graph.seal(Arc::new(Originals(roots.len()))).unwrap();
+    let successors = |id| {
+        let PublishedNode::Depset(row) = arena.node(id).unwrap() else {
+            panic!("expected depset row");
+        };
+        assert_eq!(row.order, DepsetOrder::Preorder);
+        assert_eq!(row.element_type, AnalysisValueType::String);
+        row.successors
+            .iter()
+            .map(|input| match input {
+                PublishedDepsetInput::Direct(PublishedEdge::Local(id)) => (false, id.index()),
+                PublishedDepsetInput::Transitive(PublishedEdge::Local(id)) => (true, id.index()),
+                _ => panic!("expected local edge"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        successors(root_id),
+        [(false, 5), (true, 1), (false, 6), (true, 4)],
+    );
+    assert_eq!(successors(left_id), [(true, shared_id.index())]);
+    assert_eq!(successors(right_id), [(true, shared_id.index())]);
+    assert_eq!(successors(shared_id), [(false, 3)]);
+
+    for (remaining, allowed) in [(11, true), (10, false)] {
+        let mut builder = PublicationBuilder::new(&module);
+        while builder.graph.charged_visits() < NODE_LIMIT - remaining {
+            builder.graph.charge_visit().unwrap();
+        }
+        let result = builder.add_value(root.to_value(), &mut lowerer);
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(builder.graph.charged_visits(), NODE_LIMIT);
+        if !allowed {
+            assert!(builder.graph.charge_bytes(0).is_err());
+        }
     }
 }
 

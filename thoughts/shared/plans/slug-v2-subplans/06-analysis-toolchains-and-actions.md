@@ -171,6 +171,11 @@ source label for comparison and project the original target identity.
 Starlark and native runfiles wrappers keep their own occurrence. Published
 rows store canonical-empty occurrences, strings, booleans and None directly.
 The runfiles tag selects the canonical body and preserves its containment depth.
+Typed depset publication borrows frozen and mutable successors. One frame per
+active row stages successors in shared scratch, retaining resolved transitive
+IDs through row assembly. It preserves physical edge order and original slots.
+Each encounter pays the producer once. Host inspection, byte forecasts,
+retained edge validation and the logical depth limit remain enforced.
 Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

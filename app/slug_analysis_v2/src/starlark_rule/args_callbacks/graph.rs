@@ -43,6 +43,11 @@ pub(super) struct PublicationBuilder<'v> {
     original_blocks: Vec<RootBlock>,
     original_block_credit: storage::PeakCredit,
 }
+enum ValueRecord {
+    Existing(PublishedNodeId),
+    Reserved(PublishedNodeId),
+}
+
 impl<'v> PublicationBuilder<'v> {
     pub(super) fn new(module: &'v Module) -> Self {
         Self {
@@ -166,12 +171,7 @@ impl<'v> PublicationBuilder<'v> {
     fn set(&mut self, id: PublishedNodeId, node: PublishedNode) -> Result<(), String> {
         self.graph.set_node(id, node).map_err(|e| e.to_string())
     }
-    fn value(
-        &mut self,
-        value: Value<'v>,
-        lowerer: &mut AnalysisValueLowerer<'v>,
-        depth: usize,
-    ) -> Result<PublishedNodeId, String> {
+    fn record_value(&mut self, value: Value<'v>, depth: usize) -> Result<ValueRecord, String> {
         // One paid encounter owns at most one new ordinary value row. A memo
         // hit drops the borrow without refund or storage allocation.
         let mut record = self.graph.begin_record(depth).map_err(|e| e.to_string())?;
@@ -183,7 +183,7 @@ impl<'v> PublicationBuilder<'v> {
             }
         };
         if let Some(id) = self.values.get(&value.identity()) {
-            return Ok(*id);
+            return Ok(ValueRecord::Existing(*id));
         }
         // Preserve both existing aggregate pre-copy credits BEFORE the row and
         // slot arrays can grow. The token exposes only byte admission, not its
@@ -204,6 +204,19 @@ impl<'v> PublicationBuilder<'v> {
         }
         let id = record.reserve().map_err(|e| e.to_string())?;
         self.bind_reserved_value(value, id)?;
+        Ok(ValueRecord::Reserved(id))
+    }
+
+    fn value(
+        &mut self,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+    ) -> Result<PublishedNodeId, String> {
+        let id = match self.record_value(value, depth)? {
+            ValueRecord::Existing(id) => return Ok(id),
+            ValueRecord::Reserved(id) => id,
+        };
         if self.install_leaf(id, value, depth + 1)? {
             return Ok(id);
         }
@@ -367,18 +380,6 @@ impl<'v> PublicationBuilder<'v> {
         Ok(true)
     }
 
-    fn reserve_value(&mut self, value: Value<'v>) -> Result<PublishedNodeId, String> {
-        self.value_credit
-            .map::<ValueIdentity<'v>, PublishedNodeId>(
-                &mut self.graph.producer_scratch(),
-                self.values.len().saturating_add(1),
-            )?;
-        self.root_credit
-            .vector::<Value<'v>>(&mut self.graph, self.roots.len().saturating_add(1))?;
-        let id = self.graph.reserve().map_err(|e| e.to_string())?;
-        self.bind_reserved_value(value, id)?;
-        Ok(id)
-    }
     /// A new ordinary child receives its slot before descending further. The
     /// current container was reserved earlier and yields this same occurrence.
     fn original_child(
@@ -407,8 +408,7 @@ impl<'v> PublicationBuilder<'v> {
         }
         Ok(id)
     }
-    /// Bind only after the selected caller has admitted map/root peaks and its
-    /// ordinary or encounter-composed row. Typed depset frames keep reserve_value.
+    /// Bind only after the record has admitted the map/root peaks and reserved a row.
     fn bind_reserved_value(&mut self, value: Value<'v>, id: PublishedNodeId) -> Result<(), String> {
         let slot = slug_build_api_v2::published_value::PublishedRootSlot::new(self.roots.len())
             .map_err(|e| e.to_string())?;
@@ -419,10 +419,14 @@ impl<'v> PublicationBuilder<'v> {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    fn membership(&mut self, count: usize) -> Result<(), String> {
+    fn check_membership(&self, count: usize) -> Result<(), String> {
         if count > CALLABLE_GRAPH_EDGE_LIMIT || count > self.remaining {
             return Err("Args borrowed container membership limit".into());
         }
+        Ok(())
+    }
+    fn membership(&mut self, count: usize) -> Result<(), String> {
+        self.check_membership(count)?;
         self.graph
             .charge_bytes(count.saturating_mul(std::mem::size_of::<Value<'v>>()))
             .map_err(|e| e.to_string())

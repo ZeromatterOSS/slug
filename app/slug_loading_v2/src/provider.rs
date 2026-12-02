@@ -43,6 +43,7 @@ use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::build_depset;
 use slug_build_api_v2::traverse_depset;
 use slug_identity_v2::CanonicalLabel;
+use starlark::__macro_refs::Either;
 use starlark::any::ProvidesStaticType;
 use starlark::environment::Methods;
 use starlark::environment::MethodsBuilder;
@@ -1435,7 +1436,83 @@ pub type StarlarkDepset<'v> = StarlarkDepsetGen<Value<'v>>;
 type FrozenStarlarkDepset = StarlarkDepsetGen<FrozenValue>;
 starlark::starlark_complex_values!(StarlarkDepset);
 
+type BorrowedDepsetSuccessors<'v> = Either<
+    &'v [StarlarkDepsetSuccessorGen<Value<'v>>],
+    &'v [StarlarkDepsetSuccessorGen<FrozenValue>],
+>;
+
+/// Actual heap-owned depset metadata and successors, borrowed through the
+/// original value. Frozen and mutable wrappers preserve the same edge order.
+pub struct StarlarkDepsetView<'v> {
+    pub order: DepsetOrder,
+    pub occurrence: &'v AnalysisDepsetOccurrence,
+    pub retained: Option<&'v AnalysisDepset>,
+    pub depth: usize,
+    element_type: Option<&'v CompactString>,
+    successors: BorrowedDepsetSuccessors<'v>,
+}
+
+fn borrow_depset_successor<'v, V: ValueLike<'v>>(
+    successor: &StarlarkDepsetSuccessorGen<V>,
+) -> StarlarkDepsetSuccessorGen<Value<'v>> {
+    match successor {
+        StarlarkDepsetSuccessorGen::Direct(value) => {
+            StarlarkDepsetSuccessorGen::Direct(value.to_value())
+        }
+        StarlarkDepsetSuccessorGen::Transitive(value) => {
+            StarlarkDepsetSuccessorGen::Transitive(value.to_value())
+        }
+    }
+}
+
+impl<'v> StarlarkDepsetView<'v> {
+    pub fn successor_count(&self) -> usize {
+        match self.successors {
+            Either::Left(successors) => successors.len(),
+            Either::Right(successors) => successors.len(),
+        }
+    }
+
+    pub fn successor(&self, index: usize) -> Option<StarlarkDepsetSuccessorGen<Value<'v>>> {
+        match self.successors {
+            Either::Left(successors) => successors.get(index).map(borrow_depset_successor),
+            Either::Right(successors) => successors.get(index).map(borrow_depset_successor),
+        }
+    }
+
+    fn successors(&self) -> impl ExactSizeIterator<Item = StarlarkDepsetSuccessorGen<Value<'v>>> {
+        match self.successors {
+            Either::Left(successors) => {
+                Either::Left(successors.iter().map(borrow_depset_successor))
+            }
+            Either::Right(successors) => {
+                Either::Right(successors.iter().map(borrow_depset_successor))
+            }
+        }
+    }
+}
+
 impl<'v> StarlarkDepset<'v> {
+    pub fn borrow_from_value(value: Value<'v>) -> Option<StarlarkDepsetView<'v>> {
+        fn view<'v, V>(
+            value: &'v StarlarkDepsetGen<V>,
+            successors: BorrowedDepsetSuccessors<'v>,
+        ) -> StarlarkDepsetView<'v> {
+            StarlarkDepsetView {
+                order: value.order,
+                occurrence: &value.occurrence,
+                retained: value.retained.as_ref(),
+                depth: value.depth,
+                element_type: value.element_type.as_ref(),
+                successors,
+            }
+        }
+        match Self::from_value(value)? {
+            Either::Left(value) => Some(view(value, Either::Left(&value.successors))),
+            Either::Right(value) => Some(view(value, Either::Right(&value.successors))),
+        }
+    }
+
     /// Visit actual successor values without copying the successor vector.
     /// Both direct and transitive entries preserve their original Value owner;
     /// the consumer controls its budget and may stop with an error.
@@ -1443,25 +1520,15 @@ impl<'v> StarlarkDepset<'v> {
         value: Value<'v>,
         visitor: &mut dyn FnMut(Value<'v>) -> Result<(), String>,
     ) -> Result<bool, String> {
-        fn visit<'v, V: ValueLike<'v>>(
-            value: &StarlarkDepsetGen<V>,
-            visitor: &mut dyn FnMut(Value<'v>) -> Result<(), String>,
-        ) -> Result<(), String> {
-            for successor in &value.successors {
-                let value = match successor {
-                    StarlarkDepsetSuccessorGen::Direct(value)
-                    | StarlarkDepsetSuccessorGen::Transitive(value) => value.to_value(),
-                };
-                visitor(value)?;
-            }
-            Ok(())
-        }
-        let Some(value) = Self::from_value(value) else {
+        let Some(value) = Self::borrow_from_value(value) else {
             return Ok(false);
         };
-        match value {
-            starlark::__macro_refs::Either::Left(value) => visit(value, visitor)?,
-            starlark::__macro_refs::Either::Right(value) => visit(value, visitor)?,
+        for successor in value.successors() {
+            let child = match successor {
+                StarlarkDepsetSuccessorGen::Direct(child)
+                | StarlarkDepsetSuccessorGen::Transitive(child) => child,
+            };
+            visitor(child)?;
         }
         Ok(true)
     }
@@ -1471,28 +1538,21 @@ impl<'v> StarlarkDepset<'v> {
         value: Value<'v>,
         visitor: &mut dyn FnMut(Option<&str>, usize, bool) -> Result<(), String>,
     ) -> Result<bool, String> {
-        let Some(value) = Self::from_value(value) else {
+        let Some(value) = Self::borrow_from_value(value) else {
             return Ok(false);
         };
-        match value {
-            starlark::__macro_refs::Either::Left(value) => visitor(
-                value.element_type.as_deref(),
-                value.successors.len(),
-                value.retained.is_some(),
-            )?,
-            starlark::__macro_refs::Either::Right(value) => visitor(
-                value.element_type.as_deref(),
-                value.successors.len(),
-                value.retained.is_some(),
-            )?,
-        }
+        visitor(
+            value.element_type.map(CompactString::as_str),
+            value.successor_count(),
+            value.retained.is_some(),
+        )?;
         Ok(true)
     }
 
     pub fn direct_from_value(value: Value<'v>) -> Option<Vec<Value<'v>>> {
-        Self::parts_from_value(value).map(|(_, _, _, _, _, successors)| {
-            successors
-                .into_iter()
+        Self::borrow_from_value(value).map(|value| {
+            value
+                .successors()
                 .filter_map(|successor| match successor {
                     StarlarkDepsetSuccessorGen::Direct(value) => Some(value),
                     StarlarkDepsetSuccessorGen::Transitive(_) => None,
@@ -1526,40 +1586,15 @@ impl<'v> StarlarkDepset<'v> {
         usize,
         Vec<StarlarkDepsetSuccessorGen<Value<'v>>>,
     )> {
-        fn parts<'v, V: ValueLike<'v>>(
-            value: &StarlarkDepsetGen<V>,
-        ) -> (
-            DepsetOrder,
-            Option<CompactString>,
-            AnalysisDepsetOccurrence,
-            Option<AnalysisDepset>,
-            usize,
-            Vec<StarlarkDepsetSuccessorGen<Value<'v>>>,
-        ) {
-            (
-                value.order,
-                value.element_type.clone(),
-                value.occurrence.dupe(),
-                value.retained.clone(),
-                value.depth,
-                value
-                    .successors
-                    .iter()
-                    .map(|successor| match successor {
-                        StarlarkDepsetSuccessorGen::Direct(value) => {
-                            StarlarkDepsetSuccessorGen::Direct(value.to_value())
-                        }
-                        StarlarkDepsetSuccessorGen::Transitive(value) => {
-                            StarlarkDepsetSuccessorGen::Transitive(value.to_value())
-                        }
-                    })
-                    .collect(),
-            )
-        }
-        match Self::from_value(value)? {
-            starlark::__macro_refs::Either::Left(value) => Some(parts(value)),
-            starlark::__macro_refs::Either::Right(value) => Some(parts(value)),
-        }
+        let value = Self::borrow_from_value(value)?;
+        Some((
+            value.order,
+            value.element_type.cloned(),
+            value.occurrence.dupe(),
+            value.retained.cloned(),
+            value.depth,
+            value.successors().collect(),
+        ))
     }
 
     /// Borrow the actual typed depset logical depth before copying metadata.
