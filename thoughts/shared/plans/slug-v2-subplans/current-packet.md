@@ -120,8 +120,12 @@ edges in one buffer, preserving the ordered DAG and all host checks. All 1,889
 focused O3 tests pass. The pinned retry still refuses producer visits at
 27.07 s. The follow-up O3 census reaches 10,089 rows and 9,046 edges at
 27.36 s. Charged sites account for 63,396 visits and the completed local
-certificate for 2,140. Check the final backing merge against the draft's
-already indexed rows. `CrateInfo` comparison remains open.
+certificate for 2,140. Seal now matches local backing proofs against the
+existing closure index and retains each unmatched proof in its dense list.
+All 1,890 focused O3 tests pass. The pinned run clears producer admission
+and stops at the `toml` configured owner in 25.53 s. Its 40 imported arenas
+have 155,684 raw facts and the owner needs 142,709 retained facts against
+131,072. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

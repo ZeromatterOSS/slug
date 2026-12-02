@@ -47,6 +47,50 @@ fn hidden_files(
 }
 
 #[test]
+fn final_row_merge_reuses_only_the_existing_external_index() {
+    let certify = |value| {
+        PublishedValueArenaBuilder::new()
+            .files_to_run_atom(DefaultInfo::from_files(value).unwrap().into_files_to_run())
+            .unwrap()
+    };
+    let first = certify(files());
+    let separate = certify(files());
+    let body = first.retained_visits() - 2;
+    let mut producer = PublishedValueArenaBuilder::new();
+    hidden_files(&mut producer, first.clone());
+    let prior = finish(producer).unwrap();
+
+    for imported in [false, true] {
+        let mut builder = PublishedValueArenaBuilder::new();
+        if imported {
+            builder.import(prior.clone()).unwrap();
+        }
+        hidden_files(&mut builder, first.clone());
+        hidden_files(&mut builder, first.clone());
+        hidden_files(&mut builder, separate.clone());
+        let rows = builder.finish_row_backings();
+        assert_eq!(rows.files.len(), 2);
+        assert_eq!(rows.artifacts.len(), 2);
+        assert_eq!(rows.repeated_visits, body);
+        // Only the repetition summary and potentially overlapping lookups
+        // need work at seal. Unique local rows stay in their original list.
+        let needed = if imported { 5 } else { 1 };
+        while builder.charged_visits() < NODE_LIMIT - needed {
+            builder.charge_visit().unwrap();
+        }
+        let bytes = builder.charged_bytes();
+        let (reuse, paid) = builder.count_local_backing_reuse(&[], &rows, &[]).unwrap();
+        assert!(paid.is_empty());
+        assert_eq!(builder.charged_visits(), NODE_LIMIT);
+        assert_eq!(builder.charged_bytes(), bytes);
+        assert_eq!(
+            reuse.remove_from(2 * body),
+            Some(if imported { 0 } else { body }),
+        );
+    }
+}
+
+#[test]
 fn singleton_executable_reuses_the_file_payload_and_keeps_logical_equality() {
     let label = CanonicalLabel::parse("@@//pkg:file").unwrap();
     let visits = super::super::super::native::label_visits(&label) as usize;

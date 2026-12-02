@@ -96,6 +96,7 @@ struct BackingProof {
 pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
+    has_row_proofs: bool,
     pub(super) imported: SharedBackingReuse,
     pub(super) scratch_bytes: usize,
 }
@@ -189,7 +190,7 @@ impl PublishedValueArenaBuilder {
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
                 self.count_mapping_reuse(source, paid, &mut shared)?;
             }
-            self.count_row_backing_reuse(&arena.0.row_backings, true, &mut shared)?;
+            self.count_imported_rows(&arena.0.row_backings, &mut shared)?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -243,10 +244,7 @@ impl PublishedValueArenaBuilder {
             }
         }
         let source_body_paid = source_body_paid.into_boxed_slice();
-        // Row installation accounted for repetitions within this arena.
-        // Its artifacts can also share backings with an imported store or owner.
-        let include_artifacts = self.import_visits != 0 || self.owner_payload.visits != 0;
-        self.count_row_backing_reuse(row_backings, include_artifacts, &mut shared)?;
+        self.match_local_rows(row_backings, &mut shared)?;
         if self.import_visits != 0 {
             for id in name_rows {
                 self.charge_visit()?;
@@ -299,26 +297,13 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn count_row_backing_reuse(
+    fn count_imported_rows(
         &mut self,
         rows: &RowBackings,
-        include_artifacts: bool,
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        self.charge_visit()?;
-        shared.row_backing_visits = shared
-            .row_backing_visits
-            .checked_add(rows.repeated_visits)
-            .ok_or(PublishedValueError::Limit("shared row backing visits"))?;
-        let artifacts = if include_artifacts {
-            rows.artifacts.as_slice()
-        } else {
-            &[]
-        };
-        for row in rows.files.iter().chain(artifacts) {
+        self.count_repeated_rows(rows, shared)?;
+        for row in rows.files.iter().chain(&rows.artifacts) {
             self.charge_visit()?;
             self.admit_backing(
                 shared,
@@ -331,6 +316,47 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
+    fn match_local_rows(
+        &mut self,
+        rows: &RowBackings,
+        shared: &mut SharedBackingReuse,
+    ) -> Result<(), PublishedValueError> {
+        self.count_repeated_rows(rows, shared)?;
+        // The consuming seal owns a unique packed proof for each local body.
+        // Only earlier owner/import proofs can overlap this list. Its unmatched
+        // entries are already retained in the packed list for future consumers.
+        if self.retained_backings.has_row_proofs {
+            for row in rows.files.iter().chain(&rows.artifacts) {
+                self.charge_visit()?;
+                if row.body.visits != 0 {
+                    self.reuse_backing(
+                        shared,
+                        Backing::from(row),
+                        row.body.visits as usize,
+                        0,
+                        BackingRoute::Arena,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn count_repeated_rows(
+        &mut self,
+        rows: &RowBackings,
+        shared: &mut SharedBackingReuse,
+    ) -> Result<(), PublishedValueError> {
+        if !rows.is_empty() {
+            self.charge_visit()?;
+            shared.row_backing_visits = shared
+                .row_backing_visits
+                .checked_add(rows.repeated_visits)
+                .ok_or(PublishedValueError::Limit("shared row backing visits"))?;
+        }
+        Ok(())
+    }
+
     fn admit_backing(
         &mut self,
         shared: &mut SharedBackingReuse,
@@ -339,24 +365,9 @@ impl PublishedValueArenaBuilder {
         mapping_bytes: usize,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
-        if facts == 0 {
+        if facts == 0 || self.reuse_backing(shared, backing, facts, mapping_bytes, route)? {
             return Ok(());
         }
-        if let Some(prior) = self.retained_backings.seen.get_mut(&backing) {
-            if prior.visits as usize != facts {
-                return Err(PublishedValueError::Invalid("shared backing visit proof"));
-            }
-            if prior.mapping_paid {
-                shared.mapping_bytes = shared
-                    .mapping_bytes
-                    .checked_add(mapping_bytes)
-                    .ok_or(PublishedValueError::Limit("shared mapping bytes"))?;
-            } else {
-                prior.mapping_paid = mapping_bytes != 0;
-            }
-            return shared.repeat(backing, facts, route);
-        }
-
         self.charge_visit()?;
         let map = &self.retained_backings.seen;
         if map.len() == map.capacity() {
@@ -376,7 +387,34 @@ impl PublishedValueArenaBuilder {
                 mapping_paid: mapping_bytes != 0,
             },
         );
+        self.retained_backings.has_row_proofs |= matches!(backing, Backing::Row(..));
         Ok(())
+    }
+
+    fn reuse_backing(
+        &mut self,
+        shared: &mut SharedBackingReuse,
+        backing: Backing,
+        facts: usize,
+        mapping_bytes: usize,
+        route: BackingRoute,
+    ) -> Result<bool, PublishedValueError> {
+        let Some(prior) = self.retained_backings.seen.get_mut(&backing) else {
+            return Ok(false);
+        };
+        if prior.visits as usize != facts {
+            return Err(PublishedValueError::Invalid("shared backing visit proof"));
+        }
+        if prior.mapping_paid {
+            shared.mapping_bytes = shared
+                .mapping_bytes
+                .checked_add(mapping_bytes)
+                .ok_or(PublishedValueError::Limit("shared mapping bytes"))?;
+        } else {
+            prior.mapping_paid = mapping_bytes != 0;
+        }
+        shared.repeat(backing, facts, route)?;
+        Ok(true)
     }
 }
 

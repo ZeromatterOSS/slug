@@ -158,8 +158,9 @@ together and carries their full retained counts. Starlark `File` keeps its
 native artifact handle through materialization and lowering. The first Source
 File row owns each exact native allocation. Later rows address it in one hop.
 Singleton file stores share the complete body and keep their successor records.
-The builder appends dense backing records during row installation. Local seals
-merge artifact records when the closure has imports or configured owners.
+The builder appends dense backing records during row installation. Seal matches
+local file and artifact proofs against earlier owners and imports. Unmatched
+local proofs stay in the original dense list for future consumers.
 Configured targets reconstruct
 file-backed DefaultInfo from a provider view with the exact file node and
 support, the same executable and the canonical empty runfiles. Replay compares
