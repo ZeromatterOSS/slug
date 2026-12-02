@@ -157,7 +157,11 @@ word. All 661 selected O3 tests pass. The pinned replay at 25.15 s stops on
 the borrowed Args container membership check. O3 attribution (25.23 s)
 places it in `idna` action preparation. Opening the depset requests 36
 successors with 18 host visits and 16 producer visits left after 10,516
-original roots. Attribute producer work before changing traversal.
+original roots. The O3 ledger (25.38 s) accounts for all 65,520 producer
+visits, including 915 strict singleton file stores. Same-draft source File
+proofs clear the membership refusal. All 662 selected O3 tests pass. The
+pinned replay at 25.24 s exhausts 65,536 visits in BzlLoad function-owner
+admission after 375 visits of that audit. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

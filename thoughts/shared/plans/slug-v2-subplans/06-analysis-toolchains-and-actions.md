@@ -160,6 +160,9 @@ together and carries their full retained counts. Starlark `File` keeps its
 native artifact handle through materialization and lowering. The first Source
 File row owns each exact native allocation. Later rows address it in one hop.
 Singleton file stores share the complete body and keep their successor records.
+Strict file-store capture can reuse the source File proof from its exact
+same-draft anchor. The store certificate carries the direct and replayed facts,
+and admission still pays each label, reference and enclosing depth.
 The builder appends dense backing records during row installation. Seal matches
 local file and artifact proofs against earlier owners and imports. Unmatched
 local proofs stay in the original dense list for future consumers.

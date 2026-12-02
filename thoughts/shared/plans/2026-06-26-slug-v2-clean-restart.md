@@ -74,9 +74,10 @@ the final backing merge clear the preceding pinned producer refusal. Packed
 depset successors and exact root edges admit the `toml` owner at 127,188
 retained facts. A shared source target file proof clears its producer gate.
 Guarded canonical configuration bytes clear the import byte gate. Inline local
-edge ranges admit `icu_provider`. Packing the local backing moves the pinned
-refusal from `icu_properties` owner admission to the borrowed Args container
-membership check. `CrateInfo` parity remains open.
+edge ranges admit `icu_provider`. Packing the local backing admits
+`icu_properties`. Same-draft source File proofs clear the `idna` Args
+membership refusal. The pinned replay now exhausts producer work in BzlLoad
+function-owner admission. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

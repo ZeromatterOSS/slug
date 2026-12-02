@@ -254,7 +254,11 @@ impl PublishedValueArenaBuilder {
             return Ok(());
         }
 
-        let before = (self.owner_nodes, self.owner_edges, self.direct_visits());
+        let before = (
+            self.owner_nodes,
+            self.owner_edges,
+            self.native_audit_facts(),
+        );
         let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let audited = audit(self);
         let observed = self.maximum_depth;
@@ -265,7 +269,7 @@ impl PublishedValueArenaBuilder {
         let shape = DepsetStorageCharge {
             nodes: self.owner_nodes - before.0,
             edges: self.owner_edges - before.1,
-            visits: self.direct_visits() - before.2,
+            visits: self.native_audit_facts() - before.2,
             // The first audit has paid for the immutable store and its leaves.
             // The guard keeps that allocation live in this draft. Callers
             // account for their enclosing wrappers separately.
@@ -337,6 +341,36 @@ mod tests {
             Vec::new(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn strict_file_store_reuses_only_a_local_exact_source_anchor() {
+        let label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:source").unwrap();
+        let source = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
+        let make = |file| AnalysisDepset::new(DepsetOrder::Default, vec![file], vec![]).unwrap();
+        let shared = make(source.clone());
+        let distinct = make(AnalysisValue::artifact(AnalysisArtifact::Source(label)));
+
+        let audit = |anchor: bool, files: &AnalysisDepset| {
+            let mut b = PublishedValueArenaBuilder::new();
+            if anchor {
+                let row = b.reserve().unwrap();
+                b.set_source_artifact(row, &source).unwrap();
+            }
+            let before = b.local_shape();
+            let atom = b.depset_atom_borrowed(files).unwrap();
+            let after = b.local_shape();
+            (
+                atom.retained_visits(),
+                atom.ordinary_depth(),
+                after.edges - before.edges,
+                after.visits - before.visits,
+            )
+        };
+        let (facts, depth, edges, work) = audit(false, &shared);
+        assert_eq!(audit(true, &shared), (facts, depth, edges, work - 4));
+        assert_eq!(audit(true, &distinct), (facts, depth, edges, work + 1));
+        assert_eq!(shared.file_body_visits(), distinct.file_body_visits());
     }
 
     #[test]

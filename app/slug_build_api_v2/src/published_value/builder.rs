@@ -103,6 +103,9 @@ impl PublishedValueArenaBuilder {
     fn direct_visits(&self) -> usize {
         self.visits - self.closure_walk_visits
     }
+    fn native_audit_facts(&self) -> usize {
+        self.direct_visits() + self.strict_replayed_visits.unwrap_or_default()
+    }
     fn checked_cached_visits(&self) -> Option<usize> {
         retained_fact_refusal::checked_cached_total(
             self.cached_import_visits(),
@@ -746,10 +749,9 @@ impl PublishedValueArenaBuilder {
             // embedded; admit it before the owned move or borrowed clone.
             self.charge_bytes(std::mem::size_of::<NativeCertificate>())?;
             audit(self)?;
-            let direct = self.direct_visits() - before;
-            direct
-                .checked_add(self.strict_replayed_visits.unwrap())
-                .filter(|visits| *visits <= NODE_LIMIT)
+            let facts = self.native_audit_facts() - before;
+            (facts <= NODE_LIMIT)
+                .then_some(facts)
                 .ok_or(PublishedValueError::Limit("native certificate visits"))
         })();
         self.strict_replayed_visits = prior_replayed_visits;

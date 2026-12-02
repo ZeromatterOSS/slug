@@ -470,7 +470,10 @@ fn files(
                 closed = closed
                     && v.original_origin().is_none()
                     && matches!(v.kind(), AnalysisValueKind::Artifact(_));
-                audit(b, v, depth)
+                if !b.reuse_checked_source_file(v, depth)? {
+                    audit(b, v, depth)?;
+                }
+                Ok(())
             })
         })?;
         Ok(closed)

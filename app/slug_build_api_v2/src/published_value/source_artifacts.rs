@@ -6,6 +6,39 @@ use super::*;
 use crate::AnalysisValue;
 
 impl PublishedValueArenaBuilder {
+    pub(in crate::published_value) fn reuse_checked_source_file(
+        &mut self,
+        value: &AnalysisValue,
+        depth: usize,
+    ) -> Result<bool, PublishedValueError> {
+        if self.strict_replayed_visits.is_none() || self.source_artifact_rows.is_empty() {
+            return Ok(false);
+        }
+        let Some((key, label)) = value.source_artifact_backing() else {
+            return Ok(false);
+        };
+        self.charge_closure_visit()?;
+        let Some(&id) = self.source_artifact_rows.get(&key) else {
+            return Ok(false);
+        };
+        let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
+            value: anchor,
+            body_facts,
+        })) = self.node(id)?
+        else {
+            return Err(PublishedValueError::Invalid("source file proof anchor"));
+        };
+        if anchor.source_artifact_backing().map(|(key, _)| key) != Some(key) {
+            return Err(PublishedValueError::Invalid("source file proof guard"));
+        }
+        let body_facts = usize::from(*body_facts);
+        self.observe_depth(depth)?;
+        self.charge_bytes(size_of::<AnalysisValue>())?;
+        super::super::native::charge_label_storage(self, label)?;
+        self.record_strict_native_visits(body_facts)?;
+        Ok(true)
+    }
+
     pub fn set_source_artifact(
         &mut self,
         id: PublishedNodeId,
