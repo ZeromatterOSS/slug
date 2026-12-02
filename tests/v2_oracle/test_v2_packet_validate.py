@@ -149,12 +149,27 @@ class PacketValidateTest(unittest.TestCase):
         self.fixture("first")
         self.fixture("second")
         self.binary()
-        with mock.patch.object(
-            packet_validate.subprocess,
-            "run",
-            side_effect=[self.completed(), self.completed(1), self.completed()],
-        ) as run:
+        caller_entries = set(self.root.iterdir())
+
+        def run_child(
+            argv: list[str], *, env: dict[str, str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[object]:
+            scratch = Path(env["TMPDIR"])
+            self.assertEqual(str(scratch), env["TEST_TMPDIR"])
+            if argv[0] == "cargo":
+                (scratch / "compiler-scratch").mkdir()
+                return self.completed()
+            self.assertEqual(Path(argv[argv.index("--run-root") + 1]), scratch)
+            self.assertTrue((scratch / "compiler-scratch").is_dir())
+            (scratch / f"fixture-scratch-{argv[-1]}").mkdir()
+            return self.completed(int(argv[-1] == "first"))
+
+        with (
+            mock.patch.dict(os.environ, {"TEST_TMPDIR": str(self.root)}),
+            mock.patch.object(packet_validate.subprocess, "run", side_effect=run_child) as run,
+        ):
             result = packet_validate.main(["--fixture", "first", "--fixture", "second"])
+        self.assertEqual(caller_entries, set(self.root.iterdir()))
         self.assertEqual(1, result)
         self.assertEqual(3, run.call_count)
         self.assertEqual("second", run.call_args_list[-1].args[0][-1])

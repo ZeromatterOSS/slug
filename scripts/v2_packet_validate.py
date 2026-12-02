@@ -108,14 +108,12 @@ def _packet_lock() -> Iterator[None]:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def _build_slug() -> bool:
-    env = os.environ.copy()
-    env["CARGO_BUILD_JOBS"] = "1"
+def _build_slug(env: dict[str, str]) -> bool:
     try:
         completed = subprocess.run(
             ["cargo", "build", "-p", "slug_cli_v2"],
             cwd=REPO_ROOT,
-            env=env,
+            env={**env, "CARGO_BUILD_JOBS": "1"},
             check=False,
         )
     except OSError:
@@ -129,7 +127,9 @@ def _daemon_markers(run_root: Path) -> list[Path]:
     )
 
 
-def _run_fixture(fixture: Fixture, slug: Path, run_root: Path, timeout: int) -> int | None:
+def _run_fixture(
+    fixture: Fixture, slug: Path, run_root: Path, timeout: int, env: dict[str, str]
+) -> int | None:
     try:
         return subprocess.run(
             [
@@ -150,6 +150,7 @@ def _run_fixture(fixture: Fixture, slug: Path, run_root: Path, timeout: int) -> 
                 fixture.name,
             ],
             cwd=REPO_ROOT,
+            env=env,
             check=False,
         ).returncode
     except OSError:
@@ -167,13 +168,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with _packet_lock(), tempfile.TemporaryDirectory(prefix="sv2-") as scratch:
             run_root = Path(scratch)
+            child_env = {**os.environ, "TMPDIR": scratch, "TEST_TMPDIR": scratch}
             daemon_path_failures = _validate_daemon_socket_paths(selected, run_root)
             if daemon_path_failures:
                 for failure in daemon_path_failures:
                     print(failure, file=sys.stderr)
                 print(f"result: failed ({len(daemon_path_failures)} failure(s))")
                 return 1
-            if not _build_slug():
+            if not _build_slug(child_env):
                 print("Slug build failed", file=sys.stderr)
                 return 1
             slug = _slug_binary()
@@ -183,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
 
             failures: list[str] = []
             for fixture in selected:
-                exit_code = _run_fixture(fixture, slug, run_root, args.timeout)
+                exit_code = _run_fixture(fixture, slug, run_root, args.timeout, child_env)
                 if exit_code is None:
                     failures.append(f"{fixture.name}: oracle could not start")
                 elif exit_code != 0:

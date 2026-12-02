@@ -168,10 +168,11 @@ Use fresh-root Bazel replays only for state/non-hermetic behavior. Format change
 Rust and always run `git diff --check`.
 
 Reuse the active checkout and one shared Cargo target cache. Keep run scratch
-out of the workspace. Put fresh lanes and `TEST_TMPDIR` under one scoped
-temporary root. Shut down lane daemons and remove the root on exit, failure,
-and interrupt. Keep only the bounded receipt. Check free space and verify the
-root is gone before starting another trial.
+out of the workspace. Use one scoped temporary root for fresh lanes, `TMPDIR`,
+and `TEST_TMPDIR`. Use `CARGO_INCREMENTAL=0` for shared O3 validation builds to
+avoid accumulating compiler scratch. Shut down lane daemons and remove the
+root on exit, failure, and interrupt. Check free space and verify cleanup before
+starting another trial. Keep only the bounded receipt.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan
