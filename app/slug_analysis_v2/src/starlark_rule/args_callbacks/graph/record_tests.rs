@@ -209,8 +209,8 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     };
     let edges = arena.edges(*range).unwrap();
     assert_eq!(edges.len(), 3);
-    assert_eq!(edges[0], edges[1]);
-    assert_ne!(edges[0], edges[2]);
+    assert_eq!(edges.get(0), edges.get(1));
+    assert_ne!(edges.get(0), edges.get(2));
     let cycle = module.get("cycle").unwrap();
     let mut b = PublicationBuilder::new(&module);
     let id = b.add_value(cycle, &mut lowerer).unwrap();

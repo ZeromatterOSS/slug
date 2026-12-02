@@ -18,7 +18,7 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
             .unwrap();
         let original = binding(&b, 1);
         let arena = b.seal(original).unwrap();
-        assert_eq!(&*arena.edges(range).unwrap(), &edges);
+        assert!(arena.edges(range).unwrap().iter().eq(edges));
         (arena, row)
     };
     let (inline, first) = make(true);
@@ -29,7 +29,7 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
             .unwrap()
             .publication_eq(&stored.value(second).unwrap())
     );
-    assert!(inline.0.edges.is_empty());
+    assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.is_empty()));
     assert_eq!(inline.shape().edges, 4);
     assert_eq!(stored.shape().edges - inline.shape().edges, 4);
     assert_eq!(stored.shape().visits - inline.shape().visits, 4);
@@ -41,6 +41,56 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
     let wide = b.compact_edges(&[local; 5]).unwrap();
     assert_eq!(wide.inline_len(), 0);
     assert_eq!(b.edges.len(), 5);
+}
+
+#[test]
+fn packed_backing_preserves_ranges_across_word_boundaries() {
+    let build = |pack: bool| {
+        let mut b = PublishedValueArenaBuilder::new();
+        let first = PublishedEdge::Local(cell(&mut b));
+        let second = PublishedEdge::Local(cell(&mut b));
+        b.append_edges(&[second; 3]).unwrap();
+        let edges = [first, second, first, first, second, second, first];
+        let range = if pack {
+            b.compact_edges(&edges)
+        } else {
+            b.append_edges(&edges)
+        }
+        .unwrap();
+        let root = b.reserve().unwrap();
+        b.set_node(root, PublishedNode::List(range)).unwrap();
+        b.set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let origins = binding(&b, 1);
+        let arena = b.seal(origins).unwrap();
+        let view = arena.edges(range).unwrap();
+        assert!(view.iter().eq(edges));
+        assert!(view.iter().rev().eq(edges.into_iter().rev()));
+        assert_eq!(view.get(edges.len()), None);
+        (arena, root, range)
+    };
+    let (packed, packed_root, packed_range) = build(true);
+    let (stored, stored_root, stored_range) = build(false);
+    let ArenaEdges::Local(words) = &packed.0.edges else {
+        panic!("packed backing");
+    };
+    assert_eq!((words.len, words.words.len()), (10, 3));
+    assert_eq!(packed.shape().edges, stored.shape().edges);
+    assert_eq!(stored.shape().visits - packed.shape().visits, 7);
+    assert_eq!(
+        stored.shape().bytes - packed.shape().bytes,
+        10 * std::mem::size_of::<PublishedEdge>() - 3 * std::mem::size_of::<u64>()
+    );
+    assert_eq!(
+        packed.edges(packed_range).unwrap(),
+        stored.edges(stored_range).unwrap()
+    );
+    assert!(
+        packed
+            .value(packed_root)
+            .unwrap()
+            .publication_eq(&stored.value(stored_root).unwrap())
+    );
 }
 
 #[test]
@@ -89,7 +139,10 @@ fn invalid_unused_edges_never_commit_and_growth_preserves_original_domains() {
     cell(&mut b);
     b.append_edges(&[valid]).unwrap();
     let arena = seal(b);
-    assert_eq!(arena.0.edges.as_ref(), &[valid, imported, valid]);
+    let ArenaEdges::Stored(edges) = &arena.0.edges else {
+        panic!("mixed backing");
+    };
+    assert_eq!(edges.as_ref(), &[valid, imported, valid]);
     assert!(Arc::ptr_eq(&arena.imports()[import.index()].0, &prior.0));
     drop((prior, foreign));
     assert!(weak.upgrade().is_some());

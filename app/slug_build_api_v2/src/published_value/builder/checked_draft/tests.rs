@@ -82,11 +82,12 @@ fn real_unused_backing_crosses_raw_work_limit_and_seals_with_every_fact() {
     assert_eq!(arena.shape().edges, NODE_LIMIT);
     assert_eq!(arena.shape().depth, 0);
     assert!(arena.shape().bytes < 64 * 1024 * 1024);
-    assert_eq!(arena.0.edges.len(), NODE_LIMIT);
+    let ArenaEdges::Stored(edges) = &arena.0.edges else {
+        panic!("explicit appended backing");
+    };
+    assert_eq!(edges.len(), NODE_LIMIT);
     assert!(
-        arena
-            .0
-            .edges
+        edges
             .iter()
             .all(|e| *e == PublishedEdge::Local(PublishedNodeId::new(0).unwrap()))
     );

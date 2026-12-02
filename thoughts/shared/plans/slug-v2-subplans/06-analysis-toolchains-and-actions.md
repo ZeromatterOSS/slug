@@ -188,6 +188,10 @@ Ordinary ranges with up to four local destinations store the IDs in their
 eight-byte row descriptor when each ordinal fits. Larger or imported ranges
 use the backing array. Every use pays the logical edge count and checks its
 destinations. The retained certificate counts the actual backing records.
+The sealed local-only edge backing packs four 16-bit node ordinals per word.
+Ranges keep their exact offsets and decode in order without allocation. Seal
+keeps the full logical edge count and charges packing work and both arrays
+while they coexist. Mixed local and imported arrays keep their full records.
 Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

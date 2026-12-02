@@ -492,7 +492,7 @@ impl PublishedFileDefault {
 
     pub(super) fn files_in(self, arena: &PublishedValueArena) -> Option<&FilesToRunProvider> {
         let fields = Self::files_field(arena.node(self.0).ok()?)?;
-        let PublishedEdge::Local(files) = *arena.edges(fields).ok()?.get(3)? else {
+        let PublishedEdge::Local(files) = arena.edges(fields).ok()?.get(3)? else {
             return None;
         };
         Self::files_node(arena.node(files).ok()?)

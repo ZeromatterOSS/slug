@@ -1,6 +1,7 @@
 use allocative::Allocative;
 use dupe::Dupe;
 
+use super::PublishedEdges;
 use super::PublishedValueError;
 
 macro_rules! id {
@@ -77,55 +78,28 @@ impl PublishedEdgeRange {
         if len <= Self::INLINE_MAX { len } else { 0 }
     }
 
-    pub(super) fn resolve(self, stored: &[PublishedEdge]) -> Option<PublishedEdges<'_>> {
+    pub(super) fn inline(self) -> Option<PublishedEdges<'static>> {
         let len = self.inline_len();
-        if len != 0 {
-            let bits = u64::from(self.start) | (u64::from(self.len) << 32);
-            let edges = std::array::from_fn(|index| {
-                let node =
-                    (bits >> (index as u32 * Self::INLINE_NODE_BITS)) & Self::INLINE_NODE_MASK;
-                PublishedEdge::Local(PublishedNodeId(node as u32))
-            });
-            return Some(PublishedEdges(EdgeStorage::Inline { edges, len }));
-        }
+        let bits = u64::from(self.start) | (u64::from(self.len) << 32);
+        (len != 0).then(|| PublishedEdges::inline(bits, len))
+    }
+
+    pub(super) fn inline_node(bits: u64, index: usize) -> PublishedNodeId {
+        let node = (bits >> (index as u32 * Self::INLINE_NODE_BITS)) & Self::INLINE_NODE_MASK;
+        PublishedNodeId(node as u32)
+    }
+
+    pub(super) fn bounds(self) -> Option<std::ops::Range<usize>> {
         let start = self.start as usize;
-        let end = start.checked_add(self.len as usize)?;
-        stored
-            .get(start..end)
-            .map(|edges| PublishedEdges(EdgeStorage::Stored(edges)))
+        Some(start..start.checked_add(self.len as usize)?)
+    }
+
+    pub(super) fn resolve(self, stored: &[PublishedEdge]) -> Option<PublishedEdges<'_>> {
+        if let Some(inline) = self.inline() {
+            return Some(inline);
+        }
+        Some(PublishedEdges::stored(stored.get(self.bounds()?)?))
     }
 }
 
 const _: () = assert!(super::EDGE_LIMIT < (1 << PublishedEdgeRange::INLINE_LENGTH_SHIFT));
-
-/// A range of edges borrowed from arena storage or decoded into a fixed array.
-#[derive(Debug)]
-pub struct PublishedEdges<'a>(EdgeStorage<'a>);
-
-#[derive(Debug)]
-enum EdgeStorage<'a> {
-    Stored(&'a [PublishedEdge]),
-    Inline {
-        edges: [PublishedEdge; PublishedEdgeRange::INLINE_MAX],
-        len: usize,
-    },
-}
-
-impl PartialEq for PublishedEdges<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        **self == **other
-    }
-}
-
-impl Eq for PublishedEdges<'_> {}
-
-impl std::ops::Deref for PublishedEdges<'_> {
-    type Target = [PublishedEdge];
-
-    fn deref(&self) -> &Self::Target {
-        match &self.0 {
-            EdgeStorage::Stored(edges) => edges,
-            EdgeStorage::Inline { edges, len } => &edges[..*len],
-        }
-    }
-}

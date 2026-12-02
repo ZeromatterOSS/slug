@@ -149,9 +149,9 @@ impl Draft<'_> {
             .ok_or(PublishedValueError::Invalid("retained range"))?;
         // Stored array entries are counted by the backing pass. Inline
         // destinations live in the row record and still need valid node IDs.
-        for edge in &edges[..range.inline_len()] {
+        for edge in edges.iter().take(range.inline_len()) {
             meter.work()?;
-            self.check_edge(*edge)?;
+            self.check_edge(edge)?;
         }
         Ok(())
     }

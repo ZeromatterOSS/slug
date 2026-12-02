@@ -270,8 +270,8 @@ mod tests {
         let (c, _) = struct_fields(ids[2]);
         assert!(Arc::ptr_eq(a, b));
         assert!(!Arc::ptr_eq(a, c));
-        assert_eq!(&*av, &[first, second]);
-        assert_eq!(&*bv, &[second, first]);
+        assert!(av.iter().eq([first, second]));
+        assert!(bv.iter().eq([second, first]));
         assert!(arena.original_slot(ids[0]) != arena.original_slot(ids[1]));
     }
 

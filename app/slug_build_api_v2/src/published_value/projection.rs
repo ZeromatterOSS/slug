@@ -109,7 +109,7 @@ pub(super) fn visit_edges(
                     PublishedVariableSeed::Value(e) => f(*e)?,
                     PublishedVariableSeed::Sequence(r) => {
                         for e in range(edges, *r)?.iter() {
-                            f(*e)?;
+                            f(e)?;
                         }
                     }
                     _ => {}
@@ -120,7 +120,7 @@ pub(super) fn visit_edges(
     }
     for r in ranges.into_iter().flatten() {
         for e in range(edges, r)?.iter() {
-            f(*e)?;
+            f(e)?;
         }
     }
     Ok(())
@@ -323,9 +323,10 @@ pub(crate) fn validate_value(
             if e.len() != a.len() * 2 {
                 return Err(PublishedValueError::Invalid("dict projection"));
             }
-            for ((k, v), pair) in a.iter().zip(e.chunks_exact(2)) {
-                child(k, origin, pair[0])?;
-                child(v, origin, pair[1])?;
+            let mut edges = e.iter();
+            for (k, v) in a {
+                child(k, origin, edges.next().unwrap())?;
+                child(v, origin, edges.next().unwrap())?;
             }
             Ok(())
         }
@@ -338,7 +339,7 @@ pub(crate) fn validate_value(
                 let value = a
                     .get(name.as_str())
                     .ok_or(PublishedValueError::Invalid("struct field"))?;
-                child(value, origin, *edge)?;
+                child(value, origin, edge)?;
             }
             Ok(())
         }
@@ -464,7 +465,7 @@ fn children(
         return Err(PublishedValueError::Invalid("projection children"));
     }
     for (v, e) in values.iter().zip(edges.iter()) {
-        child(v, parent, *e)?;
+        child(v, parent, e)?;
     }
     Ok(())
 }
@@ -489,7 +490,7 @@ pub(crate) fn validate_provider(
         if name != expected {
             return Err(PublishedValueError::Invalid("provider field"));
         }
-        child(value, origin, *edge)?;
+        child(value, origin, edge)?;
     }
     match (p.files_to_run(), &row.files_to_run) {
         (None, None) => Ok(()),

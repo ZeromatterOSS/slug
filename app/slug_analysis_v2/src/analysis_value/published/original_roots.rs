@@ -242,7 +242,7 @@ fn visit_children<'v>(
                     .into());
             }
             charge(edges.len(), 0)?;
-            for (&edge, &child) in edges.iter().zip(children) {
+            for (edge, &child) in edges.iter().zip(children) {
                 visit(edge, child)?;
             }
         }
@@ -261,7 +261,12 @@ fn visit_children<'v>(
                     .names
                     .binary_search_by(|field| field.as_str().cmp(name))
                     .map_err(|_| "original provider field changed during freeze".to_owned())?;
-                visit(edges[index], child)
+                visit(
+                    edges
+                        .get(index)
+                        .ok_or_else(|| "original provider edge missing".to_owned())?,
+                    child,
+                )
             })?;
         }
         PublishedNode::ConfiguredTarget { providers, .. } => {

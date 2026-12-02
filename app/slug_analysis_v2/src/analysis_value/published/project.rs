@@ -232,7 +232,7 @@ impl Projector {
             .edges(range)
             .map_err(err)?
             .iter()
-            .map(|edge| self.edge(parent, *edge))
+            .map(|edge| self.edge(parent, edge))
             .collect()
     }
 }

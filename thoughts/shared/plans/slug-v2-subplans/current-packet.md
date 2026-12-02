@@ -152,7 +152,10 @@ at 25.32 s. Its configured owner needs 141,501 facts against 131,072, with
 36,299 rows and 21,957 ordinary edges in 43 imported arenas. `CrateInfo`
 comparison remains open. The O3 census (25.40 s) identifies all 21,957 as
 local across 1,487 ranges. Candidate inline patterns cover 1,168 edges and
-identical ranges cover 868. Pack the shared local backing in fixed words.
+identical ranges cover 868. The sealed backing now packs four local IDs per
+word. All 661 selected O3 tests pass. The pinned replay at 25.15 s stops on
+the borrowed Args container membership check. Identify the capture and its
+remaining host work before changing the traversal.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

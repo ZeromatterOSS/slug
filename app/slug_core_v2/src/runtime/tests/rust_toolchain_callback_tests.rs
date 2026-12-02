@@ -380,7 +380,14 @@ fn capture(result: &ConfiguredNodeResult, name: &str) -> PublishedValueRef {
         .expect("actual source capture");
     let cell = original
         .arena()
-        .resolve(original.arena().edges(function.captures).unwrap()[position])
+        .resolve(
+            original
+                .arena()
+                .edges(function.captures)
+                .unwrap()
+                .get(position)
+                .unwrap(),
+        )
         .unwrap();
     let PublishedNode::Cell {
         contents: Some(edge),

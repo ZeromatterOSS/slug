@@ -57,7 +57,7 @@ fn captured_sets_preserve_order_type_and_shared_occurrence_bijection() {
     };
     let child = a
         .arena()
-        .resolve(a.arena().edges(*range).unwrap()[0])
+        .resolve(a.arena().edges(*range).unwrap().get(0).unwrap())
         .unwrap();
     assert_eq!(child.value_type(), AnalysisValueType::Set);
     assert_eq!(child.value_type().as_str(), "set");

@@ -135,7 +135,7 @@ fn captures(function: &PublishedValueRef) -> Vec<PublishedValueRef> {
         .unwrap()
         .iter()
         .map(|edge| {
-            let cell = function.arena().resolve(*edge).unwrap();
+            let cell = function.arena().resolve(edge).unwrap();
             let PublishedNode::Cell {
                 contents: Some(contents),
             } = cell.node()

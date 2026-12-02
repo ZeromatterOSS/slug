@@ -10,6 +10,7 @@ use crate::AnalysisValueType;
 use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
+mod edge_backing;
 mod equality;
 mod ids;
 mod leaf;
@@ -19,6 +20,7 @@ pub(crate) mod projection;
 mod rows;
 mod runfiles;
 mod shared_input;
+#[doc(hidden)]
 pub use builder::PublicationByteContext;
 pub use builder::PublicationByteRefusal;
 pub use builder::PublicationClosureCensus;
@@ -42,6 +44,8 @@ pub use builder::PublicationSourcePreparation;
 #[doc(hidden)]
 pub use builder::AuditedOwnerBackings;
 pub use builder::PublishedValueArenaBuilder;
+use edge_backing::ArenaEdges;
+pub use edge_backing::PublishedEdges;
 pub use ids::*;
 pub use leaf::PublishedLeaf;
 pub use owner::*;
@@ -143,7 +147,7 @@ pub struct PublicationShape {
 #[derive(Debug, Allocative)]
 struct PublishedValueArenaData {
     rows: Box<[PublishedNode]>,
-    edges: Box<[PublishedEdge]>,
+    edges: ArenaEdges,
     depset_inputs: Vec<PublishedDepsetInput>,
     imports: Arc<[PublishedValueArena]>,
     owners: Arc<[FunctionEvaluationOwner]>,
@@ -215,8 +219,9 @@ impl PublishedValueArena {
         &self,
         range: PublishedEdgeRange,
     ) -> Result<PublishedEdges<'_>, PublishedValueError> {
-        range
-            .resolve(&self.0.edges)
+        self.0
+            .edges
+            .resolve(range)
             .ok_or(PublishedValueError::Invalid("edge range"))
     }
     pub fn depset_inputs(

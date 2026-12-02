@@ -1,3 +1,5 @@
+use super::edge_backing::LOCAL_EDGES_PER_WORD;
+use super::edge_backing::LocalEdgeWords;
 use super::rows::NativeCertificate;
 use super::*;
 use crate::AnalysisValue;
@@ -18,6 +20,8 @@ pub struct PublishedValueArenaBuilder {
     row_facts: retained_facts::DraftRows,
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     edges: Vec<PublishedEdge>,
+    pack_edge_backing: bool,
+    has_imported_backing_edges: bool,
     depset_inputs: Vec<PublishedDepsetInput>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
@@ -162,7 +166,7 @@ impl PublishedValueArenaBuilder {
 
     fn file_default_view(&self, default: PublishedFileDefault) -> Option<&FilesToRunProvider> {
         let fields = PublishedFileDefault::files_field(self.node(default.0).ok()?)?;
-        let PublishedEdge::Local(files) = *projection::range(&self.edges, fields).ok()?.get(3)?
+        let PublishedEdge::Local(files) = projection::range(&self.edges, fields).ok()?.get(3)?
         else {
             return None;
         };
@@ -341,7 +345,9 @@ impl PublishedValueArenaBuilder {
         edges: &[PublishedEdge],
     ) -> Result<PublishedEdgeRange, PublishedValueError> {
         let Some(packed) = PublishedEdgeRange::pack_local(edges) else {
-            return self.append_edges(edges);
+            let range = self.append_edges(edges)?;
+            self.pack_edge_backing |= edges.len() > 1;
+            return Ok(range);
         };
         self.check_inline_edge_capacity(edges.len())?;
         for edge in edges {
@@ -369,8 +375,10 @@ impl PublishedValueArenaBuilder {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("edges"));
         }
+        let mut imported = false;
         for edge in edges {
             self.check_edge(*edge)?;
+            imported |= matches!(edge, PublishedEdge::Imported { .. });
         }
         self.charge_bytes(
             edges
@@ -383,7 +391,43 @@ impl PublishedValueArenaBuilder {
             len: edges.len() as u32,
         };
         self.edges.extend_from_slice(edges);
+        self.has_imported_backing_edges |= imported;
         Ok(range)
+    }
+
+    fn pack_local_edge_backing(&mut self) -> Result<Option<LocalEdgeWords>, PublishedValueError> {
+        if !self.pack_edge_backing || self.has_imported_backing_edges {
+            return Ok(None);
+        }
+        let len = self.edges.len();
+        let records = len.div_ceil(LOCAL_EDGES_PER_WORD);
+        let bytes = records * std::mem::size_of::<u64>();
+        if records >= len
+            || records > NODE_LIMIT - self.charged_visits()
+            || bytes > BYTE_LIMIT - self.bytes
+        {
+            return Ok(None);
+        }
+        // Both arrays remain covered by the live ledger until validation ends.
+        self.charge_bytes(bytes)?;
+        let mut words = Vec::with_capacity(records);
+        for start in (0..len).step_by(LOCAL_EDGES_PER_WORD) {
+            self.charge_visit()?;
+            let end = (start + LOCAL_EDGES_PER_WORD).min(len);
+            let mut word = 0u64;
+            for (lane, edge) in self.edges[start..end].iter().enumerate() {
+                let PublishedEdge::Local(node) = edge else {
+                    return Err(PublishedValueError::Invalid("local edge backing"));
+                };
+                word |= u64::from(node.0) << (lane as u32 * u16::BITS);
+            }
+            words.push(word);
+        }
+        self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
+        Ok(Some(LocalEdgeWords {
+            words: words.into_boxed_slice(),
+            len,
+        }))
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
@@ -811,11 +855,18 @@ impl PublishedValueArenaBuilder {
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
         let slot_count = self.slots.len();
         let original_slots = self.finish_original_slots(originals.root_count())?;
+        // Ordinary publication work has been paid. If the optional conversion
+        // cannot fit the remaining work or peak bytes, retain the checked array.
+        let packed_edges = self.pack_local_edge_backing()?;
+        let replaced_edge_records = packed_edges
+            .as_ref()
+            .map_or(0, |edges| edges.len - edges.words.len());
         // Count the stored mapping records and interned name bodies. The
         // Physical original roots, rows and imports remain fully accounted for.
         let local_facts = retained_facts::LocalRetainedFacts {
             total: local_facts.total
                 - (slot_count - original_slots.record_count())
+                - replaced_edge_records
                 - self.name_tables.repeated_records,
             ..local_facts
         };
@@ -874,12 +925,19 @@ impl PublishedValueArenaBuilder {
         drop(self.owner_file_stores);
         drop(self.configuration_backings);
         drop(self.source_artifact_rows);
+        let edges = match packed_edges {
+            Some(packed) => {
+                drop(self.edges);
+                ArenaEdges::Local(packed)
+            }
+            None => ArenaEdges::Stored(self.edges.into_boxed_slice()),
+        };
         Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
             shape: complete_shape,
             local_shape: intrinsic_shape,
             owners: self.owner_roots.into(),
             rows,
-            edges: self.edges.into_boxed_slice(),
+            edges,
             depset_inputs: self.depset_inputs,
             imports: self.imports.into(),
             originals,
