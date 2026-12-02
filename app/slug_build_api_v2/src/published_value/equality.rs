@@ -55,7 +55,9 @@ fn range(
     w: &mut Vec<(PublishedValueRef, PublishedValueRef)>,
 ) -> bool {
     match (l.arena().edges(le), r.arena().edges(re)) {
-        (Ok(a), Ok(b)) if a.len() == b.len() => a.iter().zip(b).all(|(a, b)| edge(l, *a, r, *b, w)),
+        (Ok(a), Ok(b)) if a.len() == b.len() => {
+            a.iter().zip(b.iter()).all(|(a, b)| edge(l, *a, r, *b, w))
+        }
         _ => false,
     }
 }

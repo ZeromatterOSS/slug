@@ -125,6 +125,9 @@ pub(super) struct Draft<'a> {
 impl Draft<'_> {
     fn edge(&self, edge: PublishedEdge, meter: &mut Meter<'_>) -> Result<(), PublishedValueError> {
         meter.record()?;
+        self.check_edge(edge)
+    }
+    fn check_edge(&self, edge: PublishedEdge) -> Result<(), PublishedValueError> {
         match edge {
             PublishedEdge::Local(id) if id.index() < self.rows.len() => Ok(()),
             PublishedEdge::Imported { arena, node } => self
@@ -136,12 +139,19 @@ impl Draft<'_> {
             _ => Err(PublishedValueError::Invalid("retained edge")),
         }
     }
-    fn range(&self, range: PublishedEdgeRange) -> Result<(), PublishedValueError> {
-        let end = (range.start as usize)
-            .checked_add(range.len as usize)
+    fn range(
+        &self,
+        range: PublishedEdgeRange,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), PublishedValueError> {
+        let edges = range
+            .resolve(self.edges)
             .ok_or(PublishedValueError::Invalid("retained range"))?;
-        if end > self.edges.len() {
-            return Err(PublishedValueError::Invalid("retained range"));
+        // Stored array entries are counted by the backing pass. Inline
+        // destinations live in the row record and still need valid node IDs.
+        for edge in &edges[..range.inline_len()] {
+            meter.work()?;
+            self.check_edge(*edge)?;
         }
         Ok(())
     }

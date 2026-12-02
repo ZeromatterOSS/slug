@@ -31,14 +31,8 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
 pub(super) fn range<'a>(
     edges: &'a [PublishedEdge],
     r: PublishedEdgeRange,
-) -> Result<&'a [PublishedEdge], PublishedValueError> {
-    edges
-        .get(
-            r.start as usize
-                ..(r.start as usize)
-                    .checked_add(r.len as usize)
-                    .ok_or(PublishedValueError::Invalid("range"))?,
-        )
+) -> Result<PublishedEdges<'a>, PublishedValueError> {
+    r.resolve(edges)
         .ok_or(PublishedValueError::Invalid("range"))
 }
 pub(super) fn visit_edges(
@@ -114,7 +108,7 @@ pub(super) fn visit_edges(
                 match seed {
                     PublishedVariableSeed::Value(e) => f(*e)?,
                     PublishedVariableSeed::Sequence(r) => {
-                        for e in range(edges, *r)? {
+                        for e in range(edges, *r)?.iter() {
                             f(*e)?;
                         }
                     }
@@ -125,7 +119,7 @@ pub(super) fn visit_edges(
         _ => {}
     }
     for r in ranges.into_iter().flatten() {
-        for e in range(edges, r)? {
+        for e in range(edges, r)?.iter() {
             f(*e)?;
         }
     }
@@ -340,7 +334,7 @@ pub(crate) fn validate_value(
             if a.len() != names.len() {
                 return Err(PublishedValueError::Invalid("struct projection"));
             }
-            for (name, edge) in names.iter().zip(e) {
+            for (name, edge) in names.iter().zip(e.iter()) {
                 let value = a
                     .get(name.as_str())
                     .ok_or(PublishedValueError::Invalid("struct field"))?;
@@ -469,7 +463,7 @@ fn children(
     if values.len() != edges.len() {
         return Err(PublishedValueError::Invalid("projection children"));
     }
-    for (v, e) in values.iter().zip(edges) {
+    for (v, e) in values.iter().zip(edges.iter()) {
         child(v, parent, *e)?;
     }
     Ok(())
@@ -489,7 +483,9 @@ pub(crate) fn validate_provider(
         return Err(PublishedValueError::Invalid("provider projection"));
     }
     let edges = origin.arena().edges(row.values)?;
-    for ((name, value), (expected, edge)) in p.fields().iter().zip(row.names.iter().zip(edges)) {
+    for ((name, value), (expected, edge)) in
+        p.fields().iter().zip(row.names.iter().zip(edges.iter()))
+    {
         if name != expected {
             return Err(PublishedValueError::Invalid("provider field"));
         }

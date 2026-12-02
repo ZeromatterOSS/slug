@@ -141,7 +141,7 @@ impl<'v> PublicationBuilder<'v> {
             .copied()
             .map(slug_build_api_v2::published_value::PublishedEdge::Local)
             .collect::<Vec<_>>();
-        self.graph.append_edges(&edges).map_err(|e| e.to_string())
+        self.graph.compact_edges(&edges).map_err(|e| e.to_string())
     }
     pub(super) fn add_value(
         &mut self,

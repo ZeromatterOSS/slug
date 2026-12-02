@@ -146,8 +146,11 @@ All 769 selected O3 tests pass. The pinned run reaches `icu_provider` at
 177,753 raw facts in 45 imported arenas and 31,807 stored rows. The O3 layout
 census (25.36 s) finds 2,443 anchors and 55 slot records. All 37,187 edges
 in ordinary ranges are local, including 15,414 in short DefaultInfo and
-FilesToRunProvider ranges. Preserve full edge checks while eliminating
-separate storage for short local ranges. `CrateInfo` comparison remains open.
+FilesToRunProvider ranges. Inlining short local ranges clears `icu_provider`.
+All 660 selected O3 tests pass. The pinned retry reaches `icu_properties`
+at 25.32 s. Its configured owner needs 141,501 facts against 131,072, with
+36,299 rows and 21,957 ordinary edges in 43 imported arenas. `CrateInfo`
+comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

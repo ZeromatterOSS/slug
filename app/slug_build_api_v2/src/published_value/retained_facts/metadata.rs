@@ -21,7 +21,7 @@ fn code(
     meter: &mut Meter<'_>,
 ) -> Result<(), PublishedValueError> {
     meter.record()?; // Name, definition span, source guard and range descriptor.
-    draft.range(code.dependencies)?;
+    draft.range(code.dependencies, meter)?;
     sources.observe(&code.source, meter)?;
     for global in &*code.globals {
         meter.record()?; // Complete name/access and value-presence record.
@@ -65,7 +65,7 @@ pub(super) fn row<B: checked_backing::Backing>(
             code(&function.code, draft, sources, meter)?;
             parameters(&function.parameters, draft, meter)?;
             draft.optional_edge(function.return_annotation, meter)?;
-            draft.range(function.captures)?;
+            draft.range(function.captures, meter)?;
             meter.count_records(&function.capture_names)?;
         }
         PublishedNode::Intrinsic(intrinsic) => {
@@ -85,14 +85,14 @@ pub(super) fn row<B: checked_backing::Backing>(
         PublishedNode::Set(range)
         | PublishedNode::List(range)
         | PublishedNode::Tuple(range)
-        | PublishedNode::Dictionary(range) => draft.range(*range)?,
+        | PublishedNode::Dictionary(range) => draft.range(*range, meter)?,
         PublishedNode::Struct { names, values } => {
-            draft.range(*values)?;
+            draft.range(*values, meter)?;
             meter.count_records(names)?;
         }
         PublishedNode::Provider(provider) => {
             meter.record()?; // Complete Builtin name or User ProviderId.
-            draft.range(provider.values)?;
+            draft.range(provider.values, meter)?;
             meter.count_records(&provider.names)?;
             if let Some(value) = &provider.files_to_run {
                 meter.native(value.retained_visits())?;
@@ -135,7 +135,7 @@ pub(super) fn row<B: checked_backing::Backing>(
                 meter.record()?;
                 match seed {
                     PublishedVariableSeed::Value(edge) => draft.edge(*edge, meter)?,
-                    PublishedVariableSeed::Sequence(range) => draft.range(*range)?,
+                    PublishedVariableSeed::Sequence(range) => draft.range(*range, meter)?,
                     PublishedVariableSeed::Missing => {}
                     PublishedVariableSeed::Error(_) => meter.record()?,
                 }

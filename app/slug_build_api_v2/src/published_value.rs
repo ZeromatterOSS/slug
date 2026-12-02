@@ -214,15 +214,9 @@ impl PublishedValueArena {
     pub fn edges(
         &self,
         range: PublishedEdgeRange,
-    ) -> Result<&[PublishedEdge], PublishedValueError> {
-        self.0
-            .edges
-            .get(
-                range.start as usize
-                    ..(range.start as usize)
-                        .checked_add(range.len as usize)
-                        .ok_or(PublishedValueError::Invalid("edge range"))?,
-            )
+    ) -> Result<PublishedEdges<'_>, PublishedValueError> {
+        range
+            .resolve(&self.0.edges)
             .ok_or(PublishedValueError::Invalid("edge range"))
     }
     pub fn depset_inputs(

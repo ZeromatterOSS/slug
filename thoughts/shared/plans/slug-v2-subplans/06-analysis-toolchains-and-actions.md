@@ -184,6 +184,10 @@ The sealed arena stores tagged successors in one buffer. Each row keeps
 its range, and one record holds the relation and complete destination.
 Each encounter pays the producer once. Host inspection, byte forecasts,
 retained edge validation and the logical depth limit remain enforced.
+Ordinary ranges with up to four local destinations store the IDs in their
+eight-byte row descriptor when each ordinal fits. Larger or imported ranges
+use the backing array. Every use pays the logical edge count and checks its
+destinations. The retained certificate counts the actual backing records.
 Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

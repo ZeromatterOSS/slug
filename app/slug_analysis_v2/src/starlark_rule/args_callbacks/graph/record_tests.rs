@@ -219,8 +219,8 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     assert_eq!(b.graph.local_shape().nodes, 1);
     assert_eq!(
         b.graph.local_shape().edges,
-        2,
-        "one stored edge and its complete row-range membership"
+        1,
+        "the inline range retains its complete row membership"
     );
     assert_eq!(
         b.graph.charged_visits(),

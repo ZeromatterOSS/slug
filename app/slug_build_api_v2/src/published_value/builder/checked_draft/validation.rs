@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
+    let make = |inline: bool| {
+        let mut b = PublishedValueArenaBuilder::new();
+        let first = PublishedEdge::Local(cell(&mut b));
+        let second = PublishedEdge::Local(cell(&mut b));
+        let edges = [first, second, first, second];
+        let range = if inline {
+            b.compact_edges(&edges).unwrap()
+        } else {
+            b.append_edges(&edges).unwrap()
+        };
+        let row = b.reserve().unwrap();
+        b.set_node(row, PublishedNode::List(range)).unwrap();
+        b.set_original_slot(row, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let original = binding(&b, 1);
+        let arena = b.seal(original).unwrap();
+        assert_eq!(&*arena.edges(range).unwrap(), &edges);
+        (arena, row)
+    };
+    let (inline, first) = make(true);
+    let (stored, second) = make(false);
+    assert!(
+        inline
+            .value(first)
+            .unwrap()
+            .publication_eq(&stored.value(second).unwrap())
+    );
+    assert!(inline.0.edges.is_empty());
+    assert_eq!(inline.shape().edges, 4);
+    assert_eq!(stored.shape().edges - inline.shape().edges, 4);
+    assert_eq!(stored.shape().visits - inline.shape().visits, 4);
+
+    let mut b = builder(0);
+    let local = PublishedEdge::Local(PublishedNodeId::new(0).unwrap());
+    let high = PublishedEdge::Local(PublishedNodeId::new(1 << 15).unwrap());
+    assert!(PublishedEdgeRange::pack_local(&[high]).is_none());
+    let wide = b.compact_edges(&[local; 5]).unwrap();
+    assert_eq!(wide.inline_len(), 0);
+    assert_eq!(b.edges.len(), 5);
+}
+
+#[test]
 fn invalid_unused_edges_never_commit_and_growth_preserves_original_domains() {
     let mut b = builder(1);
     let before = (b.edges.clone(), b.charged_bytes(), b.charged_visits());

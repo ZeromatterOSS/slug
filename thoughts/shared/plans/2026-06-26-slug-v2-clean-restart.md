@@ -73,9 +73,10 @@ clears that gate. Exact source File sharing admits the `toml_edit` owner at
 the final backing merge clear the preceding pinned producer refusal. Packed
 depset successors and exact root edges admit the `toml` owner at 127,188
 retained facts. A shared source target file proof clears its producer gate.
-Guarded canonical configuration bytes clear the import byte gate. The pinned
-run reaches `icu_provider`, whose configured owner needs 146,235 retained
-facts against 131,072. `CrateInfo` parity remains open.
+Guarded canonical configuration bytes clear the import byte gate. Inline local
+edge ranges admit `icu_provider`. The pinned run reaches `icu_properties`,
+whose configured owner needs 141,501 facts against 131,072. `CrateInfo`
+parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity
