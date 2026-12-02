@@ -296,15 +296,6 @@ impl<'a> Plan<'a> {
         self.bank
             .prepay_finish(self.intrinsic.local_shape(), work)?;
         self.metadata_storage = self.bank.metadata_storage()?;
-        let storage = self.bank.storage()?;
-        self.intrinsic
-            .charge_storage(DepsetStorageCharge {
-                nodes: storage.nodes,
-                edges: storage.edges,
-                visits: storage.visits,
-                bytes: storage.bytes,
-            })
-            .map_err(|e| e.to_string())?;
         let publication = crate::bzl_environment::publication::PreparedPublication::prepare(
             self.intrinsic.local_shape(),
             self.count,
@@ -323,7 +314,7 @@ impl<'a> Plan<'a> {
         {
             return Err("source table completion rows".into());
         }
-        let (mappings, children) = self.bank.finish()?;
+        let children = self.bank.finish()?;
         let publication = self
             .publication
             .ok_or("source table publication missing")?
@@ -331,7 +322,6 @@ impl<'a> Plan<'a> {
         let table = Arc::new(SourceIdentityTable {
             raw: raw.clone(),
             publication,
-            mappings,
         });
         Ok(CertifiedSourceTable {
             table: table.clone(),

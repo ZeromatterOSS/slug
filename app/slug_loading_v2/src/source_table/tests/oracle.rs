@@ -70,14 +70,9 @@ pub(super) fn shapes(raw: &Rows) -> (PublicationShape, PublicationShape, Publica
             unique.push(&id.repository_mapping);
         }
     }
-    let count = unique.len();
-    intrinsic.bytes += count * size_of::<mapping::MappingPair>()
-        + 2 * size_of::<usize>()
-        + raw.len() * size_of::<SharedPublicationInput>()
-        + 2 * size_of::<usize>();
-    intrinsic.edges += count + raw.len();
-    // One bank guard per distinct body and one declaration per row.
-    intrinsic.visits += count + 1 + raw.len() + 1;
+    intrinsic.bytes += raw.len() * size_of::<SharedPublicationInput>() + 2 * size_of::<usize>();
+    intrinsic.edges += raw.len();
+    intrinsic.visits += raw.len() + 1;
     let mut full = intrinsic;
     for (_, p) in &**raw {
         add(&mut full, mapping(&p.identity.repository_mapping));

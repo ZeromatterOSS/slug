@@ -249,7 +249,7 @@ fn foreign_nested_table_and_empty_table_keep_complete_positive_envelopes() {
     let empty_full = empty.certified_source_table().declarations()[0].retained_shape();
     assert_eq!(
         (empty_full.visits, empty_full.edges, empty_full.depth),
-        (6, 2, 5)
+        (5, 2, 5)
     );
     assert_eq!(empty_rows.last().unwrap().bytes, empty_full.bytes);
     let top = BzlEvaluationContext::new("//:top.bzl")

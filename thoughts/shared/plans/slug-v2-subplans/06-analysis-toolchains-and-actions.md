@@ -191,8 +191,8 @@ Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.
 Loading mapping bodies own their copy-volume counts and raw mapping guard.
-Each table retains one typed handle per distinct mapping and one declaration
-per source row. Inherited handles reuse the exact completed body.
+Each table keeps one ordered declaration per source row. Inheritance borrows
+those same declarations and keys scratch lookups by the exact raw allocation.
 Configured drafts pay closure lookups and traversal against producer work.
 The completed owner memo records root membership. A repeat reference pays one
 lookup and its edge, and rechecks the full depth.

@@ -20,7 +20,6 @@ pub(crate) type Rows = Arc<[(CompactString, BzlModuleSourceProvenance)]>;
 struct SourceIdentityTable {
     raw: Rows,
     publication: crate::bzl_environment::publication::PublicationMetadata,
-    mappings: Arc<[mapping::MappingPair]>,
 }
 impl ImmutablePublicationInput for SourceIdentityTable {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -54,8 +53,8 @@ impl CertifiedSourceTable {
     pub(crate) fn descriptor_strong_count(&self) -> usize {
         Arc::strong_count(&self.table)
     }
-    pub(crate) fn mapping_pairs(&self) -> &[mapping::MappingPair] {
-        &self.table.mappings
+    pub(crate) fn mapping_inputs(&self) -> &[SharedPublicationInput] {
+        self.table.publication.children()
     }
     pub(crate) fn declarations(&self) -> &[SharedPublicationInput] {
         &self.declarations

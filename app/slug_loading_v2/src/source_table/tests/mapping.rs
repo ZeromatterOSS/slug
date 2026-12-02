@@ -21,8 +21,17 @@ fn repeated_mapping_backing_is_one_leaf_but_each_ordered_row_keeps_its_declarati
     let a = certify(alias.clone(), &mut Budget::default());
     let b = certify(foreign.clone(), &mut Budget::default());
     assert_eq!(a, b);
-    assert_eq!(a.mapping_pairs().len(), 1);
-    assert_eq!(b.mapping_pairs().len(), 2);
+    let bodies = |table: &CertifiedSourceTable| {
+        let [first, second] = table.mapping_inputs() else {
+            panic!("expected one declaration per source row");
+        };
+        std::ptr::eq(
+            first.downcast_ref::<mapping::Body>().unwrap(),
+            second.downcast_ref::<mapping::Body>().unwrap(),
+        )
+    };
+    assert!(bodies(&a));
+    assert!(!bodies(&b));
     for (table, raw) in [(&a, &alias), (&b, &foreign)] {
         let (local, full, union) = super::oracle::shapes(raw);
         assert_eq!(
@@ -73,7 +82,7 @@ fn inherited_bank_is_borrowed_prepaid_and_refuses_before_any_guard_copy() {
     let before = Arc::strong_count(&raw[0].1.identity.repository_mapping);
     let mut measured = Budget::default();
     let mut bank = mapping::bank::Bank::new(1, 1, &mut measured).unwrap();
-    bank.inherit(&source.mapping_pairs()[0], &mut measured)
+    bank.inherit(&source.mapping_inputs()[0], &mut measured)
         .unwrap();
     drop(bank);
     assert_eq!(
@@ -92,7 +101,7 @@ fn inherited_bank_is_borrowed_prepaid_and_refuses_before_any_guard_copy() {
             depth: 0,
         };
         let result = mapping::bank::Bank::new(1, 1, &mut work).and_then(|mut bank| {
-            bank.inherit(&source.mapping_pairs()[0], &mut work)?;
+            bank.inherit(&source.mapping_inputs()[0], &mut work)?;
             Ok(bank)
         });
         assert_eq!(result.is_ok(), success);
@@ -106,7 +115,7 @@ fn inherited_bank_is_borrowed_prepaid_and_refuses_before_any_guard_copy() {
     let mut bounded = mapping::bank::Bank::new(0, 0, &mut work).unwrap();
     assert!(
         bounded
-            .inherit(&source.mapping_pairs()[0], &mut work)
+            .inherit(&source.mapping_inputs()[0], &mut work)
             .is_err()
     );
     assert_eq!(

@@ -6,8 +6,14 @@ use crate::bzl_environment::publication::declaration_storage;
 #[path = "bank_finish.rs"]
 mod finish;
 enum Entry<'a> {
-    Inherited(&'a MappingPair),
-    New { raw: &'a Raw, prepared: Prepared },
+    Inherited {
+        input: &'a SharedPublicationInput,
+        body: &'a Body,
+    },
+    New {
+        raw: &'a Raw,
+        prepared: Prepared,
+    },
 }
 pub(crate) struct Bank<'a> {
     index: SmallMap<usize, usize>,
@@ -28,13 +34,13 @@ impl<'a> Bank<'a> {
         let row_bytes = std::alloc::Layout::array::<usize>(rows)
             .map_err(|_| "mapping ordinal scratch")?
             .size();
-        let pairs = std::alloc::Layout::array::<Option<MappingPair>>(capacity)
-            .map_err(|_| "mapping pair scratch")?
+        let completed = std::alloc::Layout::array::<Option<SharedPublicationInput>>(capacity)
+            .map_err(|_| "completed mapping scratch")?
             .size();
         let arrays = slots
             .checked_mul(2)
             .and_then(|b| row_bytes.checked_mul(2).and_then(|r| b.checked_add(r)))
-            .and_then(|b| pairs.checked_mul(5).and_then(|p| b.checked_add(p)))
+            .and_then(|b| b.checked_add(completed))
             .and_then(|b| b.checked_add(12 * std::mem::size_of::<usize>()))
             .and_then(|b| b.checked_add(map))
             .ok_or("mapping scratch overflow")?;
@@ -51,15 +57,18 @@ impl<'a> Bank<'a> {
     }
     pub(crate) fn inherit(
         &mut self,
-        pair: &'a MappingPair,
+        input: &'a SharedPublicationInput,
         work: &mut Budget,
     ) -> Result<(), String> {
-        work.charge(4, 0)?;
-        let key = pair.pointer();
+        work.charge(6, 0)?;
+        let body = input
+            .downcast_ref::<Body>()
+            .ok_or("invalid inherited mapping declaration")?;
+        let key = body.pointer();
         if self.index.contains_key(&key) {
             return Ok(());
         }
-        self.insert(key, Entry::Inherited(pair))
+        self.insert(key, Entry::Inherited { input, body })
     }
     fn insert(&mut self, key: usize, entry: Entry<'a>) -> Result<(), String> {
         if self.entries.len() == self.capacity {
@@ -91,7 +100,7 @@ impl<'a> Bank<'a> {
         let key = Arc::as_ptr(raw) as *const () as usize;
         Ok(match self.index.get(&key) {
             Some(position) => match &self.entries[*position].0 {
-                Entry::Inherited(pair) => Some((pair.0.copy.records, pair.0.copy.bytes)),
+                Entry::Inherited { body, .. } => Some((body.copy.records, body.copy.bytes)),
                 Entry::New { .. } => None,
             },
             None => None,
@@ -156,7 +165,7 @@ impl<'a> Bank<'a> {
     }
     fn shape_at(&self, position: usize) -> Result<PublicationShape, String> {
         match &self.entries[position].0 {
-            Entry::Inherited(pair) => Ok(pair.shape()),
+            Entry::Inherited { body, .. } => Ok(body.shape),
             Entry::New { prepared, .. } => prepared.shape(),
         }
     }
@@ -165,44 +174,21 @@ impl<'a> Bank<'a> {
             .iter()
             .map(|p| self.shape_at(*p).expect("mapping completion checked"))
     }
-    pub(in crate::source_table) fn storage(&self) -> Result<PublicationShape, String> {
-        let mut shape = declaration_storage(self.used)?;
-        shape.bytes = self
-            .used
-            .checked_mul(std::mem::size_of::<MappingPair>())
-            .and_then(|n| n.checked_add(2 * std::mem::size_of::<usize>()))
-            .ok_or("mapping bank storage")?;
-        // The bank stores one typed guard per distinct body. Ordered child
-        // declarations carry their own separate per-row references.
-        shape.visits = self.used.checked_add(1).ok_or("mapping bank facts")?;
-        shape.edges = self.used;
-        Ok(shape)
-    }
     pub(in crate::source_table) fn metadata_storage(&self) -> Result<PublicationShape, String> {
-        let mut shape = self.storage()?;
-        let child = declaration_storage(self.rows)?;
+        let mut shape = declaration_storage(self.rows)?;
         shape.edges = shape
             .edges
-            .checked_add(child.edges)
-            .and_then(|e| self.used.checked_mul(2).and_then(|n| e.checked_add(n)))
+            .checked_add(self.used.checked_mul(2).ok_or("mapping metadata edges")?)
             .ok_or("mapping metadata edges")?;
-        shape.visits = shape
-            .visits
-            .checked_add(child.visits)
-            .and_then(|e| {
-                self.used
-                    .checked_mul(HEADER_VISITS)
-                    .and_then(|n| e.checked_add(n))
-            })
+        shape.visits = self
+            .used
+            .checked_mul(HEADER_VISITS)
+            .and_then(|n| shape.visits.checked_add(n))
             .ok_or("mapping metadata visits")?;
-        shape.bytes = shape
-            .bytes
-            .checked_add(child.bytes)
-            .and_then(|e| {
-                self.used
-                    .checked_mul(header_bytes())
-                    .and_then(|n| e.checked_add(n))
-            })
+        shape.bytes = self
+            .used
+            .checked_mul(header_bytes())
+            .and_then(|n| shape.bytes.checked_add(n))
             .ok_or("mapping metadata bytes")?;
         shape.depth = 5;
         Ok(shape)

@@ -157,14 +157,18 @@ async fn original_environment_defining_contexts_supply_actual_mapping_guards() {
         .intrinsic_shape()
         .visits
         + 2 * (1 + context.sources().len());
-    for pair in context.certified_sources().mapping_pairs() {
-        if !defining
-            .certified_sources()
-            .mapping_pairs()
-            .iter()
-            .any(|p| p.pointer() == pair.pointer())
-        {
-            expected += pair.shape().visits;
+    let body_address = |input: &SharedPublicationInput| {
+        input.downcast_ref::<mapping::Body>().unwrap() as *const mapping::Body
+    };
+    let mut bodies: std::collections::HashSet<_> = defining
+        .certified_sources()
+        .mapping_inputs()
+        .iter()
+        .map(body_address)
+        .collect();
+    for input in context.certified_sources().mapping_inputs() {
+        if bodies.insert(body_address(input)) {
+            expected += input.retained_shape().visits;
         }
     }
     assert_eq!(audit.local_shape().visits - before, expected);

@@ -8,8 +8,8 @@ impl Bank<'_> {
         work.charge(4, std::mem::size_of::<PublicationShape>())?;
         let records = self
             .used
-            // Two COPY scalar facts and their one transfer into a newly
-            // completed body. The bank and child arrays move only guards.
+            // Prepay the completed body, its COPY scalars and the guard
+            // cached until the ordered child array has been transferred.
             .checked_mul(16)
             .and_then(|n| {
                 self.entries
@@ -24,25 +24,20 @@ impl Bank<'_> {
         if self.uses.len() != self.rows {
             return Err("mapping row completion".into());
         }
+        let storage = declaration_storage(self.rows)?;
         let mut total = intrinsic;
-        for storage in [self.storage()?, declaration_storage(self.rows)?] {
-            total.nodes = total
-                .nodes
-                .checked_add(storage.nodes)
-                .ok_or("mapping storage nodes")?;
-            total.edges = total
-                .edges
-                .checked_add(storage.edges)
-                .ok_or("mapping storage edges")?;
-            total.bytes = total
-                .bytes
-                .checked_add(storage.bytes)
-                .ok_or("mapping storage bytes")?;
-            total.visits = total
-                .visits
-                .checked_add(storage.visits)
-                .ok_or("mapping storage facts")?;
-        }
+        total.edges = total
+            .edges
+            .checked_add(storage.edges)
+            .ok_or("mapping storage edges")?;
+        total.bytes = total
+            .bytes
+            .checked_add(storage.bytes)
+            .ok_or("mapping storage bytes")?;
+        total.visits = total
+            .visits
+            .checked_add(storage.visits)
+            .ok_or("mapping storage facts")?;
         for (position, (_, used)) in self.entries.iter().enumerate() {
             if !used {
                 continue;
@@ -77,28 +72,22 @@ impl Bank<'_> {
         }
         Ok(())
     }
-    pub(in crate::source_table) fn finish(
-        self,
-    ) -> Result<(Arc<[MappingPair]>, Vec<SharedPublicationInput>), String> {
-        let completed = self
-            .entries
-            .into_iter()
-            .map(|(entry, used)| {
-                if !used {
-                    return Ok(None);
-                }
+    pub(in crate::source_table) fn finish(self) -> Result<Vec<SharedPublicationInput>, String> {
+        let mut completed = Vec::with_capacity(self.entries.len());
+        for (entry, used) in self.entries {
+            completed.push(if used {
                 match entry {
-                    Entry::Inherited(pair) => Ok(Some(pair.clone())),
-                    Entry::New { raw, prepared } => prepared.finish(raw).map(Some),
+                    Entry::Inherited { input, .. } => Some(input.clone()),
+                    Entry::New { raw, prepared } => Some(prepared.finish(raw)?),
                 }
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let children = self
+            } else {
+                None
+            });
+        }
+        Ok(self
             .uses
             .into_iter()
-            .map(|p| completed[p].as_ref().expect("used mapping").input())
-            .collect::<Vec<_>>();
-        let pairs = completed.into_iter().flatten().collect::<Vec<_>>();
-        Ok((pairs.into(), children))
+            .map(|p| completed[p].as_ref().expect("used mapping").clone())
+            .collect())
     }
 }

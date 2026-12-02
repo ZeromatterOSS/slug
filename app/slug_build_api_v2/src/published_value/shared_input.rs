@@ -37,6 +37,11 @@ impl SharedPublicationInput {
     pub fn shared_inputs(&self) -> &[SharedPublicationInput] {
         self.0.shared_inputs()
     }
+    /// Borrow the concrete immutable body owned by this guard.
+    #[doc(hidden)]
+    pub fn downcast_ref<T: ImmutablePublicationInput>(&self) -> Option<&T> {
+        self.0.as_any().downcast_ref()
+    }
     pub(crate) fn storage_identity(&self) -> usize {
         Arc::as_ptr(&self.0) as *const () as usize
     }

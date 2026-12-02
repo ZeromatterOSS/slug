@@ -1,9 +1,6 @@
 use super::*;
 #[test]
 fn scratch_envelope_covers_actual_map_entry_ordinal_and_transfer_arrays() {
-    assert!(
-        std::mem::size_of::<(Entry<'_>, bool)>() >= 4 * std::mem::size_of::<Option<MappingPair>>()
-    );
     for count in [0, 1, 2, 3, 4, 17, 65] {
         let mut work = Budget::default();
         let mut bank = Bank::new(count, count, &mut work).unwrap();
@@ -11,25 +8,14 @@ fn scratch_envelope_covers_actual_map_entry_ordinal_and_transfer_arrays() {
         let map = crate::bzl_environment::references::descriptor_memo_scratch_bytes(count).unwrap();
         let slots = std::mem::size_of::<(Entry<'_>, bool)>() * count;
         let ordinals = std::mem::size_of::<usize>() * count;
-        let pairs = std::mem::size_of::<Option<MappingPair>>() * count;
-        let transfer = if count == 0 {
-            0
-        } else {
-            (count + 2 * count.max(4)) * std::mem::size_of::<Option<MappingPair>>()
-        };
-        assert!(
-            2 * slots + 5 * pairs + 12 * std::mem::size_of::<usize>()
-                >= transfer
-                    + 3 * std::mem::size_of::<Vec<Option<MappingPair>>>()
-                    + 2 * std::mem::size_of::<usize>()
-        );
+        let completed = std::mem::size_of::<Option<SharedPublicationInput>>() * count;
         assert_eq!(
             work.bytes,
             std::mem::size_of::<Bank<'_>>()
                 + map
                 + 2 * slots
                 + 2 * ordinals
-                + 5 * pairs
+                + completed
                 + 12 * std::mem::size_of::<usize>()
         );
         let raws = (0..count)
@@ -52,7 +38,7 @@ fn scratch_envelope_covers_actual_map_entry_ordinal_and_transfer_arrays() {
     assert!(Bank::new(usize::MAX, usize::MAX, &mut Budget::default()).is_err());
 }
 
-fn complete_copy_pair(raw: &Raw) -> MappingPair {
+fn complete_copy_pair(raw: &Raw) -> SharedPublicationInput {
     let mut work = Budget::default();
     let mut bank = Bank::new(1, 1, &mut work).unwrap();
     bank.select(raw, &mut work).unwrap();
@@ -61,8 +47,7 @@ fn complete_copy_pair(raw: &Raw) -> MappingPair {
     }
     bank.prepay_finish(PublicationShape::default(), &mut work)
         .unwrap();
-    let (pairs, _) = bank.finish().unwrap();
-    pairs[0].clone()
+    bank.finish().unwrap().pop().unwrap()
 }
 fn legacy_copy_volume(raw: &Raw) -> (usize, usize) {
     (
@@ -108,17 +93,13 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
         CanonicalRepoName::new(c).unwrap(),
     )]);
     for raw in [Arc::from([]), wide, spare] {
-        assert_eq!(
-            std::mem::size_of::<MappingPair>(),
-            std::mem::size_of::<Arc<Body>>()
-        );
         let mut precursor = Budget::default();
         let mut prepared = Prepared::new(raw.len(), &mut precursor).unwrap();
         assert_eq!(precursor.records, 10);
         assert_eq!(
             precursor.bytes,
             std::mem::size_of::<Prepared>()
-                + std::mem::size_of::<MappingPair>()
+                + std::mem::size_of::<SharedPublicationInput>()
                 + header_bytes()
                 + 2 * std::mem::size_of::<usize>()
         );
@@ -135,7 +116,10 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
         let pair = complete_copy_pair(&raw);
         let raw_guards = Arc::strong_count(&raw);
         let reused = pair.clone();
-        assert!(Arc::ptr_eq(&pair.0, &reused.0));
+        assert!(std::ptr::eq(
+            pair.downcast_ref::<Body>().unwrap(),
+            reused.downcast_ref::<Body>().unwrap(),
+        ));
         assert_eq!(Arc::strong_count(&raw), raw_guards);
         drop(reused);
         let foreign: Raw = raw.iter().cloned().collect::<Vec<_>>().into();

@@ -13,6 +13,11 @@ pub(super) struct Body {
     shape: PublicationShape,
     copy: CopyVolume,
 }
+impl Body {
+    pub(super) fn pointer(&self) -> usize {
+        Arc::as_ptr(&self.raw) as *const () as usize
+    }
+}
 impl ImmutablePublicationInput for Body {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -27,19 +32,6 @@ struct CopyVolume {
     records: usize,
     bytes: usize,
 }
-#[derive(Debug, Clone, Allocative)]
-pub(crate) struct MappingPair(Arc<Body>);
-impl MappingPair {
-    pub(super) fn pointer(&self) -> usize {
-        Arc::as_ptr(&self.0.raw) as *const () as usize
-    }
-    pub(super) fn shape(&self) -> PublicationShape {
-        self.0.shape
-    }
-    fn input(&self) -> SharedPublicationInput {
-        SharedPublicationInput::new(self.0.clone())
-    }
-}
 /// No owning payload copy is made before the surrounding joint preflight.
 pub(super) struct Prepared {
     native: PublishedValueArenaBuilder,
@@ -50,7 +42,9 @@ impl Prepared {
     pub(super) fn new(count: usize, work: &mut Budget) -> Result<Self, String> {
         work.charge(
             8,
-            std::mem::size_of::<Self>() + std::mem::size_of::<MappingPair>() + header_bytes(),
+            std::mem::size_of::<Self>()
+                + std::mem::size_of::<SharedPublicationInput>()
+                + header_bytes(),
         )?;
         // Initialize the two scalar COPY counters in the producer draft.
         work.charge(2, std::mem::size_of::<CopyVolume>())?;
@@ -135,12 +129,12 @@ impl Prepared {
         }
         Ok(self.native.local_shape())
     }
-    pub(super) fn finish(self, raw: &Raw) -> Result<MappingPair, String> {
+    pub(super) fn finish(self, raw: &Raw) -> Result<SharedPublicationInput, String> {
         let shape = self.shape()?;
         if self.copy.records != raw.len() {
             return Err("incomplete mapping COPY volume".into());
         }
-        Ok(MappingPair(Arc::new(Body {
+        Ok(SharedPublicationInput::new(Arc::new(Body {
             raw: raw.clone(),
             shape,
             copy: self.copy,

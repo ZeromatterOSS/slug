@@ -1,4 +1,4 @@
-//! Borrow completed child/environment mapping pairs in original encounter order.
+//! Borrow completed child/environment mapping guards in original encounter order.
 pub(crate) use super::mapping::bank::Bank as Inherited;
 use super::*;
 use crate::bzl_environment::PreparedBzlEnvironment;
@@ -7,12 +7,12 @@ fn context<'a>(
     bank: &mut Inherited<'a>,
     work: &mut Budget,
 ) -> Result<(), String> {
-    work.charge(2, std::mem::size_of::<&[mapping::MappingPair]>())?;
-    let mut pairs = context.certified_sources().mapping_pairs().iter();
+    work.charge(2, std::mem::size_of::<&[SharedPublicationInput]>())?;
+    let mut mappings = context.certified_sources().mapping_inputs().iter();
     loop {
         work.charge(1, 0)?;
-        let Some(pair) = pairs.next() else { break };
-        bank.inherit(pair, work)?;
+        let Some(input) = mappings.next() else { break };
+        bank.inherit(input, work)?;
     }
     Ok(())
 }
