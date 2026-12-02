@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn shared_imports_keep_native_detail_above_the_raw_fact_cap() {
+    let files = (0..4_000)
+        .map(|index| {
+            let label =
+                slug_identity_v2::CanonicalLabel::parse(&format!("@@//pkg:file{index}")).unwrap();
+            AnalysisValue::artifact(crate::AnalysisArtifact::Source(label))
+        })
+        .collect();
+    let value = AnalysisValue::depset(
+        crate::AnalysisDepset::new(crate::DepsetOrder::Default, files, Vec::new()).unwrap(),
+    );
+    let (first, visits) = native_arena(vec![value.clone()]);
+    let copies = RETAINED_FACT_LIMIT / first.0.local_shape.visits + 1;
+    let mut arenas = vec![first];
+    for _ in 1..copies {
+        arenas.push(native_arena(vec![value.clone()]).0);
+    }
+    let mut b = draft(&arenas);
+    assert!(b.import_visits > RETAINED_FACT_LIMIT);
+    assert!(b.checked_cached_visits().unwrap() <= RETAINED_FACT_LIMIT);
+    assert_eq!(
+        allowance(&b, Some(copies)),
+        Some((copies, 2 * b.charged_visits() + 4 * RETAINED_FACT_LIMIT)),
+    );
+    let census = summary(&mut b);
+    let native = census.native_retention().unwrap();
+    assert_eq!(native.rows(), copies);
+    assert_eq!(native.native_visits(), visits[0] * copies);
+    assert_eq!(
+        native.other_visits() + native.native_visits(),
+        b.import_visits
+    );
+}
+
+#[test]
 fn preread_bounds_and_unavailable_native_detail_preserve_old_census_and_ledgers() {
     let (arena, _, sources, _) = channel_arena();
     let mut b = draft(&[arena]);

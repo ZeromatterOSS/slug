@@ -47,13 +47,18 @@ fn allowance(b: &PublishedValueArenaBuilder, rows: Option<usize>) -> Option<(usi
     }
     let work = b.checked_producer_work()?;
     let rows = rows?;
-    if work > NODE_LIMIT || b.import_visits > RETAINED_FACT_LIMIT || rows > b.import_visits {
+    if work > NODE_LIMIT
+        || b.checked_cached_visits()? > RETAINED_FACT_LIMIT
+        || rows > b.import_visits
+    {
         return None;
     }
-    // NEW observer2W+4I; with original2W, the total is4W+4I.
+    // Shared bodies can increase raw imported facts beyond the admission cap.
+    // Measure their envelopes under the same absolute diagnostic read limit.
+    let import_records = b.import_visits.min(RETAINED_FACT_LIMIT);
     let reads = work
         .checked_mul(2)?
-        .checked_add(b.import_visits.checked_mul(4)?)?;
+        .checked_add(import_records.checked_mul(4)?)?;
     Some((rows, reads))
 }
 pub(super) fn collect(

@@ -145,9 +145,11 @@ and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
 counts imports and owners after shared-backing reuse, plus C. Raw local V,
-intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission,
-owner completion and seal count exact source mappings, certified C++ feature
-models and sealed file-store bodies once across the closure. Imports and seals
+intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
+census uses cached admission and a fixed maximum read allowance. Import
+admission, owner completion and seal count exact source mappings, certified
+C++ feature models and sealed file-store bodies once across the closure.
+Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
 identically ordered field lists reuse their source allocations. Native
 DefaultInfo and PlatformInfo store field handles inline. Fixed built-in
