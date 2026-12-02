@@ -82,9 +82,11 @@ clear the 3,911-row seal. The [import census][import-visit-census] locates
 backings][shared-provider-names] clear the previous import boundary. [Derived
 artifact backing reuse][derived-artifact-backings] removes 2,491 more facts.
 [Shared source artifact backing][source-artifact-backings] clears that import
-refusal on both clocks. `serde_untagged` next refuses 143,796 retained facts
-against 131,072 at configured owner completion. `CrateInfo` comparison remains
-open.
+refusal. Rooted read buffers have their own frames so nonincremental O3 fits
+the worker's 256 KiB stack. The pinned 27 s run reaches `serde_untagged` owner
+refusal in 25.94 s at 143,796 retained facts against 131,072. The native census
+attributes 43,243 raw import facts to file providers. `CrateInfo` comparison
+remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

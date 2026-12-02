@@ -397,6 +397,7 @@ impl<'root> RootIo<'root> {
     /// Stream actual bytes through a caller-owned credited capture, computing
     /// SHA-256 over those same bytes. Regularity, size, EOF, pathname association
     /// and opened-file identity must all remain stable before success.
+    #[inline(never)] // Keep the 64 KiB block out of callers on fixed worker stacks.
     pub fn read_file(
         &self,
         relative: &Path,
@@ -446,6 +447,9 @@ impl<'root> RootIo<'root> {
 
     /// Stream complete actual file contents with the same admission, EOF and
     /// opened/named-frame checks, returning authenticated metadata only.
+    // Snapshot comparison and fresh capture use this on separate branches. The
+    // read block must be live only on the branch that enters the read.
+    #[inline(never)]
     pub fn read_file_contents(
         &self,
         relative: &Path,
