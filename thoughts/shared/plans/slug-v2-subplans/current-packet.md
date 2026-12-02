@@ -127,7 +127,9 @@ and stops at the `toml` configured owner in 25.53 s. Its 40 imported arenas
 have 155,684 raw facts and the owner needs 142,709 retained facts against
 131,072. The bounded O3 census (25.46 s) accounts for 43,607 native, 20,059
 source and 92,018 other raw facts across 25,900 rows and 30,036 stored edges.
-The graph envelope is the largest category. `CrateInfo` comparison remains open.
+Packed depset ranges remove 7,951 facts with the same rows and ordinary edges.
+All 1,892 focused O3 tests pass. The pinned run needs 134,758 facts for `toml`
+at 25.45 s. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

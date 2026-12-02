@@ -8,9 +8,9 @@ fn view_prepay_and_full_count_boundaries_poison_before_reads() {
     );
     assert_eq!(
         std::mem::size_of::<Draft<'_>>(),
-        6 * std::mem::size_of::<usize>()
+        8 * std::mem::size_of::<usize>()
     );
-    let envelope = 30 * std::mem::size_of::<usize>();
+    let envelope = 32 * std::mem::size_of::<usize>();
     for remaining in [10, 9] {
         let mut work = NODE_LIMIT - remaining;
         let mut bytes = 0;

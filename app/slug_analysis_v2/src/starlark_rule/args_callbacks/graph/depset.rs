@@ -131,9 +131,7 @@ impl<'v> PublicationBuilder<'v> {
         let mut element_type = view
             .retained
             .map_or(AnalysisValueType::Empty, |value| value.element_type());
-        // One reusable buffer covers assembly and the immutable copy before
-        // set_node admits the retained edge storage. The live frames share the
-        // pending vector, and each completed frame discards only its own span.
+        // Reuse one assembly buffer before appending to the arena's packed storage.
         let successors = &draft.successors[start..];
         draft
             .edge_credit
@@ -148,7 +146,7 @@ impl<'v> PublicationBuilder<'v> {
                     if element_type == AnalysisValueType::Empty {
                         element_type = self.graph.value_type(node).map_err(|e| e.to_string())?;
                     }
-                    PublishedDepsetInput::Direct(PublishedEdge::Local(node))
+                    PublishedDepsetInput::direct(PublishedEdge::Local(node))
                 }
                 PendingSuccessor::Transitive(node) => {
                     if element_type == AnalysisValueType::Empty {
@@ -161,21 +159,21 @@ impl<'v> PublicationBuilder<'v> {
                             _ => return Err("invalid transitive depset".into()),
                         };
                     }
-                    PublishedDepsetInput::Transitive(PublishedEdge::Local(node))
+                    PublishedDepsetInput::transitive(PublishedEdge::Local(node))
                 }
             };
             draft.edges.push(edge);
         }
-        self.set(
-            id,
-            PublishedNode::Depset(PublishedDepset {
-                order: view.order,
+        self.graph
+            .set_depset(
+                id,
+                view.order,
                 element_type,
-                depth: view.depth,
-                occurrence: view.occurrence.clone(),
-                successors: Arc::from(draft.edges.as_slice()),
-            }),
-        )?;
+                view.depth,
+                view.occurrence.clone(),
+                &draft.edges,
+            )
+            .map_err(|error| error.to_string())?;
         draft.edges.clear();
         draft.successors.truncate(start);
         Ok(())

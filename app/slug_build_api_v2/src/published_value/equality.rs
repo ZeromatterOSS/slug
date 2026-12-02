@@ -242,24 +242,19 @@ fn row(
             PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_),
         ) => targets(l, r, state, w),
         (PublishedNode::Depset(a), PublishedNode::Depset(b)) => {
+            let (Ok(ai), Ok(bi)) = (l.arena().depset_inputs(a), r.arena().depset_inputs(b)) else {
+                return false;
+            };
             state.enter_depset_occurrence_pair(
                 a.occurrence.publication_pointer(),
                 b.occurrence.publication_pointer(),
             ) && a.order == b.order
                 && a.element_type == b.element_type
                 && a.depth == b.depth
-                && a.successors.len() == b.successors.len()
-                && a.successors
-                    .iter()
-                    .zip(b.successors.iter())
-                    .all(|(a, b)| match (a, b) {
-                        (PublishedDepsetInput::Direct(a), PublishedDepsetInput::Direct(b))
-                        | (
-                            PublishedDepsetInput::Transitive(a),
-                            PublishedDepsetInput::Transitive(b),
-                        ) => edge(l, *a, r, *b, w),
-                        _ => false,
-                    })
+                && ai.len() == bi.len()
+                && ai.iter().zip(bi).all(|(a, b)| {
+                    a.is_transitive() == b.is_transitive() && edge(l, a.edge(), r, b.edge(), w)
+                })
         }
         (PublishedNode::CcVariables(a), PublishedNode::CcVariables(b)) => {
             state

@@ -144,6 +144,7 @@ pub struct PublicationShape {
 struct PublishedValueArenaData {
     rows: Box<[PublishedNode]>,
     edges: Box<[PublishedEdge]>,
+    depset_inputs: Vec<PublishedDepsetInput>,
     imports: Arc<[PublishedValueArena]>,
     owners: Arc<[FunctionEvaluationOwner]>,
     #[allocative(skip)]
@@ -223,6 +224,12 @@ impl PublishedValueArena {
                         .ok_or(PublishedValueError::Invalid("edge range"))?,
             )
             .ok_or(PublishedValueError::Invalid("edge range"))
+    }
+    pub fn depset_inputs(
+        &self,
+        depset: &PublishedDepset,
+    ) -> Result<&[PublishedDepsetInput], PublishedValueError> {
+        depset.successors.slice(&self.0.depset_inputs)
     }
     pub fn resolve(&self, edge: PublishedEdge) -> Result<PublishedValueRef, PublishedValueError> {
         match edge {

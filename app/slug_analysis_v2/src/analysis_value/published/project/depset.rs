@@ -65,13 +65,14 @@ impl Projector {
             if row.depth > slug_build_api_v2::depset::MAX_DEPTH {
                 return Err("typed depset projection logical depth exceeds 3500".into());
             }
+            let inputs = original.arena().depset_inputs(row).map_err(err)?;
             if !exiting {
                 if active.contains_key(&identity) {
                     return Err("cyclic typed depset projection".into());
                 }
                 nodes = nodes.checked_add(1).ok_or("typed projection node limit")?;
                 edges = edges
-                    .checked_add(row.successors.len())
+                    .checked_add(inputs.len())
                     .ok_or("typed projection edge limit")?;
                 if nodes > NODE_LIMIT || edges > EDGE_LIMIT {
                     return Err("typed projection shape limit".into());
@@ -79,9 +80,9 @@ impl Projector {
                 self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
                 active.insert(identity, ());
                 stack.push((original.clone(), true));
-                for child in row.successors.iter().rev() {
-                    if let PublishedDepsetInput::Transitive(edge) = child {
-                        let child = original.arena().resolve(*edge).map_err(err)?;
+                for input in inputs.iter().rev() {
+                    if input.is_transitive() {
+                        let child = original.arena().resolve(input.edge()).map_err(err)?;
                         if matches!(child.node(), PublishedNode::Depset(_)) {
                             stack.push((child, false));
                         } else {
@@ -95,30 +96,28 @@ impl Projector {
                 continue;
             }
             self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
-            let mut successors = Vec::with_capacity(row.successors.len());
-            for successor in &*row.successors {
+            let mut successors = Vec::with_capacity(inputs.len());
+            for input in inputs {
                 visits = visits
                     .checked_add(1)
                     .filter(|n| *n <= NODE_LIMIT)
                     .ok_or("typed depset projection visit limit")?;
-                successors.push(match successor {
-                    PublishedDepsetInput::Direct(edge) => {
-                        AnalysisDepsetGraphInput::Direct(self.edge(&original, *edge)?)
+                let edge = input.edge();
+                successors.push(if input.is_transitive() {
+                    let child = original.arena().resolve(edge).map_err(err)?;
+                    if let Some(id) = local.get(&child.identity()) {
+                        AnalysisDepsetGraphInput::Local(*id)
+                    } else if let Some(child) = self.depsets.get(&child.identity()) {
+                        AnalysisDepsetGraphInput::External(child.clone())
+                    } else {
+                        let value = self.value(&child)?;
+                        let AnalysisValueKind::Depset(child) = value.kind() else {
+                            return Err("invalid completed transitive depset".into());
+                        };
+                        AnalysisDepsetGraphInput::External(child.clone())
                     }
-                    PublishedDepsetInput::Transitive(edge) => {
-                        let child = original.arena().resolve(*edge).map_err(err)?;
-                        if let Some(id) = local.get(&child.identity()) {
-                            AnalysisDepsetGraphInput::Local(*id)
-                        } else if let Some(child) = self.depsets.get(&child.identity()) {
-                            AnalysisDepsetGraphInput::External(child.clone())
-                        } else {
-                            let value = self.value(&child)?;
-                            let AnalysisValueKind::Depset(child) = value.kind() else {
-                                return Err("invalid completed transitive depset".into());
-                            };
-                            AnalysisDepsetGraphInput::External(child.clone())
-                        }
-                    }
+                } else {
+                    AnalysisDepsetGraphInput::Direct(self.edge(&original, edge)?)
                 });
             }
             let source = match successors.as_slice() {

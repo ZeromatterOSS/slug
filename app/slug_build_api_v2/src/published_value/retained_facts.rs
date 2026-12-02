@@ -116,10 +116,11 @@ impl Meter<'_> {
     }
 }
 
-struct Draft<'a> {
-    rows: &'a [Option<PublishedNode>],
-    edges: &'a [PublishedEdge],
-    imports: &'a [PublishedValueArena],
+pub(super) struct Draft<'a> {
+    pub(super) rows: &'a [Option<PublishedNode>],
+    pub(super) edges: &'a [PublishedEdge],
+    pub(super) depset_inputs: &'a [PublishedDepsetInput],
+    pub(super) imports: &'a [PublishedValueArena],
 }
 impl Draft<'_> {
     fn edge(&self, edge: PublishedEdge, meter: &mut Meter<'_>) -> Result<(), PublishedValueError> {
@@ -173,13 +174,37 @@ pub(super) fn local_visits(
     scratch: &mut usize,
     failed: &mut bool,
 ) -> Result<(LocalRetainedFacts, Vec<CallableSourceAuthority>), PublishedValueError> {
-    let mut phase = CertificationPhase::SourceSetup;
-    local_visits_with::<checked_backing::Raw>(
+    raw_local_visits(
         Draft {
             rows,
             edges,
+            depset_inputs: &[],
             imports,
         },
+        slots,
+        owner_count,
+        root_count,
+        work,
+        bytes,
+        scratch,
+        failed,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn raw_local_visits(
+    draft: Draft<'_>,
+    slots: &[Option<PublishedRootSlot>],
+    owner_count: usize,
+    root_count: usize,
+    work: &mut usize,
+    bytes: &mut usize,
+    scratch: &mut usize,
+    failed: &mut bool,
+) -> Result<(LocalRetainedFacts, Vec<CallableSourceAuthority>), PublishedValueError> {
+    let mut phase = CertificationPhase::SourceSetup;
+    local_visits_with::<checked_backing::Raw>(
+        draft,
         slots,
         owner_count,
         (root_count, root_count),
@@ -215,11 +240,7 @@ fn local_visits_with<B: checked_backing::Backing>(
         native: 0,
     };
     let result = (|| {
-        let Draft {
-            rows,
-            edges: _,
-            imports,
-        } = draft;
+        let Draft { rows, imports, .. } = draft;
         *phase = CertificationPhase::SourceSetup;
         let source_bound = checked_rows.map_or(rows.len(), DraftRows::deferred_count);
         let mut sources = sources::LocalSources::new(source_bound, &mut meter)?;

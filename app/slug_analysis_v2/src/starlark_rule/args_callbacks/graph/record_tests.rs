@@ -74,11 +74,12 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
         };
         assert_eq!(row.order, DepsetOrder::Preorder);
         assert_eq!(row.element_type, AnalysisValueType::String);
-        row.successors
+        arena
+            .depset_inputs(row)
+            .unwrap()
             .iter()
-            .map(|input| match input {
-                PublishedDepsetInput::Direct(PublishedEdge::Local(id)) => (false, id.index()),
-                PublishedDepsetInput::Transitive(PublishedEdge::Local(id)) => (true, id.index()),
+            .map(|input| match input.edge() {
+                PublishedEdge::Local(id) => (input.is_transitive(), id.index()),
                 _ => panic!("expected local edge"),
             })
             .collect::<Vec<_>>()

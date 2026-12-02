@@ -177,6 +177,8 @@ The runfiles tag selects the canonical body and preserves its containment depth.
 Typed depset publication borrows frozen and mutable successors. One frame per
 active row stages successors in shared scratch, retaining resolved transitive
 IDs through row assembly. It preserves physical edge order and original slots.
+The sealed arena stores tagged successors in one buffer. Each row keeps
+its range, and one record holds the relation and complete destination.
 Each encounter pays the producer once. Host inspection, byte forecasts,
 retained edge validation and the logical depth limit remain enforced.
 Configuration suffixes and arena-local source identities retain their charge.

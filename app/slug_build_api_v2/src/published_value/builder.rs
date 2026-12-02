@@ -12,6 +12,7 @@ pub struct PublishedValueArenaBuilder {
     row_facts: retained_facts::DraftRows,
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     edges: Vec<PublishedEdge>,
+    depset_inputs: Vec<PublishedDepsetInput>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
     slots: Vec<Option<PublishedRootSlot>>,
@@ -315,24 +316,14 @@ impl PublishedValueArenaBuilder {
         self.edges.extend_from_slice(edges);
         Ok(range)
     }
-    pub fn set_node(
-        &mut self,
-        id: PublishedNodeId,
-        mut row: PublishedNode,
-    ) -> Result<(), PublishedValueError> {
+    fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
             return Err(PublishedValueError::Invalid("initialized node"));
         }
-        let (bytes, edges, name_bytes) =
-            match projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge)) {
-                Ok(cost) => cost,
-                Err(e) => {
-                    if e.is_limit() {
-                        self.failed_budget = true;
-                    }
-                    return Err(e);
-                }
-            };
+        Ok(())
+    }
+
+    fn check_inline_edge_capacity(&mut self, edges: usize) -> Result<(), PublishedValueError> {
         if self
             .inline_edges
             .saturating_add(edges)
@@ -344,6 +335,77 @@ impl PublishedValueArenaBuilder {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("edges"));
         }
+        Ok(())
+    }
+
+    pub fn set_depset(
+        &mut self,
+        id: PublishedNodeId,
+        order: crate::DepsetOrder,
+        element_type: AnalysisValueType,
+        depth: usize,
+        occurrence: crate::AnalysisDepsetOccurrence,
+        inputs: &[PublishedDepsetInput],
+    ) -> Result<(), PublishedValueError> {
+        self.check_uninitialized_row(id)?;
+        if depth > crate::depset::MAX_DEPTH {
+            self.failed_budget = true;
+            return Err(PublishedValueError::Limit("depset depth"));
+        }
+        self.check_inline_edge_capacity(inputs.len())?;
+        self.charge_bytes(0)?;
+        for input in inputs {
+            self.check_edge(input.edge())?;
+        }
+        let start = self.depset_inputs.len();
+        let needed = start + inputs.len();
+        let capacity = self.depset_inputs.capacity();
+        if needed > capacity {
+            let next = needed.max(capacity * 2).min(EDGE_LIMIT);
+            let cell = std::mem::size_of::<PublishedDepsetInput>();
+            self.producer_scratch()
+                .charge_parts((next - capacity) * cell, capacity * cell)?;
+            self.depset_inputs.reserve_exact(next - start);
+        }
+        let row = PublishedNode::Depset(PublishedDepset {
+            order,
+            element_type,
+            depth,
+            occurrence,
+            successors: PublishedDepsetRange {
+                start: start as u32,
+                len: inputs.len() as u32,
+            },
+        });
+        self.record_row_facts(id, retained_facts::InspectedRow::inspect(&row).into_facts())?;
+        self.depset_inputs.extend_from_slice(inputs);
+        self.inline_edges += inputs.len();
+        self.rows[id.index()] = Some(row);
+        Ok(())
+    }
+
+    pub fn set_node(
+        &mut self,
+        id: PublishedNodeId,
+        mut row: PublishedNode,
+    ) -> Result<(), PublishedValueError> {
+        self.check_uninitialized_row(id)?;
+        if matches!(row, PublishedNode::Depset(_)) {
+            return Err(PublishedValueError::Invalid(
+                "depset must use local backing",
+            ));
+        }
+        let (bytes, edges, name_bytes) =
+            match projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge)) {
+                Ok(cost) => cost,
+                Err(e) => {
+                    if e.is_limit() {
+                        self.failed_budget = true;
+                    }
+                    return Err(e);
+                }
+            };
+        self.check_inline_edge_capacity(edges)?;
         self.charge_bytes(bytes)?;
         let inspection = retained_facts::InspectedRow::inspect(&row);
         if let Some(code) = inspection.code() {
@@ -668,7 +730,8 @@ impl PublishedValueArenaBuilder {
         }
         // Precharge every simultaneously retained validator array before any
         // allocation, in the same ledger as canonical sources/final seal arrays.
-        let scratch = projection::depth_scratch_bytes(&self.rows, &self.edges)?;
+        let scratch =
+            projection::depth_scratch_bytes(&self.rows, &self.edges, &self.depset_inputs)?;
         self.producer_scratch().charge_bytes(scratch)?;
         // Inspect the borrowed, fully assembled draft before any final row/edge
         // conversion. Loan only producer work; cached owner facts remain paid
@@ -722,7 +785,7 @@ impl PublishedValueArenaBuilder {
             .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
             .collect::<Result<Box<[_]>, _>>()?;
         let (intrinsic_depth, complete_depth) =
-            projection::validate_complete(&rows, &self.edges, &self.imports)?;
+            projection::validate_complete(&rows, &self.edges, &self.depset_inputs, &self.imports)?;
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
         complete_shape.depth = complete_shape.depth.max(complete_depth);
         // Host maps dropped at producer finish, and validators above returned
@@ -756,6 +819,7 @@ impl PublishedValueArenaBuilder {
             owners: self.owner_roots.into(),
             rows,
             edges: self.edges.into_boxed_slice(),
+            depset_inputs: self.depset_inputs,
             imports: self.imports.into(),
             originals,
             original_slots,

@@ -53,26 +53,23 @@ pub(super) fn validate_depset(
         let PublishedNode::Depset(row) = canonical.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
-        let mut expected = row.successors.iter();
+        let mut expected = canonical.arena().depset_inputs(row)?.iter();
         for successor in actual.successors() {
             charge_depset_validation(&mut visits, &mut scratch, 0)?;
-            match (successor, expected.next()) {
-                (
-                    AnalysisDepsetSuccessor::Direct(value),
-                    Some(PublishedDepsetInput::Direct(edge)),
-                ) => {
-                    child(value, &canonical, *edge)?;
+            let input = expected
+                .next()
+                .ok_or(PublishedValueError::Invalid("depset successors"))?;
+            match successor {
+                AnalysisDepsetSuccessor::Direct(value) if !input.is_transitive() => {
+                    child(value, &canonical, input.edge())?;
                 }
-                (
-                    AnalysisDepsetSuccessor::Transitive(value),
-                    Some(PublishedDepsetInput::Transitive(edge)),
-                ) => {
+                AnalysisDepsetSuccessor::Transitive(value) if input.is_transitive() => {
                     charge_depset_validation(
                         &mut visits,
                         &mut scratch,
                         std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>() * 2,
                     )?;
-                    pending.push((value, canonical.arena().resolve(*edge)?));
+                    pending.push((value, canonical.arena().resolve(input.edge())?));
                 }
                 _ => return Err(PublishedValueError::Invalid("depset successors")),
             }
@@ -114,10 +111,13 @@ fn canonical_depset_origin(
         let PublishedNode::Depset(row) = current.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
-        let [PublishedDepsetInput::Transitive(edge)] = &*row.successors else {
+        let [input] = current.arena().depset_inputs(row)? else {
             return Ok(current);
         };
-        let child = current.arena().resolve(*edge)?;
+        if !input.is_transitive() {
+            return Ok(current);
+        }
+        let child = current.arena().resolve(input.edge())?;
         let PublishedNode::Depset(child_row) = child.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };

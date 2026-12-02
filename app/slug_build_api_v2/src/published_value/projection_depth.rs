@@ -34,6 +34,7 @@ pub(super) fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
 pub(in crate::published_value) fn draft_scratch_bytes(
     rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
 ) -> Result<usize, PublishedValueError> {
     // Several rows may reuse one stored range. Count actual containment
     // references before allocating expanded adjacency, rather than assuming
@@ -43,7 +44,7 @@ pub(in crate::published_value) fn draft_scratch_bytes(
         let row = row
             .as_ref()
             .ok_or(PublishedValueError::Invalid("incomplete row"))?;
-        visit_edges(row, edges, true, |_| {
+        visit_edges(row, edges, depset_inputs, true, |_| {
             references = references
                 .checked_add(1)
                 .filter(|n| *n <= EDGE_LIMIT)
@@ -72,6 +73,7 @@ fn weighted_edges(
     row: &PublishedNode,
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
     imports: &[PublishedValueArena],
     mut visit: impl FnMut(WeightedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
@@ -79,28 +81,26 @@ fn weighted_edges(
         if depset.depth > crate::depset::MAX_DEPTH {
             return Err(PublishedValueError::Limit("depset depth"));
         }
-        for input in &*depset.successors {
-            let (edge, weight) = match input {
-                PublishedDepsetInput::Direct(edge) => (*edge, 1),
-                PublishedDepsetInput::Transitive(edge) => {
-                    // Zero containment weight belongs only to a typed DAG edge.
-                    match resolve(*edge, rows, imports)? {
-                        PublishedNode::Depset(child) if child.depth <= crate::depset::MAX_DEPTH => {
-                        }
-                        PublishedNode::Native(child)
-                            if matches!(child.value().kind(),
-                            AnalysisValueKind::Depset(d) if d.depth() <= crate::depset::MAX_DEPTH) =>
-                            {}
-                        _ => return Err(PublishedValueError::Invalid("transitive depset")),
-                    }
-                    (*edge, 0)
+        for input in depset.successors.slice(depset_inputs)? {
+            let edge = input.edge();
+            let weight = if input.is_transitive() {
+                // Zero containment weight belongs only to a typed DAG edge.
+                match resolve(edge, rows, imports)? {
+                    PublishedNode::Depset(child) if child.depth <= crate::depset::MAX_DEPTH => {}
+                    PublishedNode::Native(child)
+                        if matches!(child.value().kind(),
+                        AnalysisValueKind::Depset(d) if d.depth() <= crate::depset::MAX_DEPTH) => {}
+                    _ => return Err(PublishedValueError::Invalid("transitive depset")),
                 }
+                0
+            } else {
+                1
             };
             visit(WeightedEdge { edge, weight })?;
         }
         Ok(())
     } else {
-        visit_edges(row, edges, true, |edge| {
+        visit_edges(row, edges, depset_inputs, true, |edge| {
             visit(WeightedEdge { edge, weight: 1 })
         })
     }
@@ -108,13 +108,14 @@ fn weighted_edges(
 fn adjacency(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
     imports: &[PublishedValueArena],
 ) -> Result<(Vec<WeightedEdge>, Vec<usize>), PublishedValueError> {
     // Count without growing storage. This separate bounded validator does not
     // recharge the producer's already-paid reference construction work.
     let mut count = 0usize;
     for row in rows {
-        visit_edges(row, edges, true, |_| {
+        visit_edges(row, edges, depset_inputs, true, |_| {
             count = count
                 .checked_add(1)
                 .filter(|n| *n <= EDGE_LIMIT)
@@ -126,7 +127,7 @@ fn adjacency(
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0);
     for row in rows {
-        weighted_edges(row, rows, edges, imports, |edge| {
+        weighted_edges(row, rows, edges, depset_inputs, imports, |edge| {
             adjacency.push(edge);
             Ok(())
         })?;
@@ -154,9 +155,10 @@ fn merge(
 pub(super) fn validate(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
-    let (adjacency, offsets) = adjacency(rows, edges, imports)?;
+    let (adjacency, offsets) = adjacency(rows, edges, depset_inputs, imports)?;
     // Each column: unseen0, active1, or completed2 + relative height.
     let mut colors = vec![(0u16, 0u16); rows.len()];
     let mut frames: Vec<Frame> = Vec::with_capacity(rows.len());

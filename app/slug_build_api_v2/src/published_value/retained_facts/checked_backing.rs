@@ -148,6 +148,8 @@ pub(in crate::published_value::builder) fn checked_local_visits(
     let draft = Draft {
         rows: view.rows(),
         edges: view.edges(),
+        // Each packed depset range was counted against its checked backing at installation.
+        depset_inputs: &[],
         imports: view.imports(),
     };
     local_visits_with::<Checked>(

@@ -208,17 +208,21 @@ fn imported_native_payload_height_survives_zero_weight_typed_edges() {
     for extra in [0, 1] {
         let mut b = PublishedValueArenaBuilder::new();
         let imported = b.import(prior.clone()).unwrap();
-        let dag = PublishedNode::Depset(PublishedDepset {
-            order: crate::DepsetOrder::Default,
-            element_type: crate::AnalysisValueType::String,
-            depth: 2,
-            occurrence: crate::AnalysisDepsetOccurrence::new(),
-            successors: Arc::from([PublishedDepsetInput::Transitive(PublishedEdge::Imported {
+        let root = b.reserve().unwrap();
+        b.set_depset(
+            root,
+            crate::DepsetOrder::Default,
+            crate::AnalysisValueType::String,
+            2,
+            crate::AnalysisDepsetOccurrence::new(),
+            &[PublishedDepsetInput::transitive(PublishedEdge::Imported {
                 arena: imported,
                 node: id,
-            })]),
-        });
-        let root = row(&mut b, dag);
+            })],
+        )
+        .unwrap();
+        b.set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap())
+            .unwrap();
         wrap(
             &mut b,
             PublishedEdge::Local(root),

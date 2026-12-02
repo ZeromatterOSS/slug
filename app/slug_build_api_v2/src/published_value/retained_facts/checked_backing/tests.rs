@@ -18,6 +18,7 @@ fn audit<B: Backing>(
         Draft {
             rows,
             edges,
+            depset_inputs: &[],
             imports: &[],
         },
         slots,

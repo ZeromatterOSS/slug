@@ -413,17 +413,10 @@ impl Check {
                         (l.order, l.element_type, l.depth),
                         (r.order, r.element_type, r.depth)
                     );
-                    assert_eq!(l.successors.len(), r.successors.len());
-                    for (l, r) in l.successors.iter().zip(r.successors.iter()) {
-                        match (l, r) {
-                            (PublishedDepsetInput::Direct(l), PublishedDepsetInput::Direct(r))
-                            | (
-                                PublishedDepsetInput::Transitive(l),
-                                PublishedDepsetInput::Transitive(r),
-                            ) => assert_eq!(l, r),
-                            _ => panic!("depset successor kind changed"),
-                        }
-                    }
+                    assert_eq!(
+                        left.depset_inputs(l).unwrap(),
+                        right.depset_inputs(r).unwrap()
+                    );
                 }
                 (CallableNode::CcVariables(l), CallableNode::CcVariables(r)) => {
                     assert_eq!(l.kind, r.kind);

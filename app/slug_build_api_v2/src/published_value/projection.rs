@@ -44,6 +44,7 @@ pub(super) fn range<'a>(
 pub(super) fn visit_edges(
     row: &PublishedNode,
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
     containment: bool,
     mut f: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
@@ -98,10 +99,8 @@ pub(super) fn visit_edges(
         }
         PublishedNode::FileTarget(target) => f(target.default_view().view())?,
         PublishedNode::Depset(d) => {
-            for input in &*d.successors {
-                f(match input {
-                    PublishedDepsetInput::Direct(e) | PublishedDepsetInput::Transitive(e) => *e,
-                })?;
+            for input in d.successors.slice(depset_inputs)? {
+                f(input.edge())?;
             }
         }
         PublishedNode::CcVariables(v) => {
@@ -152,7 +151,7 @@ pub(super) fn inspect_row(
     mut check: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(usize, usize, usize), PublishedValueError> {
     let mut count = 0usize;
-    visit_edges(row, edges, false, |e| {
+    visit_edges(row, edges, &[], false, |e| {
         count = count
             .checked_add(1)
             .ok_or(PublishedValueError::Limit("row edges"))?;
@@ -221,16 +220,6 @@ pub(super) fn inspect_row(
                     .saturating_add(std::mem::size_of::<compact_str::CompactString>());
             }
         }
-        PublishedNode::Depset(d) => {
-            if d.depth > crate::depset::MAX_DEPTH {
-                return Err(PublishedValueError::Limit("depset depth"));
-            }
-            bytes = bytes.saturating_add(
-                d.successors
-                    .len()
-                    .saturating_mul(std::mem::size_of::<PublishedDepsetInput>()),
-            );
-        }
         PublishedNode::CcVariables(v) => {
             for (n, _) in &*v.locals {
                 bytes = bytes
@@ -272,6 +261,7 @@ fn parameter_bytes(p: &[PublishedParameter]) -> usize {
 pub(super) fn validate_complete(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
+    depset_inputs: &[PublishedDepsetInput],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
     let resolve = |e: PublishedEdge| -> Result<&PublishedNode, PublishedValueError> {
@@ -293,7 +283,7 @@ pub(super) fn validate_complete(
             }
         }
     }
-    depth::validate(rows, edges, imports)
+    depth::validate(rows, edges, depset_inputs, imports)
 }
 
 pub(crate) fn validate_value(

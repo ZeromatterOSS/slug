@@ -71,8 +71,8 @@ reduces the next refusal to 131,836. [Shared source artifact backing](./slug-v2-
 clears that gate. Exact source File sharing admits the `toml_edit` owner at
 130,384 facts. Fixed provider field layouts, borrowed depset traversal and
 the final backing merge clear the pinned producer visit refusal. The O3 run
-now stops at `toml` owner admission with 142,709 retained facts against
-131,072. `CrateInfo` parity remains open.
+now stops at `toml` owner admission. Packed depset successors reduce
+142,709 retained facts to 134,758 against 131,072. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

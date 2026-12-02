@@ -101,10 +101,7 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
             element_type: crate::AnalysisValueType::String,
             depth: 0,
             occurrence: crate::AnalysisDepsetOccurrence::new(),
-            successors: Arc::from([
-                PublishedDepsetInput::Direct(edge),
-                PublishedDepsetInput::Transitive(edge),
-            ]),
+            successors: PublishedDepsetRange { start: 0, len: 2 },
         }),
         PublishedNode::CcVariables(PublishedCcVariables {
             occurrence: crate::cc_variables::CcVariablesOccurrence::new(),
@@ -137,7 +134,7 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
         4,
         5 + files_count,
         6 + provider_count,
-        7,
+        5,
         12,
         3 + native_count,
     ];
@@ -154,11 +151,18 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
             15 => native_count,
             _ => 0,
         };
-        let (facts, _) = local_visits(
-            &[Some(row)],
-            &[edge],
+        let inputs = [
+            PublishedDepsetInput::direct(edge),
+            PublishedDepsetInput::transitive(edge),
+        ];
+        let (facts, _) = raw_local_visits(
+            Draft {
+                rows: &[Some(row)],
+                edges: &[edge],
+                depset_inputs: &inputs,
+                imports: &[],
+            },
             &[None],
-            &[],
             0,
             0,
             &mut 0,

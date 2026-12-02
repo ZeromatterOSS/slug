@@ -3,19 +3,47 @@ use super::*;
 fn local(index: usize) -> PublishedEdge {
     PublishedEdge::Local(PublishedNodeId::new(index).unwrap())
 }
+
+#[test]
+fn packed_depset_inputs_keep_the_full_edge_id_domains() {
+    assert_eq!(std::mem::size_of::<PublishedDepsetInput>(), 8);
+    for index in [0, NODE_LIMIT - 1] {
+        let node = PublishedNodeId::new(index).unwrap();
+        for edge in [
+            PublishedEdge::Local(node),
+            PublishedEdge::Imported {
+                arena: PublishedImportId::new(index).unwrap(),
+                node,
+            },
+        ] {
+            let direct = PublishedDepsetInput::direct(edge);
+            let transitive = PublishedDepsetInput::transitive(edge);
+            assert_eq!(direct.edge(), edge);
+            assert_eq!(transitive.edge(), edge);
+            assert!(!direct.is_transitive());
+            assert!(transitive.is_transitive());
+        }
+    }
+}
 fn empty() -> PublishedNode {
     PublishedNode::Struct {
         names: Arc::from([]),
         values: PublishedEdgeRange { start: 0, len: 0 },
     }
 }
-fn depset(depth: usize, input: PublishedDepsetInput) -> PublishedNode {
+fn depset(
+    inputs: &mut Vec<PublishedDepsetInput>,
+    depth: usize,
+    input: PublishedDepsetInput,
+) -> PublishedNode {
+    let start = inputs.len() as u32;
+    inputs.push(input);
     PublishedNode::Depset(PublishedDepset {
         order: crate::DepsetOrder::Default,
         element_type: AnalysisValueType::Struct,
         depth,
         occurrence: crate::AnalysisDepsetOccurrence::new(),
-        successors: Arc::from([input]),
+        successors: PublishedDepsetRange { start, len: 1 },
     })
 }
 fn list(rows: &mut Vec<PublishedNode>, edges: &mut Vec<PublishedEdge>, child: usize) {
@@ -23,29 +51,31 @@ fn list(rows: &mut Vec<PublishedNode>, edges: &mut Vec<PublishedEdge>, child: us
     edges.push(local(child));
     rows.push(PublishedNode::List(PublishedEdgeRange { start, len: 1 }));
 }
-fn chain(depth: usize) -> Vec<PublishedNode> {
+fn chain(depth: usize) -> (Vec<PublishedNode>, Vec<PublishedDepsetInput>) {
     // Root-first numbering forces the full typed chain onto the explicit
     // traversal stack; completed bottom-up memo entries cannot mask recursion.
     let mut rows = Vec::new();
+    let mut inputs = Vec::new();
     for index in 0..depth {
         rows.push(depset(
+            &mut inputs,
             depth - index,
             if index + 1 == depth {
-                PublishedDepsetInput::Direct(local(depth))
+                PublishedDepsetInput::direct(local(depth))
             } else {
-                PublishedDepsetInput::Transitive(local(index + 1))
+                PublishedDepsetInput::transitive(local(index + 1))
             },
         ));
     }
     rows.push(empty());
-    rows
+    (rows, inputs)
 }
 
 #[test]
 fn typed_transitive_depth_is_iterative_and_keeps_ordinary_payload_height() {
-    let mut rows = chain(crate::depset::MAX_DEPTH);
+    let (mut rows, inputs) = chain(crate::depset::MAX_DEPTH);
     let mut edges = Vec::new();
-    assert_eq!(validate(&rows, &edges, &[]).unwrap(), (1, 1));
+    assert_eq!(validate(&rows, &edges, &inputs, &[]).unwrap(), (1, 1));
     // A completed zero-weight suffix must still compose with every enclosing
     // ordinary container, even when numbered before those containers.
     let mut child = 0;
@@ -54,44 +84,46 @@ fn typed_transitive_depth_is_iterative_and_keeps_ordinary_payload_height() {
         child = rows.len() - 1;
     }
     assert_eq!(
-        validate(&rows, &edges, &[]).unwrap(),
+        validate(&rows, &edges, &inputs, &[]).unwrap(),
         (DEPTH_LIMIT, DEPTH_LIMIT)
     );
     let child = rows.len() - 1;
     list(&mut rows, &mut edges, child);
     assert_eq!(
-        validate(&rows, &edges, &[]),
+        validate(&rows, &edges, &inputs, &[]),
         Err(PublishedValueError::Limit("projection depth"))
     );
 }
 
 #[test]
 fn typed_zero_weight_edges_validate_class_and_detect_active_cycles() {
+    let mut inputs = Vec::new();
     let cyclic = vec![
-        depset(1, PublishedDepsetInput::Transitive(local(1))),
-        depset(1, PublishedDepsetInput::Transitive(local(0))),
+        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(1))),
+        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(0))),
     ];
     assert_eq!(
-        validate(&cyclic, &[], &[]),
+        validate(&cyclic, &[], &inputs, &[]),
         Err(PublishedValueError::Unsupported("cyclic native projection"))
     );
     let wrong_class = vec![
         empty(),
-        depset(1, PublishedDepsetInput::Transitive(local(0))),
+        depset(&mut inputs, 1, PublishedDepsetInput::transitive(local(0))),
     ];
     assert_eq!(
-        validate(&wrong_class, &[], &[]),
+        validate(&wrong_class, &[], &inputs, &[]),
         Err(PublishedValueError::Invalid("transitive depset"))
     );
     let too_deep = vec![
         empty(),
         depset(
+            &mut inputs,
             crate::depset::MAX_DEPTH + 1,
-            PublishedDepsetInput::Direct(local(0)),
+            PublishedDepsetInput::direct(local(0)),
         ),
     ];
     assert_eq!(
-        validate(&too_deep, &[], &[]),
+        validate(&too_deep, &[], &inputs, &[]),
         Err(PublishedValueError::Limit("depset depth"))
     );
 }
@@ -135,7 +167,7 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
     };
     let rows = [PublishedNode::List(PublishedEdgeRange { start: 0, len: 1 })];
     assert_eq!(
-        validate(&rows, &[imported], &[prior]),
+        validate(&rows, &[imported], &[], &[prior]),
         Err(PublishedValueError::Limit("projection depth"))
     );
     assert!(scratch_bytes(usize::MAX, 0).is_none());
@@ -160,11 +192,11 @@ fn expanded_adjacency_forecast_counts_shared_range_references_before_growth() {
         Some(PublishedNode::List(range)),
         Some(PublishedNode::List(range)),
     ];
-    let bytes = draft_scratch_bytes(&rows, &[local(0)]).unwrap();
+    let bytes = draft_scratch_bytes(&rows, &[local(0)], &[]).unwrap();
     assert_eq!(bytes, scratch_bytes(3, 2).unwrap());
     assert!(bytes > scratch_bytes(3, 1).unwrap());
     assert!(matches!(
-        draft_scratch_bytes(&[None], &[]),
+        draft_scratch_bytes(&[None], &[], &[]),
         Err(PublishedValueError::Invalid("incomplete row"))
     ));
 }
