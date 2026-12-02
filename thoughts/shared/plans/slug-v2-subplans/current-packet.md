@@ -78,8 +78,10 @@ reduce retained visits from 146,985 to 140,799. [Sealed file-store proofs][seale
 clear another 7,699. [Packed original slots][packed-original-slots] admit `syn`.
 [Shared ordered names and single-pass slot packing][ordered-name-tables] admit
 `serde_derive` at 128,991. [Strict file-store proofs][strict-file-proof] clear
-producer work for the 2,792-row arena. The extended run reaches a publication
-byte refusal and records an import-visit refusal. The original run reaches its deadline.
+producer work for the 2,792-row arena. [Shared store bytes][file-store-byte-reuse]
+reduce the import byte charge by 1.4 MB at the observed refusal. The extended
+run still records publication byte and import-visit refusals. The original
+run reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -278,6 +280,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [packed-original-slots]: wp1225-packed-original-slots.json
 [ordered-name-tables]: wp1225-ordered-name-tables.json
 [strict-file-proof]: wp1225-strict-file-proof.json
+[file-store-byte-reuse]: wp1225-file-store-byte-reuse.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

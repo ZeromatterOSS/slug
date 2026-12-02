@@ -160,9 +160,9 @@ contributing edges before joining children.
 Configured-owner audits reuse closed artifact, symlink and filename store
 proofs by exact allocation. Each reference pays one visit and rechecks depth.
 The complete first audit covers hidden rows. Imported leaves follow their
-original arena route. Strict native factories reuse the same closed-store
-proofs. Each certificate retains its full visit and storage counts and
-rechecks relative depth.
+original arena route. Strict native factories reuse the same proofs and
+replay node, edge and certificate visit facts at the current depth. A draft
+pays backing bytes once per guarded store and charges each wrapper separately.
 Closed stores cache their strict body count. Each arena seals a dense index
 of distinct stores guarded by its provider rows. Import admission and seal
 share those bodies across arenas and keep every wrapper and reference paid.

@@ -136,7 +136,8 @@ impl PublishedValueArenaBuilder {
             if self.owner_audit && owner_admitted {
                 self.charge_visit()?;
             } else if self.owner_audit {
-                // A preceding strict factory only paid for its own certificate.
+                // Replay the owner body facts on its first admission, even
+                // when a preceding strict factory already paid for storage.
                 self.charge_storage(shape)?;
                 self.charge_closure_visit()?;
                 self.owner_file_stores
@@ -158,7 +159,7 @@ impl PublishedValueArenaBuilder {
             return Ok(());
         }
 
-        let before = (self.owner_nodes, self.owner_edges, self.visits, self.bytes);
+        let before = (self.owner_nodes, self.owner_edges, self.visits);
         let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let audited = audit(self);
         let observed = self.maximum_depth;
@@ -170,7 +171,10 @@ impl PublishedValueArenaBuilder {
             nodes: self.owner_nodes - before.0,
             edges: self.owner_edges - before.1,
             visits: self.visits - before.2,
-            bytes: self.bytes - before.3,
+            // The first audit has paid for the immutable store and its leaves.
+            // The guard keeps that allocation live in this draft. Callers
+            // account for their enclosing wrappers separately.
+            bytes: 0,
         };
         if !self.owner_audit {
             self.certify_file_body(store, shape.visits)?;
@@ -285,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_factory_replays_the_full_shape_with_only_one_store_lookup() {
+    fn strict_factory_replays_facts_and_reuses_paid_store_bytes() {
         let files = DefaultInfo::from_files(files()).unwrap().files_to_run;
         let mut b = PublishedValueArenaBuilder::new();
         let first = b.files_to_run_atom_borrowed(&files).unwrap();
@@ -298,7 +302,9 @@ mod tests {
         assert_eq!(first.ordinary_depth(), second.ordinary_depth());
         assert_eq!(second_shape.nodes, first_shape.nodes * 2);
         assert_eq!(second_shape.edges, first_shape.edges * 2);
-        assert_eq!(second_shape.bytes, first_shape.bytes * 2);
+        let wrapper_bytes = std::mem::size_of::<NativeCertificate>();
+        assert!(first_shape.bytes > wrapper_bytes);
+        assert_eq!(second_shape.bytes - first_shape.bytes, wrapper_bytes);
         assert_eq!(b.charged_visits() - paid, 2); // Wrapper and proof lookup.
 
         b.audit_owner_files_to_run(&files).unwrap();
@@ -307,8 +313,16 @@ mod tests {
             retained.visits - second_shape.visits,
             first.retained_visits()
         );
+        assert_eq!(retained.bytes, second_shape.bytes);
         b.audit_owner_files_to_run(&files).unwrap();
         assert_eq!(b.owner_draft_shape().visits - retained.visits, 2);
+
+        let distinct = DefaultInfo::from_files(self::files()).unwrap().files_to_run;
+        b.files_to_run_atom_borrowed(&distinct).unwrap();
+        assert_eq!(
+            b.owner_draft_shape().bytes - retained.bytes,
+            first_shape.bytes
+        );
     }
 
     #[test]
