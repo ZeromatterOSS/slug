@@ -72,8 +72,10 @@ producer work for the 2,792-row arena. [File-store][file-store-byte-reuse],
 byte accounting reuse exact allocations. [Native file stores][native-file-backings]
 and [generated namespace sharing][generated-mapping-rows] reduce retained
 visits. [Runfiles mapping reuse across owners][owner-runfiles-backings] admits
-`serde` at 130,272 visits. The extended run reaches the producer work limit
-during a BzlLoad owner audit. The original run reaches its deadline.
+`serde` at 130,272 visits. A [single guarded owner memo][owner-root-memo]
+reduces repeat visits. Ordered-name interning and strict native factories
+account for much of the BzlLoad work at the extended limit. The original run
+reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -278,6 +280,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [native-file-backings]: wp1225-native-file-backings.json
 [generated-mapping-rows]: wp1225-generated-mapping-rows.json
 [owner-runfiles-backings]: wp1225-owner-runfiles-backings.json
+[owner-root-memo]: wp1225-owner-root-memo.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

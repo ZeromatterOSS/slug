@@ -1,0 +1,38 @@
+{
+  "base": "4b93223be",
+  "prior": "wp1225-owner-runfiles-backings.json",
+  "change": "Store root membership with the completed owner guard. Repeat references still pay their edge and check relative closure depth.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 325, "analysis": 216, "core_runfiles_aquery": 4, "installed_lifecycle": 3},
+    "installed_build_seconds": 38,
+    "installed_sha256": "f243430a8b799f4b50ab62b9d39c77b0492fbd72815fc2f826e66975d9453d8f"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "limits": "1 DICE worker, 512 MiB, 512 FDs, 8 GiB backing, 256 KiB stack, Source64",
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27413, "adopted": 41, "required": 76, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "adopted": 76,
+      "serde_retained_visits": 130272,
+      "result": "BzlLoad producer refused at 65536 work visits, 3514 rows and 3490 edges. No CrateInfo provider was emitted.",
+      "same_image_prior_metering": "Restores the second lookup visit on root hits. Measures work charges only.",
+      "root_calls": 5,
+      "root_hits": 3,
+      "root_work_prior_and_current": [75, 72],
+      "audit_entry_work_prior_and_current": [65245, 65242],
+      "earlier_2792_row_seal_work_prior_and_current": [61278, 61266],
+      "overlapping_attribution": {"closure_walk": 9009, "set": 22735, "strict": 18162, "native": 10073, "file_index": 6052, "names": 16679},
+      "prior_metering_initial_run": "Uncertified runtime path in first Execute. A fresh lane reproduced the producer limit."
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "ordinary": [7234, "5bb8e84d7067439d0185eaeab1d3be085c3468951435d51bd475557f405a167d"],
+    "current": [8608, "a98a1eae0fa24d2ec6ce6c23753572bfcf9d6c71946144c42d9190db226a7be4"],
+    "prior_metering_retry": [8612, "74aec63487f1de99dcea7ed53e7b15b4f99c52eca72070b70dcd9de876eb15d9"]
+  }
+}

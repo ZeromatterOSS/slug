@@ -175,6 +175,8 @@ Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.
 Configured drafts pay closure lookups and traversal against producer work.
+The completed owner memo records root membership. A repeat reference pays one
+lookup and its edge, and rechecks the full depth.
 The backing-lookup work and memo bytes expire with the draft. Owner completion
 accounts for the declared bodies and reference cells.
 All construction byte forecasts remain fully paid under one fixed 128 MiB joint

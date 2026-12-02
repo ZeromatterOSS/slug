@@ -239,7 +239,7 @@ fn observer_exact_envelope_and_capacity_preguard_leave_all_ledgers_and_guards_un
     let guards = b
         .owner_seen
         .values()
-        .map(|v| v.storage_identity())
+        .map(|v| v.owner.storage_identity())
         .collect::<Vec<_>>();
     let reads = b.owner_seen.len();
     let mut exact = Observer { remaining: reads };
@@ -266,7 +266,7 @@ fn observer_exact_envelope_and_capacity_preguard_leave_all_ledgers_and_guards_un
     assert_eq!(
         b.owner_seen
             .values()
-            .map(|v| v.storage_identity())
+            .map(|v| v.owner.storage_identity())
             .collect::<Vec<_>>(),
         guards
     );

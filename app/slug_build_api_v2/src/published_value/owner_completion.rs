@@ -18,7 +18,7 @@ pub(in crate::published_value) struct OwnerCompletion {
 /// Two map iterators, the borrowed roots, result, and fixed scalar/control slots.
 pub(in crate::published_value) const fn completion_scratch_bytes() -> usize {
     std::mem::size_of::<OwnerCompletion>()
-        + std::mem::size_of::<Values<'_, usize, FunctionEvaluationOwner>>()
+        + std::mem::size_of::<Values<'_, usize, SeenOwner>>()
         + std::mem::size_of::<Values<'_, usize, SharedPublicationInput>>()
         + std::mem::size_of::<[&dyn StructuralFunctionOwnerPart; 2]>()
         + 16 * std::mem::size_of::<usize>()
@@ -92,7 +92,8 @@ impl PublishedValueArenaBuilder {
         }
         let references = (|| {
             let mut count = part_references(stable)?.checked_add(part_references(input)?)?;
-            for owner in self.owner_seen.values() {
+            for seen in self.owner_seen.values() {
+                let owner = &seen.owner;
                 count = count
                     .checked_add(part_references(owner.stable_key())?)?
                     .checked_add(part_references(owner.input_validity())?)?;

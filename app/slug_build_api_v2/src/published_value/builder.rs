@@ -38,11 +38,10 @@ pub struct PublishedValueArenaBuilder {
     // postorder owning memo commits. Never a semantic identity or certificate.
     shared_active: fxhash::FxHashSet<usize>,
     owner_roots: Vec<FunctionEvaluationOwner>,
-    owner_root_seen: fxhash::FxHashSet<usize>,
     owner_active: fxhash::FxHashSet<usize>,
     arena_active: fxhash::FxHashSet<PublishedArenaIdentity>,
     import_depth: usize,
-    owner_seen: fxhash::FxHashMap<usize, FunctionEvaluationOwner>,
+    owner_seen: fxhash::FxHashMap<usize, owner_accounting::SeenOwner>,
     // Each key is guarded by sources. True means this draft paid for the body.
     source_seen: fxhash::FxHashMap<usize, bool>,
     sources: Vec<CallableSourceAuthority>,

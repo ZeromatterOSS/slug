@@ -134,8 +134,9 @@ fn observe(
 ) -> Option<PublicationClosureCensus> {
     let mut out = PublicationClosureCensus::default();
     let mut rows = Some(0usize);
-    for owner in b.owner_seen.values() {
+    for seen in b.owner_seen.values() {
         observer.before_read()?;
+        let owner = &seen.owner;
         let visits = owner.intrinsic_shape().visits;
         match owner.domain() {
             FunctionOwnerDomain::BzlLoad => out.bzl_load.add(visits)?,

@@ -3,6 +3,13 @@ use super::*;
 
 #[path = "owner_completion.rs"]
 pub(in crate::published_value) mod owner_completion;
+
+#[derive(Debug)]
+pub(super) struct SeenOwner {
+    pub(super) owner: FunctionEvaluationOwner,
+    rooted: bool,
+}
+
 impl PublishedValueArenaBuilder {
     pub fn charge_storage(
         &mut self,
@@ -120,15 +127,16 @@ impl PublishedValueArenaBuilder {
         enclosing_depth: usize,
     ) -> Result<(), PublishedValueError> {
         let result = (|| {
-            self.walk_owner(owner, enclosing_depth)?;
-            self.charge_visit()?;
-            if !self.owner_root_seen.contains(&owner.storage_identity()) {
-                self.charge_bytes(
-                    std::mem::size_of::<FunctionEvaluationOwner>() * 2
-                        + std::mem::size_of::<usize>() * 3,
-                )?;
+            if !self.walk_owner(owner, enclosing_depth)? {
+                // Only the first direct declaration promotes the completed
+                // guard and grows the ordered root array.
+                self.charge_visit()?;
+                self.charge_bytes(std::mem::size_of::<FunctionEvaluationOwner>() * 2)?;
                 self.charge_owner_edge()?;
-                self.owner_root_seen.insert(owner.storage_identity());
+                self.owner_seen
+                    .get_mut(&owner.storage_identity())
+                    .unwrap()
+                    .rooted = true;
                 self.retained_root_depth = self
                     .retained_root_depth
                     .max(owner.retained_shape().depth.saturating_add(1));
@@ -141,17 +149,18 @@ impl PublishedValueArenaBuilder {
         }
         result
     }
+    /// Admit the occurrence and report whether its owner is already a direct root.
     pub(super) fn walk_owner(
         &mut self,
         owner: &FunctionEvaluationOwner,
         depth: usize,
-    ) -> Result<(), PublishedValueError> {
+    ) -> Result<bool, PublishedValueError> {
         self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(owner.retained_shape().depth))?;
         let key = owner.storage_identity();
-        if self.owner_seen.contains_key(&key) {
-            return Ok(());
+        if let Some(seen) = self.owner_seen.get(&key) {
+            return Ok(seen.rooted);
         }
         if self.owner_active.contains(&key) {
             return Err(PublishedValueError::Invalid("owner arena cycle"));
@@ -212,10 +221,16 @@ impl PublishedValueArenaBuilder {
             self.audit_arena_closure(arena, depth.saturating_add(1))?;
             self.register_import(arena)?;
         }
-        self.charge_bytes(std::mem::size_of::<(usize, FunctionEvaluationOwner)>() * 3)?;
+        self.charge_bytes(std::mem::size_of::<(usize, SeenOwner)>() * 3)?;
         self.owner_active.remove(&key);
-        self.owner_seen.insert(key, owner.clone());
-        Ok(())
+        self.owner_seen.insert(
+            key,
+            SeenOwner {
+                owner: owner.clone(),
+                rooted: false,
+            },
+        );
+        Ok(false)
     }
 }
 

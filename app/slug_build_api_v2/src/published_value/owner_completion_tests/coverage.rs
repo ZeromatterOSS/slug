@@ -64,9 +64,9 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
     draft.import(imported.clone()).unwrap();
     draft.import(imported.clone()).unwrap();
     let intrinsic = draft.intrinsic_shape();
-    assert_eq!(intrinsic.visits, 15);
+    assert_eq!(intrinsic.visits, 14);
     let retained = draft.owner_draft_shape();
-    assert_eq!(retained.visits, 5);
+    assert_eq!(retained.visits, 4);
     assert_eq!(
         (
             retained.nodes,
@@ -81,7 +81,7 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
             intrinsic.depth
         ),
     );
-    assert_eq!(draft.charged_visits(), 17);
+    assert_eq!(draft.charged_visits(), 16);
     assert_eq!(draft.owners().len(), 1);
     assert_eq!(draft.imports().len(), 1);
 

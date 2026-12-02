@@ -272,7 +272,7 @@ fn opaque_owner_shape_shares_graph_budget_and_deduplicates_actual_owner() {
     // repeats the opaque payload or allocates a second owning root.
     assert_eq!(twice.nodes, once.nodes);
     assert_eq!(twice.bytes, once.bytes);
-    assert_eq!(twice.visits, once.visits + 2);
+    assert_eq!(twice.visits, once.visits + 1);
     assert_eq!(twice.edges, once.edges + 1);
     b.audit_owner_shape(&counted_owner()).unwrap();
     assert_eq!(b.local_shape().nodes - b.intrinsic_shape().nodes, 4);

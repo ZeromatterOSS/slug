@@ -91,7 +91,11 @@ fn immutable_owner_facts_keep_full_shapes_eq_hash_and_actual_guard_deduplication
         "raw native delta excludes prior owner count"
     );
     assert_eq!(b.charged_visits() - before, 1);
+    let before = b.charged_visits();
+    let edges = b.local_shape().edges;
     b.audit_owner_shape(&a.clone()).unwrap();
+    assert_eq!(b.charged_visits() - before, 1);
+    assert_eq!(b.local_shape().edges - edges, 1);
     assert_eq!(b.owner_payload.visits, 6);
     b.audit_owner_shape(&equal).unwrap();
     assert_eq!(

@@ -203,11 +203,13 @@ fn raw_audit(
 
 #[test]
 fn genuine_alias_storage_old_work_total_refuses_and_positive_constructor_retains_all_facts() {
-    let prior = arena(3 * NODE_LIMIT / 2);
+    let alias_count = NODE_LIMIT / 3;
+    let imported_visits = RETAINED_FACT_LIMIT - alias_count - 5;
+    let prior = arena(imported_visits - 2);
     let prior_weak = Arc::downgrade(&prior.0);
     let child = owner(1);
     let child_guard = child.clone();
-    let a = part(2, vec![child; NODE_LIMIT / 3], vec![], vec![]);
+    let a = part(2, vec![child; alias_count], vec![], vec![]);
     let b = part(3, vec![], vec![prior], vec![]);
     assert_eq!(
         (a.retained_shape().visits, b.retained_shape().visits),
@@ -221,29 +223,31 @@ fn genuine_alias_storage_old_work_total_refuses_and_positive_constructor_retains
             raw.import_visits,
             raw.owner_payload.visits
         ),
-        (43693, 43695, 98306, 2)
+        (alias_count + 4, alias_count + 6, imported_visits, 2)
     );
-    assert_eq!(raw.complete_shape().unwrap().visits, 142001);
-    assert!(raw.complete_shape().unwrap().visits > RETAINED_FACT_LIMIT);
+    assert_eq!(
+        raw.complete_shape().unwrap().visits,
+        RETAINED_FACT_LIMIT + 1
+    );
     assert!(raw.import_visits + raw.owner_payload.visits < RETAINED_FACT_LIMIT);
     let before = raw.charged_visits();
     let added = SETUP_WORK
         + completion_read_work(raw.owner_seen.capacity(), raw.shared_seen.capacity(), 1, 0)
             .unwrap();
     let completion = raw.complete_owner_shape(&*a, &*b, 2).unwrap();
-    assert_eq!(completion.declaration_references, NODE_LIMIT / 3 + 1);
-    assert_eq!(completion.shape.visits, 120156);
+    assert_eq!(completion.declaration_references, alias_count + 1);
+    assert_eq!(completion.shape.visits, RETAINED_FACT_LIMIT);
     assert_eq!(raw.charged_visits(), before + added);
     assert_eq!(raw.certified_shared_visits, 0);
     let weak = (Arc::downgrade(&a), Arc::downgrade(&b));
     drop(raw);
     let actual = FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, a, b).unwrap();
     assert_eq!(actual.intrinsic_shape().visits, 2);
-    assert_eq!(actual.retained_shape().visits, 120156);
+    assert_eq!(actual.retained_shape().visits, RETAINED_FACT_LIMIT);
     assert!(actual.retained_shape().bytes < BYTE_LIMIT);
     let mut consumer = PublishedValueArenaBuilder::new();
     consumer.audit_owner_shape(&actual).unwrap();
-    assert_eq!(consumer.import_visits, 98306);
+    assert_eq!(consumer.import_visits, imported_visits);
     drop(actual);
     assert!(weak.0.upgrade().is_some() && prior_weak.upgrade().is_some());
     drop(consumer);

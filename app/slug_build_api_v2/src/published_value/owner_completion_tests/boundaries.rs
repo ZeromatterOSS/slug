@@ -56,11 +56,12 @@ fn actual_aliases_still_obey_strict_work_and_complete_depth_before_final_policy(
     let child =
         FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, child_part, empty(40))
             .unwrap();
-    let a = part(41, vec![child; NODE_LIMIT / 2], vec![], vec![]);
+    let a = part(41, vec![child; NODE_LIMIT], vec![], vec![]);
     let a_weak = Arc::downgrade(&a);
-    let error = FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, a, empty(42))
-        .unwrap_err();
-    assert_eq!(error, PublishedValueError::Limit("visits"));
+    assert!(matches!(
+        FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, a, empty(42)),
+        Err(PublishedValueError::Limit("visits"))
+    ));
     assert!(a_weak.upgrade().is_none() && weak.upgrade().is_none());
     let child = owner(43);
     let mut audit = PublishedValueArenaBuilder::new_strict_shared_audit();
