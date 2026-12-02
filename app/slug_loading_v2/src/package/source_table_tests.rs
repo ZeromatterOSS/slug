@@ -64,10 +64,13 @@ fn two_rule_definitions_freeze_with_one_producer_guard_and_release_last_raw_tabl
         .downcast::<FrozenRuleDefinition>()
         .unwrap();
     assert!(Arc::ptr_eq(
-        r.source_identities_by_filename.raw(),
-        s.source_identities_by_filename.raw()
+        r.source_identities_by_filename.raw().explicit_rows(),
+        s.source_identities_by_filename.raw().explicit_rows()
     ));
-    assert!(Arc::ptr_eq(r.source_identities_by_filename.raw(), &raw));
+    assert!(Arc::ptr_eq(
+        r.source_identities_by_filename.raw().explicit_rows(),
+        &raw
+    ));
     assert_eq!(
         r.source_identities_by_filename.descriptor_strong_count(),
         6,

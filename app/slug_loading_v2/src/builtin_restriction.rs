@@ -1,12 +1,10 @@
 //! Bazel 9.2 restricted-native caller checks shared by analysis facades.
 
-use std::sync::Arc;
-
 use compact_str::CompactString;
 use starlark::eval::Evaluator;
 
 use crate::BzlModuleIdentity;
-use crate::BzlModuleSourceProvenance;
+use crate::SourceTableRows;
 use crate::provider::BzlEvaluationContext;
 use crate::subrule_invocation::AnalysisEvaluationContext;
 
@@ -24,12 +22,14 @@ pub(crate) struct CustomAllowlistEntry {
 
 pub(crate) fn source_identities_for_evaluator(
     eval: &Evaluator<'_, '_, '_>,
-) -> anyhow::Result<Arc<[(CompactString, BzlModuleSourceProvenance)]>> {
+) -> anyhow::Result<SourceTableRows> {
     if let Ok(context) = BzlEvaluationContext::from_evaluator(eval) {
-        return Ok(context.source_identities_by_filename());
+        return Ok(context.source_identities_by_filename().clone());
     }
     if let Ok(context) = AnalysisEvaluationContext::from_evaluator(eval) {
-        return Ok(context.source_identities_by_filename().clone());
+        return Ok(SourceTableRows::explicit(
+            context.source_identities_by_filename().clone(),
+        ));
     }
     anyhow::bail!("source-sensitive builtin requires loading or configured evaluation")
 }
@@ -155,14 +155,15 @@ const INTERNAL_STARLARK_API_ALLOWLIST: &[AllowlistEntry] = &[
 
 pub(crate) fn check_default_allowlist(
     eval: &Evaluator<'_, '_, '_>,
-    identities: &Arc<[(CompactString, BzlModuleSourceProvenance)]>,
+    identities: &SourceTableRows,
 ) -> anyhow::Result<()> {
     let data = eval
         .native_call_defining_module_client_data()
         .ok_or_else(|| {
             anyhow::anyhow!("restricted private API requires actual defining .bzl provenance")
         })?;
-    let identity = crate::starlark_label::validate_defining_module_source(data, identities)?;
+    let identity =
+        crate::starlark_label::validate_defining_module_source(data, identities.provenance())?;
     if allows(identity) {
         return Ok(());
     }
@@ -171,7 +172,7 @@ pub(crate) fn check_default_allowlist(
 
 pub(crate) fn check_custom_allowlist(
     eval: &Evaluator<'_, '_, '_>,
-    identities: &Arc<[(CompactString, BzlModuleSourceProvenance)]>,
+    identities: &SourceTableRows,
     allowlist: &[CustomAllowlistEntry],
     depth: usize,
 ) -> anyhow::Result<()> {
@@ -185,7 +186,8 @@ pub(crate) fn check_custom_allowlist(
         }
         anyhow::bail!("restricted private API requires actual defining .bzl provenance");
     };
-    let identity = crate::starlark_label::validate_defining_module_source(data, identities)?;
+    let identity =
+        crate::starlark_label::validate_defining_module_source(data, identities.provenance())?;
     if allowlist.iter().any(|entry| {
         repository_matches(identity, &entry.apparent_repo)
             && package_starts_with(

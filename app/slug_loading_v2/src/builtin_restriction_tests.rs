@@ -16,6 +16,7 @@ use starlark::values::FrozenValue;
 use starlark::values::Value;
 
 use super::*;
+use crate::BzlModuleSourceProvenance;
 use crate::package::loading_globals;
 use crate::provider::BzlEvaluationContext;
 use crate::subrule_invocation::AnalysisActionSink;
@@ -297,7 +298,10 @@ fn custom_private_api_checks_tuple_coercion_depth_and_caller_identity() {
         CanonicalLabel::parse("@@//:configured").unwrap(),
         Arc::new(NoopActionSink),
         FrozenValue::new_none(),
-        context.source_identities_by_filename(),
+        context
+            .source_identities_by_filename()
+            .explicit_rows()
+            .clone(),
     );
     invoke_configured_restriction_function(&allowed_module, "allowed_default", &configured_context)
         .unwrap();

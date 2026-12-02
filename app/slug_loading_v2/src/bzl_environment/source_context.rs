@@ -16,7 +16,6 @@ pub struct BzlModuleSourceContext {
     retention: Budget,
     raw: Arc<BzlLoadManifest>,
     bindings: Arc<[BzlEnvironmentSourceBinding]>,
-    reachable: Arc<[BzlModuleSourceProvenance]>,
     fingerprint: [u8; 32],
     sources: crate::source_table::CertifiedSourceTable,
     producer_work: Budget,
@@ -25,7 +24,6 @@ impl PartialEq for BzlModuleSourceContext {
     fn eq(&self, other: &Self) -> bool {
         self.raw == other.raw
             && self.bindings == other.bindings
-            && self.reachable == other.reachable
             && self.fingerprint == other.fingerprint
             && self.sources == other.sources
     }
@@ -41,7 +39,7 @@ fn visit_sources<'a>(
         visit(source)?;
     }
     for child in children {
-        for source in &*child.reachable {
+        for source in &**child.effective_reachable() {
             visit(source)?;
         }
     }
@@ -51,7 +49,7 @@ fn visit_sources<'a>(
             .client_data()
             .and_then(|data| crate::starlark_label::defining_module_source_context(data.to_value()))
             .ok_or("original environment module has no effective source context")?;
-        for source in &*context.reachable {
+        for source in &**context.effective_reachable() {
             visit(source)?;
         }
     }
@@ -65,12 +63,16 @@ impl BzlModuleSourceContext {
         &self.bindings
     }
     pub fn effective_reachable(&self) -> &Arc<[BzlModuleSourceProvenance]> {
-        &self.reachable
+        self.sources
+            .raw()
+            .effective_rows()
+            .expect("effective source table layout")
     }
     pub fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
     }
-    pub(crate) fn sources(&self) -> &Arc<[(CompactString, BzlModuleSourceProvenance)]> {
+    #[cfg(test)]
+    pub(crate) fn sources(&self) -> &crate::source_table::SourceTableRows {
         self.sources.raw()
     }
     pub(crate) fn certified_sources(&self) -> &crate::source_table::CertifiedSourceTable {
@@ -151,24 +153,12 @@ impl BzlModuleSourceContext {
             crate::bzl_module::fingerprint_complete_identity(&mut hash, &p.identity);
             hash.update(p.source_digest);
         }
-        let sources = reachable
-            .iter()
-            .map(|p| {
-                let name = p.identity.source.diagnostic_path();
-                Ok((
-                    CompactString::from(name.to_str().ok_or("non-UTF8 effective source filename")?),
-                    p.clone(),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let raw_sources = sources.into();
-        let sources = output.finish_table(&raw_sources)?;
+        let sources = output.finish_table(reachable.into())?;
         let producer_work = output.work;
         Ok(Self {
             retention,
             raw: Arc::new(raw.clone()),
             bindings: bindings.into(),
-            reachable: reachable.into(),
             fingerprint: hash.finalize().into(),
             sources,
             producer_work,

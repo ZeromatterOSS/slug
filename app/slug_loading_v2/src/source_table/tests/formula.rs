@@ -33,10 +33,12 @@ fn full_certificate_matches_independent_typed_fields_and_actual_raw_order() {
     );
     assert!(actual.bytes >= union.bytes);
     assert_eq!(actual.depth, 6);
-    assert!(Arc::ptr_eq(table.raw(), &raw));
-    assert_eq!(table.raw()[0].1.source_digest, [7; 32]);
+    assert!(Arc::ptr_eq(table.raw().explicit_rows(), &raw));
+    assert_eq!(table.raw().explicit_rows()[0].1.source_digest, [7; 32]);
     assert_eq!(
-        table.raw()[0].1.identity.repository_mapping[1].0.as_str(),
+        table.raw().explicit_rows()[0].1.identity.repository_mapping[1]
+            .0
+            .as_str(),
         "second_long"
     );
     // Independent operation count: old stream plus new bank, positive local
@@ -85,7 +87,7 @@ fn quota_exact_and_plus_one_refuse_before_any_new_guard_clone() {
     let before = poisoned.records;
     assert!(result.certified(&mut poisoned).is_err());
     assert!(poisoned.records > before);
-    assert!(Arc::ptr_eq(result.raw(), &raw));
+    assert!(Arc::ptr_eq(result.raw().explicit_rows(), &raw));
 }
 
 #[test]
@@ -132,22 +134,22 @@ fn owned_identity_mapping_and_workspace_spare_capacity_remains_in_complete_shape
     let left = certify(a, &mut Budget::default());
     let right = certify(b, &mut Budget::default());
     assert_eq!(left, right);
-    let extra = right.raw()[0].1.identity.repository_mapping[0]
+    let extra = right.raw().explicit_rows()[0].1.identity.repository_mapping[0]
         .0
         .retained_capacity_bytes()
         - "first".len()
-        + right.raw()[0].1.identity.repository_mapping[0]
+        + right.raw().explicit_rows()[0].1.identity.repository_mapping[0]
             .1
             .retained_capacity_bytes()
         - "one+".len()
-        + right.raw()[0]
+        + right.raw().explicit_rows()[0]
             .1
             .identity
             .label
             .target()
             .retained_capacity_bytes()
         - "defs.bzl".len()
-        + match &right.raw()[0].1.identity.source {
+        + match &right.raw().explicit_rows()[0].1.identity.source {
             slug_build_api_v2::ModuleSourceOrigin::Workspace(p) => {
                 p.capacity() - p.as_os_str().len()
             }

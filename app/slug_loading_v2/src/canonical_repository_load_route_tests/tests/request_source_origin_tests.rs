@@ -170,7 +170,7 @@ fn check_original(
                 .sources()
                 .iter()
                 .any(
-                    |(filename, provenance)| filename.as_str() == code.source().filename()
+                    |(filename, provenance)| filename == code.source().filename()
                         && provenance == rows[0]
                 )
         );

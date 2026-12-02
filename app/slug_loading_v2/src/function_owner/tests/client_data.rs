@@ -187,7 +187,10 @@ async fn effective_attachment_keeps_one_complete_context_and_separate_defining_i
         attached.effective_reachable(),
         context.effective_reachable()
     ));
-    assert!(Arc::ptr_eq(attached.sources(), context.sources()));
+    assert!(Arc::ptr_eq(
+        attached.effective_reachable(),
+        context.effective_reachable()
+    ));
     assert!(Arc::ptr_eq(
         &attached.raw_load_manifest().direct_children,
         &raw.direct_children

@@ -7,11 +7,26 @@ use slug_identity_v2::CanonicalRepoName;
 use super::*;
 use crate::attrs::owner_metadata::charge;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Explicit,
+    Projected,
+}
+impl Layout {
+    fn row_bytes(self) -> usize {
+        match self {
+            Self::Explicit => std::mem::size_of::<(CompactString, BzlModuleSourceProvenance)>(),
+            Self::Projected => std::mem::size_of::<BzlModuleSourceProvenance>(),
+        }
+    }
+}
+
 pub(crate) struct Plan<'a> {
     native: PublishedValueArenaBuilder,
     intrinsic: PublishedValueArenaBuilder,
     bank: super::mapping::bank::Bank<'a>,
     publication: Option<crate::bzl_environment::publication::PreparedPublication>,
+    layout: Layout,
     count: usize,
     rows: usize,
     names: usize,
@@ -22,11 +37,27 @@ pub(crate) struct Plan<'a> {
 impl<'a> Plan<'a> {
     pub(crate) fn new(count: usize, work: &mut Budget) -> Result<Self, String> {
         let bank = super::mapping::bank::Bank::new(count, count, work)?;
-        Self::with_bank(count, bank, work)
+        Self::with_layout(count, bank, Layout::Explicit, work)
     }
+    #[cfg(test)]
     pub(crate) fn with_bank(
         count: usize,
         bank: super::mapping::bank::Bank<'a>,
+        work: &mut Budget,
+    ) -> Result<Self, String> {
+        Self::with_layout(count, bank, Layout::Explicit, work)
+    }
+    pub(crate) fn projected(
+        count: usize,
+        bank: super::mapping::bank::Bank<'a>,
+        work: &mut Budget,
+    ) -> Result<Self, String> {
+        Self::with_layout(count, bank, Layout::Projected, work)
+    }
+    fn with_layout(
+        count: usize,
+        bank: super::mapping::bank::Bank<'a>,
+        layout: Layout,
         work: &mut Budget,
     ) -> Result<Self, String> {
         // Read/layout/control and complete new descriptor/cache/guard envelope.
@@ -34,10 +65,9 @@ impl<'a> Plan<'a> {
             4,
             std::mem::size_of::<Self>() + std::mem::size_of::<CertifiedSourceTable>(),
         )?;
-        let backing =
-            std::alloc::Layout::array::<(CompactString, BzlModuleSourceProvenance)>(count)
-                .map_err(|_| "source table array overflow")?
-                .size();
+        let backing = count
+            .checked_mul(layout.row_bytes())
+            .ok_or("source table array overflow")?;
         let header = Self::descriptor_bytes();
         work.charge(4, header)?;
         let mut native = PublishedValueArenaBuilder::new();
@@ -70,6 +100,7 @@ impl<'a> Plan<'a> {
             intrinsic,
             bank,
             publication: None,
+            layout,
             count,
             rows: 0,
             names: 0,
@@ -110,10 +141,7 @@ impl<'a> Plan<'a> {
             .checked_add(1)
             .filter(|n| *n <= self.count)
             .ok_or("source table row bound")?;
-        charge::normal(
-            std::mem::size_of::<(CompactString, BzlModuleSourceProvenance)>(),
-            &mut |c| self.emit(c, work),
-        )?;
+        charge::normal(self.layout.row_bytes(), &mut |c| self.emit(c, work))?;
         charge::source_prefix(&source.identity, &mut |c| self.emit(c, work))?;
         work.charge(8, 0)?;
         let id = &source.identity;
@@ -154,43 +182,38 @@ impl<'a> Plan<'a> {
         work: &mut Budget,
     ) -> Result<(), String> {
         work.charge(2, 0)?;
-        self.filename_prepaid(name, name.capacity(), work)
-    }
-    pub(crate) fn filename_from_str(
-        &mut self,
-        name: &str,
-        work: &mut Budget,
-    ) -> Result<(), String> {
-        work.charge(2, 0)?;
-        // compact_str 0.8.2 fresh heap storage has a 32-byte minimum on 64-bit;
-        // an additional word conservatively covers out-of-line capacity metadata.
-        self.filename_prepaid(
-            name,
-            name.len()
-                .max(32)
-                .checked_add(std::mem::size_of::<usize>())
-                .ok_or("source table filename bound")?,
+        self.record_name(Layout::Explicit)?;
+        charge::normal(name.len(), &mut |c| self.emit(c, work))?;
+        self.extra(
+            name.capacity()
+                .checked_sub(name.len())
+                .ok_or("source table filename capacity")?,
             work,
         )
     }
-    fn filename_prepaid(
+    pub(crate) fn validate_projected_filename(
         &mut self,
-        name: &str,
-        capacity: usize,
+        source: &BzlModuleSourceProvenance,
         work: &mut Budget,
     ) -> Result<(), String> {
+        work.charge(2, 0)?;
+        let origin = &source.identity.source;
+        if let Some(path) = origin.workspace_path() {
+            work.charge(1, path.as_os_str().len())?;
+        }
+        projected_filename(source).ok_or("non-UTF8 effective source filename")?;
+        self.record_name(Layout::Projected)
+    }
+    fn record_name(&mut self, layout: Layout) -> Result<(), String> {
+        if self.layout != layout {
+            return Err("source table filename layout".into());
+        }
         self.names = self
             .names
             .checked_add(1)
             .filter(|n| *n <= self.count)
             .ok_or("source table name bound")?;
-        charge::normal(name.len(), &mut |c| self.emit(c, work))?;
-        self.extra(
-            capacity
-                .checked_sub(name.len())
-                .ok_or("source table filename capacity")?,
-            work,
-        )
+        Ok(())
     }
     pub(crate) fn mapping(
         &mut self,
@@ -307,10 +330,29 @@ impl<'a> Plan<'a> {
         Ok(())
     }
     pub(crate) fn finish(self, raw: &Rows) -> Result<CertifiedSourceTable, String> {
+        self.finish_rows(raw.len(), Layout::Explicit, || {
+            SourceTableRows::explicit(raw.clone())
+        })
+    }
+    pub(crate) fn finish_projected(
+        self,
+        rows: Arc<[BzlModuleSourceProvenance]>,
+    ) -> Result<CertifiedSourceTable, String> {
+        self.finish_rows(rows.len(), Layout::Projected, || {
+            SourceTableRows(SourceRows::Projected(rows))
+        })
+    }
+    fn finish_rows(
+        self,
+        len: usize,
+        layout: Layout,
+        own_rows: impl FnOnce() -> SourceTableRows,
+    ) -> Result<CertifiedSourceTable, String> {
         if !self.finish_prepaid
             || self.rows != self.count
             || self.names != self.count
-            || raw.len() != self.count
+            || len != self.count
+            || layout != self.layout
         {
             return Err("source table completion rows".into());
         }
@@ -320,7 +362,7 @@ impl<'a> Plan<'a> {
             .ok_or("source table publication missing")?
             .finish(children)?;
         let table = Arc::new(SourceIdentityTable {
-            raw: raw.clone(),
+            raw: own_rows(),
             publication,
         });
         Ok(CertifiedSourceTable {

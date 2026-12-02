@@ -182,7 +182,7 @@ pub(super) fn compose(
         bytes: 0,
         remaining: slug_build_api_v2::published_value::NODE_LIMIT,
     };
-    for (display, source) in &**implementation.source_identities_by_filename() {
+    for (display, source) in implementation.source_identities_by_filename().iter() {
         result.insert(display, source)?;
     }
     for dependency in dependencies {

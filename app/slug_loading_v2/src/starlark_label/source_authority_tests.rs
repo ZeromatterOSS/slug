@@ -287,12 +287,12 @@ fn actual_module_authority_requires_current_structural_membership_and_rejects_co
     let module = Module::new();
     attach_defining_module_manifest(&module, &original).unwrap();
     let actual = module.client_data().unwrap();
-    let admitted = vec![(
+    let admitted = crate::SourceTableRows::explicit(Arc::from([(
         "unrelated-display-name".into(),
         original.reachable[0].clone(),
-    )];
+    )]));
     assert_eq!(
-        validate_defining_module_source(actual, &admitted).unwrap(),
+        validate_defining_module_source(actual, admitted.provenance()).unwrap(),
         &original.root
     );
     assert!(
@@ -303,24 +303,21 @@ fn actual_module_authority_requires_current_structural_membership_and_rejects_co
     );
     let mut changed = original.reachable[0].clone();
     changed.source_digest[0] ^= 1;
-    let conflicts = vec![
+    let conflicts = crate::SourceTableRows::explicit(Arc::from([
         ("same-name".into(), original.reachable[0].clone()),
         ("other-name".into(), changed),
-    ];
+    ]));
     assert!(
-        validate_defining_module_source(actual, &conflicts)
+        validate_defining_module_source(actual, conflicts.provenance())
             .unwrap_err()
             .to_string()
             .contains("conflicting")
     );
     let mapped = manifest("@@owner+//pkg:defs.bzl", "changed+", "original", None);
     assert!(
-        validate_defining_module_source(
-            actual,
-            &[("irrelevant".into(), mapped.reachable[0].clone())]
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("conflicting")
+        validate_defining_module_source(actual, &mapped.reachable[..])
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting")
     );
 }

@@ -130,9 +130,8 @@ impl<'a> Output<'a> {
             )?;
         }
         self.array::<BzlModuleSourceProvenance>(rows.len(), true)?;
-        self.array::<(CompactString, BzlModuleSourceProvenance)>(rows.len(), true)?;
         let mut table =
-            crate::source_table::prepare::Plan::with_bank(rows.len(), inherited, &mut self.work)?;
+            crate::source_table::prepare::Plan::projected(rows.len(), inherited, &mut self.work)?;
         self.retained_charge(
             "effective source descriptor retained",
             4,
@@ -143,29 +142,19 @@ impl<'a> Output<'a> {
             let volume = table.copy_volume(&source.identity.repository_mapping, &mut self.work)?;
             self.mapping_copy(&source.identity, volume)?;
             self.charge(1, 32)?;
-            plan::identity_prefix(&source.identity, |r, b| self.charge(r, b))?;
             table.prefix(source, &mut self.work)?;
             if table.needs_mapping_preparation(&mut self.work)? {
-                plan::mapping_entries(&source.identity, |r, b, a, c| {
-                    self.charge(r, b)?;
+                plan::mapping_entries(&source.identity, |r, _, a, c| {
+                    self.work.charge(r, 0)?;
                     table.mapping(a, c, &mut self.work)
                 })?;
             } else {
-                plan::mapping_entries(&source.identity, |r, b, a, c| {
-                    self.charge(r, b)?;
+                plan::mapping_entries(&source.identity, |r, _, a, c| {
+                    self.work.charge(r, 0)?;
                     table.mapping_completed(a, c, &mut self.work)
                 })?;
             }
-            let path = source.identity.source.diagnostic_path();
-            let name = path.to_str().ok_or("non-UTF8 effective source filename")?;
-            self.charge(
-                1,
-                32usize
-                    .saturating_add(size_of::<CompactString>())
-                    .saturating_add(name.len())
-                    .saturating_add(2 * size_of::<usize>()),
-            )?;
-            table.filename_from_str(name, &mut self.work)?;
+            table.validate_projected_filename(source, &mut self.work)?;
         }
         table.prepay_finish(&mut self.work)?;
         // The context at depth0 owns the complete table at depth1. Admit the
@@ -219,11 +208,11 @@ impl<'a> Output<'a> {
     }
     pub(super) fn finish_table(
         &mut self,
-        raw: &crate::source_table::Rows,
+        rows: Arc<[BzlModuleSourceProvenance]>,
     ) -> Result<crate::source_table::CertifiedSourceTable, String> {
         self.table
             .take()
             .ok_or("source table forecast missing")?
-            .finish(raw)
+            .finish_projected(rows)
     }
 }

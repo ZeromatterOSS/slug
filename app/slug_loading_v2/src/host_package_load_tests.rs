@@ -39557,7 +39557,7 @@ async fn observed_external_bzl_source_provenance_tracks_helper_revision() {
             assert_eq!(row.source_digest, Sha256::digest(source).as_slice());
         }
         let context = BzlEvaluationContext::from_manifest(&module.manifest);
-        let sources = context.source_identities_by_filename();
+        let sources = context.source_identities_by_filename().explicit_rows();
         assert_eq!(
             sources
                 .iter()
@@ -39567,15 +39567,15 @@ async fn observed_external_bzl_source_provenance_tracks_helper_revision() {
         );
         let package_sources =
             super::package_bzl_call_sources(&[(":root.bzl".to_owned(), module.clone())]).unwrap();
-        assert_eq!(sources, package_sources);
+        assert_eq!(sources, &package_sources);
         // Existing runtime transport shares the immutable carrier, including digests.
         let runtime = BzlEvaluationContext::macro_runtime_context(
             module.manifest.root.clone(),
             sources.clone(),
         );
         assert!(Arc::ptr_eq(
-            &sources,
-            &runtime.source_identities_by_filename()
+            sources,
+            runtime.source_identities_by_filename().explicit_rows()
         ));
         if let Some(first) = &first {
             let first: &BzlLoadManifest = first;

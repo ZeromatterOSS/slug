@@ -337,7 +337,7 @@ impl BzlEvaluationContext {
         if !self.source_table.raw().is_empty() {
             return crate::starlark_label::validate_defining_module_source(
                 data,
-                self.source_table.raw(),
+                self.source_table.raw().provenance(),
             );
         }
         crate::starlark_label::defining_module_identity(data).ok_or_else(|| {
@@ -354,10 +354,8 @@ impl BzlEvaluationContext {
         Self::from_raw_sources(source_identity, source_identities_by_filename)
     }
 
-    pub(crate) fn source_identities_by_filename(
-        &self,
-    ) -> Arc<[(CompactString, BzlModuleSourceProvenance)]> {
-        self.source_table.raw().clone()
+    pub(crate) fn source_identities_by_filename(&self) -> &crate::SourceTableRows {
+        self.source_table.raw()
     }
 
     pub(crate) fn source_label_for_call(
@@ -2192,7 +2190,9 @@ pub fn alloc_starlark_provider_callable(
     Some(match name {
         "FeatureFlagInfo" => heap.alloc(FeatureFlagInfoConstructor),
         "TemplateVariableInfo" => heap.alloc(TemplateVariableInfoConstructor),
-        "PackageSpecificationInfo" | "ConstraintValueInfo" => heap.alloc(BuiltinProviderKey::new(name)),
+        "PackageSpecificationInfo" | "ConstraintValueInfo" => {
+            heap.alloc(BuiltinProviderKey::new(name))
+        }
         "DefaultInfo" | "ToolchainInfo" => heap.alloc(AnalysisBuiltinCallable::new(name)),
         "OutputGroupInfo" => heap.alloc(OutputGroupInfo),
         "RunEnvironmentInfo" => heap.alloc(RunEnvironmentInfo),

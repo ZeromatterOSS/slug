@@ -1068,7 +1068,7 @@ impl StarlarkRuleImplementation {
     #[doc(hidden)]
     pub fn source_identities_by_filename(
         &self,
-    ) -> &Arc<[(CompactString, BzlModuleSourceProvenance)]> {
+    ) -> &crate::SourceTableRows {
         self.source_identities_by_filename.raw()
     }
 
@@ -6114,7 +6114,7 @@ impl FrozenTransitionDefinition {
     #[cfg(test)]
     pub(crate) fn source_identities_by_filename(
         &self,
-    ) -> &Arc<[(CompactString, BzlModuleSourceProvenance)]> {
+    ) -> &crate::SourceTableRows {
         self.source_identities_by_filename.raw()
     }
 }

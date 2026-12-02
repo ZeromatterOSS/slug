@@ -184,9 +184,9 @@ pub(crate) fn defining_module_function_owner(
 
 /// Verify actual original-module provenance against the current admitted source
 /// closure. Filenames are diagnostic metadata only and never select authority.
-pub(crate) fn validate_defining_module_source<'v>(
+pub(crate) fn validate_defining_module_source<'v, 'a>(
     data: Value<'v>,
-    admitted: &[(compact_str::CompactString, crate::BzlModuleSourceProvenance)],
+    admitted: impl IntoIterator<Item = &'a crate::BzlModuleSourceProvenance>,
 ) -> anyhow::Result<&'v BzlModuleIdentity> {
     let manifest = defining_module_source_manifest(data).ok_or_else(|| {
         anyhow::anyhow!("source-sensitive builtin requires actual defining .bzl manifest")
@@ -197,7 +197,7 @@ pub(crate) fn validate_defining_module_source<'v>(
         .find(|p| p.identity == manifest.root)
         .ok_or_else(|| anyhow::anyhow!("actual defining .bzl manifest has no root provenance"))?;
     let mut found = false;
-    for (_, candidate) in admitted {
+    for candidate in admitted {
         if candidate.identity.label == root.identity.label {
             if candidate != root {
                 anyhow::bail!(

@@ -33,7 +33,7 @@ fn genuine_child_context_propagates_first_actual_pair_without_retaining_upstream
     let manifest = manifest(&raw);
     let child = crate::BzlModuleSourceContext::new(&manifest, &env, std::iter::empty()).unwrap();
     let other = crate::BzlModuleSourceContext::new(&manifest, &env, std::iter::empty()).unwrap();
-    let child_weak = Arc::downgrade(child.sources());
+    let child_weak = Arc::downgrade(child.effective_reachable());
     let mapping_weak = Arc::downgrade(&raw[0].1.identity.repository_mapping);
     let parent =
         crate::BzlModuleSourceContext::new(&manifest, &env, [&child, &other, &child].into_iter())
@@ -41,7 +41,10 @@ fn genuine_child_context_propagates_first_actual_pair_without_retaining_upstream
     let p = parent.certified_sources();
     assert_eq!(parent, child);
     assert_eq!(parent.fingerprint(), child.fingerprint());
-    assert!(!Arc::ptr_eq(parent.sources(), child.sources()));
+    assert!(!Arc::ptr_eq(
+        parent.effective_reachable(),
+        child.effective_reachable()
+    ));
     let overhead = p.declarations()[0].intrinsic_shape().visits + 4;
     assert_eq!(audit_after(child.certified_sources(), p), overhead);
     assert_eq!(

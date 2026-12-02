@@ -16,9 +16,106 @@ mod mapping;
 pub(crate) mod prepare;
 pub(crate) type Rows = Arc<[(CompactString, BzlModuleSourceProvenance)]>;
 
+/// Ordered source provenance with diagnostic filenames.
+#[derive(Debug, Clone, Allocative)]
+pub struct SourceTableRows(SourceRows);
+
+#[derive(Debug, Clone, Allocative)]
+enum SourceRows {
+    Explicit(Rows),
+    Projected(Arc<[BzlModuleSourceProvenance]>),
+}
+
+impl SourceTableRows {
+    pub(crate) fn explicit(rows: Rows) -> Self {
+        Self(SourceRows::Explicit(rows))
+    }
+
+    pub(crate) fn effective_rows(&self) -> Option<&Arc<[BzlModuleSourceProvenance]>> {
+        match &self.0 {
+            SourceRows::Explicit(_) => None,
+            SourceRows::Projected(rows) => Some(rows),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explicit_rows(&self) -> &Rows {
+        match &self.0 {
+            SourceRows::Explicit(rows) => rows,
+            SourceRows::Projected(_) => panic!("expected explicit source filenames"),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            SourceRows::Explicit(rows) => rows.len(),
+            SourceRows::Projected(rows) => rows.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &BzlModuleSourceProvenance)> + '_ {
+        (0..self.len()).map(|index| match &self.0 {
+            SourceRows::Explicit(rows) => (rows[index].0.as_str(), &rows[index].1),
+            SourceRows::Projected(rows) => {
+                let source = &rows[index];
+                (
+                    projected_filename(source).expect("validated source filename"),
+                    source,
+                )
+            }
+        })
+    }
+
+    pub(crate) fn provenance(&self) -> impl Iterator<Item = &BzlModuleSourceProvenance> + '_ {
+        (0..self.len()).map(|index| match &self.0 {
+            SourceRows::Explicit(rows) => &rows[index].1,
+            SourceRows::Projected(rows) => &rows[index],
+        })
+    }
+}
+
+impl PartialEq for SourceTableRows {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (SourceRows::Projected(a), SourceRows::Projected(b)) => {
+                Arc::ptr_eq(a, b)
+                    || (a.len() == b.len()
+                        && a.iter().zip(b.iter()).all(|(left, right)| {
+                            left == right
+                                && left
+                                    .identity
+                                    .source
+                                    .workspace_path()
+                                    .map(std::path::Path::as_os_str)
+                                    == right
+                                        .identity
+                                        .source
+                                        .workspace_path()
+                                        .map(std::path::Path::as_os_str)
+                        }))
+            }
+            (SourceRows::Explicit(a), SourceRows::Explicit(b)) => a == b,
+            _ => self.iter().eq(other.iter()),
+        }
+    }
+}
+impl Eq for SourceTableRows {}
+
+fn projected_filename(source: &BzlModuleSourceProvenance) -> Option<&str> {
+    let origin = &source.identity.source;
+    match origin.workspace_path() {
+        Some(path) => path.to_str(),
+        None => origin.catalog_relative_path(),
+    }
+}
+
 #[derive(Debug, Allocative)]
 struct SourceIdentityTable {
-    raw: Rows,
+    raw: SourceTableRows,
     publication: crate::bzl_environment::publication::PublicationMetadata,
 }
 impl ImmutablePublicationInput for SourceIdentityTable {
@@ -43,7 +140,7 @@ pub(crate) struct CertifiedSourceTable {
     declarations: [SharedPublicationInput; 1],
 }
 impl CertifiedSourceTable {
-    pub(crate) fn raw(&self) -> &Rows {
+    pub(crate) fn raw(&self) -> &SourceTableRows {
         &self.table.raw
     }
     pub(crate) fn shares_descriptor(&self, other: &Self) -> bool {
@@ -71,7 +168,7 @@ impl PartialEq for CertifiedSourceTable {
 }
 impl Eq for CertifiedSourceTable {}
 impl std::ops::Deref for CertifiedSourceTable {
-    type Target = [(CompactString, BzlModuleSourceProvenance)];
+    type Target = SourceTableRows;
     fn deref(&self) -> &Self::Target {
         self.raw()
     }
@@ -81,7 +178,7 @@ impl std::ops::Deref for CertifiedSourceTable {
 #[derive(Debug)]
 pub(crate) enum SourceTableCapture {
     Complete(CertifiedSourceTable),
-    Refused { raw: Rows, error: String },
+    Refused { raw: SourceTableRows, error: String },
 }
 impl SourceTableCapture {
     pub(crate) fn from_raw(raw: Rows, work: &mut Budget) -> Self {
@@ -101,10 +198,13 @@ impl SourceTableCapture {
         })();
         match result {
             Ok(table) => Self::Complete(table),
-            Err(error) => Self::Refused { raw, error },
+            Err(error) => Self::Refused {
+                raw: SourceTableRows::explicit(raw),
+                error,
+            },
         }
     }
-    pub(crate) fn raw(&self) -> &Rows {
+    pub(crate) fn raw(&self) -> &SourceTableRows {
         match self {
             Self::Complete(table) => table.raw(),
             Self::Refused { raw, .. } => raw,

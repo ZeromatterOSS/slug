@@ -142,14 +142,14 @@ fn foreign_nested_table_and_empty_table_keep_complete_positive_envelopes() {
     );
     assert!(
         !Arc::ptr_eq(
-            rule.source_identities_by_filename.raw(),
-            nested.source_identities_by_filename.raw()
+            rule.source_identities_by_filename.raw().explicit_rows(),
+            nested.source_identities_by_filename.raw().explicit_rows()
         ),
         "actual foreign transition guard survives rule capture/freeze"
     );
     assert!(Arc::ptr_eq(
-        nested.source_identities_by_filename.raw(),
-        value.certified_source_table().raw()
+        nested.source_identities_by_filename.raw().explicit_rows(),
+        value.certified_source_table().raw().explicit_rows()
     ));
     drop(rule);
     drop(rule_module);

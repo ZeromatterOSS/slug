@@ -28,7 +28,10 @@ impl BzlEvaluationContext {
         let mut work = Budget::default();
         let source_table = match prepay(&mut work) {
             Ok(()) => SourceTableCapture::from_raw(raw, &mut work),
-            Err(error) => SourceTableCapture::Refused { raw, error },
+            Err(error) => SourceTableCapture::Refused {
+                raw: crate::SourceTableRows::explicit(raw),
+                error,
+            },
         };
         Self {
             source_label: source_label(&identity),

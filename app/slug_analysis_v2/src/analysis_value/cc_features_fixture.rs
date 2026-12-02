@@ -183,7 +183,11 @@ impl LoadedSource {
             rule.definition_source().label.clone(),
             Arc::new(super::NoActions),
             starlark::values::FrozenValue::new_none(),
-            rule.source_identities_by_filename().clone(),
+            rule.source_identities_by_filename()
+                .iter()
+                .map(|(name, source)| (name.into(), source.clone()))
+                .collect::<Vec<_>>()
+                .into(),
         )
     }
 

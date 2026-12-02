@@ -113,6 +113,7 @@ mod root_repository_load_route;
 mod root_subtree_package_set;
 pub mod rule_outputs;
 mod source_table;
+pub use source_table::SourceTableRows;
 mod starlark_label;
 pub use starlark_label::alloc_budgeted_starlark_label;
 pub use starlark_label::defining_module_identity;

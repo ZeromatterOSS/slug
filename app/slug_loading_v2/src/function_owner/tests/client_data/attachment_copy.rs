@@ -19,7 +19,7 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
     let context = crate::BzlModuleSourceContext::new(&raw, &env, std::iter::empty()).unwrap();
     let meta = Metadata::EffectiveContext(&context);
     let owner = native_owner(meta, &env, vec![]);
-    let guards = Arc::strong_count(context.sources());
+    let guards = Arc::strong_count(context.effective_reachable());
     let descriptor_guards = context.certified_sources().descriptor_strong_count();
     let (retained, actual_work) = super::super::super::manifest::original_storage(meta).unwrap();
     let identity = identity_shape(&raw.root).unwrap();
@@ -36,7 +36,7 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
         retained.bytes,
         Metadata::header_bytes() + identity.bytes + context.retention().bytes
     );
-    assert_eq!(Arc::strong_count(context.sources()), guards);
+    assert_eq!(Arc::strong_count(context.effective_reachable()), guards);
     for bytes in [false, true] {
         for extra in [0, 1] {
             // Isolated allowance unit on the SAME PublicationShape/admission
@@ -61,14 +61,17 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
             assert_eq!(work.visits, before.visits + 8);
             assert_eq!(work.bytes, before.bytes + copy_bytes());
             if extra == 0 {
-                assert_eq!(Arc::strong_count(context.sources()), guards);
+                assert_eq!(Arc::strong_count(context.effective_reachable()), guards);
                 assert_eq!(
                     context.certified_sources().descriptor_strong_count(),
                     descriptor_guards + 2
                 );
                 let data = module.client_data().unwrap();
                 let attached = crate::starlark_label::defining_module_source_context(data).unwrap();
-                assert!(Arc::ptr_eq(attached.sources(), context.sources()));
+                assert!(Arc::ptr_eq(
+                    attached.effective_reachable(),
+                    context.effective_reachable()
+                ));
                 let mut identity_audit = PublishedValueArenaBuilder::new();
                 identity_audit
                     .audit_shared_input_at_depth(&context.certified_sources().declarations()[0], 1)
@@ -81,7 +84,7 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
             } else {
                 assert!(module.client_data().is_none());
                 assert_eq!(
-                    Arc::strong_count(context.sources()),
+                    Arc::strong_count(context.effective_reachable()),
                     guards,
                     "refusal precedes the actual pair/context clone"
                 );
@@ -90,7 +93,7 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
                 assert!(prepay_effective_attachment_copy(&mut work).is_err());
             }
             drop(module);
-            assert_eq!(Arc::strong_count(context.sources()), guards);
+            assert_eq!(Arc::strong_count(context.effective_reachable()), guards);
             assert_eq!(
                 context.certified_sources().descriptor_strong_count(),
                 descriptor_guards
@@ -104,7 +107,7 @@ fn effective_attachment_freeze_keeps_same_descriptor_until_last_module_and_audit
     let raw = mapped_manifest();
     let env = bootstrap();
     let context = crate::BzlModuleSourceContext::new(&raw, &env, std::iter::empty()).unwrap();
-    let weak = Arc::downgrade(context.sources());
+    let weak = Arc::downgrade(context.effective_reachable());
     let meta = Metadata::EffectiveContext(&context);
     let owner = native_owner(meta, &env, vec![]);
     let mut audit = PublishedValueArenaBuilder::new();
@@ -115,7 +118,10 @@ fn effective_attachment_freeze_keeps_same_descriptor_until_last_module_and_audit
     let frozen = freeze_with(meta, owner.clone());
     let data = frozen.client_data().unwrap().to_value();
     let attached = crate::starlark_label::defining_module_source_context(data).unwrap();
-    assert!(Arc::ptr_eq(attached.sources(), context.sources()));
+    assert!(Arc::ptr_eq(
+        attached.effective_reachable(),
+        context.effective_reachable()
+    ));
     assert_eq!(attached, &context);
     audit
         .audit_shared_input_at_depth(&attached.certified_sources().declarations()[0], 1)
@@ -173,7 +179,7 @@ fn bootstrap_effective_attachment_carries_complete_mapping_table_depth_before_co
     assert_eq!(row.original_metadata.depth, 7);
     assert_eq!(row.retained_shape().depth, 8);
     assert_eq!(owner.retained_shape().depth, 9);
-    let raw_guards = Arc::strong_count(context.sources());
+    let raw_guards = Arc::strong_count(context.effective_reachable());
     let descriptor_guards = context.certified_sources().descriptor_strong_count();
     let module = Module::new();
     let mut audit = PublishedValueArenaBuilder::new();
@@ -186,7 +192,7 @@ fn bootstrap_effective_attachment_carries_complete_mapping_table_depth_before_co
         .and_then(|()| meta.attach(&module, owner.clone()));
     assert!(result.is_err());
     assert!(module.client_data().is_none());
-    assert_eq!(Arc::strong_count(context.sources()), raw_guards);
+    assert_eq!(Arc::strong_count(context.effective_reachable()), raw_guards);
     assert_eq!(
         context.certified_sources().descriptor_strong_count(),
         descriptor_guards
@@ -197,8 +203,11 @@ fn bootstrap_effective_attachment_carries_complete_mapping_table_depth_before_co
         crate::starlark_label::defining_module_source_context(module.client_data().unwrap())
             .unwrap();
     assert_eq!(attached.retention().depth, 6);
-    assert!(Arc::ptr_eq(attached.sources(), context.sources()));
-    assert_eq!(Arc::strong_count(context.sources()), raw_guards);
+    assert!(Arc::ptr_eq(
+        attached.effective_reachable(),
+        context.effective_reachable()
+    ));
+    assert_eq!(Arc::strong_count(context.effective_reachable()), raw_guards);
     assert_eq!(
         context.certified_sources().descriptor_strong_count(),
         descriptor_guards + 2

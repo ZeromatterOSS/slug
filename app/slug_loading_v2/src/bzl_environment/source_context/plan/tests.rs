@@ -211,10 +211,10 @@ fn source_plan_joint_peak_precedes_growth_and_full_unique_output_remains_retaine
     let mut identity = Budget::default();
     identity.identity(&a.identity).unwrap();
     assert!(
-        full.retained.records >= 4 * identity.records,
-        "raw root/raw row/two unique views all retain complete identities"
+        full.retained.records >= 3 * identity.records,
+        "raw root, raw row and effective row retain complete identities"
     );
-    assert!(full.retained.bytes > 4 * identity.bytes);
+    assert!(full.retained.bytes > 3 * identity.bytes);
     let mut exact = output::Output::new(Budget {
         bytes: BYTE_LIMIT - full.work.bytes,
         ..Budget::default()
@@ -707,7 +707,7 @@ fn inherited_copy_forecast_preserves_full_retained_volume_and_genuine_context_fi
     );
     assert_eq!(parent.raw_load_manifest(), &raw);
     assert_eq!(parent.effective_reachable(), child.effective_reachable());
-    let table_weak = Arc::downgrade(child.sources());
+    let table_weak = Arc::downgrade(child.effective_reachable());
     let mapping_weak = Arc::downgrade(&raw.root.repository_mapping);
     let mut audit = slug_build_api_v2::published_value::PublishedValueArenaBuilder::new();
     let source_leaf = &child.certified_sources().declarations()[0].shared_inputs()[0];

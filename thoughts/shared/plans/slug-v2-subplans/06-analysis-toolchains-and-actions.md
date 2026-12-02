@@ -193,6 +193,9 @@ the complete forecasts for other descriptors remain paid.
 Loading mapping bodies own their copy-volume counts and raw mapping guard.
 Each table keeps one ordered declaration per source row. Inheritance borrows
 those same declarations and keys scratch lookups by the exact raw allocation.
+Effective source tables validate and borrow diagnostic filenames from their
+ordered provenance array. Explicit names retain their original storage.
+Equality compares complete provenance and exact filename spelling.
 Configured drafts pay closure lookups and traversal against producer work.
 The completed owner memo records root membership. A repeat reference pays one
 lookup and its edge, and rechecks the full depth.

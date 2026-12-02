@@ -51,10 +51,17 @@ pub(crate) fn source(value: &BzlModuleIdentity, visit: &mut Visitor<'_>) -> Resu
     Ok(())
 }
 pub(crate) fn sources(
-    values: &[(CompactString, BzlModuleSourceProvenance)],
+    values: &crate::SourceTableRows,
     visit: &mut Visitor<'_>,
 ) -> Result<(), String> {
-    for (name, value) in values {
+    if let Some(rows) = values.effective_rows() {
+        for value in &**rows {
+            row::<BzlModuleSourceProvenance>(visit)?;
+            source(&value.identity, visit)?;
+        }
+        return Ok(());
+    }
+    for (name, value) in values.iter() {
         row::<(CompactString, BzlModuleSourceProvenance)>(visit)?;
         text(name, visit)?;
         source(&value.identity, visit)?;

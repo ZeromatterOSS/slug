@@ -630,7 +630,7 @@ impl TransitionDefinition {
     }
     pub fn source_identities_by_filename(
         &self,
-    ) -> &Arc<[(CompactString, BzlModuleSourceProvenance)]> {
+    ) -> &crate::SourceTableRows {
         self.source_identities_by_filename.raw()
     }
 }
