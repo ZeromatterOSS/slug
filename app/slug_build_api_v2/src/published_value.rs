@@ -25,6 +25,7 @@ pub use builder::PublicationEdgeContext;
 pub use builder::PublicationEdgeRefusal;
 pub use builder::PublicationImportVisitRefusal;
 pub use builder::PublicationOwnerCertificateVisitRefusal;
+pub use builder::PublicationSharedCertificateVisitRefusal;
 pub use builder::PublicationOwnerDomainCensus;
 pub use builder::PublicationNativeChannel;
 pub use builder::PublicationNativeRetentionCensus;
@@ -64,6 +65,7 @@ pub enum PublishedValueError {
     RetainedFactBudget(Box<PublicationRetainedFactRefusal>),
     ImportRetainedVisitBudget(Box<PublicationImportVisitRefusal>),
     OwnerCertificateVisitBudget(Box<PublicationOwnerCertificateVisitRefusal>),
+    SharedCertificateVisitBudget(Box<PublicationSharedCertificateVisitRefusal>),
     RetainedCertificateWork(Box<PublicationRetainedCertificateWorkRefusal>),
     OwnerRetainedVisitBudget(Box<PublicationOwnerRetainedVisitRefusal>),
     Invalid(&'static str),
@@ -94,6 +96,12 @@ impl fmt::Display for PublishedValueError {
                 write!(
                     f,
                     "published value: owner certificate visits admission refused: {refusal:?}"
+                )
+            }
+            Self::SharedCertificateVisitBudget(refusal) => {
+                write!(
+                    f,
+                    "published value: shared certificate visits admission refused: {refusal:?}"
                 )
             }
             Self::RetainedCertificateWork(refusal) => {

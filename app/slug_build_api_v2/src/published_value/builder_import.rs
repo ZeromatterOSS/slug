@@ -63,10 +63,11 @@ impl PublishedValueArenaBuilder {
         let check_visits = |this: &mut Self, shared: backing_accounting::SharedBackingReuse| {
             let adjusted_imports = shared.remove_from(next_import_visits);
             let adjusted_owners = this.cached_owner_visits();
-            let checked_total = adjusted_imports
-                .zip(adjusted_owners)
-                .and_then(|(imports, owners)| imports.checked_add(owners))
-                .and_then(|facts| facts.checked_add(this.certified_shared_visits));
+            let checked_total = retained_fact_refusal::checked_cached_total(
+                adjusted_imports,
+                adjusted_owners,
+                Some(this.certified_shared_visits),
+            );
             if checked_total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT) {
                 Ok(())
             } else {

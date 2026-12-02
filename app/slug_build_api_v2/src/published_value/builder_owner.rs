@@ -174,10 +174,11 @@ impl PublishedValueArenaBuilder {
         let adjusted_imports = self.cached_import_visits();
         let adjusted_owners = owner_visits
             .and_then(|visits| self.retained_backings.imported.remove_owner_visits(visits));
-        let total = adjusted_imports
-            .zip(adjusted_owners)
-            .and_then(|(imports, owners)| imports.checked_add(owners))
-            .and_then(|facts| facts.checked_add(self.certified_shared_visits));
+        let total = retained_fact_refusal::checked_cached_total(
+            adjusted_imports,
+            adjusted_owners,
+            Some(self.certified_shared_visits),
+        );
         let next = owner_visits
             .zip(legacy_visits)
             .filter(|_| total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT))

@@ -85,9 +85,11 @@ impl PublishedValueArenaBuilder {
             .and_then(|work| work.checked_sub(self.certified_shared_visits))
     }
     fn checked_cached_visits(&self) -> Option<usize> {
-        self.cached_import_visits()?
-            .checked_add(self.cached_owner_visits()?)
-            .and_then(|facts| facts.checked_add(self.certified_shared_visits))
+        retained_fact_refusal::checked_cached_total(
+            self.cached_import_visits(),
+            self.cached_owner_visits(),
+            Some(self.certified_shared_visits),
+        )
     }
     pub fn new() -> Self {
         Self::default()
@@ -810,6 +812,7 @@ mod retained_fact_refusal;
 pub use retained_fact_refusal::PublicationRetainedFactRefusal;
 pub use retained_fact_refusal::PublicationImportVisitRefusal;
 pub use retained_fact_refusal::PublicationOwnerCertificateVisitRefusal;
+pub use retained_fact_refusal::PublicationSharedCertificateVisitRefusal;
 
 #[path = "owner_retained_visit_refusal.rs"]
 mod owner_retained_visit_refusal;

@@ -518,10 +518,20 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
         accepted_reverse,
         ((NODE_LIMIT - 4) / 2, (NODE_LIMIT - 4) / 2, 1)
     );
-    assert!(matches!(
-        reverse.audit_owner_shape(&tail),
-        Err(PublishedValueError::Limit("shared certificate visits"))
-    ));
+    let Err(PublishedValueError::SharedCertificateVisitBudget(report)) =
+        reverse.audit_owner_shape(&tail)
+    else {
+        panic!("expected shared certificate visit report");
+    };
+    assert_eq!(report.adjusted_imports, Some(NODE_LIMIT + 3));
+    assert_eq!(report.prior_shared_facts, accepted_reverse.1);
+    assert_eq!(report.prior_certified_shared_facts, accepted_reverse.0);
+    assert_eq!(
+        report.adjusted_certified_shared_facts,
+        Some(accepted_reverse.0 + report.incoming_shared_facts)
+    );
+    assert_eq!(report.checked_total_facts, Some(RETAINED_FACT_LIMIT + 3));
+    assert_eq!(report.limit_facts, RETAINED_FACT_LIMIT);
     assert_eq!(
         (
             reverse.certified_shared_visits,

@@ -99,17 +99,30 @@ impl PublishedValueArenaBuilder {
                 .filter(|facts| *facts <= NODE_LIMIT)
                 .ok_or(PublishedValueError::Limit("shared visits"))?;
             let certified_totals = if certified {
-                let facts = self
-                    .certified_shared_visits
-                    .checked_add(shape.visits)
-                    .filter(|facts| {
-                        self.cached_import_visits()
-                            .zip(self.cached_owner_visits())
-                            .and_then(|(imports, owners)| imports.checked_add(owners))
-                            .and_then(|n| n.checked_add(*facts))
-                            .is_some_and(|n| n <= RETAINED_FACT_LIMIT)
-                    })
-                    .ok_or(PublishedValueError::Limit("shared certificate visits"))?;
+                let adjusted_imports = self.cached_import_visits();
+                let adjusted_owners = self.cached_owner_visits();
+                let certified_shared = self.certified_shared_visits.checked_add(shape.visits);
+                let checked_total = retained_fact_refusal::checked_cached_total(
+                    adjusted_imports,
+                    adjusted_owners,
+                    certified_shared,
+                );
+                let facts = certified_shared
+                    .filter(|_| checked_total.is_some_and(|n| n <= RETAINED_FACT_LIMIT))
+                    .ok_or_else(|| {
+                        PublishedValueError::SharedCertificateVisitBudget(Box::new(
+                            PublicationSharedCertificateVisitRefusal {
+                                adjusted_imports,
+                                adjusted_owners,
+                                prior_shared_facts: self.shared_payload.visits,
+                                prior_certified_shared_facts: self.certified_shared_visits,
+                                incoming_shared_facts: shape.visits,
+                                adjusted_certified_shared_facts: certified_shared,
+                                checked_total_facts: checked_total,
+                                limit_facts: RETAINED_FACT_LIMIT,
+                            },
+                        ))
+                    })?;
                 let legacy = self
                     .visits
                     .checked_add(shape.visits)

@@ -29,6 +29,27 @@ pub struct PublicationOwnerCertificateVisitRefusal {
     pub limit_facts: usize,
 }
 
+/// Prospective retained facts at a certified shared input admission.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PublicationSharedCertificateVisitRefusal {
+    pub adjusted_imports: Option<usize>,
+    pub adjusted_owners: Option<usize>,
+    pub prior_shared_facts: usize,
+    pub prior_certified_shared_facts: usize,
+    pub incoming_shared_facts: usize,
+    pub adjusted_certified_shared_facts: Option<usize>,
+    pub checked_total_facts: Option<usize>,
+    pub limit_facts: usize,
+}
+
+pub(super) fn checked_cached_total(
+    imports: Option<usize>,
+    owners: Option<usize>,
+    certified_shared: Option<usize>,
+) -> Option<usize> {
+    imports?.checked_add(owners?)?.checked_add(certified_shared?)
+}
+
 /// Admission-origin facts, not unique physical storage or producer history.
 /// C is a subset of shared_facts. The final total counts a shared source
 /// mapping backing once across imported and local source bodies.
