@@ -63,8 +63,9 @@ the retained-visit refusal after shared mapping accounting. The full pinned
 Git query still reaches the 27-second work deadline before publishing
 `CrateInfo`. A [separate O3 diagnostic](./slug-v2-subplans/wp1225-owner-runfiles-backings.json)
 adopts all 76 crates and admits `syn`, `serde_derive` and `serde`.
-[Recent ordered-name reuse](./slug-v2-subplans/wp1225-recent-name-tables.json)
-advances the extended run to the local seal row-walk limit.
+[Checked inline arrays](./slug-v2-subplans/wp1225-checked-inline-arrays.json)
+clear the first blocked seal. The extended run stops at the `semver` owner's
+retained-visit limit.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

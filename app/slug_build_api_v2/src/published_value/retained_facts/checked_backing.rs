@@ -57,6 +57,12 @@ pub(in crate::published_value::builder) fn prepare_checked_draft(
 
 pub(super) trait Backing {
     fn count(draft: &Draft<'_>, meter: &mut Meter<'_>) -> Result<(), PublishedValueError>;
+    fn paired_edges<T>(
+        draft: &Draft<'_>,
+        records: &[T],
+        edge: impl Fn(&T) -> PublishedEdge,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), PublishedValueError>;
     fn slots(
         slots: &[Option<PublishedRootSlot>],
         root_count: usize,
@@ -68,6 +74,18 @@ impl Backing for Raw {
     fn count(draft: &Draft<'_>, meter: &mut Meter<'_>) -> Result<(), PublishedValueError> {
         for edge in draft.edges {
             draft.edge(*edge, meter)?;
+        }
+        Ok(())
+    }
+    fn paired_edges<T>(
+        draft: &Draft<'_>,
+        records: &[T],
+        edge: impl Fn(&T) -> PublishedEdge,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), PublishedValueError> {
+        for record in records {
+            meter.record()?;
+            draft.edge(edge(record), meter)?;
         }
         Ok(())
     }
@@ -92,6 +110,16 @@ impl Backing for Checked {
         // checked each copied edge; row/import domains only grow. This removes
         // the second index scan, not facts or work that is still performed.
         meter.count_records(draft.edges)
+    }
+    fn paired_edges<T>(
+        _draft: &Draft<'_>,
+        records: &[T],
+        _edge: impl Fn(&T) -> PublishedEdge,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), PublishedValueError> {
+        // set_node validates the exact immutable rows before installing them.
+        // Each element retains one payload record and one checked inline edge.
+        meter.count_record_groups(records, 2)
     }
     fn slots(
         slots: &[Option<PublishedRootSlot>],

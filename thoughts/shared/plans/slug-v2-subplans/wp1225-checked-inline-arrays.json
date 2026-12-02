@@ -1,0 +1,32 @@
+{
+  "base": "ffe7ffe86",
+  "prior": "wp1225-recent-name-tables.json",
+  "change": "Checked seal reads the lengths of immutable depset successor and C++ variable local arrays. Each entry retains one payload fact and one inline edge fact. Raw drafts still validate each edge.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 327, "analysis": 216, "core_runfiles_aquery": 4, "installed_lifecycle": 3},
+    "installed_sha256": "2d0742f069ac5e0671d63dedc07cfa83a2b27b489174d575679e4315f93bebb3"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "limits": "1 DICE worker, 512 MiB, 512 FDs, 8 GiB backing, 256 KiB stack, Source64",
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27431, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "adopted": 76,
+      "serde_retained_visits": 130272,
+      "first_cleared_seal": {"rows": 3561, "edges": 3495, "entry_work": 54841, "completed_work": 63648, "previous_seal_work_with_fresh_meter": 11055, "current_seal_work": 8807},
+      "later_seal_refusal": {"rows": 3686, "observed_entry_work": 56520, "seal_work_with_fresh_meter": 9101},
+      "terminal": {"rule": "@@rules_rust++i2+rrc__semver-1.0.25//:semver", "domain": "ConfiguredRule", "complete_retained_visits": 131296, "limit": 131072, "imported_arenas": 47, "imported_visits": 115895, "owner_visits": 24944, "shared_visits": 13606, "declaration_references": 1624},
+      "result": "Full CrateInfo parity remains open."
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "ordinary": [6758, "c0d8932b9e0f749364e07cb79a2e3be3782ff78b2a62f3077480e0eab83b3a43"],
+    "extended": [9576, "d4ba0043c691b65a2438dae9af2ffa07bfcf25c02e0ba0bd6868293a3472f0e8"],
+    "extended_repeat": [9574, "98f8ffab7bf088444b79849023b9a8da5dd92250f6884dc81c42ab1b79e5ca83"]
+  }
+}

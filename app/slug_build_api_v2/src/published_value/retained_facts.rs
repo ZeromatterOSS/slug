@@ -87,9 +87,16 @@ impl Meter<'_> {
     /// Immutable array metadata supplies the FULL record count. The new
     /// constant operation is paid even for empty arrays, before reading len.
     fn count_records<T>(&mut self, records: &[T]) -> Result<(), PublishedValueError> {
+        self.count_record_groups(records, 1)
+    }
+    fn count_record_groups<T>(
+        &mut self,
+        records: &[T],
+        records_per_element: usize,
+    ) -> Result<(), PublishedValueError> {
         self.work()?;
         self.bytes(std::mem::size_of::<usize>())?;
-        self.add(records.len())
+        self.add(records.len().saturating_mul(records_per_element))
     }
     fn native(&mut self, count: usize) -> Result<(), PublishedValueError> {
         self.work()?; // Read a private, successful complete strict-audit certificate.
@@ -215,7 +222,7 @@ fn local_visits_with<B: checked_backing::Backing>(
             let row = row
                 .as_ref()
                 .ok_or(PublishedValueError::Invalid("incomplete row"))?;
-            metadata::row(row, &draft, &mut sources, &mut meter)?;
+            metadata::row::<B>(row, &draft, &mut sources, &mut meter)?;
         }
         // Both paths retain the FULL backing, including unused entries.
         *phase = CertificationPhase::BackingEdges;

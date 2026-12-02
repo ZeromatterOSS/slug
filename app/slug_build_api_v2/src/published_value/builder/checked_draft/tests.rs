@@ -145,6 +145,60 @@ fn small_raw_full_counts_and_semantic_equality_survive_checked_seal() {
 }
 
 #[test]
+fn checked_inline_arrays_keep_both_facts_per_element_at_constant_seal_work() {
+    let mut measured_work = None;
+    for count in [0, 1, 1024] {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let leaf = cell(&mut builder);
+        let edge = PublishedEdge::Local(leaf);
+        let depset = PublishedNode::Depset(PublishedDepset {
+            order: crate::DepsetOrder::Default,
+            element_type: AnalysisValueType::Function,
+            depth: 1,
+            occurrence: crate::AnalysisDepsetOccurrence::new(),
+            successors: vec![PublishedDepsetInput::Direct(edge); count].into(),
+        });
+        let variables = PublishedNode::CcVariables(PublishedCcVariables {
+            occurrence: crate::cc_variables::CcVariablesOccurrence::new(),
+            kind: crate::cc_variables::CcVariablesKind::Map,
+            parent: None,
+            locals: (0..count).map(|i| (i.to_string().into(), edge)).collect(),
+            seed: Arc::from([]),
+        });
+        for (slot, row) in [depset, variables].into_iter().enumerate() {
+            let id = builder.reserve().unwrap();
+            builder.set_node(id, row).unwrap();
+            builder
+                .set_original_slot(id, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+        }
+        let originals = binding(&builder, 2);
+        let (raw, _) = retained_facts::local_visits(
+            &builder.rows,
+            &builder.edges,
+            &builder.slots,
+            &builder.imports,
+            0,
+            originals.root_count(),
+            &mut 0,
+            &mut 0,
+            &mut 0,
+            &mut false,
+        )
+        .unwrap();
+        let mut work = 0;
+        let (checked, _) = builder
+            .certify_local(originals.as_ref(), &mut work)
+            .unwrap();
+        assert_eq!(checked.total, 8 + 4 * count);
+        assert_eq!(checked.total, raw.total);
+        assert_eq!((checked.source, checked.native), (raw.source, raw.native));
+        assert_eq!(work, *measured_work.get_or_insert(work));
+        builder.seal(originals).unwrap();
+    }
+}
+
+#[test]
 fn fixed_view_reads_are_prepaid_and_actual_type_storage_is_bounded() {
     use std::mem::size_of;
     assert_eq!(size_of::<CheckedDraft<'_>>(), 6 * size_of::<usize>());

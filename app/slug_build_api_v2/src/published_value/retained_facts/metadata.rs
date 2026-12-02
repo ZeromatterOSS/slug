@@ -43,7 +43,7 @@ fn target_identity(
     Ok(())
 }
 
-pub(super) fn row(
+pub(super) fn row<B: checked_backing::Backing>(
     row: &PublishedNode,
     draft: &Draft<'_>,
     sources: &mut sources::LocalSources,
@@ -112,21 +112,20 @@ pub(super) fn row(
             }
         }
         PublishedNode::Depset(depset) => {
-            for successor in &*depset.successors {
-                meter.record()?;
-                match successor {
+            B::paired_edges(
+                draft,
+                &depset.successors,
+                |input| match input {
                     PublishedDepsetInput::Direct(edge) | PublishedDepsetInput::Transitive(edge) => {
-                        draft.edge(*edge, meter)?
+                        *edge
                     }
-                }
-            }
+                },
+                meter,
+            )?;
         }
         PublishedNode::CcVariables(variables) => {
             draft.optional_edge(variables.parent, meter)?;
-            for (_, edge) in &*variables.locals {
-                meter.record()?;
-                draft.edge(*edge, meter)?;
-            }
+            B::paired_edges(draft, &variables.locals, |(_, edge)| *edge, meter)?;
             for (_, seed) in &*variables.seed {
                 meter.record()?;
                 match seed {

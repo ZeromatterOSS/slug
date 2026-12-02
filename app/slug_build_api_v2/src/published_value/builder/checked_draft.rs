@@ -1,9 +1,9 @@
 //! Borrowed construction-checked domains, minted only by consuming builder seal.
 use super::*;
 
-/// append_edges validates before copying. Rows/imports only append, and imported
-/// arenas are immutable, so those exact backing indices cannot become invalid.
-/// This is completed validation, not a receipt for prepaid per-edge work.
+/// append_edges validates before copying and set_node validates before installing
+/// each immutable row. Rows/imports only grow, and imported arenas are immutable,
+/// so the exact checked edge indices remain valid.
 pub(in crate::published_value) struct CheckedDraft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
     pub(super) edges: &'a [PublishedEdge],
