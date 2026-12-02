@@ -4,7 +4,8 @@ Canonical certification reads one paid length per capture, schema, struct or
 provider name group. Within each arena, equal ordered name tables share one
 immutable allocation after row validation. Original values, row references
 and field order stay intact. The producer pays the full draft forecast and
-the bounded interning work. Seal counts each stored name body once.
+the bounded interning work. A fixed set of recent tables uses exact ordered
+comparison before hashing. Seal counts each stored name body once.
 
 
 ## Executable environment publication

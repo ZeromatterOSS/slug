@@ -1,0 +1,39 @@
+{
+  "base": "a172c484e",
+  "prior": "wp1225-owner-root-memo.json",
+  "change": "Check one of 16 recent tables using exact ordered equality before hashing. Collisions fall through to the bounded interner. An identity hit on a recent table costs one visit.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 326, "analysis": 216, "core_runfiles_aquery": 4, "installed_lifecycle": 3},
+    "installed_sha256": "e1eda96660c0642ba6d30ee3390dbcfb8cb47ab0fea224d52167e09f0cbc68ba"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "limits": "1 DICE worker, 512 MiB, 512 FDs, 8 GiB backing, 256 KiB stack, Source64",
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27407, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "adopted": 76,
+      "serde_retained_visits": 130272,
+      "comparison": "Matched seal in the prior and current O3 pinned runs. These counters measure producer work.",
+      "seal": {
+        "rows": 2792,
+        "edges": 2792,
+        "entry_work_prior_and_current": [52649, 43884],
+        "total_work_prior_and_current": [61266, 52501],
+        "name_work_prior_and_current": [12637, 1387],
+        "strict_factory_work": 14506
+      },
+      "result": "Full CrateInfo parity remains open. Producer admission advances into local seal certification.",
+      "refusal": {"phase": "Rows", "rows": 3561, "edges": 3495, "entry_work": 54816, "work_at_refusal": 65536}
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "ordinary": [6711, "7caee8560b10d1dbe063f69a977f5929649025c49be98298190c091d57474e62"],
+    "diagnostic": [8120, "de10f8cb533564f865d8da5bb7680c15e288a6fb9509a57db1a3d3ab263680eb"],
+    "diagnostic_repeat": [8119, "917dde5bb1b23e4da97f931304910137e5284e3a93ebb3ed1cb2379a7caaf244"]
+  }
+}

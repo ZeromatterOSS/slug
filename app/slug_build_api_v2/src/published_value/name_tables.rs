@@ -9,10 +9,12 @@ use starlark_map::small_map::SmallMap;
 use super::*;
 
 type NameTable = Arc<[CompactString]>;
+const RECENT_NAME_TABLES: usize = 16;
 
 #[derive(Debug, Default)]
 pub(super) struct LocalNameTables {
     entries: SmallMap<NameTable, ()>,
+    recent: [Option<NameTable>; RECENT_NAME_TABLES],
     pub(super) repeated_records: usize,
 }
 
@@ -49,6 +51,20 @@ impl PublishedValueArenaBuilder {
         names: &mut NameTable,
         name_bytes: usize,
     ) -> Result<(), PublishedValueError> {
+        let recent_bytes = if entries.is_empty() {
+            std::mem::size_of_val(&self.name_tables.recent)
+        } else {
+            0
+        };
+        self.charge_name_memo(1, recent_bytes)?;
+        let slot = recent_slot(names);
+        if let Some(prior) = self.name_tables.recent[slot].clone() {
+            if self.name_tables_equal(&prior, names)? {
+                self.share_name_table(names, prior, name_bytes);
+                return Ok(());
+            }
+        }
+
         self.charge_name_memo(names.len(), 0)?;
         let key = Hashed::new(names.clone());
         let mut shared = None;
@@ -58,11 +74,7 @@ impl PublishedValueArenaBuilder {
                 .get_hashed_bounded(
                     key.hash(),
                     |prior| {
-                        if prior.len() != names.len() {
-                            return Ok(false);
-                        }
-                        builder.borrow_mut().charge_name_memo(names.len(), 0)?;
-                        if prior.as_ref() == names.as_ref() {
+                        if builder.borrow_mut().name_tables_equal(prior, names)? {
                             shared = Some(prior.clone());
                             Ok(true)
                         } else {
@@ -74,11 +86,7 @@ impl PublishedValueArenaBuilder {
                 .map_err(name_memo_error)?;
         }
         if let Some(shared) = shared {
-            // Row inspection already paid both name tables before this swap.
-            // The extra body is either dropped or already shared by these rows.
-            self.name_tables.repeated_records += names.len();
-            self.producer_scratch_bytes += name_bytes;
-            *names = shared;
+            self.share_name_table(names, shared, name_bytes);
         } else {
             entries
                 .try_insert_unique_hashed_bounded(key, (), |work, bytes| {
@@ -86,7 +94,35 @@ impl PublishedValueArenaBuilder {
                 })
                 .map_err(name_memo_error)?;
         }
+        self.name_tables.recent[slot] = Some(names.clone());
         Ok(())
+    }
+
+    fn name_tables_equal(
+        &mut self,
+        prior: &NameTable,
+        names: &NameTable,
+    ) -> Result<bool, PublishedValueError> {
+        if Arc::ptr_eq(prior, names) {
+            return Ok(true);
+        }
+        if prior.len() != names.len() {
+            return Ok(false);
+        }
+        for (a, b) in prior.iter().zip(names.iter()) {
+            self.charge_visit()?;
+            if a != b {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn share_name_table(&mut self, names: &mut NameTable, shared: NameTable, name_bytes: usize) {
+        // Row inspection has paid the full draft body before this swap.
+        self.name_tables.repeated_records += names.len();
+        self.producer_scratch_bytes += name_bytes;
+        *names = shared;
     }
 
     fn charge_name_memo(&mut self, work: usize, bytes: usize) -> Result<(), PublishedValueError> {
@@ -95,6 +131,13 @@ impl PublishedValueArenaBuilder {
         }
         self.producer_scratch().charge_bytes(bytes)
     }
+}
+
+// Index a bounded hint using only the header and endpoints of the first name.
+// A hit still compares the complete ordered table before sharing it.
+fn recent_slot(names: &[CompactString]) -> usize {
+    let first = names[0].as_bytes();
+    fxhash::hash(&(names.len(), first.len(), first.first(), first.last())) % RECENT_NAME_TABLES
 }
 
 fn name_memo_error(error: BoundedMapError<PublishedValueError>) -> PublishedValueError {
@@ -107,6 +150,35 @@ fn name_memo_error(error: BoundedMapError<PublishedValueError>) -> PublishedValu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colliding_recent_table_still_uses_exact_ordered_names() {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let mut entries = SmallMap::new();
+        let a: NameTable = Arc::from([CompactString::new("field"), CompactString::new("left")]);
+        let b: NameTable = Arc::from([CompactString::new("field"), CompactString::new("right")]);
+        let mut first = a.clone();
+        let mut collision = b.clone();
+        builder
+            .intern_name_table(&mut entries, &mut first, 0)
+            .unwrap();
+        builder
+            .intern_name_table(&mut entries, &mut collision, 0)
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(Arc::ptr_eq(&b, &collision));
+
+        let mut again: NameTable = Arc::from(a.as_ref());
+        builder
+            .intern_name_table(&mut entries, &mut again, 0)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        let before = builder.charged_visits();
+        builder
+            .intern_name_table(&mut entries, &mut again, 0)
+            .unwrap();
+        assert_eq!(builder.charged_visits() - before, 1);
+    }
 
     #[test]
     fn ordered_names_share_one_body_and_keep_distinct_values_and_references() {
