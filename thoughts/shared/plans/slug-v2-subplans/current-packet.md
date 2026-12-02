@@ -62,11 +62,15 @@ owner retention from 138,110 to 128,943, within the 131,072 limit. All 721
 selected O3 tests pass. The original-clock replay admits that owner in the
 25.34 s run and stops during rule capture at 65,536 producer visits. The next
 25.32 s trace locates the refusal inside the returned 24-field `CrateInfo`,
-before action preparation. Of 14,513 draft rows, 4,771 are source File rows
-with 1,298 distinct labels and exact anchors. A target-only diagnostic
-reaches 98,304 visits and 21,584 rows without sealing. Capture must preserve
-the exact File and provider occurrences within the original limits. Full
-`CrateInfo` and artifact short-path comparison remain open.
+before action preparation. The `deps` field starts at visit 646 and exhausts
+the capture budget. One exact restored dependency `CrateInfo` costs 14,220
+visits and 3,225 new rows. Before another dependency is captured, its sealed
+graph already shares 1,238 exact File occurrences and 288 exact Targets with
+the draft. The reuse path must use frozen-value provenance, preserve alias
+classes across local and imported graphs, and pay the existing closure limits.
+At the original limit the draft has 14,513 rows and 1,298 distinct source
+anchors. A target-only diagnostic reaches 98,304 visits without sealing.
+Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
