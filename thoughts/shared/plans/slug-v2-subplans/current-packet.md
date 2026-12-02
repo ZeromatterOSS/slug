@@ -135,8 +135,10 @@ facts. The O3 census at `toml`'s original-root packing accounts for all
 also in the visible provider. Same-draft file-store proof reuse clears that
 producer gate. All 656 selected O3 tests pass. The pinned retry stops at
 25.32 s on import byte admission, with 138,054,258 needed against 134,217,728.
-Its 9,474,142-byte request follows 119,734,539 imported bytes and 5,525,899
-shared bytes. Attribute that closure before changing storage. `CrateInfo`
+The failure-only O3 census (25.27 s) counts 27,325 rows across 20 arenas,
+including the refused body. Each row pays 192 storage bytes and 328 projected
+bytes. Rows, slots and edges explain 208,204 of that body's 9,559,276 raw
+bytes. Trace the remaining charges before changing row storage. `CrateInfo`
 comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
