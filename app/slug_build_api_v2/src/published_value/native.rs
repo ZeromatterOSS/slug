@@ -26,38 +26,81 @@ fn strings<'a>(
     }
     Ok(())
 }
+pub(super) fn label_texts(l: &slug_identity_v2::CanonicalLabel) -> impl Iterator<Item = &str> {
+    [
+        Some(l.package().repo().as_str()),
+        Some(l.package().package().as_str()),
+        Some(l.target().as_str()),
+        l.mapping_id().map(|id| id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+}
 fn label(
     b: &mut PublishedValueArenaBuilder,
     l: &slug_identity_v2::CanonicalLabel,
 ) -> Result<(), PublishedValueError> {
-    text(b, l.package().repo().as_str())?;
-    text(b, l.package().package().as_str())?;
-    text(b, l.target().as_str())?;
-    if let Some(mapping) = l.mapping_id() {
-        text(b, mapping.as_str())?;
+    for part in label_texts(l) {
+        text(b, part)?;
     }
     Ok(())
 }
+fn root_artifact_label(
+    b: &mut PublishedValueArenaBuilder,
+    label_value: &slug_identity_v2::CanonicalLabel,
+) -> Result<(), PublishedValueError> {
+    if b.certify_strict_native_label(label_value)? {
+        Ok(())
+    } else {
+        label(b, label_value)
+    }
+}
+type AuditLabel = fn(
+    &mut PublishedValueArenaBuilder,
+    &slug_identity_v2::CanonicalLabel,
+) -> Result<(), PublishedValueError>;
 fn configured_key(
     b: &mut PublishedValueArenaBuilder,
     key: &crate::AnalysisConfiguredTargetKey,
 ) -> Result<(), PublishedValueError> {
-    label(b, key.label())?;
+    configured_key_with_labels(b, key, label)
+}
+fn configured_key_with_labels(
+    b: &mut PublishedValueArenaBuilder,
+    key: &crate::AnalysisConfiguredTargetKey,
+    audit_label: AuditLabel,
+) -> Result<(), PublishedValueError> {
+    audit_label(b, key.label())?;
     b.charge_bytes(key.configuration().len())?;
     if let Some(platform) = key.toolchain_execution_platform() {
-        label(b, platform)?;
+        audit_label(b, platform)?;
     }
     Ok(())
+}
+/// Visits from the label records in the exact configured key allocation.
+pub(super) fn configured_key_label_visits(key: &crate::AnalysisConfiguredTargetKey) -> u32 {
+    let label_visits = |label: &slug_identity_v2::CanonicalLabel| label_texts(label).count() as u32;
+    label_visits(key.label())
+        + key
+            .toolchain_execution_platform()
+            .map_or(0, |label| label_visits(label))
 }
 fn artifact(
     b: &mut PublishedValueArenaBuilder,
     a: &AnalysisArtifact,
 ) -> Result<(), PublishedValueError> {
+    artifact_with_labels(b, a, label)
+}
+fn artifact_with_labels(
+    b: &mut PublishedValueArenaBuilder,
+    a: &AnalysisArtifact,
+    audit_label: AuditLabel,
+) -> Result<(), PublishedValueError> {
     b.charge_visit()?;
     match a {
-        AnalysisArtifact::Source(l) => label(b, l),
+        AnalysisArtifact::Source(l) => audit_label(b, l),
         AnalysisArtifact::Derived { owner, output } => {
-            configured_key(b, owner)?;
+            configured_key_with_labels(b, owner, audit_label)?;
             text(b, output.path())?;
             b.charge_bytes(output.root().configuration().canonical_bytes().len())
         }
@@ -109,6 +152,9 @@ pub(super) fn audit(
         AnalysisValueKind::DottedVersion(v) => dotted_version(b, v, depth + 1),
         AnalysisValueKind::String(s) => text(b, s),
         AnalysisValueKind::Label(l) => label(b, l),
+        AnalysisValueKind::Artifact(a) if depth == 0 => {
+            artifact_with_labels(b, a, root_artifact_label)
+        }
         AnalysisValueKind::Artifact(a) => artifact(b, a),
         AnalysisValueKind::ArtifactRoot(r) => match r {
             crate::AnalysisArtifactRoot::Source(repo) => text(b, repo.as_str()),

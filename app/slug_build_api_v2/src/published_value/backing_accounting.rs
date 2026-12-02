@@ -1,5 +1,6 @@
 //! Compose exact immutable backings guarded by owners and published rows.
-use super::file_backing_accounting::FileBackings;
+use super::row_backing_accounting::RowBackingKind;
+use super::row_backing_accounting::RowBackings;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -7,6 +8,8 @@ enum Backing {
     Mapping(usize),
     FeatureModel(usize),
     FileStore(usize),
+    ArtifactOwner(usize),
+    ArtifactOutput(usize),
     NameTable(usize),
     OwnerRunfiles(usize),
     OwnerFileStore(usize),
@@ -16,7 +19,7 @@ enum Backing {
 pub(super) struct SharedBackingReuse {
     pub(super) mapping_rows: usize,
     feature_visits: usize,
-    file_visits: usize,
+    row_backing_visits: usize,
     name_visits: usize,
     mapping_bytes: usize,
     owner_body_visits: usize,
@@ -26,7 +29,7 @@ impl SharedBackingReuse {
     pub(super) fn remove_from(self, raw: usize) -> Option<usize> {
         raw.checked_sub(self.mapping_rows)?
             .checked_sub(self.feature_visits)?
-            .checked_sub(self.file_visits)?
+            .checked_sub(self.row_backing_visits)?
             .checked_sub(self.name_visits)
     }
 
@@ -47,7 +50,9 @@ impl SharedBackingReuse {
         let repeated = match backing {
             Backing::Mapping(_) => &mut self.mapping_rows,
             Backing::FeatureModel(_) => &mut self.feature_visits,
-            Backing::FileStore(_) => &mut self.file_visits,
+            Backing::FileStore(_) | Backing::ArtifactOwner(_) | Backing::ArtifactOutput(_) => {
+                &mut self.row_backing_visits
+            }
             Backing::NameTable(_) => &mut self.name_visits,
             Backing::OwnerRunfiles(_) | Backing::OwnerFileStore(_) => &mut self.owner_body_visits,
         };
@@ -138,7 +143,7 @@ impl PublishedValueArenaBuilder {
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
                 self.count_mapping_reuse(source, paid, &mut shared)?;
             }
-            self.count_file_reuse(&arena.0.file_backings, &mut shared)?;
+            self.count_row_backing_reuse(&arena.0.row_backings, &mut shared)?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -162,7 +167,7 @@ impl PublishedValueArenaBuilder {
     pub(super) fn count_local_backing_reuse(
         &mut self,
         sources: &[CallableSourceAuthority],
-        file_backings: &FileBackings,
+        row_backings: &RowBackings,
         name_rows: &[PublishedNodeId],
     ) -> Result<(SharedBackingReuse, Box<[bool]>), PublishedValueError> {
         // The sealed source list is per arena, including a local authority
@@ -186,7 +191,7 @@ impl PublishedValueArenaBuilder {
             }
         }
         let source_body_paid = source_body_paid.into_boxed_slice();
-        self.count_file_reuse(file_backings, &mut shared)?;
+        self.count_row_backing_reuse(row_backings, &mut shared)?;
         if self.import_visits != 0 {
             for id in name_rows {
                 self.charge_visit()?;
@@ -233,27 +238,27 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn count_file_reuse(
+    fn count_row_backing_reuse(
         &mut self,
-        files: &FileBackings,
+        rows: &RowBackings,
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
-        if files.stores.is_empty() {
+        if rows.stores.is_empty() {
             return Ok(());
         }
         self.charge_visit()?;
-        shared.file_visits = shared
-            .file_visits
-            .checked_add(files.repeated_visits)
-            .ok_or(PublishedValueError::Limit("shared file backing visits"))?;
-        for file in &files.stores {
+        shared.row_backing_visits = shared
+            .row_backing_visits
+            .checked_add(rows.repeated_visits)
+            .ok_or(PublishedValueError::Limit("shared row backing visits"))?;
+        for row in &rows.stores {
             self.charge_visit()?;
-            self.admit_backing(
-                shared,
-                Backing::FileStore(file.key),
-                file.visits as usize,
-                0,
-            )?;
+            let backing = match row.body.kind {
+                RowBackingKind::FileStore => Backing::FileStore(row.key),
+                RowBackingKind::ArtifactOwner => Backing::ArtifactOwner(row.key),
+                RowBackingKind::ArtifactOutput => Backing::ArtifactOutput(row.key),
+            };
+            self.admit_backing(shared, backing, row.body.visits as usize, 0)?;
         }
         Ok(())
     }

@@ -52,12 +52,12 @@ pub struct PublishedValueArenaBuilder {
     import_bytes: usize,
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
-    local_file_backings: file_backing_accounting::LocalFileBackings,
+    local_row_backings: row_backing_accounting::LocalRowBackings,
     name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
     owner_runfiles_draft: owner_runfiles::OwnerRunfilesDraft,
     owner_file_stores: owner_file_stores::OwnerFileStores,
-    strict_file_replayed: Option<usize>,
+    strict_replayed_visits: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
 }
@@ -318,7 +318,7 @@ impl PublishedValueArenaBuilder {
             self.index_feature_atom(id)?;
         }
         let facts = inspection.into_facts();
-        self.index_file_backings(&row).inspect_err(|_| {
+        self.index_row_backings(&row).inspect_err(|_| {
             self.failed_budget = true;
         })?;
         self.intern_row_names(id, &mut row, name_bytes).inspect_err(|_| {
@@ -478,6 +478,39 @@ impl PublishedValueArenaBuilder {
         let certificate = self.strict_pure_certificate(|b| native::files_to_run(b, &value, 0))?;
         Ok(PurePublishedFilesToRun(value, certificate))
     }
+    pub(super) fn certify_strict_native_label(
+        &mut self,
+        label: &slug_identity_v2::CanonicalLabel,
+    ) -> Result<bool, PublishedValueError> {
+        if self.strict_replayed_visits.is_none() {
+            return Ok(false);
+        }
+        // The typed label has at most four already validated text slots.
+        // Inspect its fixed shape once and carry every text record into the
+        // certificate, with the complete edge and byte obligations paid here.
+        self.charge_visit()?;
+        let (records, bytes) =
+            native::label_texts(label).fold((0, 0usize), |(records, bytes), text| {
+                let bytes = bytes
+                    .saturating_add(text.len())
+                    .saturating_add(std::mem::size_of::<compact_str::CompactString>());
+                (records + 1, bytes)
+            });
+        self.charge_owner_edges(records)?;
+        self.charge_bytes(bytes)?;
+        self.record_strict_native_visits(records - 1)?;
+        Ok(true)
+    }
+
+    fn record_strict_native_visits(&mut self, visits: usize) -> Result<(), PublishedValueError> {
+        let replayed = self.strict_replayed_visits.as_mut().unwrap();
+        *replayed = replayed
+            .checked_add(visits)
+            .filter(|visits| *visits <= NODE_LIMIT)
+            .ok_or(PublishedValueError::Limit("native certificate visits"))?;
+        Ok(())
+    }
+
     fn strict_pure_certificate(
         &mut self,
         audit: impl FnOnce(&mut Self) -> Result<(), PublishedValueError>,
@@ -487,7 +520,7 @@ impl PublishedValueArenaBuilder {
         let prior_depth = std::mem::replace(&mut self.maximum_depth, 0);
         let before = self.visits;
         let prior_traversal = self.closure_walk_visits;
-        let prior_file_replayed = self.strict_file_replayed.replace(0);
+        let prior_replayed_visits = self.strict_replayed_visits.replace(0);
         let result = (|| {
             // The private certificate is retained wherever the wrapper is
             // embedded; admit it before the owned move or borrowed clone.
@@ -495,11 +528,11 @@ impl PublishedValueArenaBuilder {
             audit(self)?;
             let direct = (self.visits - before) - (self.closure_walk_visits - prior_traversal);
             direct
-                .checked_add(self.strict_file_replayed.unwrap())
+                .checked_add(self.strict_replayed_visits.unwrap())
                 .filter(|visits| *visits <= NODE_LIMIT)
                 .ok_or(PublishedValueError::Limit("native certificate visits"))
         })();
-        self.strict_file_replayed = prior_file_replayed;
+        self.strict_replayed_visits = prior_replayed_visits;
         let ordinary_depth = self.maximum_depth;
         self.maximum_depth = prior_depth.max(ordinary_depth);
         self.owner_audit = prior;
@@ -594,10 +627,10 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
-        let file_backings = self.finish_file_backings()?;
+        let row_backings = self.finish_row_backings()?;
         let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (shared, source_body_paid) =
-            self.count_local_backing_reuse(&sources, &file_backings, &name_rows)?;
+            self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
         let slot_count = self.slots.len();
         let original_slots = self.finish_original_slots(originals.root_count())?;
         // Count the stored mapping records and interned name bodies. The
@@ -671,7 +704,7 @@ impl PublishedValueArenaBuilder {
             originals,
             original_slots,
             feature_atoms: self.feature_atoms,
-            file_backings,
+            row_backings,
             name_rows,
             sources: sources.into(),
             source_body_paid,
@@ -697,8 +730,8 @@ mod name_tables;
 #[path = "original_slots.rs"]
 pub(super) mod original_slots;
 
-#[path = "file_backing_accounting.rs"]
-pub(super) mod file_backing_accounting;
+#[path = "row_backing_accounting.rs"]
+pub(super) mod row_backing_accounting;
 
 #[path = "owner_file_stores.rs"]
 pub(super) mod owner_file_stores;

@@ -286,6 +286,10 @@ struct AnalysisConfiguredTargetKeyData {
 }
 
 impl AnalysisConfiguredTargetKey {
+    pub(crate) fn storage_identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn new(label: CanonicalLabel, configuration: impl Into<Arc<[u8]>>) -> Self {
         Self(Arc::new(AnalysisConfiguredTargetKeyData {
             label,

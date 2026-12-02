@@ -128,7 +128,7 @@ struct PublishedValueArenaData {
     originals: Arc<dyn PublishedOriginalBinding>,
     original_slots: builder::original_slots::OriginalSlots,
     feature_atoms: Vec<PublishedNodeId>,
-    file_backings: builder::file_backing_accounting::FileBackings,
+    row_backings: builder::row_backing_accounting::RowBackings,
     // One installed row guards each distinct local ordered name allocation.
     name_rows: Vec<PublishedNodeId>,
     sources: Arc<[CallableSourceAuthority]>,

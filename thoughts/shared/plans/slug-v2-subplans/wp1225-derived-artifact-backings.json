@@ -1,0 +1,43 @@
+{
+  "base": "4bb038ed5",
+  "prior": "wp1225-shared-provider-names.json",
+  "change": "The sealed row index includes artifact owner labels and output paths keyed by their exact immutable allocations. The root artifact certificate inspects each fixed label once and retains every label field, byte and edge.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 331, "analysis": 216},
+    "native_image_sha256": "f243430a8b799f4b50ab62b9d39c77b0492fbd72815fc2f826e66975d9453d8f"
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "census": {
+      "arenas": 25,
+      "derived_artifact_rows": 519,
+      "owner_allocations": 19,
+      "output_allocations": 137,
+      "repeated_owner_facts": 2109,
+      "repeated_output_facts": 382,
+      "source_artifact_rows": 2862,
+      "distinct_source_labels_by_value": 381,
+      "repeated_source_label_facts_by_value": 7443
+    },
+    "ordinary": {"cutoff_s": 27, "elapsed_ms": 27208, "checked_total_facts": 131836},
+    "diagnostic": {"cutoff_s": 54, "cleanup_reserve_s": 3, "elapsed_ms": 26943, "checked_total_facts": 131836},
+    "refusal": {
+      "raw_import_facts": 159197,
+      "adjusted_import_facts_before": 115025,
+      "adjusted_import_facts_after": 112534,
+      "adjusted_owner_facts": 13679,
+      "certified_shared_facts": 5623,
+      "limit_facts": 131072,
+      "result": "Import visit refusal before CrateInfo comparison on both clocks. The initial index without the fixed label audit reached the producer visit cap."
+    }
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "artifact_census": [1609, "82127cb92fce76fbf0b8ee4c30f044eee38d1853365b8862abc8fe72bff4b37f"],
+    "ordinary": [1458, "0e680d54eda8dc89301a1312ffd54fd05298789c9229dfca7e52181b10f742d3"],
+    "diagnostic": [1455, "5417ce377dffa62a572defe442ff58c1bc76cc9915d296d3b584f02605b4a3c7"]
+  },
+  "scratch": "Active checkout, existing Cargo and Bazel caches, one temporary root at a time. Cleanup and source restoration verified."
+}

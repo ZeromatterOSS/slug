@@ -1,40 +1,54 @@
-//! One dense list of distinct file stores per sealed arena.
+//! A dense list of immutable allocations guarded by checked rows of one arena.
 use std::mem::size_of;
 
 use super::owner_file_stores::FileStore;
 use super::*;
+use crate::AnalysisArtifact;
 use crate::AnalysisValueKind;
 use crate::FilesToRunProvider;
 use crate::ProviderValue;
 use crate::RetainedRunfiles;
 
 #[derive(Debug, Default)]
-pub(super) struct LocalFileBackings {
-    stores: fxhash::FxHashMap<usize, u32>,
+pub(super) struct LocalRowBackings {
+    stores: fxhash::FxHashMap<usize, RowBackingBody>,
     repeated_visits: usize,
 }
 
-#[derive(Debug, allocative::Allocative)]
-pub(super) struct FileBacking {
-    // The arena's checked native provider rows own these exact allocations.
-    pub(super) key: usize,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
+pub(super) enum RowBackingKind {
+    FileStore,
+    ArtifactOwner,
+    ArtifactOutput,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
+pub(super) struct RowBackingBody {
     pub(super) visits: u32,
+    pub(super) kind: RowBackingKind,
 }
 
 #[derive(Debug, allocative::Allocative)]
-pub(in crate::published_value) struct FileBackings {
-    pub(super) stores: Vec<FileBacking>,
+pub(super) struct RowBacking {
+    // The arena's checked rows keep the addressed allocation alive.
+    pub(super) key: usize,
+    pub(super) body: RowBackingBody,
+}
+
+#[derive(Debug, allocative::Allocative)]
+pub(in crate::published_value) struct RowBackings {
+    pub(super) stores: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
 }
 
-impl FileBackings {
+impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
         self.stores.is_empty()
     }
 }
 
 impl PublishedValueArenaBuilder {
-    pub(super) fn index_file_backings(
+    pub(super) fn index_row_backings(
         &mut self,
         row: &PublishedNode,
     ) -> Result<(), PublishedValueError> {
@@ -45,6 +59,20 @@ impl PublishedValueArenaBuilder {
                 }
                 AnalysisValueKind::Runfiles(runfiles) => {
                     self.index_runfiles(runfiles.retained())?
+                }
+                AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => {
+                    self.charge_visit()?;
+                    self.index_row_backing(
+                        owner.storage_identity(),
+                        RowBackingKind::ArtifactOwner,
+                        super::super::native::configured_key_label_visits(owner),
+                    )?;
+                    self.charge_visit()?;
+                    self.index_row_backing(
+                        output.storage_identity(),
+                        RowBackingKind::ArtifactOutput,
+                        1,
+                    )?;
                 }
                 _ => {}
             },
@@ -112,49 +140,58 @@ impl PublishedValueArenaBuilder {
         if visits == 0 {
             return Ok(());
         }
-        let key = store.identity();
-        let stores = &self.local_file_backings.stores;
+        self.index_row_backing(store.identity(), RowBackingKind::FileStore, visits)
+    }
+
+    fn index_row_backing(
+        &mut self,
+        key: usize,
+        kind: RowBackingKind,
+        visits: u32,
+    ) -> Result<(), PublishedValueError> {
+        let body = RowBackingBody { kind, visits };
+        let stores = &self.local_row_backings.stores;
         if let Some(prior) = stores.get(&key) {
-            if *prior != visits {
+            if *prior != body {
                 return Err(PublishedValueError::Invalid(
-                    "local file backing certificate",
+                    "local row backing certificate",
                 ));
             }
-            self.local_file_backings.repeated_visits = self
-                .local_file_backings
+            self.local_row_backings.repeated_visits = self
+                .local_row_backings
                 .repeated_visits
                 .checked_add(visits as usize)
-                .ok_or(PublishedValueError::Limit("local file backing visits"))?;
+                .ok_or(PublishedValueError::Limit("local row backing visits"))?;
             return Ok(());
         }
         self.charge_visit()?;
-        let stores = &self.local_file_backings.stores;
+        let stores = &self.local_row_backings.stores;
         if stores.len() == stores.capacity() {
             let buckets = ((stores.len() + 1) * 4).next_power_of_two().max(4);
-            let bytes = buckets * (size_of::<(usize, u32)>() + 1) + 32;
+            let bytes = buckets * (size_of::<(usize, RowBackingBody)>() + 1) + 32;
             self.producer_scratch().charge_bytes(bytes)?;
-            self.local_file_backings.stores.reserve(1);
+            self.local_row_backings.stores.reserve(1);
         }
-        self.local_file_backings.stores.insert(key, visits);
+        self.local_row_backings.stores.insert(key, body);
         Ok(())
     }
 
-    pub(super) fn finish_file_backings(&mut self) -> Result<FileBackings, PublishedValueError> {
-        let local = std::mem::take(&mut self.local_file_backings);
+    pub(super) fn finish_row_backings(&mut self) -> Result<RowBackings, PublishedValueError> {
+        let local = std::mem::take(&mut self.local_row_backings);
         // Hash iteration scans empty buckets. Pay the complete scan and the
         // compact result before allocating, while the scratch map lives.
         for _ in 0..local.stores.capacity().saturating_mul(2) {
             self.charge_visit()?;
         }
-        self.charge_bytes(local.stores.len() * size_of::<FileBacking>())?;
+        self.charge_bytes(local.stores.len() * size_of::<RowBacking>())?;
         let mut stores = Vec::with_capacity(local.stores.len());
         stores.extend(
             local
                 .stores
                 .into_iter()
-                .map(|(key, visits)| FileBacking { key, visits }),
+                .map(|(key, body)| RowBacking { key, body }),
         );
-        Ok(FileBackings {
+        Ok(RowBackings {
             stores,
             repeated_visits: local.repeated_visits,
         })
@@ -162,5 +199,5 @@ impl PublishedValueArenaBuilder {
 }
 
 #[cfg(test)]
-#[path = "file_backing_accounting_tests.rs"]
+#[path = "row_backing_accounting_tests.rs"]
 mod tests;

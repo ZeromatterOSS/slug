@@ -161,7 +161,7 @@ impl PublishedValueArenaBuilder {
         depth: usize,
         audit: impl FnOnce(&mut Self) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
-        if !self.owner_audit && self.strict_file_replayed.is_none() {
+        if !self.owner_audit && self.strict_replayed_visits.is_none() {
             let before = self.visits;
             if audit(self)? {
                 self.certify_file_body(store, self.visits - before)?;
@@ -207,11 +207,7 @@ impl PublishedValueArenaBuilder {
                 self.owner_file_stores.admit_owner_body(shape.visits);
             } else {
                 self.charge_storage(DepsetStorageCharge { visits: 0, ..shape })?;
-                let replayed = self.strict_file_replayed.as_mut().unwrap();
-                *replayed = replayed
-                    .checked_add(shape.visits)
-                    .filter(|visits| *visits <= NODE_LIMIT)
-                    .ok_or(PublishedValueError::Limit("native certificate visits"))?;
+                self.record_strict_native_visits(shape.visits)?;
                 if store.body_visits() as usize != shape.visits - 1 {
                     self.certify_file_body(store, shape.visits)?;
                 }

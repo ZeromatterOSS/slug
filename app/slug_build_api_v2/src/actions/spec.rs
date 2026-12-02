@@ -76,6 +76,10 @@ struct ActionOutputData {
 pub struct ActionOutput(Arc<ActionOutputData>);
 
 impl ActionOutput {
+    pub(crate) fn storage_identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn new(
         root: crate::DerivedArtifactRoot,
         relative: impl Into<String>,

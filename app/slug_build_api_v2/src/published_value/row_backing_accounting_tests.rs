@@ -47,7 +47,7 @@ fn hidden_files(
 }
 
 #[test]
-fn sealed_file_backings_pay_every_reference_and_only_share_exact_stores() {
+fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     let shared = files();
     let distinct = files();
     assert_eq!(shared.to_list(), distinct.to_list());
@@ -68,8 +68,8 @@ fn sealed_file_backings_pay_every_reference_and_only_share_exact_stores() {
     hidden_files(&mut a, hidden.clone());
     hidden_files(&mut a, hidden.clone());
     let a = finish(a).unwrap();
-    assert_eq!(a.0.file_backings.stores.len(), 1);
-    assert_eq!(a.0.file_backings.repeated_visits, body);
+    assert_eq!(a.0.row_backings.stores.len(), 1);
+    assert_eq!(a.0.row_backings.repeated_visits, body);
     assert_eq!(a.shape().visits + body, a.0.local_shape.visits);
 
     let mut b = PublishedValueArenaBuilder::new();
@@ -92,7 +92,7 @@ fn sealed_file_backings_pay_every_reference_and_only_share_exact_stores() {
         },
     );
     let b = finish(b).unwrap();
-    assert_eq!(b.0.file_backings.stores.len(), 2);
+    assert_eq!(b.0.row_backings.stores.len(), 2);
     assert_eq!(b.shape().visits, b.0.local_shape.visits);
 
     let mut importer = PublishedValueArenaBuilder::new();
@@ -130,7 +130,7 @@ fn standalone_native_rows_share_closed_store_bodies_with_hidden_providers() {
         .unwrap();
     row(&mut a, PublishedNode::Native(runfiles));
     let a = finish(a).unwrap();
-    assert_eq!(a.0.file_backings.repeated_visits, body);
+    assert_eq!(a.0.row_backings.repeated_visits, body);
     assert_eq!(a.shape().visits + body, a.0.local_shape.visits);
 
     let mut b = PublishedValueArenaBuilder::new();
@@ -153,6 +153,87 @@ fn standalone_native_rows_share_closed_store_bodies_with_hidden_providers() {
         assert_eq!(
             importer.cached_import_visits(),
             Some(a.0.local_shape.visits + b.0.local_shape.visits - 2 * body)
+        );
+    }
+}
+
+#[test]
+fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let configuration = slug_configuration_v2::SlugConfiguration::default_target(&host).unwrap();
+    let root = crate::DerivedArtifactRoot::bin(configuration).unwrap();
+    let owner = || {
+        let platform =
+            ApparentLabel::parse("//platform:exec")
+                .unwrap()
+                .resolve(&RepositoryMapping::new(
+                    RepositoryMappingId::new("platform-map").unwrap(),
+                ));
+        crate::AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+            b"cfg".as_slice(),
+        )
+        .with_toolchain_execution_platform(Arc::new(platform))
+    };
+    let output =
+        || crate::ActionOutput::new(root.clone(), "pkg/result", crate::ActionOutputKind::File);
+    let first_owner = owner();
+    let first_output = output();
+    let separate_owner = owner();
+    let separate_output = output();
+    assert_eq!(first_owner, separate_owner);
+    assert_eq!(first_output, separate_output);
+    let install = |b: &mut PublishedValueArenaBuilder,
+                   owner: &crate::AnalysisConfiguredTargetKey,
+                   output: &crate::ActionOutput| {
+        let value = AnalysisValue::artifact(AnalysisArtifact::Derived {
+            owner: owner.clone(),
+            output: output.clone(),
+        });
+        let before = b.charged_visits();
+        let atom = b.native_atom(value).unwrap();
+        assert_eq!(b.charged_visits() - before, 5); // Both fixed label shapes are inspected once.
+        assert_eq!(atom.retained_visits(), 10); // Wrapper, artifact, seven owner fields, output.
+        row(b, PublishedNode::Native(atom));
+    };
+    let mut a = PublishedValueArenaBuilder::new();
+    install(&mut a, &first_owner, &first_output);
+    install(&mut a, &first_owner, &separate_output);
+    let a = finish(a).unwrap();
+    assert_eq!(a.0.row_backings.stores.len(), 3);
+    assert_eq!(a.0.row_backings.repeated_visits, 7);
+    assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
+
+    let mut b = PublishedValueArenaBuilder::new();
+    install(&mut b, &separate_owner, &first_output);
+    let b = finish(b).unwrap();
+    assert_eq!(b.shape().visits, b.0.local_shape.visits);
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.import(first.clone()).unwrap();
+        importer.import(second.clone()).unwrap();
+        let raw = a.0.local_shape.visits + b.0.local_shape.visits;
+        assert_eq!(importer.cached_import_visits(), Some(raw - 8));
+        install(&mut importer, &first_owner, &first_output);
+        let combined = finish(importer).unwrap();
+        assert_eq!(combined.shape().nodes, 4);
+        assert_eq!(
+            combined.shape().visits,
+            raw + combined.0.local_shape.visits - 16
         );
     }
 }
