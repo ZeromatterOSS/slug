@@ -3,6 +3,7 @@
 use std::mem::align_of;
 
 use slug_build_api_v2::RunfilesRepositoryMapping;
+use slug_configuration_v2::SlugConfiguration;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
 use starlark_map::unordered_map::UnorderedMap;
@@ -12,8 +13,8 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-type MappingEntries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
-type MappingMemo = UnorderedMap<usize, MappingEntries>;
+type MappingEntries = [(ApparentRepoName, CanonicalRepoName)];
+type BackingMemo<T> = UnorderedMap<usize, Arc<T>>;
 
 /// A phase-local borrowed audit. No semantic identity uses its accounting or
 /// pointer memo; they only prevent retaining inputs beyond publication limits.
@@ -22,15 +23,18 @@ pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
     pub(super) runfiles_stores:
         slug_build_api_v2::DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
-    runfiles_mappings: MappingMemo,
+    runfiles_mappings: BackingMemo<MappingEntries>,
+    configurations: BackingMemo<[u8]>,
+    configuration_memo_visits: usize,
 }
 
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
         let mut shape = self.native.owner_draft_shape();
-        // This memo belongs only to the draft audit. All of its bytes were
-        // admitted while it was live.
-        shape.bytes -= mapping_memo_bytes(self.runfiles_mappings.len());
+        // The draft pays for both memos while they are live.
+        shape.bytes -= backing_memo_bytes::<MappingEntries>(self.runfiles_mappings.len())
+            + backing_memo_bytes::<[u8]>(self.configurations.len());
+        shape.visits -= self.configuration_memo_visits;
         shape
     }
 
@@ -65,7 +69,7 @@ impl Audit {
         self.row::<ConfiguredTargetKey>()?;
         self.label(key.label())?;
         if let Some(config) = key.configuration().slug_configuration() {
-            self.bytes(config.canonical_bytes().len())?;
+            self.configuration(config)?;
         } else {
             // The legacy key remains structural too: budget its complete typed
             // option data without constructing its serialization during audit.
@@ -97,6 +101,29 @@ impl Audit {
         if let Some(platform) = key.toolchain_execution_platform() {
             self.label(platform)?;
         }
+        Ok(())
+    }
+    pub(super) fn configuration(&mut self, config: &SlugConfiguration) -> Result<(), String> {
+        self.native.charge_visit().map_err(|e| e.to_string())?;
+        let bytes = config.canonical_bytes();
+        let key = bytes.as_ptr() as usize;
+        if let Some(prior) = self.configurations.get(&key) {
+            debug_assert!(std::ptr::eq(prior.as_ref(), bytes));
+            // The enclosing key/context row carries the reference. Only a
+            // repeat lookup is performed here, so it stays in producer work.
+            self.configuration_memo_visits += 1;
+            return Ok(());
+        }
+        self.native.charge_visit().map_err(|e| e.to_string())?;
+        let count = self.configurations.len();
+        let growth = backing_memo_bytes::<[u8]>(count + 1) - backing_memo_bytes::<[u8]>(count);
+        self.native
+            .producer_scratch()
+            .charge_parts(bytes.len(), growth)
+            .map_err(|e| e.to_string())?;
+        self.configurations
+            .insert(key, config.shared_canonical_bytes());
+        self.configuration_memo_visits += 1; // Memo insertion.
         Ok(())
     }
     pub(super) fn node_key(&mut self, key: &ConfiguredNodeKey) -> Result<(), String> {
@@ -351,7 +378,8 @@ impl Audit {
             self.bytes(size_of::<CanonicalRepoName>() + canonical.retained_capacity_bytes())?;
         }
         let count = self.runfiles_mappings.len();
-        let growth = mapping_memo_bytes(count + 1) - mapping_memo_bytes(count);
+        let growth = backing_memo_bytes::<MappingEntries>(count + 1)
+            - backing_memo_bytes::<MappingEntries>(count);
         self.native
             .producer_scratch()
             .charge_bytes(growth)
@@ -362,12 +390,12 @@ impl Audit {
     }
 }
 
-fn mapping_memo_bytes(count: usize) -> usize {
+fn backing_memo_bytes<T: ?Sized>(count: usize) -> usize {
     if count == 0 {
         return 0;
     }
     // Cover the table's minimum size, control bytes, alignment, and rehash peak.
     // Each entry already paid at least one visit under the publication cap.
-    let cell = size_of::<(usize, MappingEntries)>() + 16 + align_of::<(usize, MappingEntries)>();
-    size_of::<MappingMemo>() + count.max(4) * 8 * cell
+    let cell = size_of::<(usize, Arc<T>)>() + 16 + align_of::<(usize, Arc<T>)>();
+    size_of::<BackingMemo<T>>() + count.max(4) * 8 * cell
 }

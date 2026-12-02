@@ -53,7 +53,7 @@ fn stable(key: ConfiguredTargetKey) -> StableKey {
     audit.key(&key).unwrap();
     StableKey {
         key,
-        shape: audit.native.intrinsic_shape(),
+        shape: audit.intrinsic_shape(),
     }
 }
 fn owner(key: ConfiguredTargetKey) -> FunctionEvaluationOwner {
@@ -63,6 +63,53 @@ fn owner(key: ConfiguredTargetKey) -> FunctionEvaluationOwner {
         Arc::new(TestPart { visits: 1 }),
     )
     .unwrap()
+}
+
+#[test]
+fn configured_owner_charges_each_canonical_configuration_backing_once() {
+    let key = target(false);
+    let config = key.configuration().slug_configuration().unwrap();
+    let guard = config.shared_canonical_bytes();
+    let same_bytes = ConfiguredTargetKey::new(
+        slug_identity_v2::CanonicalLabel::parse("@@//pkg:alias").unwrap(),
+        key.configuration().clone(),
+    );
+    let separate = target(false);
+    let separate_config = separate.configuration().slug_configuration().unwrap();
+    assert_eq!(config, separate_config);
+    assert!(!Arc::ptr_eq(
+        &guard,
+        &separate_config.shared_canonical_bytes()
+    ));
+
+    let mut audit = Audit::default();
+    audit.key(&key).unwrap();
+    let first = audit.intrinsic_shape();
+    let minimum = audit.native.charged_bytes();
+    let work = audit.native.charged_visits();
+    audit.key(&same_bytes).unwrap();
+    let second = audit.intrinsic_shape();
+    assert_eq!(second.bytes - first.bytes, first.bytes - guard.len());
+    assert_eq!(second.visits - first.visits, first.visits - 1);
+    assert_eq!(audit.native.charged_visits() - work, first.visits);
+
+    audit.key(&separate).unwrap();
+    let third = audit.intrinsic_shape();
+    assert_eq!(third.bytes - second.bytes, first.bytes);
+    assert_eq!(third.visits - second.visits, first.visits);
+
+    let limit = slug_build_api_v2::published_value::BYTE_LIMIT;
+    let mut exact = Audit::default();
+    exact.native.charge_bytes(limit - minimum).unwrap();
+    exact.key(&key).unwrap();
+    assert_eq!(exact.native.charged_bytes(), limit);
+
+    let references = Arc::strong_count(&guard);
+    let mut over = Audit::default();
+    over.native.charge_bytes(limit - minimum + 1).unwrap();
+    assert!(over.key(&key).unwrap_err().contains("bytes"));
+    assert_eq!(Arc::strong_count(&guard), references);
+    assert!(over.native.charge_visit().is_err());
 }
 
 #[test]

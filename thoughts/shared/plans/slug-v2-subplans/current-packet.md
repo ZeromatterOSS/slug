@@ -67,10 +67,11 @@ reduce retained visits from 146,985 to 140,799. [Sealed file-store proofs][seale
 clear another 7,699. [Packed original slots][packed-original-slots] admit `syn`.
 [Shared ordered names and single-pass slot packing][ordered-name-tables] admit
 `serde_derive` at 128,991. [Strict file-store proofs][strict-file-proof] clear
-producer work for the 2,792-row arena. [File-store bytes][file-store-byte-reuse]
-and [source mapping bytes][source-mapping-bytes] reuse exact allocations.
-The extended run still records configured owner byte and import-visit
-refusals. The original run reaches its deadline.
+producer work for the 2,792-row arena. [File-store][file-store-byte-reuse],
+[source mapping][source-mapping-bytes] and [configuration][owner-config-backings]
+byte accounting reuse exact allocations. The extended run clears the byte
+refusal. The `serde` owner and a separate import exceed retained-visit limits.
+The original run reaches its deadline.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -271,6 +272,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [strict-file-proof]: wp1225-strict-file-proof.json
 [file-store-byte-reuse]: wp1225-file-store-byte-reuse.json
 [source-mapping-bytes]: wp1225-source-mapping-bytes.json
+[owner-config-backings]: wp1225-owner-config-backings.json
 [archive-entry-replay]: wp1225-archive-entry-replay.json
 [critical-profile]: wp1225-current-critical-profile.json
 [packed-seal-digest]: wp1225-packed-seal-digest.json

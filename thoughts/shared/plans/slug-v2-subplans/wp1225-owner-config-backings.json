@@ -1,0 +1,24 @@
+{
+  "base": "89a05dcf2",
+  "prior": "wp1225-source-mapping-bytes.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native accounting. Configured owner drafts pay each immutable canonical configuration byte allocation once. Key and context records remain charged. Memo bytes and work have producer admission.",
+  "profile": "Locked nightly-2025-09-14 release O3. Pinned Stage 16 scratch lanes use one DICE worker, the original native caps and a 3-second cleanup reserve. The 54-second baseline switches only the draft's configuration accounting in the same binary.",
+  "checks": {"Build API": 323, "Analysis": 216, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 17,
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 53, "elapsed_ms": 27381, "stderr": [6737, "1b921fb5314c76c4059a7082c48812129610ae75d4309a4ea924c46b1b8b978a"]},
+  "diagnostic_clock_54_baseline": {"terminal": "Configured key byte admission", "adopted_of_76": 76, "requested_bytes": 60541, "checked_total": 134243793, "byte_limit": 134217728, "elapsed_ms": 34669, "stderr": [8781, "1ec622f6b2078d7b3ec2f70c6c79964be334eeaa8bbed21ab110fa7de5a7462d"]},
+  "diagnostic_clock_54": {
+    "terminal": "Configured rule owner retained visits",
+    "owner": "@@rules_rust++i2+rrc__serde-1.0.228//:serde",
+    "adopted_of_76": 76,
+    "owner_visits": {"complete": 141647, "intrinsic": 18458, "prior_owners": 25445, "imports_raw": 114470, "shared_inputs": 13606, "declarations": 1625, "shared_mapping_rows": 19280},
+    "separate_import_visits_before_after": [131588, 131454],
+    "visit_limit": 131072,
+    "elapsed_ms": 34986,
+    "stderr": [9613, "d7ae6c16b4d41151f03f01337f8d694fe9a41cc2afcd5d2a4cccbb928fda3961"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-config-backings.mqCrq9"
+}

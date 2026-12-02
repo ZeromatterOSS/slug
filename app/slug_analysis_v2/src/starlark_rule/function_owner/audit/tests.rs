@@ -34,7 +34,7 @@ fn configured_owner_label_audit_covers_complete_mapping_id_before_retention() {
     assert!(bounded.native.charge_visit().is_err());
 }
 
-fn mapping_entries() -> MappingEntries {
+fn mapping_entries() -> Arc<MappingEntries> {
     Arc::from([(
         ApparentRepoName::new("dependency").unwrap(),
         CanonicalRepoName::new("dependency+").unwrap(),
@@ -64,7 +64,7 @@ fn runfiles_mapping_audit_shares_only_the_exact_entry_backing() {
     let first = audit.intrinsic_shape();
     assert_eq!(
         audit.native.intrinsic_shape().bytes - first.bytes,
-        mapping_memo_bytes(1)
+        backing_memo_bytes::<MappingEntries>(1)
     );
 
     audit.runfiles_mapping(&shared).unwrap();

@@ -153,9 +153,9 @@ restores V with O+C.
 C is already part of S and never counted twice. Full byte/node/edge/depth and
 constructor closure limits, structural Eq/hash, original guard lifetimes and
 Host min(host-remaining, native-remaining) clipping stay unchanged.
-Configured rule drafts charge runfiles mapping entries once per guarded
-backing slice. Mapping occurrences and group facts remain paid. The audit
-memo drops before owner construction. Distinct arrays retain their full cost.
+Configured rule drafts charge runfiles mapping entries and canonical
+configuration bytes once per guarded allocation. Keys, contexts and mapping
+references retain their own facts. Memos drop before owner construction.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.

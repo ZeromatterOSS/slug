@@ -12,8 +12,8 @@ impl Audit {
             self.edge()?;
             self.row::<DependencyMetadata>()?;
             self.node_key(&dependency.key)?;
-            // The native target also owns a serialized complete key alongside the
-            // metadata key. Forecast it independently before constructing either.
+            // The native target and metadata retain separate keys. A Slug
+            // configuration's canonical byte allocation is shared by both.
             self.node_key(&dependency.key)?;
             self.row::<ConfiguredTargetValue>()?;
             self.row::<AnalysisValue>()?;
@@ -120,7 +120,7 @@ impl Audit {
         self.runfiles(runfiles_packages, 0)?;
         self.row::<CcContextProjection>()?;
         if let Some(config) = cc_context.owner_configuration() {
-            self.bytes(config.canonical_bytes().len())?;
+            self.configuration(config)?;
         }
         if let Some(features) = cc_context.owner_features() {
             for value in features.enabled().iter().chain(features.disabled()) {
