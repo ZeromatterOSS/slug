@@ -169,7 +169,10 @@ Its 22 imports contain 15,277 local depset successors across 4,534 rows
 (`5aad5d67c`). Inline short ranges and packed local successor words clear it.
 All 666 selected O3 tests pass. The pinned replay (25.39 s) stops at
 `cargo_util_schemas` owner completion with 149,173 facts against 131,072.
-Its intrinsic owner has 21,591 facts and 44 imports hold 184,814 raw facts.
+Its intrinsic owner has 21,591 facts, with 14,008 from runfiles packages.
+The O3 census (25.32 s) finds 163 stores, 4,022 successors, 3,630 external
+handles and 392 leaf slots holding 87 exact packages. The 17 stores shared
+with prior configured owners represent 126 physical records.
 `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
