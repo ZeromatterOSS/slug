@@ -97,7 +97,7 @@ impl Projector {
             }
             self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
             let mut successors = Vec::with_capacity(inputs.len());
-            for input in inputs {
+            for input in inputs.iter() {
                 visits = visits
                     .checked_add(1)
                     .filter(|n| *n <= NODE_LIMIT)

@@ -10,6 +10,7 @@ use crate::AnalysisValueType;
 use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
+mod depset_backing;
 mod edge_backing;
 mod equality;
 mod ids;
@@ -44,6 +45,9 @@ pub use builder::PublicationSourcePreparation;
 #[doc(hidden)]
 pub use builder::AuditedOwnerBackings;
 pub use builder::PublishedValueArenaBuilder;
+pub use depset_backing::PublishedDepsetInput;
+pub use depset_backing::PublishedDepsetInputs;
+use depset_backing::PublishedDepsetRange;
 use edge_backing::ArenaEdges;
 pub use edge_backing::PublishedEdges;
 pub use ids::*;
@@ -148,7 +152,7 @@ pub struct PublicationShape {
 struct PublishedValueArenaData {
     rows: Box<[PublishedNode]>,
     edges: ArenaEdges,
-    depset_inputs: Vec<PublishedDepsetInput>,
+    depset_inputs: Vec<u64>,
     imports: Arc<[PublishedValueArena]>,
     owners: Arc<[FunctionEvaluationOwner]>,
     #[allocative(skip)]
@@ -227,8 +231,8 @@ impl PublishedValueArena {
     pub fn depset_inputs(
         &self,
         depset: &PublishedDepset,
-    ) -> Result<&[PublishedDepsetInput], PublishedValueError> {
-        depset.successors.slice(&self.0.depset_inputs)
+    ) -> Result<PublishedDepsetInputs<'_>, PublishedValueError> {
+        depset.successors.resolve(&self.0.depset_inputs)
     }
     pub fn resolve(&self, edge: PublishedEdge) -> Result<PublishedValueRef, PublishedValueError> {
         match edge {

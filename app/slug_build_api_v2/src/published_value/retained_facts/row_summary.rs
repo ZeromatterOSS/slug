@@ -66,7 +66,7 @@ impl<'a> InspectedRow<'a> {
                 1,
             ),
             PublishedNode::Depset(depset) => {
-                RowFacts::new(1 + depset.successors.len as usize, None, 1)
+                RowFacts::new(1 + depset.successors.record_count(), None, 1)
             }
             PublishedNode::RawProviderConstructor { .. } => RowFacts::new(2, None, 0),
             PublishedNode::Cell { contents } => {

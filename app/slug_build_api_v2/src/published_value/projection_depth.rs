@@ -34,7 +34,7 @@ pub(super) fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
 pub(in crate::published_value) fn draft_scratch_bytes(
     rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
 ) -> Result<usize, PublishedValueError> {
     // Several rows may reuse one stored range. Count actual containment
     // references before allocating expanded adjacency, rather than assuming
@@ -73,7 +73,7 @@ fn weighted_edges(
     row: &PublishedNode,
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
     imports: &[PublishedValueArena],
     mut visit: impl FnMut(WeightedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
@@ -81,7 +81,7 @@ fn weighted_edges(
         if depset.depth > crate::depset::MAX_DEPTH {
             return Err(PublishedValueError::Limit("depset depth"));
         }
-        for input in depset.successors.slice(depset_inputs)? {
+        for input in depset.successors.resolve(depset_inputs)?.iter() {
             let edge = input.edge();
             let weight = if input.is_transitive() {
                 // Zero containment weight belongs only to a typed DAG edge.
@@ -108,7 +108,7 @@ fn weighted_edges(
 fn adjacency(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(Vec<WeightedEdge>, Vec<usize>), PublishedValueError> {
     // Count without growing storage. This separate bounded validator does not
@@ -155,7 +155,7 @@ fn merge(
 pub(super) fn validate(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
     let (adjacency, offsets) = adjacency(rows, edges, depset_inputs, imports)?;

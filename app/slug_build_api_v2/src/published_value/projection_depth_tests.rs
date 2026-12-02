@@ -31,19 +31,15 @@ fn empty() -> PublishedNode {
         values: PublishedEdgeRange { start: 0, len: 0 },
     }
 }
-fn depset(
-    inputs: &mut Vec<PublishedDepsetInput>,
-    depth: usize,
-    input: PublishedDepsetInput,
-) -> PublishedNode {
+fn depset(inputs: &mut Vec<u64>, depth: usize, input: PublishedDepsetInput) -> PublishedNode {
     let start = inputs.len() as u32;
-    inputs.push(input);
+    inputs.push(input.stored_word());
     PublishedNode::Depset(PublishedDepset {
         order: crate::DepsetOrder::Default,
         element_type: AnalysisValueType::Struct,
         depth,
         occurrence: crate::AnalysisDepsetOccurrence::new(),
-        successors: PublishedDepsetRange { start, len: 1 },
+        successors: PublishedDepsetRange::stored(start, 1),
     })
 }
 fn list(rows: &mut Vec<PublishedNode>, edges: &mut Vec<PublishedEdge>, child: usize) {
@@ -51,7 +47,7 @@ fn list(rows: &mut Vec<PublishedNode>, edges: &mut Vec<PublishedEdge>, child: us
     edges.push(local(child));
     rows.push(PublishedNode::List(PublishedEdgeRange { start, len: 1 }));
 }
-fn chain(depth: usize) -> (Vec<PublishedNode>, Vec<PublishedDepsetInput>) {
+fn chain(depth: usize) -> (Vec<PublishedNode>, Vec<u64>) {
     // Root-first numbering forces the full typed chain onto the explicit
     // traversal stack; completed bottom-up memo entries cannot mask recursion.
     let mut rows = Vec::new();

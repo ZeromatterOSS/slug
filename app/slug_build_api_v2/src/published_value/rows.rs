@@ -82,65 +82,6 @@ pub struct PublishedProviderConstructor {
     pub schema: PublishedProviderSchema,
     pub init: Option<PublishedEdge>,
 }
-/// One successor record with the complete edge and its relation tag.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
-pub struct PublishedDepsetInput(u64);
-
-impl PublishedDepsetInput {
-    const IMPORTED: u64 = 1 << 32;
-    const TRANSITIVE: u64 = 1 << 33;
-
-    pub fn direct(edge: PublishedEdge) -> Self {
-        const { assert!(NODE_LIMIT <= 1 << 16) };
-        Self(match edge {
-            PublishedEdge::Local(node) => u64::from(node.0),
-            PublishedEdge::Imported { arena, node } => {
-                Self::IMPORTED | (u64::from(arena.0) << 16) | u64::from(node.0)
-            }
-        })
-    }
-
-    pub fn transitive(edge: PublishedEdge) -> Self {
-        Self(Self::TRANSITIVE | Self::direct(edge).0)
-    }
-
-    pub fn is_transitive(self) -> bool {
-        self.0 & Self::TRANSITIVE != 0
-    }
-
-    pub fn edge(self) -> PublishedEdge {
-        let node = PublishedNodeId((self.0 & 0xffff) as u32);
-        if self.0 & Self::IMPORTED != 0 {
-            PublishedEdge::Imported {
-                arena: PublishedImportId(((self.0 >> 16) & 0xffff) as u32),
-                node,
-            }
-        } else {
-            PublishedEdge::Local(node)
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Allocative)]
-pub(super) struct PublishedDepsetRange {
-    pub(super) start: u32,
-    pub(super) len: u32,
-}
-
-impl PublishedDepsetRange {
-    pub(super) fn slice(
-        self,
-        inputs: &[PublishedDepsetInput],
-    ) -> Result<&[PublishedDepsetInput], PublishedValueError> {
-        let start = self.start as usize;
-        let end = start
-            .checked_add(self.len as usize)
-            .ok_or(PublishedValueError::Invalid("depset range"))?;
-        inputs
-            .get(start..end)
-            .ok_or(PublishedValueError::Invalid("depset range"))
-    }
-}
 #[derive(Debug, Clone, Allocative)]
 pub struct PublishedDepset {
     pub order: DepsetOrder,

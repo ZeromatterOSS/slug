@@ -77,8 +77,9 @@ Guarded canonical configuration bytes clear the import byte gate. Inline local
 edge ranges admit `icu_provider`. Packing the local backing admits
 `icu_properties`. Same-draft source File proofs clear the `idna` Args
 membership refusal. Header dependency proofs clear the BzlLoad producer and
-`cc-compiler-k8` retained-fact refusals. A later configured owner requires
-136,023 retained facts against 131,072. `CrateInfo` parity remains open.
+`cc-compiler-k8` retained-fact refusals. Packed depset successor ranges admit
+the nightly `rust_toolchain`. `cargo_util_schemas` needs 149,173 retained
+facts against 131,072. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

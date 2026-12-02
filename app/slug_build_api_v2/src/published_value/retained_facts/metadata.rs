@@ -124,9 +124,11 @@ pub(super) fn row<B: checked_backing::Backing>(
             draft.edge(target.default_view().view(), meter)?;
         }
         PublishedNode::Depset(depset) => {
-            for input in depset.successors.slice(draft.depset_inputs)? {
-                draft.edge(input.edge(), meter)?;
+            for input in depset.successors.resolve(draft.depset_inputs)?.iter() {
+                meter.work()?;
+                draft.check_edge(input.edge())?;
             }
+            meter.add(depset.successors.record_count())?;
         }
         PublishedNode::CcVariables(variables) => {
             draft.optional_edge(variables.parent, meter)?;

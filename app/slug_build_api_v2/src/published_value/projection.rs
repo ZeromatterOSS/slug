@@ -38,7 +38,7 @@ pub(super) fn range<'a>(
 pub(super) fn visit_edges(
     row: &PublishedNode,
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
     containment: bool,
     mut f: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
@@ -93,7 +93,7 @@ pub(super) fn visit_edges(
         }
         PublishedNode::FileTarget(target) => f(target.default_view().view())?,
         PublishedNode::Depset(d) => {
-            for input in d.successors.slice(depset_inputs)? {
+            for input in d.successors.resolve(depset_inputs)?.iter() {
                 f(input.edge())?;
             }
         }
@@ -255,7 +255,7 @@ fn parameter_bytes(p: &[PublishedParameter]) -> usize {
 pub(super) fn validate_complete(
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
-    depset_inputs: &[PublishedDepsetInput],
+    depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
     let resolve = |e: PublishedEdge| -> Result<&PublishedNode, PublishedValueError> {

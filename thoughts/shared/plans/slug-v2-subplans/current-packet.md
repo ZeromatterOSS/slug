@@ -163,13 +163,13 @@ proofs clear membership. Same-draft header proofs clear the BzlLoad producer
 refusal after 6,530 strict node inspections. The next configured owner,
 `cc-compiler-k8`, needs 132,211 retained facts. Its 21 imports hold 85 header
 roots with 7,371 node occurrences and 56 exact bodies (`a0f178cff`).
-One dense backing list now carries exact child-slice proofs into import and
-seal. All 665 selected O3 tests pass. The pinned replay (25.33 s) clears that
-refusal and stops at a later configured owner requiring 136,023 facts against
-131,072. The total comprises 120,648 adjusted imports, 11,948 adjusted owner
-facts and 3,427 certified shared facts. The O3 census (25.43 s) names the
-nightly `rust_toolchain` owner. Its 22 imports contain 15,277 local depset
-successors across 4,534 rows. Short local ranges cover 4,174 successors.
+One dense backing list carries exact child-slice proofs into import and seal.
+The next refusal is the nightly `rust_toolchain` owner at 136,023 facts.
+Its 22 imports contain 15,277 local depset successors across 4,534 rows
+(`5aad5d67c`). Inline short ranges and packed local successor words clear it.
+All 666 selected O3 tests pass. The pinned replay (25.39 s) stops at
+`cargo_util_schemas` owner completion with 149,173 facts against 131,072.
+Its intrinsic owner has 21,591 facts and 44 imports hold 184,814 raw facts.
 `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

@@ -53,7 +53,8 @@ pub(super) fn validate_depset(
         let PublishedNode::Depset(row) = canonical.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
-        let mut expected = canonical.arena().depset_inputs(row)?.iter();
+        let inputs = canonical.arena().depset_inputs(row)?;
+        let mut expected = inputs.iter();
         for successor in actual.successors() {
             charge_depset_validation(&mut visits, &mut scratch, 0)?;
             let input = expected
@@ -111,12 +112,13 @@ fn canonical_depset_origin(
         let PublishedNode::Depset(row) = current.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
-        let [input] = current.arena().depset_inputs(row)? else {
+        let inputs = current.arena().depset_inputs(row)?;
+        let Some(input) = inputs
+            .get(0)
+            .filter(|input| inputs.len() == 1 && input.is_transitive())
+        else {
             return Ok(current);
         };
-        if !input.is_transitive() {
-            return Ok(current);
-        }
         let child = current.arena().resolve(input.edge())?;
         let PublishedNode::Depset(child_row) = child.node() else {
             return Err(PublishedValueError::Invalid("depset row"));

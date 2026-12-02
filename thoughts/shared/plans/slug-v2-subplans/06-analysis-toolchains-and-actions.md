@@ -318,7 +318,10 @@ when cheaper. Before freeze, the producer drops redundant tuple references to
 exact children of earlier list, tuple, provider, target and depset roots.
 Ranked bitmaps preserve logical slots and direct executable roots. With the
 arena's frozen owner alive, bounded replay recovers omitted occurrences in
-reservation order. Depset replay checks packed links against frozen successors.
+reservation order. Depset rows inline a single successor or up to three local
+successors. Longer local ranges pack three destinations and relation tags per
+word. Mixed ranges retain full entries in the same word array. Retained facts
+count those stored words. Replay checks every decoded link in frozen order.
 Ordinary value encounters use a borrow-scoped one-use admission, including an
 optional row header after both map/root storage forecasts. Memo hits remain paid;
 explicit host abort poisons without refund. Existing public reserve and typed

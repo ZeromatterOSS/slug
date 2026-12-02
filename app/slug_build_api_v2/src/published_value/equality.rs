@@ -254,7 +254,7 @@ fn row(
                 && a.element_type == b.element_type
                 && a.depth == b.depth
                 && ai.len() == bi.len()
-                && ai.iter().zip(bi).all(|(a, b)| {
+                && ai.iter().zip(bi.iter()).all(|(a, b)| {
                     a.is_transitive() == b.is_transitive() && edge(l, a.edge(), r, b.edge(), w)
                 })
         }

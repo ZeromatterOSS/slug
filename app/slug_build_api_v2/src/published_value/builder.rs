@@ -22,7 +22,7 @@ pub struct PublishedValueArenaBuilder {
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
     has_imported_backing_edges: bool,
-    depset_inputs: Vec<PublishedDepsetInput>,
+    depset_inputs: Vec<u64>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
     slots: Vec<Option<PublishedRootSlot>>,
@@ -471,15 +471,18 @@ impl PublishedValueArenaBuilder {
         }
         self.check_inline_edge_capacity(inputs.len())?;
         self.charge_bytes(0)?;
+        let mut all_local = true;
         for input in inputs {
             self.check_edge(input.edge())?;
+            all_local &= input.is_local();
         }
         let start = self.depset_inputs.len();
-        let needed = start + inputs.len();
+        let successors = PublishedDepsetRange::new(start, inputs, all_local);
+        let needed = start + successors.record_count();
         let capacity = self.depset_inputs.capacity();
         if needed > capacity {
             let next = needed.max(capacity * 2).min(EDGE_LIMIT);
-            let cell = std::mem::size_of::<PublishedDepsetInput>();
+            let cell = std::mem::size_of::<u64>();
             self.producer_scratch()
                 .charge_parts((next - capacity) * cell, capacity * cell)?;
             self.depset_inputs.reserve_exact(next - start);
@@ -489,13 +492,10 @@ impl PublishedValueArenaBuilder {
             element_type,
             depth,
             occurrence,
-            successors: PublishedDepsetRange {
-                start: start as u32,
-                len: inputs.len() as u32,
-            },
+            successors,
         });
         self.record_row_facts(id, retained_facts::InspectedRow::inspect(&row).into_facts())?;
-        self.depset_inputs.extend_from_slice(inputs);
+        successors.append(inputs, &mut self.depset_inputs);
         self.inline_edges += inputs.len();
         self.rows[id.index()] = Some(row);
         Ok(())

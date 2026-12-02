@@ -119,7 +119,7 @@ impl Meter<'_> {
 pub(super) struct Draft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
     pub(super) edges: &'a [PublishedEdge],
-    pub(super) depset_inputs: &'a [PublishedDepsetInput],
+    pub(super) depset_inputs: &'a [u64],
     pub(super) imports: &'a [PublishedValueArena],
 }
 impl Draft<'_> {
