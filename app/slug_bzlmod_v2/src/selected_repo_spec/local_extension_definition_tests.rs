@@ -8,19 +8,15 @@ pub(crate) fn testing_selected_command_local_source(
     pairs: &[(&str, &str)],
 ) -> HostSelectedExtensionDefinitionSource {
     let canonical_repo = CanonicalRepoName::new("dep+1.0").unwrap();
-    let mapping = HostSelectedRepositoryMapping {
-        context_repo: canonical_repo.clone(),
-        entries: Arc::new(SmallMap::from_iter(pairs.iter().map(|(name, target)| {
+    let mapping = HostSelectedRepositoryMapping::new(
+        canonical_repo.clone(),
+        SmallMap::from_iter(pairs.iter().map(|(name, target)| {
             (
                 ApparentRepoName::new(*name).unwrap(),
                 CanonicalRepoName::new(*target).unwrap(),
             )
-        }))),
-        order: pairs
-            .iter()
-            .map(|(name, _)| ApparentRepoName::new(*name).unwrap())
-            .collect(),
-    };
+        })),
+    );
     let route = HostSelectedModuleRoute {
         entry: HostSelectedModuleEntry {
             key: HostGraphModuleKey::Module {

@@ -1520,10 +1520,7 @@ impl RootRepositoryRoute {
                 view.canonical_repo().clone(),
                 RootRepositorySource::SelectedLocal(SelectedLocalRepositoryRoute {
                     definition: definition.clone(),
-                    mapping: view
-                        .mapping()
-                        .map(|(name, target)| (name.clone(), target.clone()))
-                        .collect(),
+                    mapping: view.ordered_mapping(),
                 }),
             ));
         }
@@ -1536,10 +1533,7 @@ impl RootRepositoryRoute {
             return None;
         };
         let canonical_repo = view.canonical_repo().clone();
-        let mapping = view
-            .mapping()
-            .map(|(name, target)| (name.clone(), target.clone()))
-            .collect();
+        let mapping = view.ordered_mapping();
         Some(Self::from_fields(
             workspace,
             apparent_repo.clone(),

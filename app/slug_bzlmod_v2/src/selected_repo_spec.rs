@@ -12,6 +12,7 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use async_trait::async_trait;
@@ -1588,11 +1589,86 @@ impl Key for HostSelectedRegistryRepoSpecsObservationKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+#[derive(Debug, Clone, Allocative)]
 pub(crate) struct HostSelectedRepositoryMapping {
     context_repo: CanonicalRepoName,
-    entries: Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
-    order: Arc<[ApparentRepoName]>,
+    data: Arc<SelectedRepositoryMappingData>,
+}
+
+#[derive(Allocative)]
+struct SelectedRepositoryMappingData {
+    entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
+    order: Box<[ApparentRepoName]>,
+    ordered: OnceLock<Arc<[(ApparentRepoName, CanonicalRepoName)]>>,
+}
+
+impl fmt::Debug for SelectedRepositoryMappingData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SelectedRepositoryMappingData")
+            .field("entries", &self.entries)
+            .field("order", &self.order)
+            .finish()
+    }
+}
+
+impl PartialEq for HostSelectedRepositoryMapping {
+    fn eq(&self, other: &Self) -> bool {
+        self.context_repo == other.context_repo
+            && (Arc::ptr_eq(&self.data, &other.data)
+                || (self.entries() == other.entries() && self.order() == other.order()))
+    }
+}
+impl Eq for HostSelectedRepositoryMapping {}
+
+impl HostSelectedRepositoryMapping {
+    fn new(
+        context_repo: CanonicalRepoName,
+        entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
+    ) -> Self {
+        let order = entries.keys().cloned().collect();
+        Self::with_order(context_repo, entries, order)
+    }
+
+    fn with_order(
+        context_repo: CanonicalRepoName,
+        entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
+        order: Box<[ApparentRepoName]>,
+    ) -> Self {
+        Self {
+            context_repo,
+            data: Arc::new(SelectedRepositoryMappingData {
+                entries,
+                order,
+                ordered: OnceLock::new(),
+            }),
+        }
+    }
+
+    fn entries(&self) -> &SmallMap<ApparentRepoName, CanonicalRepoName> {
+        &self.data.entries
+    }
+
+    fn order(&self) -> &[ApparentRepoName] {
+        &self.data.order
+    }
+
+    fn iter(&self) -> HostCanonicalSelectedModuleMappingIter<'_> {
+        HostCanonicalSelectedModuleMappingIter {
+            order: self.order().iter(),
+            entries: self.entries(),
+        }
+    }
+
+    fn ordered(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        self.data
+            .ordered
+            .get_or_init(|| {
+                self.iter()
+                    .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
+                    .collect()
+            })
+            .clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -1658,37 +1734,25 @@ pub struct HostBuiltinBazelToolsRepositoryMapping {
 
 impl HostBuiltinBazelToolsRepositoryMapping {
     pub fn mapping_target(&self, apparent: &ApparentRepoName) -> Option<&CanonicalRepoName> {
-        self.mapping.entries.get(apparent)
+        self.mapping.entries().get(apparent)
     }
 
     pub fn entries(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
-        self.iter()
-            .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-            .collect::<Vec<_>>()
-            .into()
+        self.mapping.ordered()
     }
 
     #[doc(hidden)]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&ApparentRepoName, &CanonicalRepoName)> {
-        self.mapping.order.iter().map(|apparent| {
-            (
-                apparent,
-                self.mapping
-                    .entries
-                    .get(apparent)
-                    .expect("selected mapping order remains valid"),
-            )
-        })
+        self.mapping.iter()
     }
 
     #[cfg(test)]
     pub(crate) fn testing() -> Self {
         Self {
-            mapping: HostSelectedRepositoryMapping {
-                context_repo: CanonicalRepoName::new("bazel_tools").unwrap(),
-                order: Arc::new([]),
-                entries: Arc::new(SmallMap::new()),
-            },
+            mapping: HostSelectedRepositoryMapping::new(
+                CanonicalRepoName::new("bazel_tools").unwrap(),
+                SmallMap::new(),
+            ),
         }
     }
 }
@@ -2096,11 +2160,7 @@ fn selected_repository_mappings(
         routes.push(HostSelectedRepositoryMappingRoute {
             entry: entry.clone(),
             canonical_repo: canonical.clone(),
-            mapping: HostSelectedRepositoryMapping {
-                context_repo: canonical,
-                order: mapping.keys().cloned().collect(),
-                entries: Arc::new(mapping),
-            },
+            mapping: HostSelectedRepositoryMapping::new(canonical, mapping),
         });
     }
     let extension_projection = selected_extension_mapping_projection(&routes, root_usages)
@@ -3114,10 +3174,10 @@ impl<'a> HostCanonicalSelectedModuleDefinitionView<'a> {
         &self.route.mapping.context_repo
     }
     pub fn mapping(self) -> HostCanonicalSelectedModuleMappingIter<'a> {
-        HostCanonicalSelectedModuleMappingIter {
-            order: self.route.mapping.order.iter(),
-            entries: &self.route.mapping.entries,
-        }
+        self.route.mapping.iter()
+    }
+    pub(crate) fn ordered_mapping(self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        self.route.mapping.ordered()
     }
     pub fn repo_spec(self) -> Option<&'a RepoSpec> {
         match &self.route.entry.source {
@@ -3806,7 +3866,7 @@ fn resolve_extension_label(
     } else {
         let apparent =
             ApparentRepoName::new(apparent).map_err(|message| extension_invalid(owner, message))?;
-        mapping.entries.get(&apparent).cloned().ok_or_else(|| {
+        mapping.entries().get(&apparent).cloned().ok_or_else(|| {
             extension_invalid(
                 owner,
                 format!("extension label repository '{apparent}' is not visible"),
@@ -3925,7 +3985,7 @@ fn selected_extension_mapping_projection(
     let mut pending_overrides = Vec::new();
     let mut no_overrides = routes
         .iter()
-        .map(|route| (*route.mapping.entries).clone())
+        .map(|route| route.mapping.entries().clone())
         .collect::<Vec<_>>();
 
     for input in inputs {
@@ -4077,10 +4137,8 @@ fn selected_extension_mapping_projection(
     let base_mappings = routes
         .iter()
         .zip(no_overrides.iter())
-        .map(|(route, entries)| HostSelectedRepositoryMapping {
-            context_repo: route.mapping.context_repo.clone(),
-            order: entries.keys().cloned().collect(),
-            entries: Arc::new(entries.clone()),
+        .map(|(route, entries)| {
+            HostSelectedRepositoryMapping::new(route.mapping.context_repo.clone(), entries.clone())
         })
         .collect::<Arc<_>>();
     let mappings = routes
@@ -4092,11 +4150,7 @@ fn selected_extension_mapping_projection(
                     *canonical = replacement.clone();
                 }
             }
-            HostSelectedRepositoryMapping {
-                context_repo: route.mapping.context_repo.clone(),
-                order: entries.keys().cloned().collect(),
-                entries: Arc::new(entries),
-            }
+            HostSelectedRepositoryMapping::new(route.mapping.context_repo.clone(), entries)
         })
         .collect::<Arc<_>>();
     Ok(HostSelectedExtensionMappingProjection {
@@ -4474,7 +4528,7 @@ impl HostSelectedExtensionDefinitionLoadRequest {
             &self.bzl_file,
             &self.extension_name,
             &self.mapping.context_repo,
-            &self.mapping.entries,
+            self.mapping.entries(),
         )
     }
 
@@ -4489,7 +4543,7 @@ impl HostSelectedExtensionDefinitionLoadRequest {
         (
             &self.unique_name,
             &self.base_mapping.context_repo,
-            &self.base_mapping.entries,
+            self.base_mapping.entries(),
             &self.overrides,
         )
     }
@@ -4563,9 +4617,9 @@ fn selected_extension_definition_source(
         _ => return None,
     }
     let apparent_repo = mapping
-        .order
+        .order()
         .iter()
-        .find(|apparent| mapping.entries.get(*apparent) == Some(canonical_repo))
+        .find(|apparent| mapping.entries().get(*apparent) == Some(canonical_repo))
         .cloned()?;
     Some(HostSelectedExtensionDefinitionSource::Selected {
         definition,
@@ -5754,18 +5808,13 @@ impl<'a> HostSelectedRegistrationPatternView<'a> {
     }
 
     pub fn mapping_target(self, apparent: &ApparentRepoName) -> Option<&'a CanonicalRepoName> {
-        self.mapping.entries.get(apparent)
+        self.mapping.entries().get(apparent)
     }
 
     pub fn mapping(
         self,
     ) -> impl ExactSizeIterator<Item = (&'a ApparentRepoName, &'a CanonicalRepoName)> {
-        self.mapping.order.iter().map(|name| {
-            (
-                name,
-                self.mapping.entries.get(name).expect("valid mapping order"),
-            )
-        })
+        self.mapping.iter()
     }
 }
 
@@ -6003,8 +6052,8 @@ impl<'a> HostRootRepositoryMappingView<'a> {
     }
     pub fn mapping(self) -> HostRootRepositoryMappingIter<'a> {
         HostRootRepositoryMappingIter {
-            order: self.mapping.order.iter(),
-            entries: &self.mapping.entries,
+            order: self.mapping.order().iter(),
+            entries: self.mapping.entries(),
         }
     }
 }
@@ -8914,14 +8963,14 @@ mod tests {
         );
         let root = &routes.entries[0].mapping;
         assert_eq!(root.context_repo.as_str(), "");
-        assert_eq!(root.entries.get("root_self").unwrap().as_str(), "");
-        assert_eq!(root.entries.get("first").unwrap().as_str(), "dep+1");
-        assert_eq!(root.entries.get("second").unwrap().as_str(), "dep+2");
+        assert_eq!(root.entries().get("root_self").unwrap().as_str(), "");
+        assert_eq!(root.entries().get("first").unwrap().as_str(), "dep+1");
+        assert_eq!(root.entries().get("second").unwrap().as_str(), "dep+2");
         assert_eq!(routes.entries[1].mapping.context_repo.as_str(), "dep+1");
         assert_eq!(
             routes.entries[1]
                 .mapping
-                .entries
+                .entries()
                 .get("dep")
                 .unwrap()
                 .as_str(),
@@ -8931,7 +8980,7 @@ mod tests {
         assert_eq!(
             routes.entries[2]
                 .mapping
-                .entries
+                .entries()
                 .get("dep")
                 .unwrap()
                 .as_str(),
@@ -9085,21 +9134,29 @@ mod tests {
         ));
 
         let mut route = routes.entries[0].clone();
-        let mut mapping = (*route.mapping.entries).clone();
+        let mut mapping = route.mapping.entries().clone();
         mapping.insert(
             ApparentRepoName::new("alias").unwrap(),
             CanonicalRepoName::new("other+").unwrap(),
         );
-        route.mapping.entries = Arc::new(mapping);
+        route.mapping = HostSelectedRepositoryMapping::with_order(
+            route.mapping.context_repo.clone(),
+            mapping,
+            route.mapping.order().into(),
+        );
         assert!(!HostCanonicalSelectedModuleDefinitionKey::equality(
             &a,
             &outcome(mutate(route), 0),
         ));
 
         let mut route = routes.entries[0].clone();
-        let map_before = route.mapping.entries.clone();
-        route.mapping.order = route.mapping.order.iter().rev().cloned().collect();
-        assert_eq!(route.mapping.entries, map_before);
+        let map_before = route.mapping.entries().clone();
+        route.mapping = HostSelectedRepositoryMapping::with_order(
+            route.mapping.context_repo.clone(),
+            map_before.clone(),
+            route.mapping.order().iter().rev().cloned().collect(),
+        );
+        assert_eq!(route.mapping.entries(), &map_before);
         assert!(!HostCanonicalSelectedModuleDefinitionKey::equality(
             &a,
             &outcome(mutate(route), 0),
@@ -9474,11 +9531,11 @@ mod tests {
         );
         assert_ne!(value.usages[6].id, value.usages[7].id);
         assert_eq!(
-            value.mappings[1].entries.get("dep_one").unwrap().as_str(),
+            value.mappings[1].entries().get("dep_one").unwrap().as_str(),
             "dep+1+shared+one"
         );
         assert_eq!(
-            value.mappings[2].entries.get("dep_two").unwrap().as_str(),
+            value.mappings[2].entries().get("dep_two").unwrap().as_str(),
             "dep+2+_shared+dep+2+dep_two+two"
         );
 
@@ -9785,8 +9842,8 @@ mod tests {
         assert_eq!(value.requests[0].extension_name, "extension");
         assert_eq!(value.requests[0].bzl_file.to_string(), "@@//:ext.bzl");
         assert_eq!(value.requests[0].mapping.context_repo.as_str(), "");
-        assert!(value.requests[0].mapping.entries.contains_key("one"));
-        assert!(value.requests[0].mapping.entries.contains_key("two"));
+        assert!(value.requests[0].mapping.entries().contains_key("one"));
+        assert!(value.requests[0].mapping.entries().contains_key("two"));
         assert_eq!(value.requests[0].unique_name.as_str(), "+extension");
         assert!(value.requests[0].overrides.is_empty());
         assert_eq!(
@@ -9986,16 +10043,14 @@ mod tests {
             bzl_file: CanonicalLabel::parse("@@root//:ext.bzl").unwrap(),
             extension_name: "ext".into(),
             unique_name: CanonicalRepoName::new("root+ext").unwrap(),
-            base_mapping: HostSelectedRepositoryMapping {
-                context_repo: CanonicalRepoName::new("root").unwrap(),
-                order: Arc::from([]),
-                entries: Arc::new(SmallMap::new()),
-            },
-            mapping: HostSelectedRepositoryMapping {
-                context_repo: CanonicalRepoName::new("root").unwrap(),
-                order: Arc::from([]),
-                entries: Arc::new(SmallMap::new()),
-            },
+            base_mapping: HostSelectedRepositoryMapping::new(
+                CanonicalRepoName::new("root").unwrap(),
+                SmallMap::new(),
+            ),
+            mapping: HostSelectedRepositoryMapping::new(
+                CanonicalRepoName::new("root").unwrap(),
+                SmallMap::new(),
+            ),
             source: HostSelectedExtensionDefinitionSource::Root,
             imports: Arc::from([]),
             overrides: Arc::from([]),
@@ -10285,17 +10340,22 @@ mod tests {
         assert_eq!(routes[0].canonical_repo.as_str(), "");
         assert_eq!(routes[0].mapping.context_repo.as_str(), "");
         assert_eq!(
-            routes[0].mapping.entries.get("alias").unwrap().as_str(),
+            routes[0].mapping.entries().get("alias").unwrap().as_str(),
             "dep+"
         );
         assert_eq!(
-            routes[0].mapping.entries.get("root_self").unwrap().as_str(),
+            routes[0]
+                .mapping
+                .entries()
+                .get("root_self")
+                .unwrap()
+                .as_str(),
             ""
         );
         assert_eq!(routes[1].canonical_repo.as_str(), "dep+");
         assert_eq!(routes[1].mapping.context_repo.as_str(), "dep+");
         assert_eq!(
-            routes[1].mapping.entries.get("dep").unwrap().as_str(),
+            routes[1].mapping.entries().get("dep").unwrap().as_str(),
             "dep+"
         );
         assert!(routes[0].registry_repo_spec.is_none());
@@ -10879,7 +10939,7 @@ repo(name = "replacement")
             "+_extension+++isolated"
         );
         assert_eq!(a_value.usages[2].unique_name.as_str(), "+simple_repo");
-        let root = &a_value.mappings[0].entries;
+        let root = a_value.mappings[0].entries();
         assert_eq!(
             root.get("root_alias").unwrap().as_str(),
             "+extension+plain_a"
@@ -11354,7 +11414,7 @@ repo(name="replacement")
         let retained_mapping = &retained.mappings[a_value.root_ordinal];
         assert!(std::ptr::eq(
             target,
-            retained_mapping.entries.get(name).unwrap()
+            retained_mapping.entries().get(name).unwrap()
         ));
         assert_external_error::<crate::HostRootRepositoryMappingError>();
 
@@ -12106,7 +12166,7 @@ repo(name="replacement")
         assert_eq!(
             a_value.requests[0]
                 .mapping
-                .entries
+                .entries()
                 .get("root_self")
                 .unwrap()
                 .as_str(),
@@ -12689,7 +12749,7 @@ inject_repo(three, injected = "target")
             .find(|mapping| mapping.context_repo.as_str() == "local+")
             .unwrap();
         assert_eq!(
-            local_mapping.entries.get("generated").unwrap().as_str(),
+            local_mapping.entries().get("generated").unwrap().as_str(),
             "local++shared+generated"
         );
 

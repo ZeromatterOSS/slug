@@ -91,11 +91,11 @@ on the 54 s diagnostic clock. The three Loading source tables share 51–57
 exact provenance rows per pair. Moving copy-volume counts into shared mapping
 bodies and reusing ordered declarations reduce cached admission to 131,268.
 Borrowing effective filenames from provenance clears that source table.
-The next mapping has 67 rows and reaches 131,158 against 131,072 at 25.65 s on
-the 27 s clock and 25.70 s diagnostically. Its ordered rows match 10 admitted
-Loading mappings and 96 callable references, all with different backing from
-the refused mapping. Selected routes copy the ordered rows on each request.
-`CrateInfo` comparison remains open.
+The refused 67-row mapping matched 10 admitted Loading mappings and 96
+callable references. Sharing selected routes' ordered arrays clears the
+mapping refusal. The next import reaches 131,895 against 131,072 at 25.63 s
+on the original O3 retry and 26.02 s diagnostically. `CrateInfo` comparison
+remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

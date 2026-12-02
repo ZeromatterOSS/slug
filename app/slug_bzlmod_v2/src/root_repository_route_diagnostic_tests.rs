@@ -146,9 +146,10 @@ fn selected_command_local_route_shares_mapping_and_classifies_source() {
     assert!(weak.upgrade().is_some());
     drop(clones);
     assert!(weak.upgrade().is_none());
-    assert!(mapping_weak.upgrade().is_none());
+    assert!(mapping_weak.upgrade().is_some());
     assert!(attrs_weak.upgrade().is_some());
     drop(source);
+    assert!(mapping_weak.upgrade().is_none());
     assert!(attrs_weak.upgrade().is_none());
 
     for policy in [

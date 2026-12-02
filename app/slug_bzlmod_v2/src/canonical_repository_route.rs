@@ -294,12 +294,9 @@ impl HostCanonicalRepositoryRoute {
     pub fn bzl_repository_mapping(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
         match &self.source {
             HostCanonicalRepositoryRouteSource::Builtin(builtin) => builtin.mapping.entries(),
-            HostCanonicalRepositoryRouteSource::Selected(definition) => definition
-                .view()
-                .mapping()
-                .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-                .collect::<Vec<_>>()
-                .into(),
+            HostCanonicalRepositoryRouteSource::Selected(definition) => {
+                definition.view().ordered_mapping()
+            }
             HostCanonicalRepositoryRouteSource::Generated(generated) => generated.mapping.ordered(),
         }
     }

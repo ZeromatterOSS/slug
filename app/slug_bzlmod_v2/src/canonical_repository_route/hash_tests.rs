@@ -226,6 +226,55 @@ fn cached_route_hash_preserves_unordered_membership_and_nested_publication_order
 }
 
 #[test]
+fn selected_route_reuses_the_ordered_rows_for_its_mapping_owner() {
+    let pairs = [("b", "b+"), ("a", "a+")];
+    let mut local_spec = spec(false, false, false);
+    local_spec.attributes = Arc::new(SmallMap::from_iter([(
+        CompactString::new("path"),
+        OverrideAttributeValue::String("/local-route".into()),
+    )]));
+    let source = crate::selected_repo_spec::testing_selected_command_local_source(
+        local_spec.clone(),
+        HostRepositoryLocalPathPolicy::CommandAbsolute,
+        &pairs,
+    );
+    let root = crate::RootRepositoryRoute::for_selected_extension_definition(workspace(), &source)
+        .unwrap();
+    let HostSelectedExtensionDefinitionSource::Selected { definition, .. } = source else {
+        panic!("selected owner fixture")
+    };
+    let first = HostCanonicalRepositoryRoute::from_selected(workspace(), definition);
+    let clone = first.clone();
+    let independent = selected(
+        local_spec,
+        &pairs,
+        HostRepositoryLocalPathPolicy::CommandAbsolute,
+    );
+    let rows = first.bzl_repository_mapping();
+    assert!(Arc::ptr_eq(&rows, &first.bzl_repository_mapping()));
+    assert!(Arc::ptr_eq(&rows, &clone.bzl_repository_mapping()));
+    assert!(Arc::ptr_eq(&rows, &root.bzl_repository_mapping()));
+    assert_eq!(first, independent);
+    assert_eq!(digest(&first), digest(&independent));
+    assert_eq!(
+        rows.iter()
+            .map(|(a, c)| (a.as_str(), c.as_str()))
+            .collect::<Vec<_>>(),
+        [("b", "b+"), ("a", "a+")],
+    );
+    let independent_rows = independent.bzl_repository_mapping();
+    assert_eq!(rows, independent_rows);
+    assert!(!Arc::ptr_eq(&rows, &independent_rows));
+    let weak = Arc::downgrade(&rows);
+    drop(rows);
+    drop(first);
+    drop(root);
+    assert!(weak.upgrade().is_some());
+    drop(clone);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
 fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
     let entries = mapping(3, true);
     let expected: Vec<_> = entries

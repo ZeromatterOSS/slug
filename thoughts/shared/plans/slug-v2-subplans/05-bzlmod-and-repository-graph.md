@@ -972,6 +972,9 @@ Host/source observations. Preserve canonical route identity, lazy source demand,
 request/generation isolation, final reobservation and atomic publication. An
 error renderer is a borrowed projection of the retained typed error; bounded
 text never substitutes for equality or canonical source identity.
+Selected mapping owners share one lazily built ordered array across root,
+canonical and builtin route views. Equality uses the complete mapping context,
+entries and order. The projection is released with its last owning guard.
 
 The accepted WP828 built-in source catalog now includes the complete 13-file
 Bazel 9.2 runtime `tools/jdk` subtree, with `BUILD.tools` mapped verbatim to

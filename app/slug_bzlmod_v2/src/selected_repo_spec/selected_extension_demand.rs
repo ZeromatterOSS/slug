@@ -205,7 +205,7 @@ impl HostSelectedInnateRepositoryOwnerInputs {
             &self.bzl_file,
             &self.rule_name,
             &self.label_conversion_base,
-            &self.mapping.entries,
+            self.mapping.entries(),
         )
     }
 
@@ -220,7 +220,7 @@ impl HostSelectedInnateRepositoryOwnerInputs {
         (
             &self.unique_name,
             &self.base_mapping.context_repo,
-            &self.base_mapping.entries,
+            self.base_mapping.entries(),
             &self.overrides,
         )
     }
@@ -267,7 +267,7 @@ impl HostSelectedExtensionOwnerModuleInput {
             &self.name,
             &self.version,
             self.is_root,
-            &self.mapping.entries,
+            self.mapping.entries(),
             &self.tags,
         )
     }
@@ -1312,30 +1312,27 @@ mod tests {
             name: "dep".into(),
             version: crate::module_version::BazelModuleVersion::parse("1.0+build").unwrap(),
         };
-        let root_final = HostSelectedRepositoryMapping {
-            context_repo: CanonicalRepoName::root(),
-            entries: Arc::new(SmallMap::from_iter([(
+        let root_final = HostSelectedRepositoryMapping::new(
+            CanonicalRepoName::root(),
+            SmallMap::from_iter([(
                 ApparentRepoName::new("generated").unwrap(),
                 CanonicalRepoName::new("+final").unwrap(),
-            )])),
-            order: Arc::from([ApparentRepoName::new("generated").unwrap()]),
-        };
-        let root_base = HostSelectedRepositoryMapping {
-            context_repo: CanonicalRepoName::root(),
-            entries: Arc::new(SmallMap::from_iter([(
+            )]),
+        );
+        let root_base = HostSelectedRepositoryMapping::new(
+            CanonicalRepoName::root(),
+            SmallMap::from_iter([(
                 ApparentRepoName::new("generated").unwrap(),
                 CanonicalRepoName::new("+base").unwrap(),
-            )])),
-            order: Arc::from([ApparentRepoName::new("generated").unwrap()]),
-        };
-        let dep_final = HostSelectedRepositoryMapping {
-            context_repo: CanonicalRepoName::new("dep+1.0").unwrap(),
-            entries: Arc::new(SmallMap::from_iter([(
+            )]),
+        );
+        let dep_final = HostSelectedRepositoryMapping::new(
+            CanonicalRepoName::new("dep+1.0").unwrap(),
+            SmallMap::from_iter([(
                 ApparentRepoName::new("root").unwrap(),
                 CanonicalRepoName::root(),
-            )])),
-            order: Arc::from([ApparentRepoName::new("root").unwrap()]),
-        };
+            )]),
+        );
         let root_entry = HostSelectedModuleEntry {
             key: root_key.clone(),
             source: HostGraphModuleSource::Root(Arc::new(EvaluatedRootModule {
@@ -1543,7 +1540,7 @@ mod tests {
         let (owner, mappings) = owner_inputs_mappings();
         assert_eq!(
             mappings.base_mappings[0]
-                .entries
+                .entries()
                 .get("generated")
                 .unwrap()
                 .as_str(),
@@ -1673,12 +1670,16 @@ mod tests {
     fn innate_owner_inputs_keep_actual_and_synthetic_labels_and_require_one_owner() {
         let (_, mut mappings) = owner_inputs_mappings();
         let mut root_mapping = mappings.mappings[0].clone();
-        let mut entries = (*root_mapping.entries).clone();
+        let mut entries = root_mapping.entries().clone();
         entries.insert(
             ApparentRepoName::new("definition").unwrap(),
             CanonicalRepoName::new("dep+1.0").unwrap(),
         );
-        root_mapping.entries = Arc::new(entries);
+        root_mapping = HostSelectedRepositoryMapping::with_order(
+            root_mapping.context_repo.clone(),
+            entries,
+            root_mapping.order().into(),
+        );
         let id = HostSelectedExtensionId {
             bzl_file: CanonicalLabel::parse("@@//:MODULE.bazel").unwrap(),
             extension_name: "@definition//defs:repo.bzl repo".into(),
@@ -1728,13 +1729,17 @@ mod tests {
         );
 
         let mut changed_mapping = mappings.clone();
-        let mut changed = changed_mapping.mappings[0].clone();
-        let mut entries = (*changed.entries).clone();
+        let before = &changed_mapping.mappings[0];
+        let mut entries = before.entries().clone();
         entries.insert(
             ApparentRepoName::new("definition").unwrap(),
             CanonicalRepoName::root(),
         );
-        changed.entries = Arc::new(entries);
+        let changed = HostSelectedRepositoryMapping::with_order(
+            before.context_repo.clone(),
+            entries,
+            before.order().into(),
+        );
         changed_mapping.mappings = Arc::from([changed]);
         let b = innate_owner_inputs(owner.dupe(), &changed_mapping).unwrap();
         let restored = innate_owner_inputs(owner.dupe(), &mappings).unwrap();
@@ -1930,15 +1935,18 @@ mod tests {
         let mut final_mappings = mappings.mappings.to_vec();
         let dep = ApparentRepoName::new("dep").unwrap();
         let canonical = CanonicalRepoName::new("dep+1.0").unwrap();
-        let mut entries = (*final_mappings[1].entries).clone();
+        let mut entries = final_mappings[1].entries().clone();
         entries.insert(dep.clone(), canonical.clone());
-        final_mappings[1].entries = Arc::new(entries);
-        final_mappings[1].order = final_mappings[1]
-            .order
-            .iter()
-            .cloned()
-            .chain([dep])
-            .collect();
+        final_mappings[1] = HostSelectedRepositoryMapping::with_order(
+            final_mappings[1].context_repo.clone(),
+            entries,
+            final_mappings[1]
+                .order()
+                .iter()
+                .cloned()
+                .chain([dep])
+                .collect(),
+        );
         mappings.mappings = final_mappings.into();
         let mut routes = mappings.routes.entries.to_vec();
         routes[1].registry_repo_spec =
@@ -2176,21 +2184,17 @@ mod tests {
                 CanonicalRepoName::new("apple_support+").unwrap(),
             ),
         ]);
-        let base_mapping = HostSelectedRepositoryMapping {
-            context_repo: CanonicalRepoName::new("bazel_tools").unwrap(),
-            order: base_entries.keys().cloned().collect(),
-            entries: Arc::new(base_entries.clone()),
-        };
+        let base_mapping = HostSelectedRepositoryMapping::new(
+            CanonicalRepoName::new("bazel_tools").unwrap(),
+            base_entries.clone(),
+        );
         let mut final_entries = base_entries;
         final_entries.insert(
             ApparentRepoName::new("local_config_xcode").unwrap(),
             CanonicalRepoName::new(generated).unwrap(),
         );
-        let final_mapping = HostSelectedRepositoryMapping {
-            context_repo: base_mapping.context_repo.clone(),
-            order: final_entries.keys().cloned().collect(),
-            entries: Arc::new(final_entries),
-        };
+        let final_mapping =
+            HostSelectedRepositoryMapping::new(base_mapping.context_repo.clone(), final_entries);
         let mut routes = mappings.routes.entries.to_vec();
         routes[1] = HostSelectedModuleRoute {
             entry: HostSelectedModuleEntry {
@@ -2338,12 +2342,16 @@ mod tests {
         let (owner, a_mappings, route_identity) = builtin_xcode_owner_mappings();
         let mut b_mappings = a_mappings.clone();
         let mut final_mappings = b_mappings.mappings.to_vec();
-        let mut entries = (*final_mappings[1].entries).clone();
+        let mut entries = final_mappings[1].entries().clone();
         entries.insert(
             ApparentRepoName::new("local_config_xcode").unwrap(),
             CanonicalRepoName::new("platforms").unwrap(),
         );
-        final_mappings[1].entries = Arc::new(entries);
+        final_mappings[1] = HostSelectedRepositoryMapping::with_order(
+            final_mappings[1].context_repo.clone(),
+            entries,
+            final_mappings[1].order().into(),
+        );
         b_mappings.mappings = final_mappings.into();
         let a = owner_inputs(owner.dupe(), &a_mappings).unwrap();
         let b = owner_inputs(owner.dupe(), &b_mappings).unwrap();
