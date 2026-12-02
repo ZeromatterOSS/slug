@@ -584,6 +584,14 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
+        let slot_count = self.slots.len();
+        let original_slots = self.finish_original_slots(originals.root_count())?;
+        // Replace only the draft mapping cells. The original root and import
+        // references counted by the local certificate remain fully retained.
+        let local_facts = retained_facts::LocalRetainedFacts {
+            total: local_facts.total - (slot_count - original_slots.record_count()),
+            ..local_facts
+        };
         let file_backings = self.finish_file_backings()?;
         let shared = self.count_local_backing_reuse(&sources, &file_backings)?;
         let work = self.charged_visits();
@@ -610,15 +618,6 @@ impl PublishedValueArenaBuilder {
             .into_iter()
             .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
             .collect::<Result<Box<[_]>, _>>()?;
-        for (row, slot) in rows.iter().zip(&self.slots) {
-            if slot.is_some_and(|s| s.index() >= originals.root_count()) {
-                return Err(PublishedValueError::Invalid("original slot"));
-            }
-            if !matches!(row, PublishedNode::Code(_) | PublishedNode::Cell { .. }) && slot.is_none()
-            {
-                return Err(PublishedValueError::Invalid("missing original slot"));
-            }
-        }
         let (intrinsic_depth, complete_depth) =
             projection::validate_complete(&rows, &self.edges, &self.imports)?;
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
@@ -650,7 +649,7 @@ impl PublishedValueArenaBuilder {
             edges: self.edges.into_boxed_slice(),
             imports: self.imports.into(),
             originals,
-            original_slots: self.slots.into_boxed_slice(),
+            original_slots,
             feature_atoms: self.feature_atoms,
             file_backings,
             sources: sources.into(),
@@ -669,6 +668,9 @@ mod shared_input_accounting;
 
 #[path = "backing_accounting.rs"]
 mod backing_accounting;
+
+#[path = "original_slots.rs"]
+pub(super) mod original_slots;
 
 #[path = "file_backing_accounting.rs"]
 pub(super) mod file_backing_accounting;

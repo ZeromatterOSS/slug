@@ -98,9 +98,8 @@ impl Backing for Checked {
         _root_count: usize,
         meter: &mut Meter<'_>,
     ) -> Result<(), PublishedValueError> {
-        // Consuming seal retains every slot fact now and validates its original
-        // range and required presence in the unchanged final validator later.
-        // The edge construction check supplies no slot-validity authority.
+        // Charge the complete draft here. Seal validates range and required
+        // presence before replacing the draft with its retained mapping.
         meter.count_records(slots)
     }
 }

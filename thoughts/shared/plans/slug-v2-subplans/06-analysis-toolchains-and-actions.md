@@ -234,8 +234,9 @@ a scalar read and retains that full local count. Final owner and seal
 composition share exact mapping backings across retained source authorities,
 with a prepaid temporary table and lookup work. Complete Data equality, source
 references, import forecasts and the retained limit stay intact.
-Stored reference counts use checked immutable lengths and a paid scalar read,
-preserving complete retained/import counts and every payload/slot validation.
+Stored references use checked immutable lengths and a paid scalar read. Seal
+validates every draft slot, packs contiguous mappings when cheaper, and counts
+the stored mapping records. Original root references and aliases stay exact.
 Ordinary value encounters use a borrow-scoped one-use admission, including an
 optional row header after both map/root storage forecasts. Memo hits remain paid;
 explicit host abort poisons without refund. Existing public reserve and typed

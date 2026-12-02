@@ -1,0 +1,33 @@
+{
+  "base": "ba46c1a60",
+  "prior": "wp1225-sealed-file-backings.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker, original native caps and 3 seconds of cleanup in both runs.",
+  "checks": {"Build API": 320, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 91,
+  "layout": "Seal validates every slot and retains contiguous mapping spans when smaller. Empty or single-span maps use inline descriptors. The dense fallback preserves arbitrary ordinal order. Original root references and depth stay paid.",
+  "syn_baseline": {"arenas": 39, "logical_slots": 7740, "original_roots": 7728, "spans": 49, "max_spans_per_arena": 9, "owner_file_overlap_visits": 522},
+  "syn_retained_visits_before_after": [133100, 125409],
+  "work_clock_27": {
+    "terminal": "SourceService(WorkDeadline)",
+    "adopted_of_76": 48,
+    "elapsed_ms": 27409,
+    "stderr": [6982, "77f660a6df6ea141836ff55015d4b9be68b06eda8fd12e730435e05031ddb530"]
+  },
+  "diagnostic_clock_54": {
+    "terminal": "Retained publication refusal for @@rules_rust++i2+rrc__serde_derive-1.0.228//:serde_derive",
+    "adopted_of_76": 76,
+    "complete_visits": 139306,
+    "limit_visits": 131072,
+    "raw_import_visits": 128314,
+    "raw_import_native_visits": 55223,
+    "raw_file_provider_visits": 25903,
+    "elapsed_ms": 36577,
+    "stderr": [9245, "fc66d6d72debf35c152ee6d516ee5a75099ccf2b244710eada0a09b612f1f3d7"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_baseline": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-overlap-final.FNLMyT",
+  "baseline_stderr": [9319, "8c8367072a599ed32298d273cbe7b5beab15b249b3f36bd4acdd67077eceea67"],
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/packed-original-slots.Az9cRa"
+}

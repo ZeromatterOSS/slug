@@ -15,10 +15,12 @@ pub(super) fn first<'a>(
         }
         out.rows = out.rows.checked_add(arena.rows.len())?;
         out.edges = out.edges.checked_add(arena.edges.len())?;
-        out.slots = out.slots.checked_add(arena.original_slots.len())?;
+        // One logical original-slot position per row in every sealed layout.
+        let slots = arena.rows.len();
+        out.slots = out.slots.checked_add(slots)?;
         out.maximum_rows = out.maximum_rows.max(arena.rows.len());
         out.maximum_edges = out.maximum_edges.max(arena.edges.len());
-        out.maximum_slots = out.maximum_slots.max(arena.original_slots.len());
+        out.maximum_slots = out.maximum_slots.max(slots);
         out.maximum_local_visits = out.maximum_local_visits.max(arena.local_shape.visits);
         let mut local = PublicationNativeStatistics::default();
         for row in arena.rows.iter() {

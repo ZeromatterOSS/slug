@@ -11,7 +11,7 @@ fn cells(count: usize) -> PublishedValueArenaBuilder {
 }
 
 #[test]
-fn real_slot_array_crosses_old_work_limit_and_seals_with_every_full_fact() {
+fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
     let count = NODE_LIMIT / 3 + 1;
     assert_eq!(count, 21846);
     let mut probe = cells(count);
@@ -62,7 +62,6 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_every_full_fact() {
     drop((probe, originals)); // Never seal an already certified test probe twice.
 
     let b = cells(count);
-    let before_bytes = b.charged_bytes();
     let originals = binding(&b, 0);
     let originals_weak = Arc::downgrade(&originals);
     let arena = b.seal(originals).unwrap();
@@ -74,13 +73,16 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_every_full_fact() {
         ),
         (count, 0, 0)
     );
-    assert_eq!(arena.shape().visits, 43692);
-    assert_eq!(arena.0.local_shape.visits, 2 * count);
-    assert!(arena.shape().bytes > before_bytes);
+    assert_eq!(arena.shape().visits, count + 1);
+    assert_eq!(arena.0.local_shape.visits, count + 1);
     assert!(arena.shape().bytes <= BYTE_LIMIT);
     assert_eq!(arena.0.rows.len(), count);
-    assert_eq!(arena.0.original_slots.len(), count);
-    assert!(arena.0.original_slots.iter().all(Option::is_none));
+    assert_eq!(arena.0.original_slots.record_count(), 1);
+    assert!((0..count).all(|node| {
+        arena
+            .original_slot(PublishedNodeId::new(node).unwrap())
+            .is_none()
+    }));
     assert!(
         arena
             .0
@@ -93,6 +95,65 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_every_full_fact() {
     assert!(originals_weak.upgrade().is_some());
     drop(arena);
     assert!(originals_weak.upgrade().is_none());
+}
+
+#[test]
+fn packed_slot_ranges_preserve_aliases_holes_and_dense_fallback() {
+    for (ordinals, root_count, records) in [
+        (
+            &[
+                Some(2),
+                Some(3),
+                None,
+                Some(2),
+                Some(3),
+                Some(4),
+                None,
+                Some(1),
+            ][..],
+            5,
+            3,
+        ),
+        (&[Some(2), Some(1), Some(0)][..], 3, 3),
+    ] {
+        let mut b = cells(ordinals.len());
+        for (index, &slot) in ordinals.iter().enumerate() {
+            if let Some(slot) = slot {
+                b.set_original_slot(
+                    PublishedNodeId::new(index).unwrap(),
+                    PublishedRootSlot::new(slot).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+        let originals = binding(&b, root_count);
+        let arena = b.seal(originals).unwrap();
+        assert_eq!(arena.0.original_slots.record_count(), records);
+        assert_eq!(
+            matches!(
+                arena.0.original_slots,
+                original_slots::OriginalSlots::Dense(_)
+            ),
+            ordinals.len() == records,
+        );
+        assert_eq!(
+            arena.0.local_shape.visits,
+            ordinals.len() + root_count + records
+        );
+        for (index, &slot) in ordinals.iter().enumerate() {
+            assert_eq!(
+                arena
+                    .original_slot(PublishedNodeId::new(index).unwrap())
+                    .map(PublishedRootSlot::index),
+                slot
+            );
+        }
+        assert!(
+            arena
+                .original_slot(PublishedNodeId::new(ordinals.len()).unwrap())
+                .is_none()
+        );
+    }
 }
 
 #[derive(Debug, allocative::Allocative)]

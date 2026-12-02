@@ -85,8 +85,9 @@ fn channel_arena() -> (PublishedValueArena, usize, usize, usize) {
     .unwrap();
     assert_eq!(facts.native, first + second + third);
     let arena = seal(b, 3);
-    assert_eq!(arena.0.local_shape.visits, facts.total);
-    (arena, facts.native, facts.source, facts.other())
+    assert_eq!(arena.0.original_slots.record_count(), 1);
+    assert_eq!(arena.0.local_shape.visits, facts.total - 3);
+    (arena, facts.native, facts.source, facts.other() - 3)
 }
 #[path = "tests/bounds.rs"]
 mod bounds;

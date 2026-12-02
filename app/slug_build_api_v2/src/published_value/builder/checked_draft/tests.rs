@@ -75,7 +75,7 @@ fn real_unused_backing_crosses_raw_work_limit_and_seals_with_every_fact() {
     assert_eq!(
         arena.shape().visits,
         NODE_LIMIT + 2,
-        "row + ALL backing + None slot"
+        "row + all backing + one absent-mapping descriptor"
     );
     assert_eq!(arena.0.local_shape.visits, NODE_LIMIT + 2);
     assert_eq!(arena.shape().nodes, 1);
@@ -90,7 +90,11 @@ fn real_unused_backing_crosses_raw_work_limit_and_seals_with_every_fact() {
             .iter()
             .all(|e| *e == PublishedEdge::Local(PublishedNodeId::new(0).unwrap()))
     );
-    assert!(arena.0.original_slots[0].is_none());
+    assert!(
+        arena
+            .original_slot(PublishedNodeId::new(0).unwrap())
+            .is_none()
+    );
     assert!(arena.imports().is_empty() && arena.owners().is_empty() && arena.sources().is_empty());
     assert_eq!(arena.originals().root_count(), 0);
 }
@@ -131,7 +135,7 @@ fn small_raw_full_counts_and_semantic_equality_survive_checked_seal() {
         "two rows, three stored edges, one inline, two slots"
     );
     let arena = seal(b);
-    assert_eq!(arena.shape().visits, 8);
+    assert_eq!(arena.shape().visits, 7);
     assert!(
         !arena
             .value(PublishedNodeId::new(0).unwrap())

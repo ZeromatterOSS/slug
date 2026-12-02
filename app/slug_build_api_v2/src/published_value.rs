@@ -119,7 +119,7 @@ struct PublishedValueArenaData {
     owners: Arc<[FunctionEvaluationOwner]>,
     #[allocative(skip)]
     originals: Arc<dyn PublishedOriginalBinding>,
-    original_slots: Box<[Option<PublishedRootSlot>]>,
+    original_slots: builder::original_slots::OriginalSlots,
     feature_atoms: Vec<PublishedNodeId>,
     file_backings: builder::file_backing_accounting::FileBackings,
     sources: Arc<[CallableSourceAuthority]>,
@@ -201,7 +201,7 @@ impl PublishedValueArena {
         &*self.0.originals
     }
     pub fn original_slot(&self, node: PublishedNodeId) -> Option<PublishedRootSlot> {
-        self.0.original_slots.get(node.index()).copied().flatten()
+        self.0.original_slots.get(node)
     }
     pub fn shape(&self) -> PublicationShape {
         self.0.shape
