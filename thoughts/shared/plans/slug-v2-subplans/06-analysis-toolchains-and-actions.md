@@ -166,8 +166,9 @@ original arena route. Strict native factories reuse the same proofs and
 replay node, edge and certificate visit facts at the current depth. A draft
 pays backing bytes once per guarded store and charges each wrapper separately.
 Closed stores cache their strict body count. Each arena seals a dense index
-of distinct stores guarded by its provider rows. Import admission and seal
-share those bodies across arenas and keep every wrapper and reference paid.
+of distinct stores guarded by its provider, depset and runfiles rows.
+Import admission and seal share those bodies across arenas and keep each
+wrapper and reference paid.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

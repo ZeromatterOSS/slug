@@ -1,0 +1,30 @@
+{
+  "base": "1b2718790",
+  "prior": "wp1225-owner-config-backings.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native accounting. Standalone native depset and runfiles rows index the same closed file proofs as provider-held stores. Each wrapper and reference remains charged.",
+  "profile": "Locked nightly-2025-09-14 release O3. Stage 16 scratch lanes use one DICE worker, original native caps and a 3-second cleanup reserve. The 54-second baseline disables standalone indexing in the same binary.",
+  "checks": {"Build API": 324, "Analysis": 216, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 14,
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 48, "elapsed_ms": 27425, "stderr": [6984, "85a413bf02bcf118215ac7bbfb34b1408923669b6c05177e3f583923b9dfeb53"]},
+  "diagnostic_clock_54": {
+    "adopted_of_76_both": 76,
+    "owner": "@@rules_rust++i2+rrc__serde-1.0.228//:serde",
+    "owner_visits_baseline_candidate": [141647, 138455],
+    "serde_derive_visits_baseline_candidate": [128785, 125025],
+    "visit_limit": 131072,
+    "separate_import_refusal_baseline": 131454,
+    "separate_import_refusal_seen_in_candidate": false,
+    "arena_2792_seal_producer_visits_baseline_candidate": [59454, 61278],
+    "producer_limit": 65536,
+    "serde_runfiles_package_audit_visits": 7572,
+    "serde_local_file_body_visits": 357,
+    "serde_local_file_body_visits_also_in_import_index": 68,
+    "elapsed_ms_baseline_candidate": [36366, 36054],
+    "baseline_stderr": [9815, "5a9c21eaffc0161887509aff9b636f27891578626a03f103f3caa39c2182318a"],
+    "candidate_stderr": [9609, "c99e271d9cc25318a2b6eb511384e3cc952670eb47ecf851edfe8bf89e0de19f"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/native-file-backings.XOzoPa"
+}

@@ -3,6 +3,7 @@ use std::mem::size_of;
 
 use super::owner_file_stores::FileStore;
 use super::*;
+use crate::AnalysisValueKind;
 use crate::FilesToRunProvider;
 use crate::ProviderValue;
 use crate::RetainedRunfiles;
@@ -38,6 +39,15 @@ impl PublishedValueArenaBuilder {
         row: &PublishedNode,
     ) -> Result<(), PublishedValueError> {
         match row {
+            PublishedNode::Native(atom) => match atom.value().kind() {
+                AnalysisValueKind::Depset(files) => {
+                    self.index_file_store(FileStore::Files(files))?
+                }
+                AnalysisValueKind::Runfiles(runfiles) => {
+                    self.index_runfiles(runfiles.retained())?
+                }
+                _ => {}
+            },
             PublishedNode::Provider(provider) => {
                 if let Some(files) = &provider.files_to_run {
                     self.index_files_to_run(&files.0)?;

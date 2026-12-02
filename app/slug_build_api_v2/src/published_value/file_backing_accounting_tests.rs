@@ -7,6 +7,7 @@ use crate::AnalysisDepset;
 use crate::AnalysisValue;
 use crate::DefaultInfo;
 use crate::DepsetOrder;
+use crate::RunfilesOccurrence;
 
 fn files() -> AnalysisDepset {
     AnalysisDepset::new(
@@ -108,4 +109,50 @@ fn sealed_file_backings_pay_every_reference_and_only_share_exact_stores() {
         complete.shape().visits,
         raw_imports + complete.0.local_shape.visits - 3 * body
     );
+}
+
+#[test]
+fn standalone_native_rows_share_closed_store_bodies_with_hidden_providers() {
+    let shared = files();
+    let mut a = PublishedValueArenaBuilder::new();
+    let depset = a
+        .native_atom(AnalysisValue::depset(shared.clone()))
+        .unwrap();
+    let body = shared.file_body_visits() as usize;
+    assert!(body > 1);
+    row(&mut a, PublishedNode::Native(depset));
+    let runfiles = RetainedRunfiles {
+        files: shared.clone(),
+        ..RetainedRunfiles::empty()
+    };
+    let runfiles = a
+        .native_atom(AnalysisValue::runfiles(runfiles, RunfilesOccurrence::new()))
+        .unwrap();
+    row(&mut a, PublishedNode::Native(runfiles));
+    let a = finish(a).unwrap();
+    assert_eq!(a.0.file_backings.repeated_visits, body);
+    assert_eq!(a.shape().visits + body, a.0.local_shape.visits);
+
+    let mut b = PublishedValueArenaBuilder::new();
+    let distinct = files();
+    assert!(!shared.shares_store_with(&distinct));
+    assert_eq!(shared.to_list(), distinct.to_list());
+    let depset = b.native_atom(AnalysisValue::depset(distinct)).unwrap();
+    row(&mut b, PublishedNode::Native(depset));
+    let provider = b
+        .files_to_run_atom(DefaultInfo::from_files(shared).unwrap().files_to_run)
+        .unwrap();
+    hidden_files(&mut b, provider);
+    let b = finish(b).unwrap();
+    assert_eq!(b.shape().visits, b.0.local_shape.visits);
+
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.import(first.clone()).unwrap();
+        importer.import(second.clone()).unwrap();
+        assert_eq!(
+            importer.cached_import_visits(),
+            Some(a.0.local_shape.visits + b.0.local_shape.visits - 2 * body)
+        );
+    }
 }
