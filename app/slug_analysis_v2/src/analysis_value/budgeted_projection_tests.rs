@@ -51,7 +51,7 @@ fn budgeted_target_projects_native_providers_with_shared_fields_and_files() {
     let default_identity = ProviderIdentity::builtin("DefaultInfo");
     let default = target.providers.get(&default_identity).unwrap().to_value();
     let (identity, count, _, names) = published::provider_header(default).unwrap();
-    assert_eq!(identity, default_identity);
+    assert_eq!(identity.as_ref(), &default_identity);
     assert_eq!(count, 4);
     let names = names.unwrap();
     assert!(names.iter().map(|name| name.as_str()).eq([
@@ -64,10 +64,16 @@ fn budgeted_target_projects_native_providers_with_shared_fields_and_files() {
         .budgeted_cquery_target(&key, &providers)
         .unwrap();
     let second = AnalysisConfiguredTargetValue::from_value(second.to_value()).unwrap();
-    let second_default = second.providers.get(&identity).unwrap().to_value();
+    let second_default = second.providers.get(&default_identity).unwrap().to_value();
     assert!(!default.ptr_eq(second_default));
-    let (_, _, _, second_names) = published::provider_header(second_default).unwrap();
+    let (second_identity, _, _, second_names) = published::provider_header(second_default).unwrap();
     assert!(Arc::ptr_eq(names, second_names.unwrap()));
+    for identity in [identity, second_identity] {
+        assert!(matches!(
+            identity,
+            PublishedProviderIdentity::Builtin(PublishedBuiltinProviderId::DefaultInfo)
+        ));
+    }
     assert_eq!(budget.check(), Ok(()));
 
     let short_heap = FrozenHeap::new();

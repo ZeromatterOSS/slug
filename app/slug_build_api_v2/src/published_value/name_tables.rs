@@ -23,7 +23,7 @@ pub(super) struct LocalNameTables {
 pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
     let names = match row {
         PublishedNode::Struct { names, .. } => names,
-        PublishedNode::Provider(provider) => &provider.names,
+        PublishedNode::Provider(provider) if !provider.has_fixed_names() => &provider.names,
         PublishedNode::Function(function) => &function.capture_names,
         PublishedNode::ProviderConstructor(constructor) => match &constructor.schema {
             PublishedProviderSchema::List(names)
@@ -45,7 +45,7 @@ impl PublishedValueArenaBuilder {
     ) -> Result<(), PublishedValueError> {
         let names = match row {
             PublishedNode::Struct { names, .. } => names,
-            PublishedNode::Provider(provider) => &mut provider.names,
+            PublishedNode::Provider(provider) if !provider.has_fixed_names() => &mut provider.names,
             PublishedNode::Function(function) => &mut function.capture_names,
             PublishedNode::ProviderConstructor(constructor) => match &mut constructor.schema {
                 PublishedProviderSchema::List(names)

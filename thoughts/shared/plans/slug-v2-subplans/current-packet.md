@@ -54,18 +54,17 @@ The 16-worker diagnostic adopted all 76 required crates. Shared source and
 file proofs, exact original edges and packed successor storage cleared the
 configured owners through the nightly `rust_toolchain`. [Owner admission][canonical-import-visits]
 and [row certificates][seal-row-counts] keep producer work, retained facts and
-backing bytes separately bounded. The latest original-clock replay stops on
-`cargo_util_schemas` at 25.17 s. Its owner needs 138,110 retained facts against
-131,072, with 12,951 intrinsic and 180,928 raw import facts. All 669 selected
-O3 tests pass. In 25.22 s the provider census counts 9,203 rows and 238 distinct
-identity descriptors summed across 44 imported arenas. Full `CrateInfo` and
-artifact short-path comparison remain open.
-Typed source anchors derive the certificate from the immutable label. All
-358 selected O3 tests pass for that change in isolation. The pinned replay
-reproduces 138,110 retained facts in 25.27 s on the original clock.
-The pending provider layout instead reaches the `cargo_util_schemas` capture
-producer limit. Its 25.34 s O3 trace records 13,699 rows and 19,030 record
-encounters at 65,536 visits, including 4,621 source artifact rows.
+backing bytes separately bounded. Typed source anchors derive their certificate
+from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
+and 238 identity descriptors summed across 44 imported arenas. Typed builtin
+layouts and shared immutable user identities reduce `cargo_util_schemas`
+owner retention from 138,110 to 128,943, within the 131,072 limit. All 721
+selected O3 tests pass. The original-clock replay admits that owner in the
+25.34 s run and stops during rule capture at 65,536 producer visits.
+A target-only diagnostic reaches 98,304 visits without sealing, with 21,584
+rows, 30,948 record encounters and 7,075 source artifact rows. Capture must
+preserve the exact source and provider occurrences within the original limits.
+Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

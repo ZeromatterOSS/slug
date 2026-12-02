@@ -288,7 +288,7 @@ impl PublishedValueRef {
         let PublishedNode::Provider(row) = self.node() else {
             return Err(PublishedValueError::Invalid("provider projection root"));
         };
-        let mut p = crate::ProviderOccurrence::new(row.identity.clone(), fields)
+        let mut p = crate::ProviderOccurrence::new(row.identity.as_ref().clone(), fields)
             .with_schema_classification(row.has_schema);
         if let Some(hidden) = &row.files_to_run {
             p = p.with_files_to_run(Arc::new(hidden.value().clone()));

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -61,13 +62,130 @@ pub struct PublishedIntrinsic {
     pub return_annotation: Option<PublishedEdge>,
     pub receiver: Option<PublishedEdge>,
 }
+
+/// Known builtin providers encode their complete identity in the row.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub enum PublishedBuiltinProviderId {
+    DefaultInfo,
+    PlatformInfo,
+    FilesToRunProvider,
+    InstrumentedFilesInfo,
+    ToolchainInfo,
+    OutputGroupInfo,
+}
+
+impl PublishedBuiltinProviderId {
+    pub fn identity(self) -> &'static ProviderIdentity {
+        static DEFAULT: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("DefaultInfo"));
+        static PLATFORM: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("PlatformInfo"));
+        static FILES_TO_RUN: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("FilesToRunProvider"));
+        static INSTRUMENTED: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("InstrumentedFilesInfo"));
+        static TOOLCHAIN: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("ToolchainInfo"));
+        static OUTPUT_GROUP: ProviderIdentity =
+            ProviderIdentity::Builtin(CompactString::const_new("OutputGroupInfo"));
+        match self {
+            Self::DefaultInfo => &DEFAULT,
+            Self::PlatformInfo => &PLATFORM,
+            Self::FilesToRunProvider => &FILES_TO_RUN,
+            Self::InstrumentedFilesInfo => &INSTRUMENTED,
+            Self::ToolchainInfo => &TOOLCHAIN,
+            Self::OutputGroupInfo => &OUTPUT_GROUP,
+        }
+    }
+
+    /// Publication order for known complete field layouts.
+    pub fn fixed_names(self) -> Option<&'static Arc<[CompactString]>> {
+        fn names<const N: usize>(fields: [&'static str; N]) -> Arc<[CompactString]> {
+            Arc::from(fields.map(CompactString::const_new))
+        }
+        static DEFAULT: LazyLock<Arc<[CompactString]>> =
+            LazyLock::new(|| names(["data_runfiles", "default_runfiles", "files", "files_to_run"]));
+        static PLATFORM: LazyLock<Arc<[CompactString]>> =
+            LazyLock::new(|| names(["constraints", "exec_properties", "label"]));
+        static FILES_TO_RUN: LazyLock<Arc<[CompactString]>> =
+            LazyLock::new(|| names(["executable", "repo_mapping_manifest", "runfiles_manifest"]));
+        static INSTRUMENTED: LazyLock<Arc<[CompactString]>> =
+            LazyLock::new(|| names(["instrumented_files", "metadata_files"]));
+        match self {
+            Self::DefaultInfo => Some(&DEFAULT),
+            Self::PlatformInfo => Some(&PLATFORM),
+            Self::FilesToRunProvider => Some(&FILES_TO_RUN),
+            Self::InstrumentedFilesInfo => Some(&INSTRUMENTED),
+            Self::ToolchainInfo | Self::OutputGroupInfo => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Allocative)]
+pub enum PublishedProviderIdentity {
+    Builtin(PublishedBuiltinProviderId),
+    Dynamic(ProviderIdentity),
+}
+
+impl PublishedProviderIdentity {
+    pub fn fixed_names(&self) -> Option<&'static Arc<[CompactString]>> {
+        match self {
+            Self::Builtin(id) => id.fixed_names(),
+            Self::Dynamic(_) => None,
+        }
+    }
+
+    pub(super) fn body_facts(&self) -> usize {
+        usize::from(matches!(self, Self::Dynamic(_)))
+    }
+}
+
+impl AsRef<ProviderIdentity> for PublishedProviderIdentity {
+    fn as_ref(&self) -> &ProviderIdentity {
+        match self {
+            Self::Builtin(id) => id.identity(),
+            Self::Dynamic(identity) => identity,
+        }
+    }
+}
+
+impl PartialEq for PublishedProviderIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+
+impl Eq for PublishedProviderIdentity {}
+
+impl From<ProviderIdentity> for PublishedProviderIdentity {
+    fn from(identity: ProviderIdentity) -> Self {
+        Self::Dynamic(identity)
+    }
+}
+
 #[derive(Debug, Clone, Allocative)]
 pub struct PublishedProvider {
-    pub identity: ProviderIdentity,
+    pub identity: PublishedProviderIdentity,
     pub has_schema: bool,
     pub names: Arc<[CompactString]>,
     pub values: PublishedEdgeRange,
     pub files_to_run: Option<PurePublishedFilesToRun>,
+}
+
+impl PublishedProvider {
+    pub(super) fn has_fixed_names(&self) -> bool {
+        self.identity
+            .fixed_names()
+            .is_some_and(|names| Arc::ptr_eq(names, &self.names))
+    }
+
+    pub(super) fn name_body_facts(&self) -> usize {
+        if self.has_fixed_names() {
+            0
+        } else {
+            self.names.len()
+        }
+    }
 }
 #[derive(Debug, Clone, Allocative)]
 pub enum PublishedProviderSchema {
@@ -408,7 +526,7 @@ impl PublishedFileDefault {
         let PublishedNode::Provider(view) = view else {
             return None;
         };
-        (view.identity.is_builtin("DefaultInfo")
+        (view.identity.as_ref().is_builtin("DefaultInfo")
             && view.names.iter().map(|name| name.as_str()).eq([
                 "data_runfiles",
                 "default_runfiles",
@@ -422,7 +540,7 @@ impl PublishedFileDefault {
         let PublishedNode::Provider(files) = node else {
             return None;
         };
-        if !files.identity.is_builtin("FilesToRunProvider") {
+        if !files.identity.as_ref().is_builtin("FilesToRunProvider") {
             return None;
         }
         files

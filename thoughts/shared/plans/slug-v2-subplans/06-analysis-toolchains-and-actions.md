@@ -151,9 +151,11 @@ admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
-identically ordered field lists reuse their source allocations. Native
-DefaultInfo and PlatformInfo store field handles inline. Fixed built-in
-views share canonical name tables while retaining their original field order.
+identically ordered field lists reuse their source allocations. Published
+provider rows reuse the original immutable user identity allocation and tag
+known builtins. Each instance keeps its schema, fields and occurrence.
+Fixed builtin layouts use canonical static name tables and check each value
+edge. Native DefaultInfo and PlatformInfo store field handles inline.
 Direct derived artifact rows share the exact configured owner label records and
 action output path. The strict root artifact audit admits fixed label fields
 together and carries their full retained counts. Starlark `File` keeps its

@@ -196,6 +196,17 @@ impl ProviderId {
         &self.0.exported_name
     }
 
+    pub(crate) fn retained_identity_bytes(&self) -> usize {
+        std::mem::size_of::<ProviderIdData>()
+            + 2 * std::mem::size_of::<usize>()
+            + self.0.source_label.capacity()
+            + self.0.exported_name.capacity()
+    }
+
+    pub(crate) fn storage_identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     /// Text components of the canonical name with its source.
     pub fn display_parts(&self) -> [&str; 3] {
         [self.source_label(), "%", self.exported_name()]

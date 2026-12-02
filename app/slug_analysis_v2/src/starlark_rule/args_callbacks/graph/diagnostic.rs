@@ -1,5 +1,6 @@
 //! Borrowed provider projection and bounded error-only class diagnostics.
 use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::published_value::PublishedProviderIdentity;
 
 use super::*;
 
@@ -41,7 +42,7 @@ pub(super) fn host_error(message: String) -> starlark::Error {
 pub(super) fn provider_header(
     value: Value<'_>,
 ) -> Option<(
-    ProviderIdentity,
+    PublishedProviderIdentity,
     usize,
     bool,
     Option<&slug_build_api_v2::FilesToRunProvider>,
@@ -50,10 +51,10 @@ pub(super) fn provider_header(
     if let Some(header) = slug_loading_v2::provider::provider_instance_header(value) {
         let identity = match header.identity {
             slug_loading_v2::provider::ProviderInstanceIdentityRef::User(id) => {
-                ProviderIdentity::user(id.clone())
+                ProviderIdentity::user(id.clone()).into()
             }
-            slug_loading_v2::provider::ProviderInstanceIdentityRef::Builtin(name) => {
-                ProviderIdentity::builtin(name)
+            slug_loading_v2::provider::ProviderInstanceIdentityRef::Builtin(id) => {
+                PublishedProviderIdentity::Builtin(id)
             }
         };
         return Some((

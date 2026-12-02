@@ -13,7 +13,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -45,6 +44,8 @@ use slug_build_api_v2::RetainedRunfiles;
 use slug_build_api_v2::RunfilesSymlink;
 use slug_build_api_v2::RunfilesSymlinkDepset;
 use slug_build_api_v2::RunfilesValue;
+use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
+use slug_build_api_v2::published_value::PublishedProviderIdentity;
 use slug_loading_v2::alloc_budgeted_starlark_label;
 use slug_loading_v2::provider::StarlarkDepset;
 use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
@@ -175,7 +176,7 @@ use empty_instrumented_files::EmptyInstrumentedFiles;
 
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 struct BuiltinProviderView {
-    identity: ProviderIdentity,
+    identity: PublishedProviderIdentity,
     fields: BuiltinProviderFields,
 }
 
@@ -193,25 +194,14 @@ enum BuiltinProviderFields {
 
 #[derive(Debug)]
 struct BuiltinFieldLayout {
+    provider: PublishedBuiltinProviderId,
     names: &'static [CompactString],
-    published_names: OnceLock<Arc<[CompactString]>>,
 }
 
 impl BuiltinFieldLayout {
-    const fn new(names: &'static [CompactString]) -> Self {
+    const fn new(provider: PublishedBuiltinProviderId, names: &'static [CompactString]) -> Self {
         assert!(names.len() <= MAX_FIXED_PROVIDER_FIELDS);
-        Self {
-            names,
-            published_names: OnceLock::new(),
-        }
-    }
-
-    fn published_names(&self) -> &Arc<[CompactString]> {
-        self.published_names.get_or_init(|| {
-            let mut names = self.names.to_vec();
-            names.sort_unstable();
-            names.into()
-        })
+        Self { provider, names }
     }
 }
 
@@ -222,7 +212,7 @@ static DEFAULT_INFO_FIELDS: BuiltinFieldLayout = {
         CompactString::const_new("data_runfiles"),
         CompactString::const_new("files_to_run"),
     ];
-    BuiltinFieldLayout::new(&NAMES)
+    BuiltinFieldLayout::new(PublishedBuiltinProviderId::DefaultInfo, &NAMES)
 };
 static PLATFORM_INFO_FIELDS: BuiltinFieldLayout = {
     static NAMES: [CompactString; 3] = [
@@ -230,7 +220,7 @@ static PLATFORM_INFO_FIELDS: BuiltinFieldLayout = {
         CompactString::const_new("constraints"),
         CompactString::const_new("exec_properties"),
     ];
-    BuiltinFieldLayout::new(&NAMES)
+    BuiltinFieldLayout::new(PublishedBuiltinProviderId::PlatformInfo, &NAMES)
 };
 
 impl BuiltinProviderFields {
@@ -251,22 +241,27 @@ impl BuiltinProviderFields {
             Self::Named(fields) => fields.get(name),
         }
     }
-
-    fn published_names(&self) -> Option<&Arc<[CompactString]>> {
-        match self {
-            Self::Fixed { layout, .. } => Some(layout.published_names()),
-            Self::Named(_) => None,
-        }
-    }
 }
 
 impl BuiltinProviderView {
+    fn new(identity: ProviderIdentity, fields: BuiltinProviderFields) -> Self {
+        let identity = match &fields {
+            BuiltinProviderFields::Fixed { layout, .. }
+                if &identity == layout.provider.identity() =>
+            {
+                PublishedProviderIdentity::Builtin(layout.provider)
+            }
+            _ => identity.into(),
+        };
+        Self { identity, fields }
+    }
+
     fn fields_from_value(
         value: Value<'_>,
     ) -> Option<(ProviderIdentity, Vec<(CompactString, Value<'_>)>)> {
         let view = Self::from_value(value)?;
         Some((
-            view.identity.clone(),
+            view.identity.as_ref().clone(),
             view.fields
                 .iter()
                 .map(|(name, value)| (name.clone(), value.to_value()))
@@ -277,7 +272,7 @@ impl BuiltinProviderView {
 
 impl fmt::Display for BuiltinProviderView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}(...)", self.identity.name())
+        write!(f, "{}(...)", self.identity.as_ref().name())
     }
 }
 
@@ -942,9 +937,8 @@ impl<'a> AnalysisValueMaterializer<'a> {
             )
             .map_err(|error| projection_map_error(budget, error))?;
             let identity = self.project_provider_identity(occurrence.identity())?;
-            return self.project_simple(|| BuiltinProviderView {
-                identity,
-                fields: BuiltinProviderFields::Named(fields),
+            return self.project_simple(|| {
+                BuiltinProviderView::new(identity, BuiltinProviderFields::Named(fields))
             });
         }
         if occurrence.identity().is_builtin("InstrumentedFilesInfo") {
@@ -968,10 +962,10 @@ impl<'a> AnalysisValueMaterializer<'a> {
             } else if let Some(id) = occurrence.identity().user_id() {
                 alloc_starlark_user_provider(self.heap, id.dupe(), occurrence.has_schema(), fields)
             } else {
-                self.heap.alloc(BuiltinProviderView {
-                    identity: occurrence.identity().clone(),
-                    fields: BuiltinProviderFields::Named(fields.into_iter().collect()),
-                })
+                self.heap.alloc(BuiltinProviderView::new(
+                    occurrence.identity().clone(),
+                    BuiltinProviderFields::Named(fields.into_iter().collect()),
+                ))
             },
         )
     }
@@ -1253,7 +1247,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             ProviderValue::Occurrence(_) => unreachable!("occurrences use the shared classes"),
         };
         let identity = self.project_provider_identity(identity)?;
-        self.project_simple(|| BuiltinProviderView { identity, fields })
+        self.project_simple(|| BuiltinProviderView::new(identity, fields))
     }
 
     fn project_fixed_fields(

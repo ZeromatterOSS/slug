@@ -91,9 +91,13 @@ pub(super) fn row<B: checked_backing::Backing>(
             meter.count_records(names)?;
         }
         PublishedNode::Provider(provider) => {
-            meter.record()?; // Complete Builtin name or User ProviderId.
+            if provider.identity.body_facts() != 0 {
+                meter.record()?;
+            }
             draft.range(provider.values, meter)?;
-            meter.count_records(&provider.names)?;
+            if !provider.has_fixed_names() {
+                meter.count_records(&provider.names)?;
+            }
             if let Some(value) = &provider.files_to_run {
                 meter.native(value.retained_visits())?;
             }

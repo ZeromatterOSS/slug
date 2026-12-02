@@ -41,7 +41,7 @@ fn row(kind: usize, count: usize) -> PublishedNode {
             values: range,
         },
         3 => PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("ToolchainInfo"),
+            identity: crate::ProviderIdentity::builtin("ToolchainInfo").into(),
             has_schema: false,
             names,
             values: range,

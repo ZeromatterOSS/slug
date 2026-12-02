@@ -6,10 +6,11 @@ pub(crate) mod project;
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::LazyLock;
 
 use compact_str::CompactString;
+use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::published_value::PublishedOriginalBinding;
+use slug_build_api_v2::published_value::PublishedProviderIdentity;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueRef;
 #[cfg(test)]
@@ -148,25 +149,18 @@ const FILES_TO_RUN_FIELDS: [&str; 3] = ["executable", "runfiles_manifest", "repo
 pub(crate) fn provider_header(
     value: starlark::values::Value<'_>,
 ) -> Option<(
-    slug_build_api_v2::ProviderIdentity,
+    PublishedProviderIdentity,
     usize,
     Option<&slug_build_api_v2::FilesToRunProvider>,
     Option<&Arc<[CompactString]>>,
 )> {
-    static INSTRUMENTED_FIELDS: LazyLock<Arc<[CompactString]>> = LazyLock::new(|| {
-        Arc::from(super::empty_instrumented_files::FIELDS.map(CompactString::const_new))
-    });
-    static FILES_TO_RUN_NAMES: LazyLock<Arc<[CompactString]>> = LazyLock::new(|| {
-        let mut names = FILES_TO_RUN_FIELDS.map(CompactString::const_new);
-        names.sort_unstable();
-        Arc::from(names)
-    });
     if super::EmptyInstrumentedFiles::from_value(value).is_some() {
+        let id = PublishedBuiltinProviderId::InstrumentedFilesInfo;
         return Some((
-            slug_build_api_v2::ProviderIdentity::builtin("InstrumentedFilesInfo"),
+            PublishedProviderIdentity::Builtin(id),
             2,
             None,
-            Some(&INSTRUMENTED_FIELDS),
+            id.fixed_names(),
         ));
     }
     if let Some(value) = super::BuiltinProviderView::from_value(value) {
@@ -174,15 +168,16 @@ pub(crate) fn provider_header(
             value.identity.clone(),
             value.fields.iter().len(),
             None,
-            value.fields.published_names(),
+            value.identity.fixed_names(),
         ));
     }
     if let Some(value) = super::StarlarkFilesToRunProvider::from_value(value) {
+        let id = PublishedBuiltinProviderId::FilesToRunProvider;
         return Some((
-            slug_build_api_v2::ProviderIdentity::builtin("FilesToRunProvider"),
+            PublishedProviderIdentity::Builtin(id),
             3,
             Some(&value.retained),
-            Some(&FILES_TO_RUN_NAMES),
+            id.fixed_names(),
         ));
     }
     None

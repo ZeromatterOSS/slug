@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(view.dir_attr(), FIELDS);
         let (identity, count, hidden, shared_names) =
             crate::analysis_value::published::provider_header(first.to_value()).unwrap();
-        assert!(identity.is_builtin("InstrumentedFilesInfo"));
+        assert!(identity.as_ref().is_builtin("InstrumentedFilesInfo"));
         assert_eq!(count, 2);
         assert!(hidden.is_none());
         assert_eq!(

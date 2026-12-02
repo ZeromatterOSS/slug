@@ -30,6 +30,7 @@ pub(super) enum RowBackingKind {
     ArtifactOutput,
     SourceArtifact,
     HeaderDependencies,
+    ProviderIdentity,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -158,6 +159,17 @@ impl PublishedValueArenaBuilder {
                 _ => {}
             },
             PublishedNode::Provider(provider) => {
+                if let Some(identity) = provider.identity.as_ref().user_id() {
+                    self.charge_visit()?;
+                    self.index_row_backing_and_bytes(
+                        RowBacking::new(
+                            identity.storage_identity(),
+                            RowBackingKind::ProviderIdentity,
+                            1,
+                        ),
+                        identity.retained_identity_bytes(),
+                    )?;
+                }
                 if let Some(files) = &provider.files_to_run {
                     self.index_files_to_run(&files.0)?;
                 }
@@ -246,6 +258,14 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
+        self.index_row_backing_and_bytes(row, 0)
+    }
+
+    fn index_row_backing_and_bytes(
+        &mut self,
+        row: RowBacking,
+        bytes: usize,
+    ) -> Result<(), PublishedValueError> {
         let RowBacking { key, body } = row;
         if let Some(entry) = self.local_row_backings.index.get(&key).copied() {
             let LocalBackingIndex::Body(index) = entry else {
@@ -265,6 +285,7 @@ impl PublishedValueArenaBuilder {
             return self.repeat_row_backing_facts(body.visits);
         }
         self.reserve_row_backing_index()?;
+        self.charge_bytes(bytes)?;
         let index = self.append_row_backing(row)?;
         self.local_row_backings
             .index

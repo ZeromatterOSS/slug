@@ -239,7 +239,7 @@ fn borrowed_output_group_frontier_visits_all_mutable_and_frozen_fields_in_order(
         let header = provider_instance_header(value).unwrap();
         assert!(matches!(
             header.identity,
-            ProviderInstanceIdentityRef::Builtin("OutputGroupInfo")
+            ProviderInstanceIdentityRef::Builtin(PublishedBuiltinProviderId::OutputGroupInfo)
         ));
         assert!(!header.has_schema);
         assert_eq!(header.len, 4);

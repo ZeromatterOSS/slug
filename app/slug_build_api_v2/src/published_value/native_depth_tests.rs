@@ -175,7 +175,7 @@ fn hidden_files_and_target_native_certificates_include_the_inline_layer() {
                 let base = files.ordinary_depth() + 1;
                 (
                     PublishedNode::Provider(PublishedProvider {
-                        identity: crate::ProviderIdentity::builtin("DefaultInfo"),
+                        identity: crate::ProviderIdentity::builtin("DefaultInfo").into(),
                         has_schema: true,
                         names: Arc::from([]),
                         values: b.append_edges(&[]).unwrap(),

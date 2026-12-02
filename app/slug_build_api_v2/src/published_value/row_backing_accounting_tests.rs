@@ -38,6 +38,127 @@ fn file_store_backings(backings: &RowBackings) -> usize {
 }
 
 #[test]
+fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
+    let mut b = PublishedValueArenaBuilder::new();
+    let new_identity =
+        || crate::ProviderIdentity::user(crate::ProviderId::new("//pkg:defs.bzl", "Info").unwrap());
+    let identity = new_identity();
+    for (identity, has_schema) in [
+        (identity.clone(), false),
+        (identity, true),
+        (new_identity(), false),
+    ] {
+        let values = b.append_edges(&[]).unwrap();
+        row(
+            &mut b,
+            PublishedNode::Provider(PublishedProvider {
+                identity: identity.into(),
+                has_schema,
+                names: Arc::from([]),
+                values,
+                files_to_run: None,
+            }),
+        );
+    }
+    let arena = finish(b).unwrap();
+    let [
+        PublishedNode::Provider(first),
+        PublishedNode::Provider(second),
+        PublishedNode::Provider(other),
+    ] = &*arena.0.rows
+    else {
+        panic!("expected the three installed provider rows");
+    };
+    assert_eq!(first.identity, second.identity);
+    assert_eq!(first.identity, other.identity);
+    assert_ne!(first.has_schema, second.has_schema);
+    assert_eq!(arena.0.local_shape.visits - arena.shape().visits, 1);
+    assert_eq!(arena.0.row_backings.entries.len(), 2);
+}
+
+#[test]
+fn fixed_builtin_provider_retains_its_identity_in_the_row() {
+    let add_provider = |b: &mut PublishedValueArenaBuilder, identity| {
+        let values = b.append_edges(&[]).unwrap();
+        row(
+            b,
+            PublishedNode::Provider(PublishedProvider {
+                identity,
+                has_schema: false,
+                names: Arc::from([]),
+                values,
+                files_to_run: None,
+            }),
+        )
+    };
+    let mut b = PublishedValueArenaBuilder::new();
+    let compact = add_provider(
+        &mut b,
+        PublishedProviderIdentity::Builtin(PublishedBuiltinProviderId::DefaultInfo),
+    );
+    let arena = finish(b).unwrap();
+    assert!(arena.0.row_backings.is_empty());
+    assert_eq!(arena.shape().visits, arena.0.local_shape.visits);
+
+    let mut other = PublishedValueArenaBuilder::new();
+    let same = add_provider(
+        &mut other,
+        crate::ProviderIdentity::builtin("DefaultInfo").into(),
+    );
+    let different = add_provider(
+        &mut other,
+        PublishedProviderIdentity::Builtin(PublishedBuiltinProviderId::PlatformInfo),
+    );
+    let other = finish(other).unwrap();
+    let compact = arena.value(compact).unwrap();
+    assert!(compact.publication_eq(&other.value(same).unwrap()));
+    assert!(!compact.publication_eq(&other.value(different).unwrap()));
+}
+
+#[test]
+fn fixed_provider_names_keep_field_edges_and_omit_name_body() {
+    let id = PublishedBuiltinProviderId::DefaultInfo;
+    let names = id.fixed_names().unwrap();
+    let publish = |names: Arc<[_]>| {
+        let mut b = PublishedValueArenaBuilder::new();
+        let leaf = b.none_leaf().unwrap();
+        let leaf = row(&mut b, leaf);
+        let values = b.append_edges(&[PublishedEdge::Local(leaf); 4]).unwrap();
+        let root = row(
+            &mut b,
+            PublishedNode::Provider(PublishedProvider {
+                identity: PublishedProviderIdentity::Builtin(id),
+                has_schema: false,
+                names,
+                values,
+                files_to_run: None,
+            }),
+        );
+        let arena = finish(b).unwrap();
+        (arena.shape().visits, arena.value(root).unwrap())
+    };
+    let (fixed, compact) = publish(names.clone());
+    let (copied, ordinary) = publish(Arc::from(names.as_ref()));
+    assert!(compact.publication_eq(&ordinary));
+    assert_eq!(copied - fixed, names.len());
+
+    let mut b = PublishedValueArenaBuilder::new();
+    let root = b.reserve().unwrap();
+    let values = b.append_edges(&[]).unwrap();
+    let malformed = PublishedNode::Provider(PublishedProvider {
+        identity: PublishedProviderIdentity::Builtin(id),
+        has_schema: false,
+        names: names.clone(),
+        values,
+        files_to_run: None,
+    });
+    assert_eq!(
+        b.set_node(root, malformed),
+        Err(PublishedValueError::Invalid("field count"))
+    );
+}
+
+#[test]
 fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
     let header = |deps: Vec<CcHeaderInfo>| {
         CcHeaderInfo::create(
@@ -101,7 +222,7 @@ fn hidden_files(
     row(
         builder,
         PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("DefaultInfo"),
+            identity: crate::ProviderIdentity::builtin("DefaultInfo").into(),
             has_schema: false,
             names: Arc::from([]),
             values,
@@ -197,7 +318,7 @@ fn install_file_default_view(
     let file_view = row(
         b,
         PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("FilesToRunProvider"),
+            identity: crate::ProviderIdentity::builtin("FilesToRunProvider").into(),
             names: Arc::from([]),
             values,
             has_schema: false,
@@ -215,7 +336,7 @@ fn install_file_default_view(
     row(
         b,
         PublishedNode::Provider(PublishedProvider {
-            identity: crate::ProviderIdentity::builtin("DefaultInfo"),
+            identity: crate::ProviderIdentity::builtin("DefaultInfo").into(),
             names: ["data_runfiles", "default_runfiles", "files", "files_to_run"]
                 .map(Into::into)
                 .into(),

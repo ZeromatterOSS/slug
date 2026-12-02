@@ -78,9 +78,10 @@ edge ranges admit `icu_provider`. Packing the local backing admits
 `icu_properties`. Same-draft source File proofs clear the `idna` Args
 membership refusal. Header dependency proofs clear the BzlLoad producer and
 `cc-compiler-k8` retained-fact refusals. Packed depset successor ranges admit
-the nightly `rust_toolchain`. Shared runfiles bodies and dense ordinal
-successors bring `cargo_util_schemas` to 138,110 retained facts against
-131,072. `CrateInfo` parity remains open.
+the nightly `rust_toolchain`. Shared runfiles bodies, dense ordinal successors
+and typed provider layouts admit the `cargo_util_schemas` owner at 128,943
+retained facts against 131,072. Its rule capture reaches the 65,536-visit
+producer limit. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

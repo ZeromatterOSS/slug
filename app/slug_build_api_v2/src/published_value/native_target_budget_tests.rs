@@ -300,7 +300,7 @@ fn borrowed_target_audit_walks_complete_providers_and_declared_prior_imports() {
         .set_node(
             node,
             PublishedNode::Provider(PublishedProvider {
-                identity: ProviderIdentity::builtin("Original"),
+                identity: ProviderIdentity::builtin("Original").into(),
                 has_schema: false,
                 names: Arc::from([]),
                 values: empty,

@@ -51,7 +51,7 @@ impl<'a> InspectedRow<'a> {
                 bytes: 0,
             },
             PublishedNode::Provider(provider) => RowFacts::new(
-                2 + provider.names.len(),
+                1 + provider.identity.body_facts() + provider.name_body_facts(),
                 provider
                     .files_to_run
                     .as_ref()

@@ -41,6 +41,7 @@ use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::build_depset;
+use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::traverse_depset;
 use slug_identity_v2::CanonicalLabel;
 use starlark::__macro_refs::Either;
@@ -994,7 +995,7 @@ pub fn visit_starlark_provider_fields<'v>(
 /// Borrowed actual provider instance identity and field count.
 pub enum ProviderInstanceIdentityRef<'v> {
     User(&'v ProviderId),
-    Builtin(&'static str),
+    Builtin(PublishedBuiltinProviderId),
 }
 pub struct ProviderInstanceHeader<'v> {
     pub identity: ProviderInstanceIdentityRef<'v>,
@@ -1035,14 +1036,16 @@ pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHead
             starlark::__macro_refs::Either::Right(v) => &v.names,
         };
         return Some(ProviderInstanceHeader {
-            identity: ProviderInstanceIdentityRef::Builtin("ToolchainInfo"),
+            identity: ProviderInstanceIdentityRef::Builtin(
+                PublishedBuiltinProviderId::ToolchainInfo,
+            ),
             has_schema: false,
             len: field_names.len(),
             field_names: Some(field_names),
         });
     }
     Some(ProviderInstanceHeader {
-        identity: ProviderInstanceIdentityRef::Builtin("OutputGroupInfo"),
+        identity: ProviderInstanceIdentityRef::Builtin(PublishedBuiltinProviderId::OutputGroupInfo),
         has_schema: false,
         len: StarlarkOutputGroupInfo::field_count(value)?,
         field_names: None,

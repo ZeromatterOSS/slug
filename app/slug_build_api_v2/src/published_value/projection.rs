@@ -13,7 +13,7 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
         PublishedNode::Tuple(_) => AnalysisValueType::Tuple,
         PublishedNode::Dictionary(_) => AnalysisValueType::Dictionary,
         PublishedNode::Struct { .. } => AnalysisValueType::Struct,
-        PublishedNode::Provider(p) if p.identity.is_builtin("ToolchainInfo") => {
+        PublishedNode::Provider(p) if p.identity.as_ref().is_builtin("ToolchainInfo") => {
             AnalysisValueType::ToolchainInfo
         }
         PublishedNode::Provider(_) => AnalysisValueType::Struct,
@@ -182,7 +182,15 @@ pub(super) fn inspect_row(
             return Err(PublishedValueError::Invalid("dictionary pairs"));
         }
         PublishedNode::Struct { names: n, values } => name_bytes = names(n, *values)?,
-        PublishedNode::Provider(p) => name_bytes = names(&p.names, p.values)?,
+        PublishedNode::Provider(p) => {
+            if p.has_fixed_names() {
+                if p.names.len() != range(edges, p.values)?.len() {
+                    return Err(PublishedValueError::Invalid("field count"));
+                }
+            } else {
+                name_bytes = names(&p.names, p.values)?;
+            }
+        }
         PublishedNode::Function(f) => {
             name_bytes = names(&f.capture_names, f.captures)?;
             bytes = bytes.saturating_add(code_bytes(&f.code));
@@ -476,7 +484,7 @@ pub(crate) fn validate_provider(
     let PublishedNode::Provider(row) = origin.node() else {
         return Err(PublishedValueError::Invalid("provider origin"));
     };
-    if p.identity() != &row.identity
+    if p.identity() != row.identity.as_ref()
         || p.has_schema() != row.has_schema
         || p.fields().len() != row.names.len()
         || origin.original_slot().is_none()
