@@ -5,11 +5,15 @@ use super::*;
 mod checked_backing;
 #[path = "retained_facts/metadata.rs"]
 mod metadata;
+#[path = "retained_facts/row_summary.rs"]
+mod row_summary;
 #[path = "retained_facts/sources.rs"]
 mod sources;
 pub(super) use checked_backing::CertificationPhase;
 pub(super) use checked_backing::checked_local_visits;
 pub(super) use checked_backing::prepare_checked_draft;
+pub(super) use row_summary::DraftRows;
+pub(super) use row_summary::InspectedRow;
 
 /// Successful canonical local contributions, not a physical allocation partition.
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +188,7 @@ pub(super) fn local_visits(
         scratch,
         failed,
         &mut phase,
+        None,
     )
 }
 
@@ -198,6 +203,7 @@ fn local_visits_with<B: checked_backing::Backing>(
     scratch: &mut usize,
     failed: &mut bool,
     phase: &mut CertificationPhase,
+    checked_rows: Option<&DraftRows>,
 ) -> Result<(LocalRetainedFacts, Vec<CallableSourceAuthority>), PublishedValueError> {
     let mut meter = Meter {
         work,
@@ -215,14 +221,15 @@ fn local_visits_with<B: checked_backing::Backing>(
             imports,
         } = draft;
         *phase = CertificationPhase::SourceSetup;
-        let mut sources = sources::LocalSources::new(rows.len(), &mut meter)?;
+        let source_bound = checked_rows.map_or(rows.len(), DraftRows::deferred_count);
+        let mut sources = sources::LocalSources::new(source_bound, &mut meter)?;
         *phase = CertificationPhase::Rows;
-        for row in rows {
-            meter.record()?;
-            let row = row
-                .as_ref()
-                .ok_or(PublishedValueError::Invalid("incomplete row"))?;
-            metadata::row::<B>(row, &draft, &mut sources, &mut meter)?;
+        if let Some(checked) = checked_rows {
+            checked.certify::<B>(&draft, &mut sources, &mut meter)?;
+        } else {
+            for row in rows {
+                certify_row::<B>(row, &draft, &mut sources, &mut meter)?;
+            }
         }
         // Both paths retain the FULL backing, including unused entries.
         *phase = CertificationPhase::BackingEdges;
@@ -267,6 +274,19 @@ fn local_visits_with<B: checked_backing::Backing>(
         *meter.failed = true;
     }
     result
+}
+
+fn certify_row<B: checked_backing::Backing>(
+    row: &Option<PublishedNode>,
+    draft: &Draft<'_>,
+    sources: &mut sources::LocalSources,
+    meter: &mut Meter<'_>,
+) -> Result<(), PublishedValueError> {
+    meter.record()?;
+    let row = row
+        .as_ref()
+        .ok_or(PublishedValueError::Invalid("incomplete row"))?;
+    metadata::row::<B>(row, draft, sources, meter)
 }
 
 #[cfg(test)]

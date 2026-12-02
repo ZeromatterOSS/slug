@@ -26,8 +26,8 @@ impl CertificationPhase {
     }
 }
 
-/// Three parent-field borrows, three accessor reads, entry control and Draft
-/// assembly. The two view copies, resulting Draft and eight words cover their
+/// Four parent-field borrows, four accessor reads, entry control and Draft
+/// assembly. The two view copies, resulting Draft and ten words cover their
 /// simultaneous borrowed/control stack storage, not a retained allocation.
 pub(in crate::published_value::builder) fn prepare_checked_draft(
     work: &mut usize,
@@ -44,14 +44,14 @@ pub(in crate::published_value::builder) fn prepare_checked_draft(
         source: 0,
         native: 0,
     };
-    for _ in 0..8 {
+    for _ in 0..10 {
         meter.work()?;
     }
     meter.byte_parts(
         0,
         2 * std::mem::size_of::<CheckedDraft<'_>>()
             + std::mem::size_of::<Draft<'_>>()
-            + 8 * std::mem::size_of::<usize>(),
+            + 10 * std::mem::size_of::<usize>(),
     )
 }
 
@@ -144,7 +144,7 @@ pub(in crate::published_value::builder) fn checked_local_visits(
     failed: &mut bool,
     phase: &mut CertificationPhase,
 ) -> Result<(LocalRetainedFacts, Vec<CallableSourceAuthority>), PublishedValueError> {
-    // Parent prepay precedes minting the view and these three borrowed reads.
+    // Parent prepay precedes minting the view and its borrowed reads.
     let draft = Draft {
         rows: view.rows(),
         edges: view.edges(),
@@ -160,6 +160,7 @@ pub(in crate::published_value::builder) fn checked_local_visits(
         scratch,
         failed,
         phase,
+        Some(view.row_facts()),
     )
 }
 

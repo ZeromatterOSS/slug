@@ -122,7 +122,8 @@ fn sealed_source_count_survives_scalar_reuse_with_independent_import_work() {
 #[test]
 fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
     // The unchanged raw source walk takes seven operations. Consuming seal
-    // additionally pays view setup and one full empty-backing length read.
+    // also pays view setup, the row summary and its deferred bitmap word, and
+    // the empty-backing length read.
     let mut probe = PublishedValueArenaBuilder::new();
     code(&mut probe, source(2048));
     let mut raw_work = 0;
@@ -142,10 +143,10 @@ fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
     assert_eq!(raw_work, 7);
     let mut setup_work = 0;
     super::prepare_checked_draft(&mut setup_work, &mut 0, &mut 0, &mut false).unwrap();
-    assert_eq!(setup_work, 8);
+    assert_eq!(setup_work, 10);
     let mapping_work = 4; // Source header, two mapping reads and one insertion.
-    let required = raw_work + setup_work + 1 + mapping_work;
-    assert_eq!(required, 20);
+    let required = raw_work + setup_work + 3 + mapping_work;
+    assert_eq!(required, 24);
     for (remaining, succeeds) in [(required, true), (required - 1, false)] {
         let authority = source(2048);
         let mut builder = PublishedValueArenaBuilder::new();

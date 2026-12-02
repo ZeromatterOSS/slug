@@ -201,16 +201,16 @@ fn checked_inline_arrays_keep_both_facts_per_element_at_constant_seal_work() {
 #[test]
 fn fixed_view_reads_are_prepaid_and_actual_type_storage_is_bounded() {
     use std::mem::size_of;
-    assert_eq!(size_of::<CheckedDraft<'_>>(), 6 * size_of::<usize>());
-    let expected = 3 * size_of::<CheckedDraft<'_>>() + 8 * size_of::<usize>();
+    assert_eq!(size_of::<CheckedDraft<'_>>(), 7 * size_of::<usize>());
+    let expected = 30 * size_of::<usize>();
     let (mut work, mut bytes, mut scratch, mut failed) = (0, 0, 0, false);
     retained_facts::prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed)
         .unwrap();
     assert_eq!(
         (work, bytes, scratch, failed),
-        (8, expected, expected, false)
+        (10, expected, expected, false)
     );
-    for (remaining, ok) in [(8, true), (7, false)] {
+    for (remaining, ok) in [(10, true), (9, false)] {
         let (mut work, mut bytes, mut scratch, mut failed) = (NODE_LIMIT - remaining, 0, 0, false);
         let result =
             retained_facts::prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed);

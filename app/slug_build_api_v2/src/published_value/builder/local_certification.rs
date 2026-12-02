@@ -31,6 +31,7 @@ impl PublishedValueArenaBuilder {
                 rows: &self.rows,
                 edges: &self.edges,
                 imports: &self.imports,
+                row_facts: &self.row_facts,
             };
             retained_facts::checked_local_visits(
                 draft,

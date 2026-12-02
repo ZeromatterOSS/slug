@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn large_stored_root_count_keeps_full_facts_and_independent_import_work_limit() {
-    // Original five non-backing operations + view setup8 + empty backing1.
-    for (remaining, succeeds) in [(14, true), (13, false)] {
+    // View setup plus source setup, row summary, backing, slots and roots.
+    for (remaining, succeeds) in [(15, true), (14, false)] {
         let mut builder = PublishedValueArenaBuilder::new();
         atom(&mut builder, AnalysisValue::integer(7));
         while builder.charged_visits() < NODE_LIMIT - remaining {

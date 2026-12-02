@@ -28,6 +28,7 @@ fn audit<B: Backing>(
         scratch,
         failed,
         phase,
+        None,
     )
 }
 
@@ -78,10 +79,10 @@ fn raw_and_checked_backing_keep_full_facts_and_positive_work_bytes() {
         );
         assert!(raw_sources.is_empty() && sources.is_empty());
         assert_eq!(raw_work, count + 3);
-        assert_eq!(work, 12, "8 view + setup/row/backing/slot");
+        assert_eq!(work, 14, "10 view + setup/row/backing/slot");
         let envelope = 2 * std::mem::size_of::<CheckedDraft<'_>>()
             + std::mem::size_of::<Draft<'_>>()
-            + 8 * std::mem::size_of::<usize>();
+            + 10 * std::mem::size_of::<usize>();
         assert_eq!(scratch, raw_scratch + envelope);
         assert_eq!(
             bytes,

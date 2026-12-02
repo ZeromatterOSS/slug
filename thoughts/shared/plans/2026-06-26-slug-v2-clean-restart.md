@@ -64,7 +64,8 @@ Git query still reaches the 27-second work deadline before publishing
 `CrateInfo`. A [separate O3 diagnostic](./slug-v2-subplans/wp1225-owner-runfiles-backings.json)
 adopts all 76 crates and admits `syn`, `serde_derive` and `serde`.
 [Shared owner file stores](./slug-v2-subplans/wp1225-owner-closed-file-stores.json)
-admit `semver`. The extended run stops at the 3,911-row seal work limit.
+admit `semver`. [Accumulated row counts](./slug-v2-subplans/wp1225-seal-row-counts.json)
+clear the 3,911-row seal. The extended run stops at import visit admission.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

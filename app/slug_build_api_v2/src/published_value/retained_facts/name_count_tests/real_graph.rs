@@ -27,10 +27,9 @@ fn real_struct(count: usize, changed: bool) -> PublishedValueArenaBuilder {
 #[test]
 fn real_many_name_seal_uses_scalar_work_and_retains_validation_and_equality() {
     let count = 128;
-    // Two rows have two slots: scalar slot work1 replaces their old work2.
-    // Non-backing8 - old slots2 + scalar1, plus view8 and FULL backing1.
-    // Name and backing facts stay paid. Seal stores one original-slot span.
-    let needed = (8 - 2 + 1) + 8 + 1;
+    // View setup, source setup, row summary, backing length, slot length and
+    // root reference lengths. Seal stores one original-slot span.
+    let needed = 10 + 5;
     for (remaining, succeeds) in [(needed, true), (needed - 1, false)] {
         let mut b = real_struct(count, false);
         while b.charged_visits() < NODE_LIMIT - remaining {

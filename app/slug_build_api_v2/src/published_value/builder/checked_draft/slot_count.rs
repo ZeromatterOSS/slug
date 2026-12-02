@@ -53,10 +53,9 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
     let (facts, sources) = probe.certify_local(originals.as_ref(), &mut work).unwrap();
     assert_eq!(
         work,
-        2 * count + 11,
-        "reserve R + view8 + source setup1 + rows R + backing1 + slots1"
+        count + 14,
+        "reserve R + view10 + source setup1 + row summary1 + backing1 + slots1"
     );
-    assert_eq!(work, 43703);
     assert_eq!((facts.total, facts.source, facts.native), (2 * count, 0, 0));
     assert!(sources.is_empty());
     drop((probe, originals)); // Never seal an already certified test probe twice.

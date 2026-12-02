@@ -65,9 +65,8 @@ fn final_refusal_keeps_exact_import_local_counts_and_no_payload_guards() {
     assert_eq!(report.checked_total_facts(), Some(RETAINED_FACT_LIMIT + 1));
     assert_eq!(report.limit_facts(), RETAINED_FACT_LIMIT);
     assert_eq!(report.certified_shared_facts(), 0);
-    // Import entry4 + view8 + source setup1 + empty backing1 + empty slots1 + refs1.
-    // R=0 adds1 work without changing the full import/local fact refusal.
-    assert_eq!(report.producer_work(), 16);
+    // Import entry4 + view10 + source setup/row summary/backing/slots/refs.
+    assert_eq!(report.producer_work(), 19);
     let cloned = report.clone();
     assert_eq!(report, cloned);
     assert!(

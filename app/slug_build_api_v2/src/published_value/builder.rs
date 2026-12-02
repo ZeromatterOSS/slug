@@ -9,6 +9,7 @@ const SOURCE_REFERENCE_BYTES: usize =
 #[derive(Debug, Default)]
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
+    row_facts: retained_facts::DraftRows,
     edges: Vec<PublishedEdge>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
@@ -290,12 +291,8 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Limit("edges"));
         }
         self.charge_bytes(bytes)?;
-        let code = match &row {
-            PublishedNode::Function(f) => Some(&f.code),
-            PublishedNode::Code(c) => Some(c),
-            _ => None,
-        };
-        if let Some(code) = code {
+        let inspection = retained_facts::InspectedRow::inspect(&row);
+        if let Some(code) = inspection.code() {
             let identity = code.source.storage_identity();
             if !self.source_seen.contains_key(&identity) {
                 let prepared = self.prepared_source_audit(&code.source)?.is_some();
@@ -320,12 +317,14 @@ impl PublishedValueArenaBuilder {
         if matches!(&row, PublishedNode::Native(atom) if atom.has_feature_model()) {
             self.index_feature_atom(id)?;
         }
+        let facts = inspection.into_facts();
         self.index_file_backings(&row).inspect_err(|_| {
             self.failed_budget = true;
         })?;
         self.intern_row_names(&mut row, name_bytes).inspect_err(|_| {
             self.failed_budget = true;
         })?;
+        self.record_row_facts(id, facts)?;
         self.inline_edges += edges;
         self.rows[id.index()] = Some(row);
         Ok(())

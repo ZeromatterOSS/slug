@@ -4,24 +4,24 @@ use super::*;
 fn view_prepay_and_full_count_boundaries_poison_before_reads() {
     assert_eq!(
         std::mem::size_of::<CheckedDraft<'_>>(),
-        6 * std::mem::size_of::<usize>()
+        7 * std::mem::size_of::<usize>()
     );
     assert_eq!(
         std::mem::size_of::<Draft<'_>>(),
-        std::mem::size_of::<CheckedDraft<'_>>()
+        6 * std::mem::size_of::<usize>()
     );
-    let envelope = 3 * std::mem::size_of::<CheckedDraft<'_>>() + 8 * std::mem::size_of::<usize>();
-    for remaining in [8, 7] {
+    let envelope = 30 * std::mem::size_of::<usize>();
+    for remaining in [10, 9] {
         let mut work = NODE_LIMIT - remaining;
         let mut bytes = 0;
         let mut scratch = 0;
         let mut failed = false;
         let result = prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed);
-        assert_eq!(result.is_ok(), remaining == 8);
+        assert_eq!(result.is_ok(), remaining == 10);
         assert_eq!(work, NODE_LIMIT);
-        assert_eq!(bytes, if remaining == 8 { envelope } else { 0 });
+        assert_eq!(bytes, if remaining == 10 { envelope } else { 0 });
         assert_eq!(scratch, bytes);
-        assert_eq!(failed, remaining != 8);
+        assert_eq!(failed, remaining != 10);
     }
     for available in [envelope, envelope - 1] {
         let mut work = 0;
@@ -31,7 +31,7 @@ fn view_prepay_and_full_count_boundaries_poison_before_reads() {
         let mut failed = false;
         let result = prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed);
         assert_eq!(result.is_ok(), available == envelope);
-        assert_eq!(work, 8);
+        assert_eq!(work, 10);
         assert_eq!(
             bytes,
             if available == envelope {

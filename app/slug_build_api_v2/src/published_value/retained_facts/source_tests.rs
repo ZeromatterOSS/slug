@@ -73,6 +73,41 @@ fn canonical_local_sources_preserve_import_order_independence_and_prior_lifetime
 }
 
 #[test]
+fn deferred_sources_follow_reserved_row_order_across_bitmap_words() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    let first = builder.reserve().unwrap();
+    for _ in 0..128 {
+        let id = builder.reserve().unwrap();
+        builder
+            .set_node(id, PublishedNode::Cell { contents: None })
+            .unwrap();
+    }
+    let last = builder.reserve().unwrap();
+    let a = source(1);
+    let b = source(2);
+    let dependencies = builder.append_edges(&[]).unwrap();
+    for (id, source) in [(last, b.clone()), (first, a.clone())] {
+        builder
+            .set_node(
+                id,
+                PublishedNode::Code(PublishedCode {
+                    source,
+                    name: "code".into(),
+                    definition: crate::CallableDefinitionSpan { start: 0, end: 1 },
+                    dependencies,
+                    globals: Arc::from([]),
+                }),
+            )
+            .unwrap();
+    }
+    let raw = count(&builder.rows, &builder.edges).unwrap();
+    let slots = builder.slots.len();
+    let arena = seal(builder, 0);
+    assert_eq!(arena.sources(), &[a, b]);
+    assert_eq!(arena.0.local_shape.visits, raw - (slots - 1));
+}
+
+#[test]
 fn source_byte_forecast_includes_optional_mapping_id_in_every_identity_slot() {
     use crate::callable_graph::*;
     let plain = source(0);

@@ -3,11 +3,13 @@ use super::*;
 
 /// append_edges validates before copying and set_node validates before installing
 /// each immutable row. Rows/imports only grow, and imported arenas are immutable,
-/// so the exact checked edge indices remain valid.
+/// so the exact checked edge indices remain valid. The row facts are borrowed
+/// from the same builder as the rows that supplied them.
 pub(in crate::published_value) struct CheckedDraft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
     pub(super) edges: &'a [PublishedEdge],
     pub(super) imports: &'a [PublishedValueArena],
+    pub(super) row_facts: &'a retained_facts::DraftRows,
 }
 impl<'a> CheckedDraft<'a> {
     pub(in crate::published_value) fn rows(&self) -> &'a [Option<PublishedNode>] {
@@ -18,6 +20,9 @@ impl<'a> CheckedDraft<'a> {
     }
     pub(in crate::published_value) fn imports(&self) -> &'a [PublishedValueArena] {
         self.imports
+    }
+    pub(in crate::published_value::builder) fn row_facts(&self) -> &'a retained_facts::DraftRows {
+        self.row_facts
     }
 }
 

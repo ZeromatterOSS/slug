@@ -241,8 +241,9 @@ a scalar read and retains that full local count. Final owner and seal
 composition share exact mapping backings across retained source authorities,
 with a prepaid temporary table and lookup work. Complete Data equality, source
 references, import forecasts and the retained limit stay intact.
-Stored references use checked immutable lengths and a paid scalar read. Each
-checked depset successor or C++ variable local retains its record and edge.
+Checked installation accumulates fixed row counts, including native facts and
+inline edges. Seal reads those totals and visits deferred metadata in row order.
+Stored references still use checked immutable lengths and a paid scalar read.
 Seal validates draft slots and emits contiguous mapping spans in one pass
 when cheaper. Original root references and aliases stay exact.
 Ordinary value encounters use a borrow-scoped one-use admission, including an

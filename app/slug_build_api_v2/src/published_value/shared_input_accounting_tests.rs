@@ -462,9 +462,8 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
                 (NODE_LIMIT - 2, 4, NODE_LIMIT - 4, 3)
             );
             assert_eq!(report.certified_shared_facts(), NODE_LIMIT - 4);
-            // Entry10 + view8 + source setup1 + empty backing1 + empty slots1 + refs1.
-            // R=0 adds positive1; all S/I/local exact-F and F+1 assertions stay.
-            assert_eq!(report.producer_work(), 22);
+            // Entry10 + view10 + source setup/row summary/backing/slots/refs.
+            assert_eq!(report.producer_work(), 25);
             assert_eq!(
                 (
                     report.local_source_facts(),

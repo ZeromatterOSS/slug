@@ -168,9 +168,8 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
 #[test]
 fn raw_combined_visits_above_work_cap_seal_with_same_loan_and_full_canonical_cap() {
     let (middle, _) = owner(14_999); // C=30000, genuine immutable field storage
-    // View8 + source setup1 + checked empty backing1 + empty slots1 + owner refs1.
-    // R=0 slots add positive1 work; preserve the same W=N / W=N+1 boundary.
-    for (remaining, succeeds) in [(12, true), (11, false)] {
+    // View setup plus source setup, row summary, backing, slots and owners.
+    for (remaining, succeeds) in [(15, true), (14, false)] {
         let mut b = PublishedValueArenaBuilder::new();
         b.audit_owner_shape(&middle).unwrap();
         pad(&mut b, remaining);

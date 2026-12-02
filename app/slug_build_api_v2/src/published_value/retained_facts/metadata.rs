@@ -43,6 +43,15 @@ fn target_identity(
     Ok(())
 }
 
+pub(super) fn constructor_names(schema: &PublishedProviderSchema) -> &[compact_str::CompactString] {
+    match schema {
+        PublishedProviderSchema::Schemaless => &[],
+        PublishedProviderSchema::List(names)
+        | PublishedProviderSchema::Documented(names)
+        | PublishedProviderSchema::Initialized(names) => names,
+    }
+}
+
 pub(super) fn row<B: checked_backing::Backing>(
     row: &PublishedNode,
     draft: &Draft<'_>,
@@ -68,13 +77,7 @@ pub(super) fn row<B: checked_backing::Backing>(
         PublishedNode::Code(value) => code(value, draft, sources, meter)?,
         PublishedNode::ProviderConstructor(constructor) => {
             meter.record()?; // Complete ProviderId source label/export name.
-            let names = match &constructor.schema {
-                PublishedProviderSchema::Schemaless => &[][..],
-                PublishedProviderSchema::List(names)
-                | PublishedProviderSchema::Documented(names)
-                | PublishedProviderSchema::Initialized(names) => &**names,
-            };
-            meter.count_records(names)?;
+            meter.count_records(constructor_names(&constructor.schema))?;
             draft.optional_edge(constructor.init, meter)?;
         }
         PublishedNode::RawProviderConstructor { provider, .. } => draft.edge(*provider, meter)?,
