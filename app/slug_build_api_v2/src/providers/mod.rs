@@ -24,6 +24,7 @@ use crate::actions::ActionOutputKind;
 use crate::analysis_value::AnalysisArtifact;
 use crate::analysis_value::AnalysisDepset;
 use crate::analysis_value::AnalysisValue;
+use crate::analysis_value::AnalysisValueKind;
 use crate::analysis_value::AnalysisValueType;
 use crate::analysis_value::ProviderIdentity;
 use crate::analysis_value::ProviderOccurrence;
@@ -306,17 +307,35 @@ impl PartialEq for RunfilesSupport {
 
 impl Eq for RunfilesSupport {}
 
-#[derive(Debug, Clone, Eq, PartialEq, Allocative)]
+#[derive(Debug, Clone, Allocative)]
+enum FilesToRunExecutable {
+    Absent,
+    Owned(AnalysisArtifact),
+    // The private constructor proves the only direct leaf is an origin-free File.
+    Singleton,
+}
+
+#[derive(Debug, Clone, Allocative)]
 pub struct FilesToRunProvider {
     files: AnalysisDepset,
-    pub executable: Option<AnalysisArtifact>,
+    executable: FilesToRunExecutable,
     pub support: Option<Arc<RunfilesSupport>>,
 }
+
+impl PartialEq for FilesToRunProvider {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.executable() == other.executable()
+            && self.support == other.support
+    }
+}
+
+impl Eq for FilesToRunProvider {}
 
 impl FilesToRunProvider {
     pub(crate) fn shares_file_view(&self, other: &Self) -> bool {
         self.files.shares_node_with(&other.files)
-            && self.executable == other.executable
+            && self.executable() == other.executable()
             && match (&self.support, &other.support) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -327,13 +346,39 @@ impl FilesToRunProvider {
     pub fn empty() -> Self {
         Self {
             files: AnalysisDepset::empty(DepsetOrder::Default),
-            executable: None,
+            executable: FilesToRunExecutable::Absent,
             support: None,
         }
     }
 
     pub fn files(&self) -> &AnalysisDepset {
         &self.files
+    }
+
+    pub fn executable(&self) -> Option<&AnalysisArtifact> {
+        match &self.executable {
+            FilesToRunExecutable::Absent => None,
+            FilesToRunExecutable::Owned(artifact) => Some(artifact),
+            FilesToRunExecutable::Singleton => {
+                match self.executable_file().expect("singleton executable").kind() {
+                    AnalysisValueKind::Artifact(artifact) => Some(artifact),
+                    _ => unreachable!("singleton executable is a File"),
+                }
+            }
+        }
+    }
+
+    pub fn set_executable(&mut self, executable: Option<AnalysisArtifact>) {
+        self.executable =
+            executable.map_or(FilesToRunExecutable::Absent, FilesToRunExecutable::Owned);
+    }
+
+    /// Borrow the original File value when the executable uses the singleton store.
+    pub fn executable_file(&self) -> Option<&AnalysisValue> {
+        match self.executable {
+            FilesToRunExecutable::Singleton => self.files.singleton_value(),
+            _ => None,
+        }
     }
 
     pub fn runfiles_manifest(&self) -> Option<&AnalysisArtifact> {
@@ -354,10 +399,12 @@ impl FilesToRunProvider {
             [
                 (
                     "executable",
-                    self.executable
-                        .clone()
-                        .map(AnalysisValue::artifact)
-                        .unwrap_or_else(AnalysisValue::none),
+                    self.executable_file().cloned().unwrap_or_else(|| {
+                        self.executable()
+                            .cloned()
+                            .map(AnalysisValue::artifact)
+                            .unwrap_or_else(AnalysisValue::none)
+                    }),
                 ),
                 ("_files_to_run", AnalysisValue::depset(self.files.clone())),
                 (
@@ -398,9 +445,17 @@ impl FilesToRunProvider {
     }
 
     fn executable_without_support(files: AnalysisDepset, executable: AnalysisArtifact) -> Self {
+        let executable = if files.singleton_value().is_some_and(|value| {
+            value.original_origin().is_none()
+                && matches!(value.kind(), AnalysisValueKind::Artifact(file) if file == &executable)
+        }) {
+            FilesToRunExecutable::Singleton
+        } else {
+            FilesToRunExecutable::Owned(executable)
+        };
         Self {
             files,
-            executable: Some(executable),
+            executable,
             support: None,
         }
     }
@@ -408,20 +463,20 @@ impl FilesToRunProvider {
     pub fn single_executable_without_support(executable: AnalysisArtifact) -> Self {
         let files = AnalysisDepset::new(
             DepsetOrder::Default,
-            vec![AnalysisValue::artifact(executable.clone())],
+            vec![AnalysisValue::artifact(executable)],
             Vec::new(),
         )
         .expect("a singleton executable artifact depset is valid");
         Self {
             files,
-            executable: Some(executable),
+            executable: FilesToRunExecutable::Singleton,
             support: None,
         }
     }
 
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         self.files.publication_eq_with(&other.files, state)
-            && self.executable == other.executable
+            && self.executable() == other.executable()
             && match (&self.support, &other.support) {
                 (Some(left), Some(right)) => left.publication_eq_with(right, state),
                 (None, None) => true,
@@ -434,7 +489,7 @@ impl FilesToRunProvider {
         files_to_build: AnalysisDepset,
         support: Arc<RunfilesSupport>,
     ) -> Result<Self, ProviderError> {
-        let Some(executable) = &self.executable else {
+        let Some(executable) = self.executable() else {
             return Err(ProviderError::MissingExecutable);
         };
         if self.support.is_some() {
@@ -463,7 +518,7 @@ impl FilesToRunProvider {
         .expect("typed files, runfiles tree, and executable compose in stable order");
         Ok(Self {
             files,
-            executable: Some(executable.clone()),
+            executable: FilesToRunExecutable::Owned(executable.clone()),
             support: Some(support),
         })
     }
@@ -481,7 +536,7 @@ pub struct DefaultInfo {
 impl DefaultInfo {
     pub(crate) fn shares_file_view(&self, files: &FilesToRunProvider) -> bool {
         self.files.shares_node_with(files.files())
-            && self.executable == files.executable
+            && self.executable.as_ref() == files.executable()
             && self.files_to_run.shares_file_view(files)
             && self.default_runfiles.shares_canonical_empty()
             && self.data_runfiles.shares_canonical_empty()
@@ -492,7 +547,7 @@ impl DefaultInfo {
             files: files.files.clone(),
             default_runfiles: RetainedRunfiles::empty(),
             data_runfiles: RetainedRunfiles::empty(),
-            executable: files.executable.clone(),
+            executable: files.executable().cloned(),
             files_to_run: files.clone(),
         }
     }
@@ -683,7 +738,7 @@ impl<'a> DefaultInfoParts<'a> {
             files: files.files(),
             default_runfiles: empty,
             data_runfiles: empty,
-            executable: files.executable.as_ref(),
+            executable: files.executable(),
             files_to_run: files,
         }
     }

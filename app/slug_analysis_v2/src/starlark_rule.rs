@@ -2394,7 +2394,7 @@ pub(crate) fn evaluate_loaded_rule(
                     .iter()
                     .find(|dependency| dependency.attribute == schema.declaration_name())
                     .and_then(|dependency| dependency.executable.as_ref())
-                    .and_then(|provider| provider.executable.clone())
+                    .and_then(|provider| provider.executable().cloned())
                     .map(|artifact| {
                         module
                             .frozen_heap()

@@ -4059,7 +4059,7 @@ impl BuildCommandEvaluation {
             }
         };
         if executable.is_empty()
-            || default_info.files_to_run.executable.as_ref() != Some(executable_artifact)
+            || default_info.files_to_run.executable() != Some(executable_artifact)
         {
             return Err("run DefaultInfo executable relation is inconsistent");
         }

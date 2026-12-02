@@ -195,7 +195,7 @@ fn executable_default_info_uses_the_executable_for_implicit_files_and_runfiles()
         info.executable.as_ref().map(|value| value.path()),
         Some("pkg/tool".into())
     );
-    assert_eq!(info.files_to_run.executable, info.executable);
+    assert_eq!(info.files_to_run.executable(), info.executable.as_ref());
     assert!(info.files_to_run.support.is_none());
     assert_eq!(runfiles_paths(&info.default_runfiles), ["pkg/tool"]);
     assert_eq!(runfiles_paths(&info.data_runfiles), ["pkg/tool"]);
@@ -211,7 +211,7 @@ fn file_target_files_to_run_is_a_supportless_typed_singleton() {
     let info = DefaultInfo::from_file_target(artifact.clone());
 
     assert_eq!(info.executable, Some(artifact.clone()));
-    assert_eq!(info.files_to_run.executable, Some(artifact.clone()));
+    assert_eq!(info.files_to_run.executable(), Some(&artifact));
     assert!(info.files_to_run.support.is_none());
     assert_eq!(
         info.files_to_run.files().element_type(),

@@ -267,7 +267,7 @@ async fn spawn_aquery_files_to_run_and_named_group_keep_declared_owners() {
         tool.configured_target_key().unwrap().configuration()
     );
     let provider = &tool.providers().default_info().unwrap().files_to_run;
-    let executable = provider.executable.as_ref().unwrap().path().into_owned();
+    let executable = provider.executable().unwrap().path().into_owned();
     assert!(blocks[0].contains(&format!(
         "  Command Line: (exec {executable} \\\n    provider-arg)\n"
     )));

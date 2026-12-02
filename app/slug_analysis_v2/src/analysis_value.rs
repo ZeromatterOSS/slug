@@ -1032,11 +1032,22 @@ impl<'a> AnalysisValueMaterializer<'a> {
     }
 
     fn files_to_run(&self, value: &FilesToRunProvider) -> starlark::Result<FrozenValue> {
-        let executable = self.artifact_option(value.executable.as_ref())?;
+        let retained_file = value.executable_file();
+        let executable = if let Some(file) = retained_file {
+            // Reuse the native storage while keeping this Starlark wrapper
+            // separate from the depset's visible File occurrences.
+            self.project_simple(|| {
+                AnalysisArtifactValue::from_analysis_value(file)
+                    .expect("singleton executable retains an origin-free File")
+            })?
+        } else {
+            self.artifact_option(value.executable())?
+        };
         let runfiles_manifest = self.artifact_option(value.runfiles_manifest())?;
         let repo_mapping_manifest = self.artifact_option(value.repo_mapping_manifest())?;
-        if let (Some(budget), Some(AnalysisArtifact::Source(label))) =
-            (self.budget, value.executable.as_ref())
+        if retained_file.is_none()
+            && let (Some(budget), Some(AnalysisArtifact::Source(label))) =
+                (self.budget, value.executable())
         {
             for bytes in label.cloned_text_lengths() {
                 budget.charge(1, bytes)?;
@@ -2260,7 +2271,7 @@ mod tests {
         )
         .unwrap();
         let info = DefaultInfo::from_executable(executable.clone(), Some(files.clone())).unwrap();
-        assert_eq!(info.files_to_run.executable.as_ref(), Some(&executable));
+        assert_eq!(info.files_to_run.executable(), Some(&executable));
         let heap = FrozenHeap::new();
         let mut materializer = AnalysisValueMaterializer::new(&heap);
         let value = materializer

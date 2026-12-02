@@ -274,7 +274,7 @@ pub(crate) fn validate_configured_dependency(
         && result
             .providers()
             .default_info()
-            .and_then(|info| info.files_to_run.executable.as_ref())
+            .and_then(|info| info.files_to_run.executable())
             .is_none()
     {
         return Err(AnalysisError::message(format!(

@@ -497,7 +497,9 @@ pub(super) fn files_to_run(
     b.charge_visit()?;
     b.observe_depth(depth)?;
     files(b, f.files(), depth + 1)?;
-    if let Some(a) = &f.executable {
+    if f.executable_file().is_some() {
+        b.charge_visit()?; // The file store already retains the executable body.
+    } else if let Some(a) = f.executable() {
         artifact(b, a)?;
     }
     if let Some(s) = &f.support {

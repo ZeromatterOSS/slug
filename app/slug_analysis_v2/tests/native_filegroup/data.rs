@@ -33,7 +33,10 @@ async fn native_implicit_nested_data_sources_preserve_selection_macro_guards_and
                     default.executable.as_ref(),
                     default.file_artifacts().first()
                 );
-                assert_eq!(default.files_to_run.executable, default.executable);
+                assert_eq!(
+                    default.files_to_run.executable(),
+                    default.executable.as_ref()
+                );
                 assert_eq!(
                     paths(&default.default_runfiles.files),
                     source_paths(external, &["nested/data-only.txt"])
@@ -185,7 +188,10 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                             default.executable.as_ref(),
                             default.file_artifacts().first()
                         );
-                        assert_eq!(default.files_to_run.executable, default.executable);
+                        assert_eq!(
+                            default.files_to_run.executable(),
+                            default.executable.as_ref()
+                        );
                         let mut expected_default = vec!["c.txt"];
                         if include {
                             expected_default.push("b.txt");
@@ -287,7 +293,7 @@ async fn native_data_policies_preserve_files_order_alias_kinds_and_auxiliary_run
                     assert!(result.actions().is_empty());
                     assert!(default.files().is_empty());
                     assert!(default.executable.is_none());
-                    assert!(default.files_to_run.executable.is_none());
+                    assert!(default.files_to_run.executable().is_none());
                     assert_eq!(
                         paths(&default.default_runfiles.files),
                         source_paths(external, &expected)

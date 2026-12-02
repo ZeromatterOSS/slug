@@ -925,8 +925,7 @@ impl RetainedSpawnInvocation {
                     SpawnExecutable::Path(path) => path.as_str().len(),
                     SpawnExecutable::Artifact(artifact) => artifact.path().len(),
                     SpawnExecutable::FilesToRun(provider) => provider
-                        .executable
-                        .as_ref()
+                        .executable()
                         .expect("FilesToRun executable validated before retention")
                         .path()
                         .len(),
@@ -977,8 +976,7 @@ impl SpawnExecutable {
             Self::Path(path) => path.as_str().to_owned(),
             Self::Artifact(artifact) => artifact.path().into_owned(),
             Self::FilesToRun(provider) => provider
-                .executable
-                .as_ref()
+                .executable()
                 .expect("Spawn FilesToRun executable was validated before publication")
                 .path()
                 .into_owned(),

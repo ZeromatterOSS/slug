@@ -335,9 +335,10 @@ impl PublishedFileDefault {
         let files = self
             .files_in(arena)
             .ok_or(PublishedValueError::Invalid("file default view"))?;
-        Ok(match &files.executable {
+        Ok(match files.executable() {
             Some(crate::AnalysisArtifact::Source(label)) => {
-                2 * label.cloned_text_lengths().into_iter().sum::<usize>()
+                let copies = 1 + usize::from(files.executable_file().is_none());
+                copies * label.cloned_text_lengths().into_iter().sum::<usize>()
             }
             _ => 0,
         })

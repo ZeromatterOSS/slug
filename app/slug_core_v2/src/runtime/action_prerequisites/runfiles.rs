@@ -53,8 +53,7 @@ pub(super) fn validate_providers<'a>(
             return Err("FilesToRun support differs from its exact runfiles producer".into());
         }
         let executable = provider
-            .executable
-            .as_ref()
+            .executable()
             .ok_or_else(|| Arc::<str>::from("FilesToRun runfiles support has no executable"))?;
         let mut found = false;
         RetainedArtifactInputs::new(support.runfiles.files.clone())

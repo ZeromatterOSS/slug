@@ -11530,7 +11530,10 @@ predeclared = rule(implementation = _predeclared, attrs = {"out": attr.output()}
         implicit.executable.as_ref().map(|value| value.path()),
         Some(path("implicit").into())
     );
-    assert_eq!(implicit.files_to_run.executable, implicit.executable);
+    assert_eq!(
+        implicit.files_to_run.executable(),
+        implicit.executable.as_ref()
+    );
     assert!(implicit.files_to_run.support.is_some());
     let support = implicit.files_to_run.support.as_ref().unwrap();
     assert_eq!(support.tree.path(), path("implicit.runfiles"));

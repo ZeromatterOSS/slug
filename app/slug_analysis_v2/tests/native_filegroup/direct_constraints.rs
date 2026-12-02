@@ -41,7 +41,7 @@ fn assert_selected_source(result: &ConfiguredNodeResult, name: &str) {
     let default = info(result);
     assert_eq!(default.file_artifacts(), [expected.clone()]);
     assert_eq!(default.executable.as_ref(), Some(&expected));
-    assert_eq!(default.files_to_run.executable.as_ref(), Some(&expected));
+    assert_eq!(default.files_to_run.executable(), Some(&expected));
     assert_eq!(
         default.files_to_run.files().to_list(),
         [AnalysisValue::artifact(expected)]

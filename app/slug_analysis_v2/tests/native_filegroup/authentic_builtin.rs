@@ -180,10 +180,7 @@ async fn authentic_builtin_def_parser_forwards_linux_target_exec_and_refuses_win
         let default = info(&first);
         assert_eq!(default.file_artifacts(), [expected_file.clone()]);
         assert_eq!(default.executable.as_ref(), Some(&expected_file));
-        assert_eq!(
-            default.files_to_run.executable.as_ref(),
-            Some(&expected_file)
-        );
+        assert_eq!(default.files_to_run.executable(), Some(&expected_file));
         assert_eq!(
             default.files_to_run.files().to_list(),
             [AnalysisValue::artifact(expected_file.clone())]
@@ -274,10 +271,7 @@ async fn authentic_builtin_module_tool_filegroups_select_linux_executables() {
         let default = info(&result);
         assert_eq!(default.file_artifacts(), [expected_file.clone()]);
         assert_eq!(default.executable.as_ref(), Some(&expected_file));
-        assert_eq!(
-            default.files_to_run.executable.as_ref(),
-            Some(&expected_file)
-        );
+        assert_eq!(default.files_to_run.executable(), Some(&expected_file));
         assert_eq!(
             default.files_to_run.files().to_list(),
             [AnalysisValue::artifact(expected_file.clone())]

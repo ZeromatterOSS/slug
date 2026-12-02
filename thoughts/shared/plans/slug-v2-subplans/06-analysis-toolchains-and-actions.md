@@ -309,7 +309,9 @@ the native srcs-data-runfiles flag, and
 publishes singleton FilesToRun without RunfilesSupport or own actions. Empty
 InstrumentedFilesInfo uses the existing builtin occurrence owner and an empty-only
 native facade; hidden/validation groups use ordinary rule completion. Source and
-derived artifacts preserve their original owners. Bounded visibility honors public
+derived artifacts preserve their original owners. Singleton FilesToRun providers
+borrow the executable from their retained File leaf. Starlark keeps a separate
+wrapper over that same native storage. Bounded visibility honors public
 and ordinary same-package edges (or check_visibility=false); requested aliases own
 visibility, actual targets own testonly checks. Restricted/macro-nonpublic visibility,
 testonly prerequisites, package-group aliases and nonneutral unmodeled native

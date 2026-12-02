@@ -2312,7 +2312,7 @@ fn configured_executable_provider(
                 result.key().label()
             ))
         })?;
-    if provider.executable.is_none() {
+    if provider.executable().is_none() {
         return Err(AnalysisError::message(format!(
             "configured dependency {} did not retain an executable File",
             result.key().label()

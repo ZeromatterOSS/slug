@@ -146,7 +146,7 @@ async fn runfiles_aquery_real_support_fields_and_scopes() {
         .unwrap()
         .projection()
         .display_token();
-    let executable = provider.executable.as_ref().unwrap().path().into_owned();
+    let executable = provider.executable().unwrap().path().into_owned();
     let public_manifest = support.manifest.as_ref().unwrap().path().into_owned();
     let mapping = support
         .repo_mapping_manifest

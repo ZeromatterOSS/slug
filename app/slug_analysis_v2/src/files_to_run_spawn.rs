@@ -90,7 +90,7 @@ pub(crate) fn executable_artifact_provenance(
         .iter()
         .filter_map(|dependency| dependency.executable.clone())
     {
-        if let Some(executable) = provider.executable.clone() {
+        if let Some(executable) = provider.executable().cloned() {
             provenance.root.insert(executable, provider);
         }
     }
@@ -104,7 +104,7 @@ pub(crate) fn executable_artifact_provenance(
         ) else {
             continue;
         };
-        let Some(executable) = provider.executable.clone() else {
+        let Some(executable) = provider.executable().cloned() else {
             continue;
         };
         provenance
@@ -151,7 +151,7 @@ pub(crate) fn retained_invocation(
                     None => SpawnExecutable::Artifact(file.artifact().clone()),
                 }
             } else if let Some(provider) = starlark_files_to_run_provider(value) {
-                let Some(executable) = &provider.executable else {
+                let Some(executable) = provider.executable() else {
                     anyhow::bail!("ctx.actions.run FilesToRunProvider has no executable")
                 };
                 reject_directory_artifact(executable, "ctx.actions.run executable")?;

@@ -86,8 +86,10 @@ refusal. Rooted read buffers have their own frames so nonincremental O3 fits
 the worker's 256 KiB stack. Reconstructing typed file defaults from their
 published view clears the `serde_untagged` owner. Sharing the canonical empty
 runfiles body clears the 136,462-fact import refusal on both pinned O3 clocks.
-The next configured-rule certificate needs 7,875 raw facts and brings the
-adjusted closure to 136,087 against 131,072. `CrateInfo` comparison remains open.
+Borrowing singleton executables clears the nightly Rust toolchain certificate
+(7,875 raw facts) on the 54 s diagnostic clock. The next shared certificate
+refuses there. The 27 s lane reaches the Source work deadline, and
+`CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

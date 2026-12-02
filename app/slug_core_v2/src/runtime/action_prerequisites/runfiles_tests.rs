@@ -180,14 +180,14 @@ fn malformed_files_to_run_fails_the_whole_forest_in_every_occurrence() {
         .unwrap();
     mismatched.support = Some(Arc::new(changed));
     let mut missing_tree =
-        FilesToRunProvider::single_executable_without_support(provider.executable.clone().unwrap());
+        FilesToRunProvider::single_executable_without_support(provider.executable().unwrap().clone());
     missing_tree.support = provider.support.clone();
     let mut wrong_executable = provider.clone();
-    wrong_executable.executable = Some(artifact(
+    wrong_executable.set_executable(Some(artifact(
         &key("tool_owner", false),
         "exe",
         ActionOutputKind::File,
-    ));
+    )));
     for position in 0..3 {
         for (invalid, expected) in [
             (mismatched.clone(), "support differs"),

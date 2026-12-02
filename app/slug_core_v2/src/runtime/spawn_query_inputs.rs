@@ -25,12 +25,12 @@ pub(in crate::runtime) fn visit_declared_artifacts(
         provider: &FilesToRunProvider,
         visitor: &mut impl FnMut(&AnalysisArtifact),
     ) -> Result<(), Arc<str>> {
-        let mut has_executable = provider.executable.is_none();
+        let mut has_executable = provider.executable().is_none();
         let mut has_tree = provider.support.is_none();
         RetainedArtifactInputs::new(provider.files().clone())
             .map_err(error)?
             .visit(|artifact| {
-                has_executable |= provider.executable.as_ref() == Some(artifact);
+                has_executable |= provider.executable() == Some(artifact);
                 has_tree |= provider
                     .support
                     .as_ref()
@@ -43,7 +43,7 @@ pub(in crate::runtime) fn visit_declared_artifacts(
                 "FilesToRun files omit its executable or runfiles tree",
             ));
         }
-        if provider.support.is_some() && provider.executable.is_none() {
+        if provider.support.is_some() && provider.executable().is_none() {
             return Err(error("FilesToRun runfiles support has no executable"));
         }
         Ok(())
@@ -80,7 +80,7 @@ pub(in crate::runtime) fn visit_declared_artifacts(
         }
         RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(value)) => {
             provider(value, &mut visitor)?;
-            if value.executable.is_none() {
+            if value.executable().is_none() {
                 return Err(error("source staging requires a declared executable"));
             }
         }

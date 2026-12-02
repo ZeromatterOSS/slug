@@ -47,6 +47,39 @@ fn hidden_files(
 }
 
 #[test]
+fn singleton_executable_reuses_the_file_payload_and_keeps_logical_equality() {
+    let label = CanonicalLabel::parse("@@//pkg:file").unwrap();
+    let visits = super::super::super::native::label_visits(&label) as usize;
+    let artifact = AnalysisArtifact::Source(label);
+    let compact = FilesToRunProvider::single_executable_without_support(artifact.clone());
+    let leaf = compact.files().singleton_value().unwrap();
+    assert!(compact.executable_file().unwrap().shares_storage_with(leaf));
+    let occurrence = compact.to_occurrence();
+    assert!(
+        occurrence
+            .fields()
+            .get("executable")
+            .unwrap()
+            .shares_storage_with(leaf)
+    );
+
+    let mut explicit = compact.clone();
+    explicit.set_executable(Some(artifact));
+    assert_eq!(compact, explicit);
+    assert!(compact.publication_eq_with(
+        &explicit,
+        &mut crate::analysis_value::PublicationEqState::default()
+    ));
+    let audit = |value: &FilesToRunProvider| {
+        PublishedValueArenaBuilder::new()
+            .files_to_run_atom_borrowed(value)
+            .unwrap()
+            .retained_visits()
+    };
+    assert_eq!(audit(&explicit), audit(&compact) + visits);
+}
+
+#[test]
 fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file").unwrap());
     let default = DefaultInfo::from_file_target(artifact.clone());

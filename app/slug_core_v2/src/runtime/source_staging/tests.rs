@@ -7,7 +7,7 @@ fn resource_metadata_refuses_before_malformed_declared_inputs() {
     let (resource, calls) = resource_support::descriptor("unrelated.staging");
     let source = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:unobserved").unwrap());
     let mut malformed = FilesToRunProvider::empty();
-    malformed.executable = Some(source.clone());
+    malformed.set_executable(Some(source.clone()));
     for unused in [None, Some(source.clone())] {
         let ordinary = SpawnSpec::new(
             RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(source.clone())),
@@ -398,7 +398,7 @@ fn assert_unsupported_shapes(spawn: &SpawnSpec) {
     );
     assert!(declared_sources(&pruning).unwrap_err().contains("pruning"));
     let mut provider = FilesToRunProvider::empty();
-    provider.executable = Some(artifact.clone());
+    provider.set_executable(Some(artifact.clone()));
     provider.support = Some(Arc::new(RunfilesSupport {
         launch_environment: Default::default(),
         runfiles: RetainedRunfiles::empty(),

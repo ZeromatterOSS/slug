@@ -236,8 +236,8 @@ async fn native_singletons_nested_aliases_and_consumers_preserve_target_exec_fil
                     source_paths(external, &expected)
                 );
                 assert_eq!(
-                    info(&result).files_to_run.executable,
-                    info(&result).executable
+                    info(&result).files_to_run.executable(),
+                    info(&result).executable.as_ref()
                 );
                 assert!(info(&result).files_to_run.support.is_none());
                 let instrumented = result
