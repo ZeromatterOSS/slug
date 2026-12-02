@@ -63,10 +63,11 @@ and root-closure projection admission pass 724 focused O3 tests. A 25.34 s
 original-clock replay reaches the same 65,536-visit capture refusal in
 `CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
 A later dependency shares 1,238 exact File occurrences and 288 exact Targets
-with the draft. The whole-arena reuse prototype reaches an earlier
-`icu_properties` owner refusal at 132,609 retained facts. Reuse needs exact
-frozen provenance, cross-arena alias preservation and a narrower retained
-closure under the existing limits.
+with the draft. Whole-arena reuse in depset members with indexed imports
+clears the `icu_properties` refusal and reaches an earlier
+`icu_normalizer` import at 131,658 facts against 131,072. All 726 focused O3
+tests pass on the prototype. Reuse needs a narrower physical closure with
+exact frozen provenance and cross-arena alias preservation.
 Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
