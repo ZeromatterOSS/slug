@@ -6,7 +6,9 @@ pub(crate) mod project;
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
+use compact_str::CompactString;
 use slug_build_api_v2::published_value::PublishedOriginalBinding;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -141,28 +143,46 @@ pub(crate) fn runfiles_value(
     Some((value.value.retained(), value.value.occurrence()))
 }
 
+const FILES_TO_RUN_FIELDS: [&str; 3] = ["executable", "runfiles_manifest", "repo_mapping_manifest"];
+
 pub(crate) fn provider_header(
     value: starlark::values::Value<'_>,
 ) -> Option<(
     slug_build_api_v2::ProviderIdentity,
     usize,
     Option<&slug_build_api_v2::FilesToRunProvider>,
+    Option<&Arc<[CompactString]>>,
 )> {
+    static INSTRUMENTED_FIELDS: LazyLock<Arc<[CompactString]>> = LazyLock::new(|| {
+        Arc::from(super::empty_instrumented_files::FIELDS.map(CompactString::const_new))
+    });
+    static FILES_TO_RUN_NAMES: LazyLock<Arc<[CompactString]>> = LazyLock::new(|| {
+        let mut names = FILES_TO_RUN_FIELDS.map(CompactString::const_new);
+        names.sort_unstable();
+        Arc::from(names)
+    });
     if super::EmptyInstrumentedFiles::from_value(value).is_some() {
         return Some((
             slug_build_api_v2::ProviderIdentity::builtin("InstrumentedFilesInfo"),
             2,
             None,
+            Some(&INSTRUMENTED_FIELDS),
         ));
     }
     if let Some(value) = super::BuiltinProviderView::from_value(value) {
-        return Some((value.identity.clone(), value.fields.len(), None));
+        return Some((
+            value.identity.clone(),
+            value.fields.iter().len(),
+            None,
+            value.fields.published_names(),
+        ));
     }
     if let Some(value) = super::StarlarkFilesToRunProvider::from_value(value) {
         return Some((
             slug_build_api_v2::ProviderIdentity::builtin("FilesToRunProvider"),
             3,
             Some(&value.retained),
+            Some(&FILES_TO_RUN_NAMES),
         ));
     }
     None
@@ -176,17 +196,18 @@ pub(crate) fn visit_provider_fields<'v>(
         return Ok(true);
     }
     if let Some(value) = super::BuiltinProviderView::from_value(value) {
-        for (name, value) in &value.fields {
+        for (name, value) in value.fields.iter() {
             visitor(name, value.to_value())?;
         }
         return Ok(true);
     }
     if let Some(value) = super::StarlarkFilesToRunProvider::from_value(value) {
-        for (name, value) in [
-            ("executable", value.executable),
-            ("runfiles_manifest", value.runfiles_manifest),
-            ("repo_mapping_manifest", value.repo_mapping_manifest),
-        ] {
+        let values = [
+            value.executable,
+            value.runfiles_manifest,
+            value.repo_mapping_manifest,
+        ];
+        for (name, value) in FILES_TO_RUN_FIELDS.into_iter().zip(values) {
             visitor(name, value.to_value())?;
         }
         return Ok(true);

@@ -149,16 +149,18 @@ intrinsic V-O-S and aggregate V+I retain full counts for audit. Import admission
 owner completion and seal count exact source mappings, certified C++ feature
 models and sealed file-store bodies once across the closure. Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
-identically ordered field lists reuse their source allocations. Direct derived
-artifact rows share the exact configured owner label records and action output
-path. The strict root artifact audit admits fixed label fields together and
-carries their full retained counts. Starlark `File` keeps its native artifact
-handle through materialization and lowering. The first Source File row owns
-each exact native allocation. Later rows address it in one hop. Singleton
-file stores share the complete body and keep their successor records. The
-builder appends dense backing
-records during row installation. Local seals merge artifact records when the
-closure has imports or configured owners. Configured targets reconstruct
+identically ordered field lists reuse their source allocations. Native
+DefaultInfo and PlatformInfo store field handles inline. Fixed built-in
+views share canonical name tables while retaining their original field order.
+Direct derived artifact rows share the exact configured owner label records and
+action output path. The strict root artifact audit admits fixed label fields
+together and carries their full retained counts. Starlark `File` keeps its
+native artifact handle through materialization and lowering. The first Source
+File row owns each exact native allocation. Later rows address it in one hop.
+Singleton file stores share the complete body and keep their successor records.
+The builder appends dense backing records during row installation. Local seals
+merge artifact records when the closure has imports or configured owners.
+Configured targets reconstruct
 file-backed DefaultInfo from a provider view with the exact file node and
 support, the same executable and the canonical empty runfiles. Replay compares
 the native occurrences and complete provider view. Native DefaultInfo stores

@@ -125,11 +125,19 @@ mod tests {
         );
         let view = EmptyInstrumentedFiles::from_value(first.to_value()).unwrap();
         assert_eq!(view.dir_attr(), FIELDS);
-        let (identity, count, hidden) =
+        let (identity, count, hidden, shared_names) =
             crate::analysis_value::published::provider_header(first.to_value()).unwrap();
         assert!(identity.is_builtin("InstrumentedFilesInfo"));
         assert_eq!(count, 2);
         assert!(hidden.is_none());
+        assert_eq!(
+            shared_names
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            FIELDS
+        );
         let mut names = Vec::new();
         crate::analysis_value::published::visit_provider_fields(
             first.to_value(),

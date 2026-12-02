@@ -69,8 +69,9 @@ clear the 3,911-row seal. [Shared provider names](./slug-v2-subplans/wp1225-shar
 clear the previous import boundary. [Derived artifact backing reuse](./slug-v2-subplans/wp1225-derived-artifact-backings.json)
 reduces the next refusal to 131,836. [Shared source artifact backing](./slug-v2-subplans/wp1225-source-artifact-backings.json)
 clears that gate. Exact source File sharing admits the `toml_edit` owner at
-130,384 facts. The current O3 run reaches the 65,536 producer visit cap while
-publishing a nested depset. `CrateInfo` parity remains open.
+130,384 facts. Fixed built-in provider layouts share names and pass 645 focused
+O3 tests. The pinned run still reaches the 65,536 producer visit cap, with
+`CrateInfo` parity open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

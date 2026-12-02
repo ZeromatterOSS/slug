@@ -113,8 +113,10 @@ The original O3 run refuses producer work at 26.89 s. The O3 census (27.10 s
 with the diagnostic deadline) attributes all 65,536 visits to `toml_edit`
 provider capture after 8,907 rows and 8,098 edges with no imports. Record
 encounters account for 12,031, name-table comparisons and memo work for
-10,094, and the two depset traversal sites for 5,104. Share fixed provider
-field layouts before reworking the depset traversal. `CrateInfo` remains open.
+10,094, and the two depset traversal sites for 5,104. Fixed built-in views
+now share ordered names and store DefaultInfo and PlatformInfo fields inline.
+All 645 focused O3 tests pass. The 27-second pinned retry still refuses
+producer visits at 27.07 s. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

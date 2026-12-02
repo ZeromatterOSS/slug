@@ -65,6 +65,6 @@ pub(super) fn provider_header(
         ));
     }
     crate::analysis_value::published::provider_header(value)
-        .map(|(id, len, hidden)| (id, len, false, hidden, None))
+        .map(|(id, len, hidden, names)| (id, len, false, hidden, names))
 }
 pub(super) use crate::analysis_value::published::visit_original_provider_fields as visit_provider_fields;

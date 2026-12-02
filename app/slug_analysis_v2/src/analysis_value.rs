@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -56,6 +58,7 @@ use slug_loading_v2::provider::configured_target_provider_identity;
 use slug_loading_v2::provider::starlark_label;
 use slug_loading_v2::provider::starlark_user_provider_fields;
 use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+use starlark::__macro_refs::Either;
 use starlark::any::ProvidesStaticType;
 use starlark::collections::StarlarkHasher;
 use starlark::environment::Methods;
@@ -173,7 +176,88 @@ use empty_instrumented_files::EmptyInstrumentedFiles;
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 struct BuiltinProviderView {
     identity: ProviderIdentity,
-    fields: SmallMap<CompactString, FrozenValue>,
+    fields: BuiltinProviderFields,
+}
+
+const MAX_FIXED_PROVIDER_FIELDS: usize = 4;
+
+#[derive(Debug, Allocative)]
+enum BuiltinProviderFields {
+    Fixed {
+        #[allocative(skip)]
+        layout: &'static BuiltinFieldLayout,
+        values: [FrozenValue; MAX_FIXED_PROVIDER_FIELDS],
+    },
+    Named(SmallMap<CompactString, FrozenValue>),
+}
+
+#[derive(Debug)]
+struct BuiltinFieldLayout {
+    names: &'static [CompactString],
+    published_names: OnceLock<Arc<[CompactString]>>,
+}
+
+impl BuiltinFieldLayout {
+    const fn new(names: &'static [CompactString]) -> Self {
+        assert!(names.len() <= MAX_FIXED_PROVIDER_FIELDS);
+        Self {
+            names,
+            published_names: OnceLock::new(),
+        }
+    }
+
+    fn published_names(&self) -> &Arc<[CompactString]> {
+        self.published_names.get_or_init(|| {
+            let mut names = self.names.to_vec();
+            names.sort_unstable();
+            names.into()
+        })
+    }
+}
+
+static DEFAULT_INFO_FIELDS: BuiltinFieldLayout = {
+    static NAMES: [CompactString; 4] = [
+        CompactString::const_new("files"),
+        CompactString::const_new("default_runfiles"),
+        CompactString::const_new("data_runfiles"),
+        CompactString::const_new("files_to_run"),
+    ];
+    BuiltinFieldLayout::new(&NAMES)
+};
+static PLATFORM_INFO_FIELDS: BuiltinFieldLayout = {
+    static NAMES: [CompactString; 3] = [
+        CompactString::const_new("label"),
+        CompactString::const_new("constraints"),
+        CompactString::const_new("exec_properties"),
+    ];
+    BuiltinFieldLayout::new(&NAMES)
+};
+
+impl BuiltinProviderFields {
+    fn iter(&self) -> impl ExactSizeIterator<Item = (&CompactString, &FrozenValue)> {
+        match self {
+            Self::Fixed { layout, values } => {
+                Either::Left(layout.names.iter().zip(&values[..layout.names.len()]))
+            }
+            Self::Named(fields) => Either::Right(fields.iter()),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&FrozenValue> {
+        match self {
+            Self::Fixed { .. } => self
+                .iter()
+                .find_map(|(key, value)| (key.as_str() == name).then_some(value)),
+            Self::Named(fields) => fields.get(name),
+        }
+    }
+
+    fn published_names(&self) -> Option<&Arc<[CompactString]>> {
+        match self {
+            Self::Fixed { layout, .. } => Some(layout.published_names()),
+            Self::Named(_) => None,
+        }
+    }
 }
 
 impl BuiltinProviderView {
@@ -204,10 +288,11 @@ impl<'v> StarlarkValue<'v> for BuiltinProviderView {
         let Some(other) = Self::from_value(other) else {
             return Ok(false);
         };
-        if self.identity != other.identity || self.fields.len() != other.fields.len() {
+        if self.identity != other.identity || self.fields.iter().len() != other.fields.iter().len()
+        {
             return Ok(false);
         }
-        for (name, value) in &self.fields {
+        for (name, value) in self.fields.iter() {
             let Some(other) = other.fields.get(name) else {
                 return Ok(false);
             };
@@ -229,8 +314,20 @@ impl<'v> StarlarkValue<'v> for BuiltinProviderView {
         budget: &ExecutionBudget,
     ) -> starlark::Result<Option<Value<'v>>> {
         budget.charge_text_work(name.len())?;
+        let BuiltinProviderFields::Named(fields) = &self.fields else {
+            for (candidate, value) in self.fields.iter() {
+                budget.charge(1, 0)?;
+                if candidate.len() == name.len() {
+                    budget.charge_text_work(candidate.len())?;
+                    if candidate.as_str() == name {
+                        return Ok(Some(value.to_value()));
+                    }
+                }
+            }
+            return Ok(None);
+        };
         let name = Hashed::new(name);
-        self.fields
+        fields
             .get_hashed_bounded(
                 name.hash(),
                 |candidate| {
@@ -249,8 +346,8 @@ impl<'v> StarlarkValue<'v> for BuiltinProviderView {
     fn dir_attr(&self) -> Vec<String> {
         let mut fields = self
             .fields
-            .keys()
-            .map(ToString::to_string)
+            .iter()
+            .map(|(name, _)| name.to_string())
             .collect::<Vec<_>>();
         fields.sort();
         fields
@@ -553,7 +650,7 @@ impl AnalysisConfiguredTargetValue {
                 continue;
             }
             if let Some(default) = BuiltinProviderView::from_value(value.to_value()) {
-                for (name, value) in &default.fields {
+                for (name, value) in default.fields.iter() {
                     budget.charge(1, 0)?;
                     if name.as_str() == "files" {
                         return Ok(Some(value.to_value()));
@@ -845,7 +942,10 @@ impl<'a> AnalysisValueMaterializer<'a> {
             )
             .map_err(|error| projection_map_error(budget, error))?;
             let identity = self.project_provider_identity(occurrence.identity())?;
-            return self.project_simple(|| BuiltinProviderView { identity, fields });
+            return self.project_simple(|| BuiltinProviderView {
+                identity,
+                fields: BuiltinProviderFields::Named(fields),
+            });
         }
         if occurrence.identity().is_builtin("InstrumentedFilesInfo") {
             EmptyInstrumentedFiles::validate(occurrence).map_err(projection_error)?;
@@ -870,7 +970,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             } else {
                 self.heap.alloc(BuiltinProviderView {
                     identity: occurrence.identity().clone(),
-                    fields: fields.into_iter().collect(),
+                    fields: BuiltinProviderFields::Named(fields.into_iter().collect()),
                 })
             },
         )
@@ -1099,16 +1199,15 @@ impl<'a> AnalysisValueMaterializer<'a> {
                     ),
                 });
             }
-            ProviderValue::DefaultInfo(info) => self.project_fixed_fields(
-                ["files", "default_runfiles", "data_runfiles", "files_to_run"],
-                |state, name| match name {
+            ProviderValue::DefaultInfo(info) => {
+                self.project_fixed_fields(&DEFAULT_INFO_FIELDS, |state, name| match name {
                     "files" => state.project_depset(info.files()),
                     "default_runfiles" => state.project_runfiles(info.default_runfiles(), None),
                     "data_runfiles" => state.project_runfiles(info.data_runfiles(), None),
                     "files_to_run" => state.files_to_run(info.files_to_run()),
                     _ => unreachable!("fixed DefaultInfo field table"),
-                },
-            )?,
+                })?
+            }
             ProviderValue::OutputGroupInfo(info) => return self.project_output_group_info(info),
             ProviderValue::PackageSpecificationInfo(info) => {
                 return Ok(crate::package_specification::alloc_with_budget(
@@ -1143,39 +1242,33 @@ impl<'a> AnalysisValueMaterializer<'a> {
                 });
             }
             ProviderValue::FilesToRunProvider(info) => return self.files_to_run(info),
-            ProviderValue::PlatformInfo(info) => self.project_fixed_fields(
-                ["label", "constraints", "exec_properties"],
-                |state, name| match name {
+            ProviderValue::PlatformInfo(info) => {
+                self.project_fixed_fields(&PLATFORM_INFO_FIELDS, |state, name| match name {
                     "label" => Ok(state.project_string(&info.label)?.to_frozen_value()),
                     "constraints" => state.string_map(&info.constraints),
                     "exec_properties" => state.string_map(&info.exec_properties),
                     _ => unreachable!("fixed PlatformInfo field table"),
-                },
-            )?,
+                })?
+            }
             ProviderValue::Occurrence(_) => unreachable!("occurrences use the shared classes"),
         };
         let identity = self.project_provider_identity(identity)?;
         self.project_simple(|| BuiltinProviderView { identity, fields })
     }
 
-    fn project_fixed_fields<const N: usize>(
+    fn project_fixed_fields(
         &mut self,
-        names: [&'static str; N],
+        layout: &'static BuiltinFieldLayout,
         mut project: impl FnMut(&mut Self, &str) -> starlark::Result<FrozenValue>,
-    ) -> starlark::Result<SmallMap<CompactString, FrozenValue>> {
-        let budget = self.budget;
-        let rows = names.into_iter().map(|name| {
-            let value = project(self, name)?;
-            Ok((Hashed::new(CompactString::const_new(name)), value))
-        });
-        if let Some(budget) = budget {
-            SmallMap::try_from_unique_hashed_fallible_rows(N, rows, |work, bytes| {
-                Ok::<_, starlark::Error>(budget.charge(work, bytes)?)
-            })
-            .map_err(|error| projection_map_error(budget, error))
-        } else {
-            rows.collect()
+    ) -> starlark::Result<BuiltinProviderFields> {
+        let mut values = [FrozenValue::new_none(); MAX_FIXED_PROVIDER_FIELDS];
+        for (name, value) in layout.names.iter().zip(&mut values[..layout.names.len()]) {
+            if let Some(budget) = self.budget {
+                budget.charge(1, 0)?;
+            }
+            *value = project(self, name.as_str())?;
         }
+        Ok(BuiltinProviderFields::Fixed { layout, values })
     }
 
     fn target(&mut self, target: &ConfiguredTargetValue) -> Result<FrozenValue, String> {
