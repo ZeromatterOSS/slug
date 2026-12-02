@@ -60,11 +60,13 @@ and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
 owner retention from 138,110 to 128,943, within the 131,072 limit. All 721
 selected O3 tests pass. The original-clock replay admits that owner in the
-25.34 s run and stops during rule capture at 65,536 producer visits.
-A target-only diagnostic reaches 98,304 visits without sealing, with 21,584
-rows, 30,948 record encounters and 7,075 source artifact rows. Capture must
-preserve the exact source and provider occurrences within the original limits.
-Full `CrateInfo` and artifact short-path comparison remain open.
+25.34 s run and stops during rule capture at 65,536 producer visits. The next
+25.32 s trace locates the refusal inside the returned 24-field `CrateInfo`,
+before action preparation. Of 14,513 draft rows, 4,771 are source File rows
+with 1,298 distinct labels and exact anchors. A target-only diagnostic
+reaches 98,304 visits and 21,584 rows without sealing. Capture must preserve
+the exact File and provider occurrences within the original limits. Full
+`CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
