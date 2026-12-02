@@ -127,6 +127,14 @@ impl NativeCertificate {
             ordinary_depth,
         }
     }
+
+    pub(super) fn visits(self) -> usize {
+        self.visits as usize
+    }
+
+    pub(super) fn ordinary_depth(self) -> usize {
+        self.ordinary_depth
+    }
 }
 #[derive(Debug, Clone, Allocative)]
 pub struct PurePublishedAtom(pub(super) AnalysisValue, pub(super) NativeCertificate);
@@ -203,8 +211,30 @@ pub enum PublishedNode {
     FileTarget(PublishedFileTarget),
     Depset(PublishedDepset),
     CcVariables(PublishedCcVariables),
+    SourceArtifact(PublishedSourceArtifact),
     Leaf(PublishedLeaf),
     Native(PurePublishedAtom),
+}
+
+#[derive(Debug, Clone, Allocative)]
+pub struct PublishedSourceArtifact(pub(super) SourceArtifactStorage);
+
+#[derive(Debug, Clone, Allocative)]
+pub(super) enum SourceArtifactStorage {
+    Anchor {
+        value: AnalysisValue,
+        body_facts: u8,
+    },
+    Local(PublishedNodeId),
+}
+
+impl PublishedSourceArtifact {
+    pub(super) fn body_facts(&self) -> usize {
+        match self.0 {
+            SourceArtifactStorage::Anchor { body_facts, .. } => body_facts as usize,
+            SourceArtifactStorage::Local(_) => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Allocative)]

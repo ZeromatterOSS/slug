@@ -106,8 +106,10 @@ Of 57,668 raw native facts, source artifacts account for 23,465, singleton
 file views 12,716, canonical-empty runfiles 4,624 and strings 3,924. Existing
 row-backing credits remove 23,726 facts across the closure. Inline leaf rows
 remove 8,598 more. The original O3 query reaches 139,696 at 25.96 s.
-`CrateInfo` parity remains open. Examine shared source-label storage and inline
-source artifact rows against the remaining 8,624 facts.
+The source census finds 4,693 rows for 601 exact payloads, including 544
+also held by singleton file stores. First-owning rows share those payloads
+and preserve each original. The original O3 run now reports a producer visit
+refusal at 26.89 s. Attribute its site and target before retrying `CrateInfo`.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

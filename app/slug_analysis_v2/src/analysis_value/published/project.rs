@@ -47,6 +47,9 @@ impl Projector {
                 )
             }
             PublishedNode::Native(value) => value.value().clone(),
+            PublishedNode::SourceArtifact(id) => {
+                original.arena().source_artifact(id).map_err(err)?.clone()
+            }
             PublishedNode::Leaf(leaf) => {
                 self.budget.charge(leaf.projection_bytes())?;
                 leaf.project()

@@ -65,11 +65,21 @@ impl RowBacking {
         }
     }
 
+    pub(super) fn source_artifact(value: &AnalysisValue) -> Option<Self> {
+        let (key, label) = value.source_artifact_backing()?;
+        // One AnalysisValue body owns both the artifact and its label. A
+        // graph row or a file-store successor pays its own reference to it.
+        Some(Self::new(
+            key,
+            RowBackingKind::SourceArtifact,
+            source_artifact_visits(label),
+        ))
+    }
+
     pub(super) fn artifact(
         value: &AnalysisValue,
     ) -> Result<[Option<Self>; 2], PublishedValueError> {
         use super::super::native::configured_key_label_visits;
-        use super::super::native::label_visits;
 
         match value.kind() {
             AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok([
@@ -84,22 +94,20 @@ impl RowBacking {
                     1,
                 )),
             ]),
-            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
-                let (key, label) = value
-                    .source_artifact_backing()
-                    .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
-                Ok([
-                    Some(Self::new(
-                        key,
-                        RowBackingKind::SourceArtifact,
-                        label_visits(label),
-                    )),
-                    None,
-                ])
-            }
+            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => Ok([
+                Some(
+                    Self::source_artifact(value)
+                        .ok_or(PublishedValueError::Invalid("source artifact backing"))?,
+                ),
+                None,
+            ]),
             _ => Ok([None, None]),
         }
     }
+}
+
+pub(super) fn source_artifact_visits(label: &slug_identity_v2::CanonicalLabel) -> u32 {
+    2 + super::super::native::label_visits(label)
 }
 
 impl PublishedValueArenaBuilder {
@@ -108,6 +116,24 @@ impl PublishedValueArenaBuilder {
         row: &PublishedNode,
     ) -> Result<(), PublishedValueError> {
         match row {
+            PublishedNode::SourceArtifact(file) => match &file.0 {
+                SourceArtifactStorage::Anchor { value, .. } => {
+                    self.charge_visit()?;
+                    let backing = RowBacking::source_artifact(value)
+                        .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
+                    self.index_row_backing(backing)?;
+                }
+                SourceArtifactStorage::Local(id) => {
+                    if !matches!(
+                        self.node(*id)?,
+                        PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                            SourceArtifactStorage::Anchor { .. }
+                        ))
+                    ) {
+                        return Err(PublishedValueError::Invalid("source artifact anchor"));
+                    }
+                }
+            },
             PublishedNode::Native(atom) => match atom.value().kind() {
                 AnalysisValueKind::Depset(files) => {
                     self.index_file_store(FileStore::Files(files))?
@@ -211,7 +237,7 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
+    pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
         let RowBacking { key, body } = row;
         let RowBackingBody { kind, visits } = body;
         let local = &mut self.local_row_backings;

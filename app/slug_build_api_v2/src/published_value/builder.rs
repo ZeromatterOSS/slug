@@ -10,6 +10,7 @@ const SOURCE_REFERENCE_BYTES: usize =
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
     row_facts: retained_facts::DraftRows,
+    source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     edges: Vec<PublishedEdge>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
@@ -748,6 +749,7 @@ impl PublishedValueArenaBuilder {
         drop(self.source_preparations);
         drop(self.name_tables);
         drop(self.owner_file_stores);
+        drop(self.source_artifact_rows);
         Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
             shape: complete_shape,
             local_shape: intrinsic_shape,
@@ -851,6 +853,9 @@ pub use edge_refusal::PublicationEdgeRefusal;
 #[path = "source_preparation.rs"]
 mod source_preparation;
 pub use source_preparation::PublicationSourcePreparation;
+
+#[path = "source_artifacts.rs"]
+mod source_artifacts;
 
 #[path = "builder/checked_draft.rs"]
 pub(in crate::published_value) mod checked_draft;

@@ -45,6 +45,11 @@ impl<'a> InspectedRow<'a> {
             | PublishedNode::FileTarget(_)
             | PublishedNode::CcVariables(_) => return Self::Deferred(None),
             PublishedNode::Native(atom) => RowFacts::new(1, Some(atom.retained_visits()), 0),
+            PublishedNode::SourceArtifact(file) => RowFacts {
+                retained: 1 + file.body_facts(),
+                native: file.body_facts(),
+                bytes: 0,
+            },
             PublishedNode::Provider(provider) => RowFacts::new(
                 2 + provider.names.len(),
                 provider

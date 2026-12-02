@@ -37,6 +37,15 @@ pub(super) fn first<'a>(
                         candidate.consider(model, visits);
                     }
                 }
+                PublishedNode::SourceArtifact(file) if file.body_facts() != 0 => {
+                    cursor.certificate()?;
+                    out.record(
+                        PublicationNativeChannel::Atom,
+                        PublicationNativeRootFamily::LabelArtifact,
+                        file.body_facts(),
+                        &mut local,
+                    )?;
+                }
                 PublishedNode::Provider(provider) => {
                     if let Some(files) = &provider.files_to_run {
                         cursor.certificate()?;

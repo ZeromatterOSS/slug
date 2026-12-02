@@ -162,6 +162,20 @@ fn row(
         (PublishedNode::Native(a), PublishedNode::Native(b)) => {
             a.value().publication_eq_with(b.value(), state)
         }
+        (PublishedNode::SourceArtifact(a), PublishedNode::SourceArtifact(b)) => l
+            .arena()
+            .source_artifact(a)
+            .ok()
+            .zip(r.arena().source_artifact(b).ok())
+            .is_some_and(|(a, b)| a.publication_eq_with(b, state)),
+        (PublishedNode::SourceArtifact(a), PublishedNode::Native(b)) => l
+            .arena()
+            .source_artifact(a)
+            .is_ok_and(|a| a.publication_eq_with(b.value(), state)),
+        (PublishedNode::Native(a), PublishedNode::SourceArtifact(b)) => r
+            .arena()
+            .source_artifact(b)
+            .is_ok_and(|b| a.value().publication_eq_with(b, state)),
         (PublishedNode::Leaf(a), PublishedNode::Leaf(b)) => a.publication_eq(b, state),
         (PublishedNode::Leaf(a), PublishedNode::Native(b)) => a.native_eq(b.value(), state, true),
         (PublishedNode::Native(a), PublishedNode::Leaf(b)) => b.native_eq(a.value(), state, false),

@@ -23,6 +23,7 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
         PublishedNode::Depset(_) => AnalysisValueType::Depset,
         PublishedNode::CcVariables(_) => AnalysisValueType::CcToolchainVariables,
         PublishedNode::Native(atom) => atom.value().value_type(),
+        PublishedNode::SourceArtifact(_) => AnalysisValueType::Artifact,
         PublishedNode::Leaf(leaf) => leaf.value_type(),
         PublishedNode::Code(_) | PublishedNode::Cell { .. } => AnalysisValueType::Function,
     }
@@ -325,6 +326,11 @@ pub(crate) fn validate_value(
         (_, PublishedNode::Native(atom)) if native_projection_matches(value, atom.value()) => {
             Ok(())
         }
+        (_, PublishedNode::SourceArtifact(id))
+            if value == origin.arena().source_artifact(id)? =>
+        {
+            Ok(())
+        }
         (_, PublishedNode::Leaf(leaf)) if leaf.projected_matches(value) => Ok(()),
         (AnalysisValueKind::List(a), PublishedNode::List(r))
         | (AnalysisValueKind::Tuple(a), PublishedNode::Tuple(r)) => children(a, origin, *r),
@@ -440,6 +446,11 @@ pub(super) fn child(
         if native_projection_matches(value, atom.value()) {
             return Ok(());
         }
+    }
+    if let PublishedNode::SourceArtifact(id) = expected.node()
+        && value == expected.arena().source_artifact(id)?
+    {
+        return Ok(());
     }
     if let PublishedNode::Leaf(leaf) = expected.node()
         && leaf.projected_matches(value)

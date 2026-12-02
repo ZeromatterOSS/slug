@@ -186,7 +186,8 @@ mod tests {
         use crate::DepsetOrder;
 
         let label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:source").unwrap();
-        let label_visits = super::super::super::native::label_visits(&label) as usize;
+        let source_visits =
+            super::super::row_backing_accounting::source_artifact_visits(&label) as usize;
         let file = AnalysisValue::artifact(AnalysisArtifact::Source(label));
         let mut draft = PublishedValueArenaBuilder::new();
         for _ in 0..2 {
@@ -215,7 +216,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            root.retained_shape().visits + label_visits,
+            root.retained_shape().visits + source_visits,
             root.intrinsic_shape().visits + 1
         );
     }
@@ -272,7 +273,8 @@ mod tests {
 
         let file = shared.singleton_value().unwrap();
         let (_, label) = file.source_artifact_backing().unwrap();
-        let label_visits = super::super::super::native::label_visits(label) as usize;
+        let source_visits =
+            super::super::row_backing_accounting::source_artifact_visits(label) as usize;
         let install = |draft: &mut PublishedValueArenaBuilder, atom| {
             let id = draft.reserve().unwrap();
             draft.set_node(id, PublishedNode::Native(atom)).unwrap();
@@ -299,7 +301,7 @@ mod tests {
             }
             assert_eq!(
                 consumer.checked_cached_visits(),
-                Some(raw - visits - label_visits)
+                Some(raw - visits - source_visits)
             );
         }
 
@@ -309,7 +311,7 @@ mod tests {
         install(&mut draft, atom);
         let local = finish(draft).unwrap();
         assert_eq!(
-            local.shape().visits + label_visits,
+            local.shape().visits + source_visits,
             first.intrinsic_shape().visits + local.0.local_shape.visits
         );
     }

@@ -150,6 +150,10 @@ pub(super) fn row<B: checked_backing::Backing>(
         }
         PublishedNode::Native(native) => meter.native(native.retained_visits())?,
         PublishedNode::Leaf(_) => {}
+        PublishedNode::SourceArtifact(file) => {
+            meter.add(file.body_facts())?;
+            meter.native += file.body_facts();
+        }
     }
     Ok(())
 }

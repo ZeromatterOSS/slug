@@ -184,6 +184,24 @@ impl PublishedValueArena {
             .get(node.index())
             .ok_or(PublishedValueError::Invalid("node"))
     }
+    pub fn source_artifact<'a>(
+        &'a self,
+        record: &'a PublishedSourceArtifact,
+    ) -> Result<&'a crate::AnalysisValue, PublishedValueError> {
+        let storage = match &record.0 {
+            SourceArtifactStorage::Local(id) => match self.node(*id)? {
+                PublishedNode::SourceArtifact(anchor) => &anchor.0,
+                _ => return Err(PublishedValueError::Invalid("source artifact anchor")),
+            },
+            storage => storage,
+        };
+        match storage {
+            SourceArtifactStorage::Anchor { value, .. } => Ok(value),
+            SourceArtifactStorage::Local(_) => {
+                Err(PublishedValueError::Invalid("source artifact anchor"))
+            }
+        }
+    }
     /// Rows of this arena in the producer's reservation order.
     pub fn local_nodes(&self) -> impl ExactSizeIterator<Item = (PublishedNodeId, &PublishedNode)> {
         self.0

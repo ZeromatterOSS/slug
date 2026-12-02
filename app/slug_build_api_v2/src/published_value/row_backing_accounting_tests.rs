@@ -391,7 +391,7 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
 }
 
 #[test]
-fn source_artifact_labels_share_the_actual_backing_across_seals_and_imports() {
+fn source_artifacts_share_the_complete_backing_across_seals_and_imports() {
     let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
     let retained = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
     let separate = AnalysisValue::artifact(AnalysisArtifact::Source(label));
@@ -410,22 +410,96 @@ fn source_artifact_labels_share_the_actual_backing_across_seals_and_imports() {
     };
     let first = seal(&[&retained, &retained]);
     let second = seal(&[&retained, &separate]);
-    assert_eq!(first.shape().visits + 3, first.0.local_shape.visits);
+    assert_eq!(first.shape().visits + 5, first.0.local_shape.visits);
     assert_eq!(second.shape().visits, second.0.local_shape.visits);
     for (a, b) in [(&first, &second), (&second, &first)] {
         let mut importer = PublishedValueArenaBuilder::new();
         importer.import(a.clone()).unwrap();
         importer.import(b.clone()).unwrap();
         let raw = a.0.local_shape.visits + b.0.local_shape.visits;
-        assert_eq!(importer.cached_import_visits(), Some(raw - 6));
+        assert_eq!(importer.cached_import_visits(), Some(raw - 10));
         install(&mut importer, &retained);
         let combined = finish(importer).unwrap();
         assert_eq!(combined.shape().nodes, 5);
         assert_eq!(
             combined.shape().visits,
-            raw + combined.0.local_shape.visits - 9
+            raw + combined.0.local_shape.visits - 15
         );
     }
+}
+
+#[test]
+fn indexed_source_artifacts_reuse_only_exact_backings_and_keep_row_identity() {
+    let make = || {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@//pkg:source").unwrap(),
+        ))
+    };
+    let shared = make();
+    let separate = make();
+    let mut builder = PublishedValueArenaBuilder::new();
+    let install = |builder: &mut PublishedValueArenaBuilder, value: &AnalysisValue| {
+        let id = builder.reserve().unwrap();
+        builder.set_source_artifact(id, value).unwrap();
+        builder
+            .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+            .unwrap();
+        id
+    };
+    let first = install(&mut builder, &shared);
+    let repeated = install(&mut builder, &shared);
+    let distinct = install(&mut builder, &separate);
+    let source = finish(builder).unwrap();
+    let PublishedNode::SourceArtifact(backing) = source.node(repeated).unwrap() else {
+        panic!("source artifact index");
+    };
+    assert!(matches!(backing.0, SourceArtifactStorage::Local(id) if id == first));
+    for (id, original) in [(first, &shared), (distinct, &separate)] {
+        assert!(matches!(source.node(id).unwrap(),
+            PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor { value, .. }))
+                if value.shares_storage_with(original)));
+    }
+    assert!(
+        source
+            .source_artifact(backing)
+            .unwrap()
+            .shares_storage_with(&shared)
+    );
+    assert!(
+        !source
+            .value(first)
+            .unwrap()
+            .same_original(&source.value(repeated).unwrap())
+    );
+    assert!(
+        source
+            .value(first)
+            .unwrap()
+            .publication_eq(&source.value(repeated).unwrap())
+    );
+    let mut legacy = PublishedValueArenaBuilder::new();
+    let atom = legacy.native_atom_borrowed(&shared).unwrap();
+    let old = row(&mut legacy, PublishedNode::Native(atom));
+    let legacy = finish(legacy).unwrap();
+    assert!(
+        legacy
+            .value(old)
+            .unwrap()
+            .publication_eq(&source.value(first).unwrap())
+    );
+    assert!(
+        source
+            .value(first)
+            .unwrap()
+            .publication_eq(&legacy.value(old).unwrap())
+    );
+    let mut foreign = PublishedValueArenaBuilder::new();
+    let id = foreign.reserve().unwrap();
+    assert!(
+        foreign
+            .set_node(id, PublishedNode::SourceArtifact(backing.clone()))
+            .is_err()
+    );
 }
 
 #[test]
@@ -436,7 +510,7 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
     use crate::AnalysisDepsetOccurrence;
 
     let label = CanonicalLabel::parse("@@//pkg:tool").unwrap();
-    let label_visits = super::super::super::native::label_visits(&label) as usize;
+    let source_visits = source_artifact_visits(&label) as usize;
     let files = FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(
         label.clone(),
     ));
@@ -446,14 +520,14 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
     let mut a = PublishedValueArenaBuilder::new();
     let hidden = a.files_to_run_atom_borrowed(&files).unwrap();
     let body = files.files().file_body_visits() as usize;
-    assert!(body > label_visits);
+    assert!(body > source_visits);
     hidden_files(&mut a, hidden.clone());
     hidden_files(&mut a, hidden);
     let visible = a.native_atom_borrowed(file).unwrap();
     row(&mut a, PublishedNode::Native(visible));
     let a = finish(a).unwrap();
     assert_eq!(
-        a.shape().visits + body + label_visits,
+        a.shape().visits + body + source_visits,
         a.0.local_shape.visits
     );
 
@@ -490,7 +564,7 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
         let raw = a.0.local_shape.visits + b.0.local_shape.visits;
         assert_eq!(
             importer.cached_import_visits(),
-            Some(raw - body - graph_body - 2 * label_visits)
+            Some(raw - body - graph_body - 2 * source_visits)
         );
     }
 }
