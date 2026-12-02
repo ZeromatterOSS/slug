@@ -110,9 +110,7 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
     for raw in [Arc::from([]), wide, spare] {
         assert_eq!(
             std::mem::size_of::<MappingPair>(),
-            std::mem::size_of::<Raw>()
-                + std::mem::size_of::<SharedPublicationInput>()
-                + 2 * std::mem::size_of::<usize>()
+            std::mem::size_of::<Arc<Body>>()
         );
         let mut precursor = Budget::default();
         let mut prepared = Prepared::new(raw.len(), &mut precursor).unwrap();
@@ -135,6 +133,11 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
         }
         drop(prepared);
         let pair = complete_copy_pair(&raw);
+        let raw_guards = Arc::strong_count(&raw);
+        let reused = pair.clone();
+        assert!(Arc::ptr_eq(&pair.0, &reused.0));
+        assert_eq!(Arc::strong_count(&raw), raw_guards);
+        drop(reused);
         let foreign: Raw = raw.iter().cloned().collect::<Vec<_>>().into();
         let foreign_pair = complete_copy_pair(&foreign);
         assert!(!Arc::ptr_eq(&raw, &foreign));

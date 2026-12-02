@@ -8,9 +8,9 @@ impl Bank<'_> {
         work.charge(4, std::mem::size_of::<PublicationShape>())?;
         let records = self
             .used
-            // Two extra intrinsic scalar facts and four two-scalar transfers
-            // per COPY cache: completion/clone, Option, flatten and final Arc.
-            .checked_mul(22)
+            // Two COPY scalar facts and their one transfer into a newly
+            // completed body. The bank and child arrays move only guards.
+            .checked_mul(16)
             .and_then(|n| {
                 self.entries
                     .len()
@@ -96,7 +96,7 @@ impl Bank<'_> {
         let children = self
             .uses
             .into_iter()
-            .map(|p| completed[p].as_ref().expect("used mapping").input().clone())
+            .map(|p| completed[p].as_ref().expect("used mapping").input())
             .collect::<Vec<_>>();
         let pairs = completed.into_iter().flatten().collect::<Vec<_>>();
         Ok((pairs.into(), children))

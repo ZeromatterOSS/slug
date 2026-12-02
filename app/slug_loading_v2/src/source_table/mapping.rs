@@ -6,10 +6,12 @@ use slug_identity_v2::CanonicalRepoName;
 
 use super::*;
 pub(crate) type Raw = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
+const HEADER_VISITS: usize = 6;
 #[derive(Debug, Allocative)]
 pub(super) struct Body {
     raw: Raw,
     shape: PublicationShape,
+    copy: CopyVolume,
 }
 impl ImmutablePublicationInput for Body {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -26,20 +28,16 @@ struct CopyVolume {
     bytes: usize,
 }
 #[derive(Debug, Clone, Allocative)]
-pub(crate) struct MappingPair {
-    raw: Raw,
-    input: SharedPublicationInput,
-    copy: CopyVolume,
-}
+pub(crate) struct MappingPair(Arc<Body>);
 impl MappingPair {
     pub(super) fn pointer(&self) -> usize {
-        Arc::as_ptr(&self.raw) as *const () as usize
+        Arc::as_ptr(&self.0.raw) as *const () as usize
     }
     pub(super) fn shape(&self) -> PublicationShape {
-        self.input.retained_shape()
+        self.0.shape
     }
-    pub(super) fn input(&self) -> &SharedPublicationInput {
-        &self.input
+    fn input(&self) -> SharedPublicationInput {
+        SharedPublicationInput::new(self.0.clone())
     }
 }
 /// No owning payload copy is made before the surrounding joint preflight.
@@ -54,8 +52,7 @@ impl Prepared {
             8,
             std::mem::size_of::<Self>() + std::mem::size_of::<MappingPair>() + header_bytes(),
         )?;
-        // Two scalar initializations; both temporary and retained Pair layouts
-        // are also covered by the original size_of-based envelope above.
+        // Initialize the two scalar COPY counters in the producer draft.
         work.charge(2, std::mem::size_of::<CopyVolume>())?;
         let backing = std::alloc::Layout::array::<(ApparentRepoName, CanonicalRepoName)>(count)
             .map_err(|_| "mapping backing overflow")?
@@ -65,7 +62,7 @@ impl Prepared {
             .charge_storage(DepsetStorageCharge {
                 nodes: 0,
                 edges: 2,
-                visits: 4,
+                visits: HEADER_VISITS,
                 bytes: header_bytes()
                     .checked_add(backing)
                     .ok_or("mapping header overflow")?,
@@ -143,15 +140,11 @@ impl Prepared {
         if self.copy.records != raw.len() {
             return Err("incomplete mapping COPY volume".into());
         }
-        let body = Arc::new(Body {
+        Ok(MappingPair(Arc::new(Body {
             raw: raw.clone(),
             shape,
-        });
-        Ok(MappingPair {
-            raw: raw.clone(),
-            input: SharedPublicationInput::new(body),
             copy: self.copy,
-        })
+        })))
     }
 }
 pub(super) const fn header_bytes() -> usize {

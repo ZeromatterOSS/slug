@@ -87,11 +87,11 @@ the worker's 256 KiB stack. Reconstructing typed file defaults from their
 published view clears the `serde_untagged` owner. Sharing the canonical empty
 runfiles body clears the 136,462-fact import refusal on both pinned O3 clocks.
 Borrowing singleton executables clears the nightly Rust toolchain certificate
-on the 54 s diagnostic clock. A 657-fact Loading source table still reaches
-131,704 facts against 131,072 at 36.10 s. Exact repository-mapping allocation
-reuse across Loading, callable sources and runfiles left that total unchanged.
-The O3 27 s lane reaches the Source work deadline at 27.36 s, after locked
-generation at 12.63 s. `CrateInfo` comparison remains open.
+on the 54 s diagnostic clock. The three Loading source tables share 51–57
+exact provenance rows per pair. Moving copy-volume counts into shared mapping
+bodies reduces cached admission from 131,704 to 131,385 against 131,072.
+Both O3 lanes reach that refusal at 26.55 s on the 27 s clock and 26.70 s
+on the diagnostic clock. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

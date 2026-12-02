@@ -91,7 +91,7 @@ impl<'a> Bank<'a> {
         let key = Arc::as_ptr(raw) as *const () as usize;
         Ok(match self.index.get(&key) {
             Some(position) => match &self.entries[*position].0 {
-                Entry::Inherited(pair) => Some((pair.copy.records, pair.copy.bytes)),
+                Entry::Inherited(pair) => Some((pair.0.copy.records, pair.0.copy.bytes)),
                 Entry::New { .. } => None,
             },
             None => None,
@@ -172,12 +172,10 @@ impl<'a> Bank<'a> {
             .checked_mul(std::mem::size_of::<MappingPair>())
             .and_then(|n| n.checked_add(2 * std::mem::size_of::<usize>()))
             .ok_or("mapping bank storage")?;
-        shape.visits = self
-            .used
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(1))
-            .ok_or("mapping bank facts")?;
-        shape.edges = self.used.checked_mul(2).ok_or("mapping bank edges")?;
+        // The bank stores one typed guard per distinct body. Ordered child
+        // declarations carry their own separate per-row references.
+        shape.visits = self.used.checked_add(1).ok_or("mapping bank facts")?;
+        shape.edges = self.used;
         Ok(shape)
     }
     pub(in crate::source_table) fn metadata_storage(&self) -> Result<PublicationShape, String> {
@@ -191,7 +189,11 @@ impl<'a> Bank<'a> {
         shape.visits = shape
             .visits
             .checked_add(child.visits)
-            .and_then(|e| self.used.checked_mul(4).and_then(|n| e.checked_add(n)))
+            .and_then(|e| {
+                self.used
+                    .checked_mul(HEADER_VISITS)
+                    .and_then(|n| e.checked_add(n))
+            })
             .ok_or("mapping metadata visits")?;
         shape.bytes = shape
             .bytes

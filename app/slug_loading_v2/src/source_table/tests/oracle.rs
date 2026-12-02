@@ -24,7 +24,7 @@ pub(super) fn mapping(raw: &mapping::Raw) -> PublicationShape {
     PublicationShape {
         nodes: 0,
         edges: 2 + 3 * raw.len(),
-        visits: 4 + 2 * raw.len(),
+        visits: 6 + 2 * raw.len(),
         bytes,
         depth: 4,
     }
@@ -75,9 +75,9 @@ pub(super) fn shapes(raw: &Rows) -> (PublicationShape, PublicationShape, Publica
         + 2 * size_of::<usize>()
         + raw.len() * size_of::<SharedPublicationInput>()
         + 2 * size_of::<usize>();
-    intrinsic.edges += 2 * count + raw.len();
-    // Raw/guard handles plus the two newly retained COPY scalar fields.
-    intrinsic.visits += 4 * count + 1 + raw.len() + 1;
+    intrinsic.edges += count + raw.len();
+    // One bank guard per distinct body and one declaration per row.
+    intrinsic.visits += count + 1 + raw.len() + 1;
     let mut full = intrinsic;
     for (_, p) in &**raw {
         add(&mut full, mapping(&p.identity.repository_mapping));

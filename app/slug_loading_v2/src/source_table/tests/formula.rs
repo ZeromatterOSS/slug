@@ -46,9 +46,9 @@ fn full_certificate_matches_independent_typed_fields_and_actual_raw_order() {
         .iter()
         .map(|(_, p)| p.identity.repository_mapping.len())
         .sum::<usize>();
-    // Per unique pair: init2 + positive scalar facts2 + scalar transfers8.
+    // Per unique body: init2 + positive scalar facts2 + one scalar-pair transfer.
     // First-entry preparation adds4 per mapping; the raw general path is full.
-    assert_eq!(work.records, 45 + 42 * rows + 34 + 14 * mappings);
+    assert_eq!(work.records, 45 + 42 * rows + 28 + 14 * mappings);
 }
 #[test]
 fn quota_exact_and_plus_one_refuse_before_any_new_guard_clone() {
