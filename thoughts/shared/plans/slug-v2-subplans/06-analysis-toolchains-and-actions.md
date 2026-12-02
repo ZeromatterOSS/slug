@@ -159,6 +159,10 @@ memo drops before owner construction. Distinct arrays retain their full cost.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.
+Configured-owner audits reuse closed artifact, symlink and filename store
+proofs by exact allocation. Each reference pays one visit and rechecks depth.
+The complete first audit covers hidden rows. Imported leaves follow their
+original arena route. Strict native certificates keep their complete audits.
 Incoming and attribute transitions share a source table body only when its
 exact descriptor is already declared by the rule. Their local references and
 the complete forecasts for other descriptors remain paid.

@@ -49,6 +49,7 @@ pub struct PublishedValueArenaBuilder {
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
     retained_backings: backing_accounting::RetainedBackings,
+    owner_file_stores: owner_file_stores::OwnerFileStores,
     feature_models: feature_proof::FeatureModelAudits,
     source_preparations: source_preparation::SourcePreparations,
 }
@@ -661,6 +662,9 @@ mod shared_input_accounting;
 
 #[path = "backing_accounting.rs"]
 mod backing_accounting;
+
+#[path = "owner_file_stores.rs"]
+pub(super) mod owner_file_stores;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

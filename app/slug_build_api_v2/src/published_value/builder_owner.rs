@@ -63,7 +63,7 @@ impl PublishedValueArenaBuilder {
     pub fn owner_draft_shape(&self) -> PublicationShape {
         let mut shape = self.intrinsic_shape();
         shape.visits -= self.closure_walk_visits;
-        shape.bytes -= self.retained_backings.scratch_bytes;
+        shape.bytes -= self.retained_backings.scratch_bytes + self.owner_file_stores.scratch_bytes;
         shape
     }
 

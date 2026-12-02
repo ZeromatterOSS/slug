@@ -1,0 +1,34 @@
+{
+  "base": "a4d86dbbc",
+  "prior": "wp1225-syn-owner-attribution.json",
+  "reference": "wp1225-pinned-configured-frontier.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "profile": "Locked nightly-2025-09-14 release O3, Stage 16, one DICE worker, original native caps and 3 seconds of cleanup in both runs.",
+  "checks": {"Build API": 318, "Analysis": 215, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "layout": "A configured owner audits each identical closed file store once. Each later reference pays its visit and checks depth. Complete strict native certificates and import charges retain their previous accounting.",
+  "syn_visits_before_after": {
+    "default_info": [9982, 5808],
+    "dependency_audit": [14976, 10758],
+    "intrinsic": [29072, 24854],
+    "configured_runfiles": [5652, 5652],
+    "prior_owner": [16697, 14729],
+    "raw_import": [110214, 110214],
+    "complete": [146985, 140799],
+    "limit": 131072
+  },
+  "work_clock_27": {
+    "terminal": "SourceService(WorkDeadline)",
+    "adopted_of_76": 64,
+    "stdout": [809, "ba09df6e5eb048e4e92c0b5ad14447c40c7f890d81354ef898ea9845cf4d4af5"],
+    "stderr": [7731, "a2e1dd338afe345bc107ee680f928689213bf94670cb69a9458285d3b2d0ff1d"]
+  },
+  "diagnostic_clock_54": {
+    "terminal": "Retained publication refusal for @@rules_rust++i2+rrc__syn-2.0.98//:syn",
+    "adopted_of_76": 76,
+    "stdout": [809, "81a512ee1486fd5fba2b676d62aa650dcecace1fb29f6e09d78c1ef823e9e940"],
+    "stderr": [9156, "67db5de3b1355278bcabc942e24a5890d9b398915c94f707193eb74f653abae2"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-file-stores.ESPhy8"
+}

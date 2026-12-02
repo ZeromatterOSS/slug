@@ -1216,6 +1216,10 @@ impl AnalysisDepset {
         self.0.shares_store_with(&other.0)
     }
 
+    pub(crate) fn storage_identity(&self) -> usize {
+        self.0.node_key().0
+    }
+
     pub(crate) fn visit_storage_bounded<'a, E>(
         &'a self,
         mut visitor: impl FnMut(crate::DepsetStorageEvent<'a, AnalysisValue, ()>) -> Result<(), E>,
