@@ -70,13 +70,14 @@ tests pass on the prototype. A sealed edge census finds early `CrateInfo`
 roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
 use more than 97% of their arena rows. Split independently retained native
 descriptors while preserving exact frozen provenance and cross-arena aliases.
-The packed partition prototype finds 9,141 shared rows of 10,191 at
-`icu_normalizer`. It preserves local backing ties and original row order.
-The checked containment traversal reproduces the standalone partitions on
-14 sampled arenas. At `icu_normalizer` it reduces planning from 124,837 to
-92,467 work units. Assembly already spends 50,340 before sealing. Carry
-ownership through capture and place rows during the admitted storage move.
-Full `CrateInfo` and artifact short-path comparison remain open.
+At `icu_normalizer`, 9,632 of 10,191 rows serve multiple providers.
+Capture-time backing ties and the checked containment traversal match standalone
+partitions on 14 arenas. Planning falls from 92,467 to 40,785 work units.
+Assembly rises from 50,340 to 53,513. Four per-row initialization and placement
+passes account for 40,764 planning units. Reuse reservation and the checked row
+move for these passes. All 729 focused O3 tests passed. The original-clock
+replay reaches the `cargo_util_schemas` visit limit in 25.38 s. Full `CrateInfo`
+and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
