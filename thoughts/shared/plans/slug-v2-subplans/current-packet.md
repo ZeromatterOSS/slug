@@ -60,6 +60,12 @@ backing bytes separately bounded. The latest original-clock replay stops on
 O3 tests pass. In 25.22 s the provider census counts 9,203 rows and 238 distinct
 identity descriptors summed across 44 imported arenas. Full `CrateInfo` and
 artifact short-path comparison remain open.
+Typed source anchors derive the certificate from the immutable label. All
+358 selected O3 tests pass for that change in isolation. The pinned replay
+reproduces 138,110 retained facts in 25.27 s on the original clock.
+The pending provider layout instead reaches the `cargo_util_schemas` capture
+producer limit. Its 25.34 s O3 trace records 13,699 rows and 19,030 record
+encounters at 65,536 visits, including 4,621 source artifact rows.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

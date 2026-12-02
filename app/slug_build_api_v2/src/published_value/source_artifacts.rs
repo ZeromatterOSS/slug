@@ -68,11 +68,11 @@ impl PublishedValueArenaBuilder {
                 )),
             );
         }
-        let certificate = self.native_root_certificate(value)?;
+        // This backing is a closed, origin-free source leaf. Its row holds the
+        // body count directly, and the typed label specifies every text edge.
+        self.charge_bytes(size_of::<AnalysisValue>())?;
+        super::super::native::charge_label_storage(self, label)?;
         let facts = source_artifact_visits(label);
-        if certificate.visits() != facts as usize || certificate.ordinary_depth() != 0 {
-            return Err(PublishedValueError::Invalid("source artifact certificate"));
-        }
         self.charge_visit()?;
         let index = &self.source_artifact_rows;
         if index.len() == index.capacity() {
