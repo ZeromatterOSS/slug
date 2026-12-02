@@ -76,6 +76,8 @@ proofs. The extended query clears `proc_macro2` and stops at `syn` publication.
 at `syn`'s collector input from 115 to 12. [Shared file-store audits][owner-file-stores]
 reduce `syn`'s retained visits from 146,985 to 140,799. The 131,072 limit
 still blocks the extended diagnostic, and the original run reaches its deadline.
+The import census isolates 7,699 repeated file-store facts across 483 provider
+certificates. Whole-root proofs cover the same repeats as per-store traversal.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

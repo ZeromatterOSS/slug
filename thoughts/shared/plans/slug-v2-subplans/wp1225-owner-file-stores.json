@@ -30,5 +30,23 @@
     "stderr": [9156, "67db5de3b1355278bcabc942e24a5890d9b398915c94f707193eb74f653abae2"]
   },
   "capture_limit_bytes_per_stream": 16384,
-  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-file-stores.ESPhy8"
+  "raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/owner-file-stores.ESPhy8",
+  "imported_file_census": {
+    "base": "bf4fa907b",
+    "clock": 54,
+    "hidden_files_to_run": {"certificates": 241, "visits": 3615},
+    "target_file_providers": {"certificates": 242, "visits": 12328},
+    "draft_visits_within_each_arena": 9188,
+    "draft_visits_across_arenas": 8244,
+    "physical_stores": 133,
+    "physical_store_visits": 11856,
+    "repeated_visits_by_whole_root_and_by_physical_store": 7699,
+    "gap_after_this_credit_alone": 2028,
+    "strict_reaudit_visits": 15943,
+    "observation": "Scratch re-audits use the existing certificate payloads and preserve wrapper and reference visits. Both runs stopped at the same production admission predicate. This is an attribution of the failure.",
+    "raw_root_audit": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/import-file-stores.XGdoSH",
+    "root_audit_stderr": [9224, "6a3c20d0e07de7a4502f50e3e3576adcace6e60ef9978376c1fba50599258e92"],
+    "raw_physical_audit": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/import-file-parts.plngn7",
+    "physical_audit_stderr": [9284, "7e321738ad0010a61a091a88f9011bfa3a399abac2c2c72e2a296c09df352e41"]
+  }
 }
