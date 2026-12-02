@@ -59,8 +59,8 @@ from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
 and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
 owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing,
-root-closure projection and separate frozen-root binding pass 725 focused O3
-tests. A 25.31 s original-clock replay reaches the 65,536-visit refusal in
+compact containment validation and separate frozen-root binding pass 726
+focused O3 tests. A 25.38 s original-clock replay reaches the 65,536-visit refusal in
 `CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
 A later dependency shares 1,238 exact File occurrences and 288 exact Targets
 with the draft. Whole-arena reuse in depset members with indexed imports

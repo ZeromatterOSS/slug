@@ -261,6 +261,7 @@ fn parameter_bytes(p: &[PublishedParameter]) -> usize {
     })
 }
 pub(super) fn validate_complete(
+    layout: ProjectionLayout,
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
@@ -285,7 +286,8 @@ pub(super) fn validate_complete(
             }
         }
     }
-    depth::validate(rows, edges, depset_inputs, imports)
+    let adjacency = depth::adjacency(layout, rows, edges, depset_inputs, imports)?;
+    depth::validate(rows, &adjacency, imports)
 }
 
 pub(crate) fn validate_value(
@@ -525,4 +527,5 @@ use projection_children::validate_variables;
 
 #[path = "projection_depth.rs"]
 mod depth;
-pub(super) use depth::draft_scratch_bytes as depth_scratch_bytes;
+pub(super) use depth::ProjectionLayout;
+pub(super) use depth::draft_layout as draft_depth_layout;

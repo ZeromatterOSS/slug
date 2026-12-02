@@ -868,9 +868,9 @@ impl PublishedValueArenaBuilder {
     ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
         // Precharge every simultaneously retained validator array before any
         // allocation, in the same ledger as canonical sources/final seal arrays.
-        let scratch =
-            projection::depth_scratch_bytes(&self.rows, &self.edges, &self.depset_inputs)?;
-        self.producer_scratch().charge_bytes(scratch)?;
+        let depth = projection::draft_depth_layout(&self.rows, &self.edges, &self.depset_inputs)?;
+        self.producer_scratch()
+            .charge_bytes(depth.scratch_bytes()?)?;
         // Inspect the borrowed, fully assembled draft before any final row/edge
         // conversion. Loan only producer work; cached owner facts remain paid
         // on the separate retained dimension. This consumes the builder on Err.
@@ -929,8 +929,13 @@ impl PublishedValueArenaBuilder {
             .into_iter()
             .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
             .collect::<Result<Box<[_]>, _>>()?;
-        let (intrinsic_depth, complete_depth) =
-            projection::validate_complete(&rows, &self.edges, &self.depset_inputs, &self.imports)?;
+        let (intrinsic_depth, complete_depth) = projection::validate_complete(
+            depth,
+            &rows,
+            &self.edges,
+            &self.depset_inputs,
+            &self.imports,
+        )?;
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
         complete_shape.depth = complete_shape.depth.max(complete_depth);
         // Host maps dropped at producer finish, and validators above returned

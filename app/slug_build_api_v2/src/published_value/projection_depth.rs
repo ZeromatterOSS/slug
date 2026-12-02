@@ -1,11 +1,6 @@
 //! Iterative native containment heights, distinct from typed depset depth.
 use super::*;
 
-#[derive(Clone, Copy)]
-struct WeightedEdge {
-    edge: PublishedEdge,
-    weight: usize,
-}
 struct Frame {
     node: usize,
     next: usize,
@@ -18,11 +13,11 @@ struct Frame {
 
 /// All four arrays coexist with the seal's canonical source scratch and final
 /// row arrays. The builder charges this conservative upper bound before seal.
-pub(super) fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
-    let adjacency = references.checked_mul(std::mem::size_of::<WeightedEdge>())?;
+fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
+    let adjacency = references.checked_mul(std::mem::size_of::<PublishedDepsetInput>())?;
     let offsets = rows
         .checked_add(1)?
-        .checked_mul(std::mem::size_of::<usize>())?;
+        .checked_mul(std::mem::size_of::<u32>())?;
     let colors = rows.checked_mul(std::mem::size_of::<(u16, u16)>())?;
     let frames = rows.checked_mul(std::mem::size_of::<Frame>())?;
     adjacency
@@ -31,20 +26,47 @@ pub(super) fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
         .checked_add(frames)?
         .checked_add(4 * std::mem::size_of::<Vec<usize>>())
 }
-pub(in crate::published_value) fn draft_scratch_bytes(
+/// The exact number of expanded containment references, counted before
+/// allocating the validator. A stored range can be used by more than one row.
+pub(in crate::published_value) struct ProjectionLayout {
+    rows: usize,
+    references: usize,
+}
+
+impl ProjectionLayout {
+    pub(in crate::published_value) fn scratch_bytes(&self) -> Result<usize, PublishedValueError> {
+        scratch_bytes(self.rows, self.references)
+            .ok_or(PublishedValueError::Limit("projection scratch"))
+    }
+}
+
+pub(in crate::published_value) fn draft_layout(
     rows: &[Option<PublishedNode>],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
-) -> Result<usize, PublishedValueError> {
+) -> Result<ProjectionLayout, PublishedValueError> {
+    count_layout(
+        rows.iter().map(|row| {
+            row.as_ref()
+                .ok_or(PublishedValueError::Invalid("incomplete row"))
+        }),
+        edges,
+        depset_inputs,
+    )
+}
+
+fn count_layout<'a>(
+    rows: impl ExactSizeIterator<Item = Result<&'a PublishedNode, PublishedValueError>>,
+    edges: &[PublishedEdge],
+    depset_inputs: &[u64],
+) -> Result<ProjectionLayout, PublishedValueError> {
     // Several rows may reuse one stored range. Count actual containment
     // references before allocating expanded adjacency, rather than assuming
     // that the stored-edge array bounds its multiplicity.
+    let count = rows.len();
     let mut references = 0usize;
     for row in rows {
-        let row = row
-            .as_ref()
-            .ok_or(PublishedValueError::Invalid("incomplete row"))?;
-        visit_edges(row, edges, depset_inputs, true, |_| {
+        visit_edges(row?, edges, depset_inputs, true, |_| {
             references = references
                 .checked_add(1)
                 .filter(|n| *n <= EDGE_LIMIT)
@@ -52,7 +74,10 @@ pub(in crate::published_value) fn draft_scratch_bytes(
             Ok(())
         })?;
     }
-    scratch_bytes(rows.len(), references).ok_or(PublishedValueError::Limit("projection scratch"))
+    Ok(ProjectionLayout {
+        rows: count,
+        references,
+    })
 }
 fn resolve<'a>(
     edge: PublishedEdge,
@@ -75,7 +100,7 @@ fn weighted_edges(
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
-    mut visit: impl FnMut(WeightedEdge) -> Result<(), PublishedValueError>,
+    mut visit: impl FnMut(PublishedDepsetInput) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
     if let PublishedNode::Depset(depset) = row {
         if depset.depth > crate::depset::MAX_DEPTH {
@@ -83,7 +108,7 @@ fn weighted_edges(
         }
         for input in depset.successors.resolve(depset_inputs)?.iter() {
             let edge = input.edge();
-            let weight = if input.is_transitive() {
+            if input.is_transitive() {
                 // Zero containment weight belongs only to a typed DAG edge.
                 match resolve(edge, rows, imports)? {
                     PublishedNode::Depset(child) if child.depth <= crate::depset::MAX_DEPTH => {}
@@ -92,48 +117,52 @@ fn weighted_edges(
                         AnalysisValueKind::Depset(d) if d.depth() <= crate::depset::MAX_DEPTH) => {}
                     _ => return Err(PublishedValueError::Invalid("transitive depset")),
                 }
-                0
-            } else {
-                1
-            };
-            visit(WeightedEdge { edge, weight })?;
+            }
+            visit(input)?;
         }
         Ok(())
     } else {
         visit_edges(row, edges, depset_inputs, true, |edge| {
-            visit(WeightedEdge { edge, weight: 1 })
+            visit(PublishedDepsetInput::direct(edge))
         })
     }
 }
-fn adjacency(
+pub(super) struct ProjectionAdjacency {
+    edges: Vec<PublishedDepsetInput>,
+    offsets: Vec<u32>,
+}
+
+pub(super) fn adjacency(
+    layout: ProjectionLayout,
     rows: &[PublishedNode],
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
-) -> Result<(Vec<WeightedEdge>, Vec<usize>), PublishedValueError> {
-    // Count without growing storage. This separate bounded validator does not
-    // recharge the producer's already-paid reference construction work.
-    let mut count = 0usize;
-    for row in rows {
-        visit_edges(row, edges, depset_inputs, true, |_| {
-            count = count
-                .checked_add(1)
-                .filter(|n| *n <= EDGE_LIMIT)
-                .ok_or(PublishedValueError::Limit("projection references"))?;
-            Ok(())
-        })?;
+) -> Result<ProjectionAdjacency, PublishedValueError> {
+    const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
+    if rows.len() != layout.rows {
+        return Err(PublishedValueError::Invalid("projection row count"));
     }
-    let mut adjacency = Vec::with_capacity(count);
+    let mut adjacency = Vec::with_capacity(layout.references);
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0);
     for row in rows {
         weighted_edges(row, rows, edges, depset_inputs, imports, |edge| {
+            if adjacency.len() == layout.references {
+                return Err(PublishedValueError::Invalid("projection reference count"));
+            }
             adjacency.push(edge);
             Ok(())
         })?;
-        offsets.push(adjacency.len());
+        offsets.push(adjacency.len() as u32);
     }
-    Ok((adjacency, offsets))
+    if adjacency.len() != layout.references {
+        return Err(PublishedValueError::Invalid("projection reference count"));
+    }
+    Ok(ProjectionAdjacency {
+        edges: adjacency,
+        offsets,
+    })
 }
 #[path = "projection_depth_native.rs"]
 mod native;
@@ -154,11 +183,10 @@ fn merge(
 
 pub(super) fn validate(
     rows: &[PublishedNode],
-    edges: &[PublishedEdge],
-    depset_inputs: &[u64],
+    adjacency: &ProjectionAdjacency,
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
-    let (adjacency, offsets) = adjacency(rows, edges, depset_inputs, imports)?;
+    let ProjectionAdjacency { edges, offsets } = adjacency;
     // Each column: unseen0, active1, or completed2 + relative height.
     let mut colors = vec![(0u16, 0u16); rows.len()];
     let mut frames: Vec<Frame> = Vec::with_capacity(rows.len());
@@ -171,8 +199,8 @@ pub(super) fn validate(
         let root_base = base(&rows[root])?;
         frames.push(Frame {
             node: root,
-            next: offsets[root],
-            end: offsets[root + 1],
+            next: offsets[root] as usize,
+            end: offsets[root + 1] as usize,
             enclosing: 0,
             intrinsic: root_base,
             complete: root_base,
@@ -190,15 +218,16 @@ pub(super) fn validate(
                 }
                 continue;
             }
-            let edge = adjacency[frame.next];
+            let input = edges[frame.next];
+            let weight = usize::from(!input.is_transitive());
             frame.next += 1;
-            match edge.edge {
+            match input.edge() {
                 PublishedEdge::Imported { arena, node } => {
                     let arena = imports
                         .get(arena.index())
                         .ok_or(PublishedValueError::Invalid("import"))?;
                     arena.node(node)?;
-                    merge(frame, (0, arena.shape().depth), edge.weight)?;
+                    merge(frame, (0, arena.shape().depth), weight)?;
                 }
                 PublishedEdge::Local(id) => {
                     let node = id.index();
@@ -212,10 +241,10 @@ pub(super) fn validate(
                         merge(
                             frame,
                             (usize::from(color.0 - 2), usize::from(color.1 - 2)),
-                            edge.weight,
+                            weight,
                         )?;
                     } else {
-                        let enclosing = frame.enclosing.saturating_add(edge.weight);
+                        let enclosing = frame.enclosing.saturating_add(weight);
                         if enclosing > DEPTH_LIMIT {
                             return Err(PublishedValueError::Limit("projection depth"));
                         }
@@ -226,12 +255,12 @@ pub(super) fn validate(
                         colors[node] = (1, 1);
                         frames.push(Frame {
                             node,
-                            next: offsets[node],
-                            end: offsets[node + 1],
+                            next: offsets[node] as usize,
+                            end: offsets[node + 1] as usize,
                             enclosing,
                             intrinsic: child_base,
                             complete: child_base,
-                            incoming: edge.weight,
+                            incoming: weight,
                         });
                     }
                 }

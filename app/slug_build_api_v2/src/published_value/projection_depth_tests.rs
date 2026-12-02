@@ -1,5 +1,16 @@
 use super::*;
 
+fn validate(
+    rows: &[PublishedNode],
+    edges: &[PublishedEdge],
+    depset_inputs: &[u64],
+    imports: &[PublishedValueArena],
+) -> Result<(usize, usize), PublishedValueError> {
+    let layout = count_layout(rows.iter().map(Ok), edges, depset_inputs)?;
+    let adjacency = adjacency(layout, rows, edges, depset_inputs, imports)?;
+    super::validate(rows, &adjacency, imports)
+}
+
 fn local(index: usize) -> PublishedEdge {
     PublishedEdge::Local(PublishedNodeId::new(index).unwrap())
 }
@@ -172,8 +183,8 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
     let refs = 3500usize;
     assert_eq!(
         scratch_bytes(rows, refs).unwrap(),
-        refs * std::mem::size_of::<WeightedEdge>()
-            + (rows + 1) * std::mem::size_of::<usize>()
+        refs * std::mem::size_of::<PublishedDepsetInput>()
+            + (rows + 1) * std::mem::size_of::<u32>()
             + rows * std::mem::size_of::<(u16, u16)>()
             + rows * std::mem::size_of::<Frame>()
             + 4 * std::mem::size_of::<Vec<usize>>()
@@ -188,11 +199,31 @@ fn expanded_adjacency_forecast_counts_shared_range_references_before_growth() {
         Some(PublishedNode::List(range)),
         Some(PublishedNode::List(range)),
     ];
-    let bytes = draft_scratch_bytes(&rows, &[local(0)], &[]).unwrap();
+    let layout = draft_layout(&rows, &[local(0)], &[]).unwrap();
+    let bytes = layout.scratch_bytes().unwrap();
     assert_eq!(bytes, scratch_bytes(3, 2).unwrap());
     assert!(bytes > scratch_bytes(3, 1).unwrap());
     assert!(matches!(
-        draft_scratch_bytes(&[None], &[], &[]),
+        draft_layout(&[None], &[], &[]),
         Err(PublishedValueError::Invalid("incomplete row"))
+    ));
+}
+
+#[test]
+fn compact_adjacency_refuses_growth_beyond_the_counted_layout() {
+    let range = PublishedEdgeRange { start: 0, len: 1 };
+    let rows = [
+        empty(),
+        PublishedNode::List(range),
+        PublishedNode::List(range),
+    ];
+    let edges = [local(0)];
+    let layout = ProjectionLayout {
+        rows: rows.len(),
+        references: 1,
+    };
+    assert!(matches!(
+        adjacency(layout, &rows, &edges, &[], &[]),
+        Err(PublishedValueError::Invalid("projection reference count"))
     ));
 }
