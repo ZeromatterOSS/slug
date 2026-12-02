@@ -203,6 +203,7 @@ pub enum PublishedNode {
     FileTarget(PublishedFileTarget),
     Depset(PublishedDepset),
     CcVariables(PublishedCcVariables),
+    Leaf(PublishedLeaf),
     Native(PurePublishedAtom),
 }
 

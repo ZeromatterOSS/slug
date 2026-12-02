@@ -31,6 +31,13 @@ pub struct RunfilesValue {
     occurrence: RunfilesOccurrence,
 }
 impl RunfilesValue {
+    pub(super) fn canonical_empty(occurrence: RunfilesOccurrence) -> Self {
+        Self {
+            retained: None,
+            occurrence,
+        }
+    }
+
     pub fn new(retained: RetainedRunfiles, occurrence: RunfilesOccurrence) -> Self {
         Self {
             retained: (!retained.shares_canonical_empty()).then_some(retained),

@@ -47,6 +47,10 @@ impl Projector {
                 )
             }
             PublishedNode::Native(value) => value.value().clone(),
+            PublishedNode::Leaf(leaf) => {
+                self.budget.charge(leaf.projection_bytes())?;
+                leaf.project()
+            }
             PublishedNode::Set(_) => {
                 return Err("outward set projection is unsupported".into());
             }

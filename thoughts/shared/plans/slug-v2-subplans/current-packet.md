@@ -95,24 +95,19 @@ The refused 67-row mapping matched 10 admitted Loading mappings and 96
 callable references. Sharing selected routes' ordered arrays clears the
 mapping refusal. The next import reaches 131,895 against 131,072 at 25.63 s
 on the original O3 retry and 26.02 s diagnostically. The 27-arena census
-finds 1,156 singleton executables. Sharing their exact artifact bodies across
-file stores and standalone rows clears that import. At 25.92 s on the original
-O3 clock, the pinned query reaches the `toml_edit` configured owner and
-refuses 174,276 retained visits against 131,072. Its 519 dependency rows
-and resolved attributes account for 24,660 visits. Sharing the prepared rows
-between evaluation and the owner reduces input validity from 42,559 to 38,909
-and the closure to 170,245 at 25.99 s on the original O3 clock.
-Of those dependencies, 501 source-file rows charge 13,560 provider visits.
-Compact native DefaultInfo and separate root reuse credits reduce input
-validity to 31,260 and the closure to 162,347 at 25.83 s on the original O3
-clock. The 41 imported arenas retain 18,599 rows and 24,071 edges.
-Inlining the file-default edge and borrowing matching source labels removes
-2,312 imported facts. The original O3 query reaches 160,035 at 25.73 s.
-The O3 root census finds 11,875 of 18,587 originals reachable from earlier
-container or provider roots by exact identity. Only 179 fall in positional
-runs of four or more. Recovering omitted roots through sealed edges removes
-11,741 retained facts. At 25.91 s on the original O3 clock, `toml_edit` still
-refuses 148,294 against 131,072. `CrateInfo` comparison remains open.
+finds 1,156 singleton executables. Sharing their exact artifact bodies clears
+that import. The `toml_edit` owner reaches 174,276 retained visits against
+131,072, with 519 dependency rows including 501 source files. Shared prepared
+rows, compact DefaultInfo and inline file views bring it to 160,035.
+Exact owning edges recover 11,875 of 18,587 original roots and remove 11,741
+facts after bitmap costs. The 41 arenas hold 18,599 rows and 24,071 edges.
+Only 428 edges repeat in identical arrays and contiguous runs save 415 records.
+Of 57,668 raw native facts, source artifacts account for 23,465, singleton
+file views 12,716, canonical-empty runfiles 4,624 and strings 3,924. Existing
+row-backing credits remove 23,726 facts across the closure. Inline leaf rows
+remove 8,598 more. The original O3 query reaches 139,696 at 25.96 s.
+`CrateInfo` parity remains open. Examine shared source-label storage and inline
+source artifact rows against the remaining 8,624 facts.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

@@ -162,6 +162,9 @@ fn row(
         (PublishedNode::Native(a), PublishedNode::Native(b)) => {
             a.value().publication_eq_with(b.value(), state)
         }
+        (PublishedNode::Leaf(a), PublishedNode::Leaf(b)) => a.publication_eq(b, state),
+        (PublishedNode::Leaf(a), PublishedNode::Native(b)) => a.native_eq(b.value(), state, true),
+        (PublishedNode::Native(a), PublishedNode::Leaf(b)) => b.native_eq(a.value(), state, false),
         (PublishedNode::Function(a), PublishedNode::Function(b)) => {
             a.symbol == b.symbol
                 && code(l, &a.code, r, &b.code, w)

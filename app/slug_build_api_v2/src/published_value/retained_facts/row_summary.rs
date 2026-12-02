@@ -70,7 +70,8 @@ impl<'a> InspectedRow<'a> {
             PublishedNode::Set(_)
             | PublishedNode::List(_)
             | PublishedNode::Tuple(_)
-            | PublishedNode::Dictionary(_) => RowFacts::new(1, None, 0),
+            | PublishedNode::Dictionary(_)
+            | PublishedNode::Leaf(_) => RowFacts::new(1, None, 0),
         };
         Self::Counted(facts)
     }

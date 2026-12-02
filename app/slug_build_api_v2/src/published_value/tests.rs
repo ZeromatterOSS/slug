@@ -226,14 +226,57 @@ fn canonical_empty_runfiles_keep_their_occurrences_and_containment_depth() {
     assert!(!reused.publication_eq(&distinct));
 
     let mut builder = PublishedValueArenaBuilder::new();
-    let atom = builder.native_atom(one).unwrap();
+    let atom = builder.native_atom(one.clone()).unwrap();
     assert_eq!(atom.retained_visits(), 2);
     assert_eq!(atom.ordinary_depth(), 2);
+
+    let make = |packed| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let id = builder.reserve().unwrap();
+        let AnalysisValueKind::Runfiles(value) = one.kind() else {
+            unreachable!()
+        };
+        let row = if packed {
+            builder
+                .empty_runfiles_leaf(value.retained(), value.occurrence())
+                .unwrap()
+                .unwrap()
+        } else {
+            PublishedNode::Native(builder.native_atom(one.clone()).unwrap())
+        };
+        builder.set_node(id, row).unwrap();
+        builder
+            .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        seal(builder, 1).value(id).unwrap()
+    };
+    let (packed, boxed) = (make(true), make(false));
+    assert!(packed.publication_eq(&boxed));
+    assert!(boxed.publication_eq(&packed));
+    assert_eq!(packed.arena().shape().depth, boxed.arena().shape().depth);
+    assert_eq!(
+        packed.arena().shape().visits + 2,
+        boxed.arena().shape().visits
+    );
+    assert!(AnalysisValue::with_original_origin(one.clone(), packed.clone()).is_ok());
+    assert!(
+        AnalysisValue::with_original_origin(
+            AnalysisValue::runfiles(canonical.clone(), RunfilesOccurrence::new()),
+            packed
+        )
+        .is_err()
+    );
 
     let custom = crate::RetainedRunfiles {
         repository_prefix: "another_repo".into(),
         ..canonical
     };
+    assert!(
+        builder
+            .empty_runfiles_leaf(&custom, &RunfilesOccurrence::new())
+            .unwrap()
+            .is_none()
+    );
     let custom = builder
         .native_atom(AnalysisValue::runfiles(custom, RunfilesOccurrence::new()))
         .unwrap();

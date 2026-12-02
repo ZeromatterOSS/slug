@@ -69,6 +69,6 @@ pub(super) fn row(row: &PublishedNode) -> PublicationRowKind {
         }
         PublishedNode::Depset(_) => R::Depset,
         PublishedNode::CcVariables(_) => R::CcVariables,
-        PublishedNode::Native(_) => R::Native,
+        PublishedNode::Native(_) | PublishedNode::Leaf(_) => R::Native,
     }
 }

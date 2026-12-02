@@ -23,6 +23,7 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
         PublishedNode::Depset(_) => AnalysisValueType::Depset,
         PublishedNode::CcVariables(_) => AnalysisValueType::CcToolchainVariables,
         PublishedNode::Native(atom) => atom.value().value_type(),
+        PublishedNode::Leaf(leaf) => leaf.value_type(),
         PublishedNode::Code(_) | PublishedNode::Cell { .. } => AnalysisValueType::Function,
     }
 }
@@ -324,6 +325,7 @@ pub(crate) fn validate_value(
         (_, PublishedNode::Native(atom)) if native_projection_matches(value, atom.value()) => {
             Ok(())
         }
+        (_, PublishedNode::Leaf(leaf)) if leaf.projected_matches(value) => Ok(()),
         (AnalysisValueKind::List(a), PublishedNode::List(r))
         | (AnalysisValueKind::Tuple(a), PublishedNode::Tuple(r)) => children(a, origin, *r),
         (AnalysisValueKind::Dictionary(a), PublishedNode::Dictionary(r)) => {
@@ -438,6 +440,11 @@ pub(super) fn child(
         if native_projection_matches(value, atom.value()) {
             return Ok(());
         }
+    }
+    if let PublishedNode::Leaf(leaf) = expected.node()
+        && leaf.projected_matches(value)
+    {
+        return Ok(());
     }
     Err(PublishedValueError::Invalid("projection child origin"))
 }

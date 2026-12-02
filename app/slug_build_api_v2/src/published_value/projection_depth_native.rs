@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn base(row: &PublishedNode) -> Result<usize, PublishedValueError> {
     let depth = match row {
         PublishedNode::Native(value) => value.ordinary_depth(),
+        PublishedNode::Leaf(value) => value.ordinary_depth(),
         PublishedNode::Provider(provider) => provider
             .files_to_run
             .as_ref()

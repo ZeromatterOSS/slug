@@ -148,6 +148,9 @@ impl<'v> PublicationBuilder<'v> {
     fn step(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
         self.graph.charge_visit().map_err(|e| e.to_string())?;
+        self.host_visit()
+    }
+    fn host_visit(&mut self) -> Result<(), String> {
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -201,6 +204,10 @@ impl<'v> PublicationBuilder<'v> {
         }
         let id = record.reserve().map_err(|e| e.to_string())?;
         self.bind_reserved_value(value, id)?;
+        if let Some(leaf) = self.leaf(value, depth + 1)? {
+            self.set(id, leaf)?;
+            return Ok(id);
+        }
         if self.depset(value, id, lowerer, depth)? {
             return Ok(id);
         }
@@ -308,6 +315,40 @@ impl<'v> PublicationBuilder<'v> {
         }
         Ok(id)
     }
+
+    fn leaf(&mut self, value: Value<'v>, depth: usize) -> Result<Option<PublishedNode>, String> {
+        // The native factory pays its own admission in addition to the
+        // incoming record. Here we only consume the borrowed inspection.
+        let inspect = |this: &mut Self| {
+            this.graph.observe_depth(depth).map_err(|e| e.to_string())?;
+            this.host_visit()
+        };
+        let leaf = if value.is_none() {
+            inspect(self)?;
+            self.graph.none_leaf()
+        } else if let Some(value) = value.unpack_bool() {
+            inspect(self)?;
+            self.graph.boolean_leaf(value)
+        } else if let Some(value) = value.unpack_str() {
+            inspect(self)?;
+            self.graph.string_leaf(value)
+        } else if let Some((runfiles, occurrence)) =
+            crate::analysis_value::published::runfiles_value(value)
+        {
+            let leaf = self
+                .graph
+                .empty_runfiles_leaf(runfiles, occurrence)
+                .map_err(|e| e.to_string())?;
+            if leaf.is_some() {
+                inspect(self)?;
+            }
+            return Ok(leaf);
+        } else {
+            return Ok(None);
+        };
+        leaf.map(Some).map_err(|e| e.to_string())
+    }
+
     fn reserve_value(&mut self, value: Value<'v>) -> Result<PublishedNodeId, String> {
         self.value_credit
             .map::<ValueIdentity<'v>, PublishedNodeId>(

@@ -433,9 +433,12 @@ fn check(result: &ConfiguredNodeResult, target: &str, marker: &str, dynamic: boo
         matches!(features.node(),PublishedNode::Native(atom) if matches!(atom.value().kind(),AnalysisValueKind::CcFeatureConfiguration(_)))
     );
     let dynamic_capture = capture(result, "experimental_link_std_dylib");
-    assert!(
-        matches!(dynamic_capture.node(),PublishedNode::Native(atom) if matches!(atom.value().kind(),AnalysisValueKind::Boolean(value) if value==dynamic))
-    );
+    let captured = match dynamic_capture.node() {
+        PublishedNode::Leaf(leaf) => leaf.project(),
+        PublishedNode::Native(atom) => atom.value().clone(),
+        _ => panic!("captured dynamic-link flag"),
+    };
+    assert!(matches!(captured.kind(), AnalysisValueKind::Boolean(value) if value == dynamic));
     assert!(matches!(
         capture(result, "rust_std").node(),
         PublishedNode::ConfiguredTarget { .. } | PublishedNode::FileTarget(_)

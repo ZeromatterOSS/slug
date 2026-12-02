@@ -149,6 +149,7 @@ pub(super) fn row<B: checked_backing::Backing>(
             }
         }
         PublishedNode::Native(native) => meter.native(native.retained_visits())?,
+        PublishedNode::Leaf(_) => {}
     }
     Ok(())
 }

@@ -163,10 +163,10 @@ that shared view directly and allocates details for separate files or runfiles.
 Its executable is borrowed from FilesToRunProvider. A published target with
 only that view stores its edge inline. Matching Null identities borrow the
 source label for comparison and project the original target identity.
-Starlark and native runfiles
-wrappers keep their own occurrence and use one tag for the canonical empty
-body. Its containment depth stays checked. Each wrapper,
-configuration suffix and arena-local source identity retains its full charge.
+Starlark and native runfiles wrappers keep their own occurrence. Published
+rows store canonical-empty occurrences, strings, booleans and None directly.
+The runfiles tag selects the canonical body and preserves its containment depth.
+Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.
 Seal loans only W and

@@ -1,5 +1,4 @@
 //! Actual VM encounters compose one optional row without changing graph facts.
-use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::published_value::*;
 use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
@@ -28,11 +27,7 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
     let mut lowerer = AnalysisValueLowerer::default();
     let mut b = PublicationBuilder::new(&module);
     let id = b.add_value(Value::new_none(), &mut lowerer).unwrap();
-    assert_eq!(
-        b.graph.charged_visits(),
-        2,
-        "encounter plus unchanged native audit"
-    );
+    assert_eq!(b.graph.charged_visits(), 2, "encounter plus leaf admission");
     assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 2);
     let bytes = b.graph.charged_bytes();
     let roots = b.roots.len();
@@ -48,10 +43,8 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
     let actual = native.seal(Arc::new(Originals(roots.len()))).unwrap();
     let mut reference = PublishedValueArenaBuilder::new();
     let row = reference.reserve().unwrap(); // Public reserve remains paid.
-    let atom = reference.native_atom(AnalysisValue::none()).unwrap();
-    reference
-        .set_node(row, PublishedNode::Native(atom))
-        .unwrap();
+    let leaf = reference.none_leaf().unwrap();
+    reference.set_node(row, leaf).unwrap();
     reference
         .set_original_slot(row, PublishedRootSlot::new(0).unwrap())
         .unwrap();
@@ -64,12 +57,12 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
     assert_eq!(
         actual.shape().bytes - reference.shape().bytes,
         producer_bytes - reference_bytes - map_forecast.charged_bytes(),
-        "only dead lookup map is excluded; original root and native forecasts stay retained"
+        "only the dead lookup map is excluded; the root and leaf stay retained"
     );
     assert_eq!(
         actual.shape().visits,
         reference.shape().visits,
-        "canonical facts unchanged"
+        "both routes retain the same leaf and original"
     );
     assert!(
         actual
