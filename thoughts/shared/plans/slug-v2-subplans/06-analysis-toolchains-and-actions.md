@@ -163,6 +163,9 @@ Singleton file stores share the complete body and keep their successor records.
 Strict file-store capture can reuse the source File proof from its exact
 same-draft anchor. The store certificate carries the direct and replayed facts,
 and admission still pays each label, reference and enclosing depth.
+Strict `CcHeaderInfo` capture audits each exact immutable dependency body once
+per draft. Each occurrence pays its full retained facts, edges, bytes outside
+already admitted configuration backings, and depth at the current offset.
 The builder appends dense backing records during row installation. Seal matches
 local file and artifact proofs against earlier owners and imports. Unmatched
 local proofs stay in the original dense list for future consumers.

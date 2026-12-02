@@ -621,6 +621,14 @@ fn headers(
     h: &crate::CcHeaderInfo,
     depth: usize,
 ) -> Result<(), PublishedValueError> {
+    b.audit_header_info(h, depth, |b| inspect_headers(b, h, depth))
+}
+
+fn inspect_headers(
+    b: &mut PublishedValueArenaBuilder,
+    h: &crate::CcHeaderInfo,
+    depth: usize,
+) -> Result<(), PublishedValueError> {
     b.charge_visit()?;
     b.observe_depth(depth)?;
     let m = h.model();

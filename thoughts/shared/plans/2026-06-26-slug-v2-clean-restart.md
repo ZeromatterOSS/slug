@@ -76,8 +76,9 @@ retained facts. A shared source target file proof clears its producer gate.
 Guarded canonical configuration bytes clear the import byte gate. Inline local
 edge ranges admit `icu_provider`. Packing the local backing admits
 `icu_properties`. Same-draft source File proofs clear the `idna` Args
-membership refusal. The pinned replay now exhausts producer work in BzlLoad
-function-owner admission. `CrateInfo` parity remains open.
+membership refusal. Header dependency proofs clear the BzlLoad producer
+refusal. The next configured owner requires 132,211 retained facts against
+131,072. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity

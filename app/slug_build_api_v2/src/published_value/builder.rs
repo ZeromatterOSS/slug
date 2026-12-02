@@ -74,6 +74,7 @@ pub struct PublishedValueArenaBuilder {
     configuration_scratch_bytes: usize,
     strict_replayed_visits: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
+    header_info_proofs: fxhash::FxHashMap<usize, header_info_proof::HeaderInfoProof>,
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
@@ -925,6 +926,7 @@ impl PublishedValueArenaBuilder {
         drop(self.source_preparations);
         drop(self.name_tables);
         drop(self.owner_file_stores);
+        drop(self.header_info_proofs);
         drop(self.configuration_backings);
         drop(self.source_artifact_rows);
         let edges = match packed_edges {
@@ -952,6 +954,9 @@ impl PublishedValueArenaBuilder {
         })))
     }
 }
+
+#[path = "header_info_proof.rs"]
+mod header_info_proof;
 
 #[path = "builder_owner.rs"]
 mod owner_accounting;
