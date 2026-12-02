@@ -68,9 +68,9 @@ admit `semver`. [Accumulated row counts](./slug-v2-subplans/wp1225-seal-row-coun
 clear the 3,911-row seal. [Shared provider names](./slug-v2-subplans/wp1225-shared-provider-names.json)
 clear the previous import boundary. [Derived artifact backing reuse](./slug-v2-subplans/wp1225-derived-artifact-backings.json)
 reduces the next refusal to 131,836. [Shared source artifact backing](./slug-v2-subplans/wp1225-source-artifact-backings.json)
-clears that gate. Subsequent exact owner and row sharing reaches `toml_edit`.
-The current O3 run reports a producer visit refusal at 26.89 seconds on the
-original clock. `CrateInfo` parity remains open.
+clears that gate. Exact source File sharing admits the `toml_edit` owner at
+130,384 facts. The current O3 run reaches the 65,536 producer visit cap while
+publishing a nested depset. `CrateInfo` parity remains open.
 [Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
 Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
 memory fit remain open. Comparative benchmarks follow configured graph parity
