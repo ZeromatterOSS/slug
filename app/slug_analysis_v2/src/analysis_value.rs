@@ -42,6 +42,7 @@ use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::RetainedRunfiles;
 use slug_build_api_v2::RunfilesSymlink;
 use slug_build_api_v2::RunfilesSymlinkDepset;
+use slug_build_api_v2::RunfilesValue;
 use slug_loading_v2::alloc_budgeted_starlark_label;
 use slug_loading_v2::provider::StarlarkDepset;
 use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
@@ -343,8 +344,7 @@ impl<'v> StarlarkValue<'v> for StarlarkRunfilesSymlink {
 
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub(crate) struct StarlarkRunfiles {
-    occurrence: slug_build_api_v2::RunfilesOccurrence,
-    retained: RetainedRunfiles,
+    value: RunfilesValue,
     files: FrozenValue,
     symlinks: FrozenValue,
     root_symlinks: FrozenValue,
@@ -369,10 +369,7 @@ impl<'v> StarlarkValue<'v> for StarlarkRunfiles {
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
-        Ok(Self::from_value(other).is_some_and(|other| {
-            self.occurrence == other.occurrence
-                || (self.retained.is_empty() && other.retained.is_empty())
-        }))
+        Ok(Self::from_value(other).is_some_and(|other| self.value == other.value))
     }
 
     fn get_attr(&self, name: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
@@ -411,13 +408,15 @@ fn starlark_runfiles_methods(builder: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("runfiles.merge receiver is not runfiles"))?;
         let other_runfiles = StarlarkRunfiles::from_value(other)
             .ok_or_else(|| anyhow::anyhow!("runfiles.merge requires a runfiles value"))?;
-        if this_runfiles.retained.is_empty() {
+        let this_runfiles = this_runfiles.value.retained();
+        let other_runfiles = other_runfiles.value.retained();
+        if this_runfiles.is_empty() {
             return Ok(other);
         }
-        if other_runfiles.retained.is_empty() {
+        if other_runfiles.is_empty() {
             return Ok(this);
         }
-        let retained = this_runfiles.retained.merge(&other_runfiles.retained)?;
+        let retained = this_runfiles.merge(other_runfiles)?;
         materialize_runfiles(&retained, eval.frozen_heap())
             .map(|value| value.to_value())
             .map_err(anyhow::Error::msg)
@@ -435,8 +434,9 @@ fn starlark_runfiles_methods(builder: &mut MethodsBuilder) {
         for value in values {
             let runfiles = StarlarkRunfiles::from_value(value)
                 .ok_or_else(|| anyhow::anyhow!("runfiles.merge_all requires runfiles values"))?;
-            if !runfiles.retained.is_empty() {
-                nonempty.push((value, &runfiles.retained));
+            let retained = runfiles.value.retained();
+            if !retained.is_empty() {
+                nonempty.push((value, retained));
             }
         }
         match nonempty.as_slice() {
@@ -454,7 +454,7 @@ fn starlark_runfiles_methods(builder: &mut MethodsBuilder) {
 }
 
 pub(crate) fn retained_runfiles(value: Value<'_>) -> Option<&RetainedRunfiles> {
-    StarlarkRunfiles::from_value(value).map(|value| &value.retained)
+    StarlarkRunfiles::from_value(value).map(|value| value.value.retained())
 }
 
 pub(crate) fn lower_runfiles_symlink_depset(
@@ -1023,8 +1023,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             slug_build_api_v2::RunfilesOccurrence::new()
         };
         self.project_simple(|| StarlarkRunfiles {
-            occurrence,
-            retained,
+            value: RunfilesValue::new(retained, occurrence),
             files,
             symlinks,
             root_symlinks,
@@ -1574,10 +1573,7 @@ impl<'v> AnalysisValueLowerer<'v> {
             return Ok(AnalysisValue::artifact_root(root));
         }
         if let Some(value) = StarlarkRunfiles::from_value(value) {
-            return Ok(AnalysisValue::runfiles(
-                value.retained.clone(),
-                value.occurrence.clone(),
-            ));
+            return Ok(AnalysisValue::from_runfiles(value.value.clone()));
         }
         if let Some(value) = StarlarkFilesToRunProvider::from_value(value) {
             return Ok(AnalysisValue::provider(value.retained.to_occurrence()));

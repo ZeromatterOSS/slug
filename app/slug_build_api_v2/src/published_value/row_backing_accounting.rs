@@ -66,7 +66,7 @@ impl PublishedValueArenaBuilder {
                 AnalysisValueKind::Depset(files) => {
                     self.index_file_store(FileStore::Files(files))?
                 }
-                AnalysisValueKind::Runfiles(runfiles) => {
+                AnalysisValueKind::Runfiles(runfiles) if !runfiles.uses_canonical_empty() => {
                     self.index_runfiles(runfiles.retained())?
                 }
                 AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => {

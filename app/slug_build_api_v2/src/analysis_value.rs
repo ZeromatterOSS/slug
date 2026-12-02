@@ -1448,9 +1448,10 @@ impl AnalysisValue {
     }
 
     pub fn runfiles(value: crate::RetainedRunfiles, occurrence: crate::RunfilesOccurrence) -> Self {
-        Self::new(AnalysisValueData::Runfiles(crate::RunfilesValue::new(
-            value, occurrence,
-        )))
+        Self::from_runfiles(crate::RunfilesValue::new(value, occurrence))
+    }
+    pub fn from_runfiles(value: crate::RunfilesValue) -> Self {
+        Self::new(AnalysisValueData::Runfiles(value))
     }
     pub fn function_symbol(symbol: crate::PublishedFunctionSymbol) -> Self {
         Self::new(AnalysisValueData::Function(symbol))

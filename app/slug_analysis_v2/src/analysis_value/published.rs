@@ -120,7 +120,7 @@ pub(crate) fn runfiles_value(
     &slug_build_api_v2::RunfilesOccurrence,
 )> {
     let value = super::StarlarkRunfiles::from_value(value)?;
-    Some((&value.retained, &value.occurrence))
+    Some((value.value.retained(), value.value.occurrence()))
 }
 
 pub(crate) fn provider_header(

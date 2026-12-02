@@ -93,6 +93,18 @@ impl RetainedRunfiles {
         &EMPTY
     }
 
+    pub(crate) fn shares_canonical_empty(&self) -> bool {
+        let empty = Self::canonical_empty();
+        self.files.shares_node_with(&empty.files)
+            && self.symlinks.shares_node_with(&empty.symlinks)
+            && self.root_symlinks.shares_node_with(&empty.root_symlinks)
+            && self
+                .empty_filenames
+                .shares_node_with(&empty.empty_filenames)
+            && self.conflict_policy == empty.conflict_policy
+            && self.repository_prefix == empty.repository_prefix
+    }
+
     pub fn from_parts(
         direct_files: Vec<AnalysisArtifact>,
         transitive_files: Vec<AnalysisDepset>,

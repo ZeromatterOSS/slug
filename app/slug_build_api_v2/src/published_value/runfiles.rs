@@ -25,31 +25,38 @@ impl PartialEq for RunfilesOccurrence {
 impl Eq for RunfilesOccurrence {}
 #[derive(Debug, Clone, Allocative)]
 pub struct RunfilesValue {
-    retained: RetainedRunfiles,
+    // None selects the process-wide canonical empty body. Every wrapper still
+    // owns its own occurrence, and other bodies remain inline.
+    retained: Option<RetainedRunfiles>,
     occurrence: RunfilesOccurrence,
 }
 impl RunfilesValue {
     pub fn new(retained: RetainedRunfiles, occurrence: RunfilesOccurrence) -> Self {
         Self {
-            retained,
+            retained: (!retained.shares_canonical_empty()).then_some(retained),
             occurrence,
         }
     }
     pub fn retained(&self) -> &RetainedRunfiles {
-        &self.retained
+        self.retained
+            .as_ref()
+            .unwrap_or_else(|| RetainedRunfiles::canonical_empty())
+    }
+    pub(super) fn uses_canonical_empty(&self) -> bool {
+        self.retained.is_none()
     }
     pub fn occurrence(&self) -> &RunfilesOccurrence {
         &self.occurrence
     }
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         state.enter_runfiles_wrapper_pair(self.occurrence.pointer(), other.occurrence.pointer())
-            && self.retained.publication_eq_with(&other.retained, state)
+            && self.retained().publication_eq_with(other.retained(), state)
     }
 }
 impl PartialEq for RunfilesValue {
     fn eq(&self, other: &Self) -> bool {
         self.occurrence == other.occurrence
-            || (self.retained.is_empty() && other.retained.is_empty())
+            || (self.retained().is_empty() && other.retained().is_empty())
     }
 }
 impl Eq for RunfilesValue {}

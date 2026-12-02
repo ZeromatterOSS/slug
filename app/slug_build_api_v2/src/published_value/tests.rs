@@ -215,6 +215,35 @@ fn raw_constructor_occurrences_and_runfiles_language_identity_are_distinct() {
     assert!(raw.starlark_hash().is_err());
 }
 
+#[test]
+fn canonical_empty_runfiles_keep_their_occurrences_and_containment_depth() {
+    let canonical = crate::RetainedRunfiles::empty();
+    let one = AnalysisValue::runfiles(canonical.clone(), RunfilesOccurrence::new());
+    let two = AnalysisValue::runfiles(canonical.clone(), RunfilesOccurrence::new());
+    let reused = AnalysisValue::tuple(vec![one.clone(), one.clone()]);
+    let distinct = AnalysisValue::tuple(vec![one.clone(), two]);
+    assert_eq!(reused, distinct);
+    assert!(!reused.publication_eq(&distinct));
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    let atom = builder.native_atom(one).unwrap();
+    assert_eq!(atom.retained_visits(), 2);
+    assert_eq!(atom.ordinary_depth(), 2);
+
+    let custom = crate::RetainedRunfiles {
+        repository_prefix: "another_repo".into(),
+        ..canonical
+    };
+    let custom = builder
+        .native_atom(AnalysisValue::runfiles(custom, RunfilesOccurrence::new()))
+        .unwrap();
+    assert!(custom.retained_visits() > atom.retained_visits());
+    let AnalysisValueKind::Runfiles(custom) = custom.value().kind() else {
+        panic!("expected a runfiles atom");
+    };
+    assert_eq!(custom.retained().repository_prefix, "another_repo");
+}
+
 #[derive(Debug, allocative::Allocative)]
 struct ShapePart {
     id: u8,

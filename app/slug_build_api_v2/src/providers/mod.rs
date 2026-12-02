@@ -480,24 +480,11 @@ pub struct DefaultInfo {
 
 impl DefaultInfo {
     pub(crate) fn shares_file_view(&self, files: &FilesToRunProvider) -> bool {
-        let empty = RetainedRunfiles::canonical_empty();
-        let is_canonical_empty = |runfiles: &RetainedRunfiles| {
-            runfiles.files.shares_node_with(&empty.files)
-                && runfiles.symlinks.shares_node_with(&empty.symlinks)
-                && runfiles
-                    .root_symlinks
-                    .shares_node_with(&empty.root_symlinks)
-                && runfiles
-                    .empty_filenames
-                    .shares_node_with(&empty.empty_filenames)
-                && runfiles.conflict_policy == empty.conflict_policy
-                && runfiles.repository_prefix == empty.repository_prefix
-        };
         self.files.shares_node_with(files.files())
             && self.executable == files.executable
             && self.files_to_run.shares_file_view(files)
-            && is_canonical_empty(&self.default_runfiles)
-            && is_canonical_empty(&self.data_runfiles)
+            && self.default_runfiles.shares_canonical_empty()
+            && self.data_runfiles.shares_canonical_empty()
     }
 
     pub(crate) fn from_file_view(files: &FilesToRunProvider) -> Self {

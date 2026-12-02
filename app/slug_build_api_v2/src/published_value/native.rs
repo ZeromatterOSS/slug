@@ -189,6 +189,12 @@ pub(super) fn audit(
             }
             Ok(())
         }
+        AnalysisValueKind::Runfiles(v) if v.uses_canonical_empty() => {
+            // The selector retains one shared body reference. Preserve the
+            // ordinary containment depth of the four empty depsets.
+            b.charge_visit()?;
+            b.observe_depth(depth + 2)
+        }
         AnalysisValueKind::Runfiles(v) => runfiles(b, v.retained(), depth + 1),
         AnalysisValueKind::RunEnvironmentInfo(v) => {
             for (k, v) in v.environment() {

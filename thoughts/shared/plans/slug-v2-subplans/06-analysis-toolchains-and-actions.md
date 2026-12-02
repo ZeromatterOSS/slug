@@ -158,7 +158,9 @@ records during row installation. Local seals merge artifact records only when
 the closure has imports. Configured targets reconstruct file-backed DefaultInfo
 from the provider view when it holds the exact file node and support, the same
 executable and the canonical empty runfiles. Replay compares the native
-occurrences and the complete provider view. Each wrapper,
+occurrences and the complete provider view. Starlark and native runfiles
+wrappers keep their own occurrence and use one tag for the canonical empty
+body. Its containment depth stays checked. Each wrapper,
 configuration suffix and arena-local source identity retains its full charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.
