@@ -16,6 +16,7 @@ use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
+use slug_bzlmod_v2::HostGeneratedRepositoryMappingEntries;
 use slug_bzlmod_v2::HostModuleExtensionUsageScope;
 use slug_bzlmod_v2::HostSelectedExtensionDefinitionImport;
 use slug_bzlmod_v2::HostSelectedExtensionDefinitionOverride;
@@ -68,7 +69,7 @@ struct GeneratedSpecIter<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct HostGeneratedRepositoryMapping<'a> {
     context_repo: &'a CanonicalRepoName,
-    entries: &'a SmallMap<ApparentRepoName, CanonicalRepoName>,
+    entries: &'a HostGeneratedRepositoryMappingEntries,
 }
 
 impl<'a> HostGeneratedRepositoryMapping<'a> {
@@ -77,6 +78,10 @@ impl<'a> HostGeneratedRepositoryMapping<'a> {
     }
 
     pub fn entries(&self) -> &'a SmallMap<ApparentRepoName, CanonicalRepoName> {
+        self.entries.as_ref()
+    }
+
+    pub(crate) fn entries_owner(&self) -> &'a HostGeneratedRepositoryMappingEntries {
         self.entries
     }
 }
@@ -104,7 +109,7 @@ impl HostSelectedExtensionOwnerCertificate {
         &self,
     ) -> (
         &[HostInstantiatedModuleExtensionRepository],
-        &Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
+        &HostGeneratedRepositoryMappingEntries,
     ) {
         match &self.kind {
             PrivateOwnerCertificate::ModuleExtension { instantiated, .. } => {
@@ -135,7 +140,7 @@ impl HostSelectedExtensionOwnerCertificate {
                 repository.generated_name(),
                 HostGeneratedRepositoryMapping {
                     context_repo: canonical,
-                    entries: mapping.as_ref(),
+                    entries: mapping,
                 },
             )
         })
@@ -370,7 +375,7 @@ impl<'a> Iterator for GeneratedSpecIter<'a> {
                     repository.generated_name(),
                     HostGeneratedRepositoryMapping {
                         context_repo: canonical_name,
-                        entries: extension.mapping_entries().as_ref(),
+                        entries: extension.mapping_entries(),
                     },
                 ));
             }

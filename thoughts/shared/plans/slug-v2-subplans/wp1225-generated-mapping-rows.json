@@ -1,0 +1,30 @@
+{
+  "base": "d0e8bcc50",
+  "prior": "wp1225-native-file-backings.json",
+  "source": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+  "fixture_inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+  "scope": "Slug-native storage. Sibling generated routes share their owner's namespace map and one lazily built ordered array. Each route keeps its own canonical context and structural identity.",
+  "profile": "Locked nightly-2025-09-14 release O3. Stage 16 scratch lanes use one DICE worker, original native caps and a 3-second cleanup reserve.",
+  "checks": {"Bzlmod": 886, "Loading": 1238, "Loading ignored": 3, "Core runfiles aquery": 4, "installed lifecycle": 3},
+  "installed_build_seconds": 122,
+  "work_clock_27": {"terminal": "SourceService(WorkDeadline)", "adopted_of_76": 48, "elapsed_ms": 27416, "stderr": [6982, "290357dd802aee4f262210b2f9d164b04fcc2afae37c484c9b07992cfb7427b6"]},
+  "diagnostic_clock_54": {
+    "adopted_of_76_both": 76,
+    "owner": "@@rules_rust++i2+rrc__serde-1.0.228//:serde",
+    "owner_visits_before_after": [138455, 136121],
+    "visit_limit": 131072,
+    "runfiles_audit_visits_before_after": [7572, 5238],
+    "runfiles_mapping_allocations_before_after": [36, 30],
+    "runfiles_mapping_rows_before_after": [2086, 1312],
+    "distinct_ordered_sequences_and_rows": [11, 572],
+    "prior_configured_owner_mapping_rows_per_owner": [125, 566, 1232],
+    "mapping_rows_on_exact_allocations_shared_by_current_and_prior_owners": 1232,
+    "mapping_rows_on_exact_allocations_shared_by_callable_sources_and_loading_declarations": 2531,
+    "elapsed_ms_before_after": [35744, 35802],
+    "baseline_stderr": [9829, "4499e0a9e4c821ea10155bf6e068b9e29686a74a58627b21a9571455313e6ec2"],
+    "candidate_stderr": [9831, "1c5861f22c4390ff17b40a3b6245a4287d8f0fa7387c7b184d7f38c98147466c"]
+  },
+  "capture_limit_bytes_per_stream": 16384,
+  "baseline_raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/runfiles-mapping-census.PDbwUs",
+  "candidate_raw_root": "/run/host/var/home/wgray/.slug-genuine-capture.hngySZ/generated-mapping-rows.0a4w3T"
+}

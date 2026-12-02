@@ -189,7 +189,7 @@ fn cached_route_hash_preserves_unordered_membership_and_nested_publication_order
     else {
         unreachable!()
     };
-    assert!(!Arc::ptr_eq(&left.mapping, &right.mapping));
+    assert!(!Arc::ptr_eq(&left.mapping.0, &right.mapping.0));
     assert!(!Arc::ptr_eq(
         &left.repo_spec.attributes,
         &right.repo_spec.attributes
@@ -226,6 +226,42 @@ fn cached_route_hash_preserves_unordered_membership_and_nested_publication_order
 }
 
 #[test]
+fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
+    let entries = mapping(3, true);
+    let expected: Vec<_> = entries
+        .iter()
+        .map(|(a, c)| (a.clone(), c.clone()))
+        .collect();
+    let mapping = HostGeneratedRepositoryMappingEntries::from(entries);
+    let owner = Arc::new(HostSelectedExtensionOwner::testing("+extension"));
+    let route = |ordinal, name| {
+        let canonical = CanonicalRepoName::new(format!("+extension+{name}")).unwrap();
+        HostCanonicalRepositoryRoute::generated(
+            workspace(),
+            canonical.clone(),
+            owner.clone(),
+            ordinal,
+            name,
+            spec(false, false, false),
+            canonical,
+            mapping.clone(),
+        )
+        .unwrap()
+    };
+    let a = route(0, "a");
+    let b = route(1, "b");
+    assert_ne!(a, b);
+    assert_ne!(a.view().mapping_context(), b.view().mapping_context());
+    let rows = a.bzl_repository_mapping();
+    assert!(Arc::ptr_eq(&rows, &b.bzl_repository_mapping()));
+    assert_eq!(rows.as_ref(), expected);
+    for (apparent, canonical) in rows.iter() {
+        assert_eq!(a.mapping_target(apparent), Some(canonical));
+        assert_eq!(b.mapping_target(apparent), Some(canonical));
+    }
+}
+
+#[test]
 fn cached_route_hash_collisions_keep_full_structural_equality_and_lookup() {
     let base = generated(spec(false, false, false), mapping(2, false));
     let mut variants = vec![
@@ -255,10 +291,12 @@ fn cached_route_hash_collisions_keep_full_structural_equality_and_lookup() {
                     .insert("extra".into(), OverrideAttributeValue::Bool(true));
             }
             5 => {
-                Arc::make_mut(&mut g.mapping).insert(
+                let mut entries = g.mapping.as_ref().clone();
+                entries.insert(
                     ApparentRepoName::new("dep0").unwrap(),
                     CanonicalRepoName::new("different+").unwrap(),
                 );
+                g.mapping = entries.into();
             }
             // Private-field corruptions independently discriminate every Eq
             // field; neither change can be masked by another changed field.
@@ -327,7 +365,7 @@ fn cached_route_clone_keeps_only_existing_payload_owners_and_positive_inline_lay
     };
     let owner = Arc::downgrade(&g.owner);
     let attrs = Arc::downgrade(&g.repo_spec.attributes);
-    let mapping = Arc::downgrade(&g.mapping);
+    let mapping = Arc::downgrade(&g.mapping.0);
     assert_eq!(
         (
             owner.strong_count(),

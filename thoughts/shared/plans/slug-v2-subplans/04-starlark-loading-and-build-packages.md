@@ -1,5 +1,9 @@
 # Stage 4: Starlark Loading and BUILD Packages
 
+Sibling generated routes retain their owner's immutable namespace map. Loading
+and runfiles share its ordered rows. Each route retains its own canonical
+mapping context and full structural identity.
+
 Native Bzl owners bind a private borrowed reference input to the exact finalized
 rows and positively admitted row/key base. Those key shapes already cover their
 same actual environment-local bodies. Covered aggregate physical admission adds

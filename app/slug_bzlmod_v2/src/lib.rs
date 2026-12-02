@@ -70,6 +70,8 @@ pub use canonical_repository_route::HostCanonicalRepositoryRouteKind;
 pub use canonical_repository_route::HostCanonicalRepositoryRouteView;
 #[doc(hidden)]
 pub use canonical_repository_route::HostGeneratedRepositoryEffectSeed;
+#[doc(hidden)]
+pub use canonical_repository_route::HostGeneratedRepositoryMappingEntries;
 pub use dice::BzlmodCommandPolicyKey;
 pub use dice::BzlmodDiceInputs;
 pub use dice::BzlmodEnvironmentPolicyKey;

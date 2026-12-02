@@ -16,6 +16,7 @@ use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
+use slug_bzlmod_v2::HostGeneratedRepositoryMappingEntries;
 use slug_bzlmod_v2::HostModuleExtensionUsageScope;
 use slug_bzlmod_v2::HostSelectedExtensionDefinitionLoadRequest;
 use slug_bzlmod_v2::HostSelectedExtensionDefinitionOverride;
@@ -87,14 +88,14 @@ impl HostInstantiatedModuleExtensionRepositories {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub(crate) struct HostInstantiatedModuleExtensionRepositoriesForRequest {
     request: HostSelectedExtensionDefinitionLoadRequest,
-    mapping_entries: Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
+    mapping_entries: HostGeneratedRepositoryMappingEntries,
     repositories: Arc<[HostInstantiatedModuleExtensionRepository]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub(crate) struct HostInstantiatedInnateRepositoryOwner {
     inputs: Arc<HostSelectedInnateRepositoryOwnerInputs>,
-    mapping_entries: Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
+    mapping_entries: HostGeneratedRepositoryMappingEntries,
     repositories: Arc<[HostInstantiatedModuleExtensionRepository]>,
 }
 
@@ -108,7 +109,7 @@ impl HostInstantiatedInnateRepositoryOwner {
         (&self.inputs, &self.repositories)
     }
 
-    pub(crate) fn mapping_entries(&self) -> &Arc<SmallMap<ApparentRepoName, CanonicalRepoName>> {
+    pub(crate) fn mapping_entries(&self) -> &HostGeneratedRepositoryMappingEntries {
         &self.mapping_entries
     }
 }
@@ -123,7 +124,7 @@ impl HostInstantiatedModuleExtensionRepositoriesForRequest {
         (&self.request, &self.repositories)
     }
 
-    pub(crate) fn mapping_entries(&self) -> &Arc<SmallMap<ApparentRepoName, CanonicalRepoName>> {
+    pub(crate) fn mapping_entries(&self) -> &HostGeneratedRepositoryMappingEntries {
         &self.mapping_entries
     }
 }
@@ -478,10 +479,9 @@ pub(crate) fn instantiate_request(
     HostInstantiateModuleExtensionRequestError,
 > {
     let (label_conversion_base, _, _, _) = receipt.request.parts();
-    let (unique_name, context_repo, base, overrides) = receipt.request.namespace_parts();
+    let (unique_name, _, base, overrides) = receipt.request.namespace_parts();
     let (mapping_entries, repositories) = instantiate_parts(
         unique_name,
-        context_repo,
         base,
         overrides,
         &receipt.repository_rule_calls,
@@ -499,11 +499,10 @@ pub(crate) fn instantiate_innate_request(
     inputs: Arc<HostSelectedInnateRepositoryOwnerInputs>,
     calls: &[RepositoryRuleCallRecord],
 ) -> Result<HostInstantiatedInnateRepositoryOwner, HostInstantiateModuleExtensionRequestError> {
-    let (unique_name, context_repo, base, overrides) = inputs.namespace_parts();
+    let (unique_name, _, base, overrides) = inputs.namespace_parts();
     let (_, _, label_conversion_base, label_conversion_mapping) = inputs.definition_parts();
     let (mapping_entries, repositories) = instantiate_parts(
         unique_name,
-        context_repo,
         base,
         overrides,
         calls,
@@ -526,17 +525,10 @@ fn generated_repo(
 
 fn namespace_mapping(
     unique_name: &CanonicalRepoName,
-    context_repo: &CanonicalRepoName,
     base: &SmallMap<ApparentRepoName, CanonicalRepoName>,
     overrides: &[HostSelectedExtensionDefinitionOverride],
     calls: &[RepositoryRuleCallRecord],
-) -> Result<
-    (
-        CanonicalRepoName,
-        Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
-    ),
-    CompactString,
-> {
+) -> Result<HostGeneratedRepositoryMappingEntries, CompactString> {
     let mut entries = base.clone();
     for call in calls {
         let apparent = ApparentRepoName::new(call.name.as_str()).map_err(CompactString::from)?;
@@ -547,12 +539,11 @@ fn namespace_mapping(
         let apparent = ApparentRepoName::new(generated).map_err(CompactString::from)?;
         entries.insert(apparent, replacement.clone());
     }
-    Ok((context_repo.clone(), Arc::new(entries)))
+    Ok(entries.into())
 }
 
 fn instantiate_parts(
     unique_name: &CanonicalRepoName,
-    context_repo: &CanonicalRepoName,
     base: &SmallMap<ApparentRepoName, CanonicalRepoName>,
     overrides: &[HostSelectedExtensionDefinitionOverride],
     calls: &[RepositoryRuleCallRecord],
@@ -560,7 +551,7 @@ fn instantiate_parts(
     label_conversion_mapping: Option<&SmallMap<ApparentRepoName, CanonicalRepoName>>,
 ) -> Result<
     (
-        Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
+        HostGeneratedRepositoryMappingEntries,
         Arc<[HostInstantiatedModuleExtensionRepository]>,
     ),
     HostInstantiateModuleExtensionRequestError,
@@ -572,7 +563,7 @@ fn instantiate_parts(
         call: call.cloned(),
         error,
     };
-    let mapping = namespace_mapping(unique_name, context_repo, base, overrides, calls).map_err(
+    let mapping = namespace_mapping(unique_name, base, overrides, calls).map_err(
         |message| {
             fail(
                 &[],
@@ -592,7 +583,7 @@ fn instantiate_parts(
         })?;
         let label_conversion_base =
             label_conversion_base.unwrap_or(&call.definition.defining_label);
-        let label_conversion_mapping = label_conversion_mapping.unwrap_or(mapping.1.as_ref());
+        let label_conversion_mapping = label_conversion_mapping.unwrap_or(mapping.as_ref());
         let repo_spec =
             instantiate_call_with_conversion(call, label_conversion_base, label_conversion_mapping)
                 .map_err(|message| {
@@ -609,7 +600,7 @@ fn instantiate_parts(
             repo_spec,
         });
     }
-    Ok((mapping.1, current.into()))
+    Ok((mapping, current.into()))
 }
 
 #[cfg(test)]

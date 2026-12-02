@@ -282,7 +282,7 @@ async fn compute_generated_repository_definition(
                 internal_name,
                 repo_spec.clone(),
                 mapping.context_repo().clone(),
-                mapping.entries().clone(),
+                mapping.entries_owner().clone(),
             )
             .expect("validated generated repository rows have canonical polarity"))
         }

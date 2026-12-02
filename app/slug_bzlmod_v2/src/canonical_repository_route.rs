@@ -7,9 +7,11 @@
  */
 
 use std::collections::hash_map::DefaultHasher;
+use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -62,7 +64,64 @@ struct HostCanonicalGeneratedRepositoryRoute {
     internal_name: CompactString,
     repo_spec: RepoSpec,
     mapping_context: CanonicalRepoName,
-    mapping: Arc<SmallMap<ApparentRepoName, CanonicalRepoName>>,
+    mapping: HostGeneratedRepositoryMappingEntries,
+}
+
+/// Immutable namespace shared by the repositories from one generated owner.
+/// Each route still supplies its own canonical mapping context.
+#[doc(hidden)]
+#[derive(Clone, Allocative)]
+pub struct HostGeneratedRepositoryMappingEntries(Arc<GeneratedRepositoryMapping>);
+
+#[derive(Allocative)]
+struct GeneratedRepositoryMapping {
+    entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
+    ordered: OnceLock<Arc<[(ApparentRepoName, CanonicalRepoName)]>>,
+}
+
+impl fmt::Debug for HostGeneratedRepositoryMappingEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_ref().fmt(f)
+    }
+}
+
+impl From<SmallMap<ApparentRepoName, CanonicalRepoName>> for HostGeneratedRepositoryMappingEntries {
+    fn from(entries: SmallMap<ApparentRepoName, CanonicalRepoName>) -> Self {
+        Self(Arc::new(GeneratedRepositoryMapping {
+            entries,
+            ordered: OnceLock::new(),
+        }))
+    }
+}
+
+impl AsRef<SmallMap<ApparentRepoName, CanonicalRepoName>>
+    for HostGeneratedRepositoryMappingEntries
+{
+    fn as_ref(&self) -> &SmallMap<ApparentRepoName, CanonicalRepoName> {
+        &self.0.entries
+    }
+}
+
+impl PartialEq for HostGeneratedRepositoryMappingEntries {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_ref() == other.as_ref()
+    }
+}
+
+impl Eq for HostGeneratedRepositoryMappingEntries {}
+
+impl HostGeneratedRepositoryMappingEntries {
+    fn ordered(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        self.0
+            .ordered
+            .get_or_init(|| {
+                self.as_ref()
+                    .iter()
+                    .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
+                    .collect()
+            })
+            .clone()
+    }
 }
 
 /// One source-complete repository route addressed only by canonical identity.
@@ -180,7 +239,7 @@ impl HostCanonicalRepositoryRoute {
         internal_name: impl Into<CompactString>,
         repo_spec: RepoSpec,
         mapping_context: CanonicalRepoName,
-        mapping: SmallMap<ApparentRepoName, CanonicalRepoName>,
+        mapping: impl Into<HostGeneratedRepositoryMappingEntries>,
     ) -> Option<Self> {
         if canonical_repo.is_root()
             || canonical_repo.as_str() == "bazel_tools"
@@ -197,7 +256,7 @@ impl HostCanonicalRepositoryRoute {
                 internal_name: internal_name.into(),
                 repo_spec,
                 mapping_context,
-                mapping: Arc::new(mapping),
+                mapping: mapping.into(),
             }),
         ))
     }
@@ -216,7 +275,7 @@ impl HostCanonicalRepositoryRoute {
                 .mapping()
                 .find_map(|(apparent, canonical)| (apparent == apparent_repo).then_some(canonical)),
             HostCanonicalRepositoryRouteSource::Generated(generated) => {
-                generated.mapping.get(apparent_repo)
+                generated.mapping.as_ref().get(apparent_repo)
             }
         }
     }
@@ -241,12 +300,7 @@ impl HostCanonicalRepositoryRoute {
                 .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
                 .collect::<Vec<_>>()
                 .into(),
-            HostCanonicalRepositoryRouteSource::Generated(generated) => generated
-                .mapping
-                .iter()
-                .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-                .collect::<Vec<_>>()
-                .into(),
+            HostCanonicalRepositoryRouteSource::Generated(generated) => generated.mapping.ordered(),
         }
     }
 }
@@ -455,7 +509,7 @@ impl HostCanonicalRepositoryRoute {
                 generated.internal_name.hash(state);
                 hash_repo_spec(&generated.repo_spec, state);
                 generated.mapping_context.hash(state);
-                hash_mapping(generated.mapping.iter(), state);
+                hash_mapping(generated.mapping.as_ref().iter(), state);
             }
         }
     }
