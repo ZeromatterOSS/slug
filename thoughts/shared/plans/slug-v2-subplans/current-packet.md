@@ -71,13 +71,13 @@ roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
 use more than 97% of their arena rows. Split independently retained native
 descriptors while preserving exact frozen provenance and cross-arena aliases.
 At `icu_normalizer`, 9,632 of 10,191 rows serve multiple providers.
-Capture-time backing ties and the checked containment traversal match standalone
-partitions on 14 arenas. Planning falls from 92,467 to 40,785 work units.
-Assembly rises from 50,340 to 53,513. Four per-row initialization and placement
-passes account for 40,764 planning units. Reuse reservation and the checked row
-move for these passes. All 729 focused O3 tests passed. The original-clock
-replay reaches the `cargo_util_schemas` visit limit in 25.38 s. Full `CrateInfo`
-and artifact short-path comparison remain open.
+Capture-time backing ties and destination mapping during the checked row move
+match standalone partitions on all 14 sampled arenas within the existing seal
+caps. The `icu_normalizer` placement charge falls from 40,785 to 21 work units,
+leaving 8,870. Size physical region storage during validation, move rows once,
+and preserve exact original anchors and ordered references. All 729 focused O3
+tests passed. The original-clock replay reaches the `cargo_util_schemas` capture
+visit limit in 26.20 s. Full `CrateInfo` and artifact short-path parity remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
