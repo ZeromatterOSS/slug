@@ -174,6 +174,8 @@ and producer-only revisit accounting reduce the closure to 144,266 facts.
 Dense ordinal successor backing moves it to 138,110 against 131,072, with
 12,951 intrinsic facts and 180,928 raw import facts. All 669 selected O3 tests
 pass. The pinned replay (25.17 s) still stops before `CrateInfo` comparison.
+The provider census (25.22 s) counts 9,203 rows and 238 distinct identity
+descriptors summed across the 44 imported arenas.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
