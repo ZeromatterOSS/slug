@@ -13,7 +13,8 @@ pub(super) fn base(row: &PublishedNode) -> Result<usize, PublishedValueError> {
                 PublishedTargetProvider::Native { provider, .. } => {
                     provider.ordinary_depth().saturating_add(1)
                 }
-                PublishedTargetProvider::Occurrence(_) => 0,
+                PublishedTargetProvider::FileDefault(_)
+                | PublishedTargetProvider::Occurrence(_) => 0,
             })
             .max()
             .unwrap_or(0),

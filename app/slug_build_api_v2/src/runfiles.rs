@@ -78,6 +78,10 @@ impl From<DepsetError> for RunfilesError {
 
 impl RetainedRunfiles {
     pub fn empty() -> Self {
+        Self::canonical_empty().clone()
+    }
+
+    pub(crate) fn canonical_empty() -> &'static Self {
         static EMPTY: LazyLock<RetainedRunfiles> = LazyLock::new(|| RetainedRunfiles {
             files: AnalysisDepset::empty(DepsetOrder::Default),
             symlinks: Depset::empty(),
@@ -86,7 +90,7 @@ impl RetainedRunfiles {
             conflict_policy: RunfilesConflictPolicy::Warn,
             repository_prefix: "_main".into(),
         });
-        EMPTY.clone()
+        &EMPTY
     }
 
     pub fn from_parts(

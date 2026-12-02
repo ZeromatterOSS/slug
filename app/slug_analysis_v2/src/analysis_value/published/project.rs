@@ -128,6 +128,11 @@ impl Projector {
                         PublishedTargetProvider::Native { provider, .. } => {
                             provider.value().clone()
                         }
+                        PublishedTargetProvider::FileDefault(default) => {
+                            self.budget
+                                .charge(default.projection_bytes(original.arena()).map_err(err)?)?;
+                            default.project(original.arena()).map_err(err)?
+                        }
                         PublishedTargetProvider::Occurrence(edge) => {
                             let value = self.edge(original, *edge)?;
                             let AnalysisValueKind::Provider(value) = value.kind() else {

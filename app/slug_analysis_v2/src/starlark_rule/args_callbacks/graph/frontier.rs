@@ -51,19 +51,12 @@ impl<'v> PublicationBuilder<'v> {
                 let view = views
                     .get(identity)
                     .ok_or("configured target is missing a physical provider view")?;
-                let view = PublishedEdge::Local(self.value(view.to_value(), lowerer, depth + 1)?);
-                providers.push(match provider {
-                    slug_build_api_v2::ProviderValue::Occurrence(_) => {
-                        PublishedTargetProvider::Occurrence(view)
-                    }
-                    provider => PublishedTargetProvider::Native {
-                        provider: self
-                            .graph
-                            .provider_value_atom_borrowed(provider)
-                            .map_err(|e| e.to_string())?,
-                        view,
-                    },
-                });
+                let view = self.value(view.to_value(), lowerer, depth + 1)?;
+                providers.push(
+                    self.graph
+                        .target_provider(provider, view)
+                        .map_err(|e| e.to_string())?,
+                );
             }
             return Ok(Some(PublishedNode::ConfiguredTarget {
                 identity: target.identity().clone(),

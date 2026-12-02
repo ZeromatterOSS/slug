@@ -117,6 +117,40 @@ impl PublishedValueArenaBuilder {
         let certificate = self.strict_pure_certificate(|b| native::provider_value(b, value, 0))?;
         Ok(PurePublishedProviderValue(value.clone(), certificate))
     }
+
+    pub fn target_provider(
+        &mut self,
+        value: &crate::ProviderValue,
+        view: PublishedNodeId,
+    ) -> Result<PublishedTargetProvider, PublishedValueError> {
+        let edge = PublishedEdge::Local(view);
+        if matches!(value, crate::ProviderValue::Occurrence(_)) {
+            return Ok(PublishedTargetProvider::Occurrence(edge));
+        }
+        if let crate::ProviderValue::DefaultInfo(default) = value {
+            self.charge_visit()?;
+            let descriptor = PublishedFileDefault(view);
+            if self
+                .file_default_view(descriptor)
+                .is_some_and(|files| default.shares_file_view(files))
+            {
+                return Ok(PublishedTargetProvider::FileDefault(descriptor));
+            }
+        }
+        Ok(PublishedTargetProvider::Native {
+            provider: self.provider_value_atom_borrowed(value)?,
+            view: edge,
+        })
+    }
+
+    fn file_default_view(&self, default: PublishedFileDefault) -> Option<&FilesToRunProvider> {
+        let fields = PublishedFileDefault::files_field(self.node(default.0).ok()?)?;
+        let PublishedEdge::Local(files) = *projection::range(&self.edges, fields).ok()?.get(3)?
+        else {
+            return None;
+        };
+        PublishedFileDefault::files_node(self.node(files).ok()?)
+    }
     pub fn native_atom_borrowed(
         &mut self,
         value: &AnalysisValue,

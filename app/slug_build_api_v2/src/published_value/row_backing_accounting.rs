@@ -105,6 +105,11 @@ impl PublishedValueArenaBuilder {
             PublishedNode::ConfiguredTarget { providers, .. } => {
                 for provider in &**providers {
                     self.charge_visit()?;
+                    if let PublishedTargetProvider::FileDefault(default) = provider
+                        && self.file_default_view(*default).is_none()
+                    {
+                        return Err(PublishedValueError::Invalid("file default view"));
+                    }
                     let PublishedTargetProvider::Native { provider, .. } = provider else {
                         continue;
                     };

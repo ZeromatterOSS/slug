@@ -12,7 +12,7 @@ impl ProjectionBudget {
     pub(super) fn poison(&mut self) {
         self.failed = true;
     }
-    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+    pub(super) fn charge(&mut self, bytes: usize) -> Result<(), String> {
         match self
             .used
             .checked_add(bytes)

@@ -314,6 +314,16 @@ pub struct FilesToRunProvider {
 }
 
 impl FilesToRunProvider {
+    pub(crate) fn shares_file_view(&self, other: &Self) -> bool {
+        self.files.shares_node_with(&other.files)
+            && self.executable == other.executable
+            && match (&self.support, &other.support) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
     pub fn empty() -> Self {
         Self {
             files: AnalysisDepset::empty(DepsetOrder::Default),
@@ -469,6 +479,37 @@ pub struct DefaultInfo {
 }
 
 impl DefaultInfo {
+    pub(crate) fn shares_file_view(&self, files: &FilesToRunProvider) -> bool {
+        let empty = RetainedRunfiles::canonical_empty();
+        let is_canonical_empty = |runfiles: &RetainedRunfiles| {
+            runfiles.files.shares_node_with(&empty.files)
+                && runfiles.symlinks.shares_node_with(&empty.symlinks)
+                && runfiles
+                    .root_symlinks
+                    .shares_node_with(&empty.root_symlinks)
+                && runfiles
+                    .empty_filenames
+                    .shares_node_with(&empty.empty_filenames)
+                && runfiles.conflict_policy == empty.conflict_policy
+                && runfiles.repository_prefix == empty.repository_prefix
+        };
+        self.files.shares_node_with(files.files())
+            && self.executable == files.executable
+            && self.files_to_run.shares_file_view(files)
+            && is_canonical_empty(&self.default_runfiles)
+            && is_canonical_empty(&self.data_runfiles)
+    }
+
+    pub(crate) fn from_file_view(files: &FilesToRunProvider) -> Self {
+        Self {
+            files: files.files.clone(),
+            default_runfiles: RetainedRunfiles::empty(),
+            data_runfiles: RetainedRunfiles::empty(),
+            executable: files.executable.clone(),
+            files_to_run: files.clone(),
+        }
+    }
+
     pub fn empty() -> Self {
         Self {
             files: AnalysisDepset::empty(DepsetOrder::Default),
@@ -625,17 +666,53 @@ impl DefaultInfo {
     }
 
     fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
-        self.files.publication_eq_with(&other.files, state)
+        self.publication_parts()
+            .publication_eq_with(other.publication_parts(), state)
+    }
+
+    pub(crate) fn publication_parts(&self) -> DefaultInfoParts<'_> {
+        DefaultInfoParts {
+            files: &self.files,
+            default_runfiles: &self.default_runfiles,
+            data_runfiles: &self.data_runfiles,
+            executable: self.executable.as_ref(),
+            files_to_run: &self.files_to_run,
+        }
+    }
+}
+
+pub(crate) struct DefaultInfoParts<'a> {
+    files: &'a AnalysisDepset,
+    default_runfiles: &'a RetainedRunfiles,
+    data_runfiles: &'a RetainedRunfiles,
+    executable: Option<&'a AnalysisArtifact>,
+    files_to_run: &'a FilesToRunProvider,
+}
+
+impl<'a> DefaultInfoParts<'a> {
+    pub(crate) fn from_file_view(files: &'a FilesToRunProvider) -> Self {
+        let empty = RetainedRunfiles::canonical_empty();
+        Self {
+            files: files.files(),
+            default_runfiles: empty,
+            data_runfiles: empty,
+            executable: files.executable.as_ref(),
+            files_to_run: files,
+        }
+    }
+
+    pub(crate) fn publication_eq_with(&self, other: Self, state: &mut PublicationEqState) -> bool {
+        self.files.publication_eq_with(other.files, state)
             && self
                 .default_runfiles
-                .publication_eq_with(&other.default_runfiles, state)
+                .publication_eq_with(other.default_runfiles, state)
             && self
                 .data_runfiles
-                .publication_eq_with(&other.data_runfiles, state)
+                .publication_eq_with(other.data_runfiles, state)
             && self.executable == other.executable
             && self
                 .files_to_run
-                .publication_eq_with(&other.files_to_run, state)
+                .publication_eq_with(other.files_to_run, state)
     }
 }
 

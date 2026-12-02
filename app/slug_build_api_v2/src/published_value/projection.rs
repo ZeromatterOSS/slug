@@ -24,7 +24,7 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
         PublishedNode::Code(_) | PublishedNode::Cell { .. } => AnalysisValueType::Function,
     }
 }
-fn range<'a>(
+pub(super) fn range<'a>(
     edges: &'a [PublishedEdge],
     r: PublishedEdgeRange,
 ) -> Result<&'a [PublishedEdge], PublishedValueError> {
@@ -89,10 +89,7 @@ pub(super) fn visit_edges(
         PublishedNode::Provider(p) => ranges[0] = Some(p.values),
         PublishedNode::ConfiguredTarget { providers, .. } => {
             for p in &**providers {
-                f(match p {
-                    PublishedTargetProvider::Native { view, .. }
-                    | PublishedTargetProvider::Occurrence(view) => *view,
-                })?;
+                f(p.view())?;
             }
         }
         PublishedNode::Depset(d) => {
@@ -383,6 +380,15 @@ pub(crate) fn validate_value(
                     }
                     (_, PublishedTargetProvider::Native { provider, .. })
                         if actual.publication_eq_with(provider.value(), &mut state) => {}
+                    (
+                        crate::ProviderValue::DefaultInfo(actual),
+                        PublishedTargetProvider::FileDefault(expected),
+                    ) if expected.files_in(origin.arena()).is_some_and(|files| {
+                        actual.publication_parts().publication_eq_with(
+                            crate::providers::DefaultInfoParts::from_file_view(files),
+                            &mut state,
+                        )
+                    }) => {}
                     _ => return Err(PublishedValueError::Invalid("target typed provider")),
                 }
             }

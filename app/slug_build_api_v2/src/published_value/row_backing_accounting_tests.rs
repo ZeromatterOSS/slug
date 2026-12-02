@@ -47,6 +47,80 @@ fn hidden_files(
 }
 
 #[test]
+fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file").unwrap());
+    let default = DefaultInfo::from_file_target(artifact.clone());
+    let same_contents = DefaultInfo::from_file_target(artifact);
+    let mut b = PublishedValueArenaBuilder::new();
+    let atom = b.native_atom(AnalysisValue::none()).unwrap();
+    let placeholder = row(&mut b, PublishedNode::Native(atom));
+    let files_to_run = b.files_to_run_atom_borrowed(&default.files_to_run).unwrap();
+    let values = b.append_edges(&[]).unwrap();
+    let file_view = row(
+        &mut b,
+        PublishedNode::Provider(PublishedProvider {
+            identity: crate::ProviderIdentity::builtin("FilesToRunProvider"),
+            names: Arc::from([]),
+            values,
+            has_schema: false,
+            files_to_run: Some(files_to_run),
+        }),
+    );
+    let values = b
+        .append_edges(&[
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(placeholder),
+            PublishedEdge::Local(file_view),
+        ])
+        .unwrap();
+    let view = row(
+        &mut b,
+        PublishedNode::Provider(PublishedProvider {
+            identity: crate::ProviderIdentity::builtin("DefaultInfo"),
+            names: ["data_runfiles", "default_runfiles", "files", "files_to_run"]
+                .map(Into::into)
+                .into(),
+            values,
+            has_schema: false,
+            files_to_run: None,
+        }),
+    );
+    let value = ProviderValue::DefaultInfo(default.clone());
+    let compact = b.target_provider(&value, view).unwrap();
+    let PublishedTargetProvider::FileDefault(descriptor) = compact else {
+        panic!("the view has the complete typed file default");
+    };
+    assert!(matches!(
+        b.target_provider(&ProviderValue::DefaultInfo(same_contents), view)
+            .unwrap(),
+        PublishedTargetProvider::Native { .. }
+    ));
+    let native = PublishedTargetProvider::Native {
+        provider: b.provider_value_atom_borrowed(&value).unwrap(),
+        view: PublishedEdge::Local(view),
+    };
+    let target = |provider| PublishedNode::ConfiguredTarget {
+        identity: crate::AnalysisTargetIdentity::null(
+            CanonicalLabel::parse("@@//pkg:target").unwrap(),
+        ),
+        providers: Arc::from([provider]),
+    };
+    let compact = row(&mut b, target(compact));
+    let expanded = row(&mut b, target(native));
+    let arena = finish(b).unwrap();
+    let ProviderValue::DefaultInfo(projected) = descriptor.project(&arena).unwrap() else {
+        panic!("expected DefaultInfo");
+    };
+    assert!(projected.files().shares_node_with(default.files()));
+    assert_eq!(projected, default);
+    let compact = arena.value(compact).unwrap();
+    let expanded = arena.value(expanded).unwrap();
+    assert!(compact.publication_eq(&expanded));
+    assert!(expanded.publication_eq(&compact));
+}
+
+#[test]
 fn sealed_row_backings_pay_every_reference_and_only_share_exact_stores() {
     let shared = files();
     let distinct = files();

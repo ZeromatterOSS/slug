@@ -279,5 +279,104 @@ pub enum PublishedTargetProvider {
         provider: PurePublishedProviderValue,
         view: PublishedEdge,
     },
+    FileDefault(PublishedFileDefault),
     Occurrence(PublishedEdge),
+}
+
+/// A typed DefaultInfo reconstructed from its checked provider view.
+#[derive(Debug, Clone, Copy, Allocative)]
+pub struct PublishedFileDefault(pub(super) PublishedNodeId);
+
+impl PublishedFileDefault {
+    pub(super) fn view(self) -> PublishedEdge {
+        PublishedEdge::Local(self.0)
+    }
+
+    pub(super) fn files_field(view: &PublishedNode) -> Option<PublishedEdgeRange> {
+        let PublishedNode::Provider(view) = view else {
+            return None;
+        };
+        (view.identity.is_builtin("DefaultInfo")
+            && view.names.iter().map(|name| name.as_str()).eq([
+                "data_runfiles",
+                "default_runfiles",
+                "files",
+                "files_to_run",
+            ]))
+        .then_some(view.values)
+    }
+
+    pub(super) fn files_node(node: &PublishedNode) -> Option<&FilesToRunProvider> {
+        let PublishedNode::Provider(files) = node else {
+            return None;
+        };
+        if !files.identity.is_builtin("FilesToRunProvider") {
+            return None;
+        }
+        files
+            .files_to_run
+            .as_ref()
+            .map(PurePublishedFilesToRun::value)
+    }
+
+    pub(super) fn files_in(self, arena: &PublishedValueArena) -> Option<&FilesToRunProvider> {
+        let fields = Self::files_field(arena.node(self.0).ok()?)?;
+        let PublishedEdge::Local(files) = *arena.edges(fields).ok()?.get(3)? else {
+            return None;
+        };
+        Self::files_node(arena.node(files).ok()?)
+    }
+
+    /// Additional outbound copies of source label text during projection.
+    pub fn projection_bytes(
+        self,
+        arena: &PublishedValueArena,
+    ) -> Result<usize, PublishedValueError> {
+        let files = self
+            .files_in(arena)
+            .ok_or(PublishedValueError::Invalid("file default view"))?;
+        Ok(match &files.executable {
+            Some(crate::AnalysisArtifact::Source(label)) => {
+                2 * label.cloned_text_lengths().into_iter().sum::<usize>()
+            }
+            _ => 0,
+        })
+    }
+
+    pub fn project(
+        self,
+        arena: &PublishedValueArena,
+    ) -> Result<crate::ProviderValue, PublishedValueError> {
+        let files = self
+            .files_in(arena)
+            .ok_or(PublishedValueError::Invalid("file default view"))?;
+        Ok(crate::ProviderValue::DefaultInfo(
+            crate::DefaultInfo::from_file_view(files),
+        ))
+    }
+}
+
+impl PublishedTargetProvider {
+    pub(super) fn view(&self) -> PublishedEdge {
+        match self {
+            Self::Native { view, .. } | Self::Occurrence(view) => *view,
+            Self::FileDefault(default) => default.view(),
+        }
+    }
+
+    pub(super) fn default_parts<'a>(
+        &'a self,
+        arena: &'a PublishedValueArena,
+    ) -> Option<crate::providers::DefaultInfoParts<'a>> {
+        match self {
+            Self::Native { provider, .. } => match provider.value() {
+                crate::ProviderValue::DefaultInfo(value) => Some(value.publication_parts()),
+                _ => None,
+            },
+            Self::FileDefault(default) => default
+                .files_in(arena)
+                .map(crate::providers::DefaultInfoParts::from_file_view),
+            Self::Occurrence(_) => None,
+        }
+    }
 }

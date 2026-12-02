@@ -176,22 +176,22 @@ fn row(
         ) => {
             a == b
                 && av.len() == bv.len()
-                && av.iter().zip(bv.iter()).all(|(a, b)| match (a, b) {
-                    (
-                        PublishedTargetProvider::Occurrence(a),
-                        PublishedTargetProvider::Occurrence(b),
-                    ) => edge(l, *a, r, *b, w),
-                    (
-                        PublishedTargetProvider::Native {
-                            provider: a,
-                            view: av,
+                && av.iter().zip(bv.iter()).all(|(a, b)| {
+                    let typed = match (a, b) {
+                        (
+                            PublishedTargetProvider::Occurrence(_),
+                            PublishedTargetProvider::Occurrence(_),
+                        ) => true,
+                        (
+                            PublishedTargetProvider::Native { provider: a, .. },
+                            PublishedTargetProvider::Native { provider: b, .. },
+                        ) => a.value().publication_eq_with(b.value(), state),
+                        _ => match (a.default_parts(l.arena()), b.default_parts(r.arena())) {
+                            (Some(a), Some(b)) => a.publication_eq_with(b, state),
+                            _ => false,
                         },
-                        PublishedTargetProvider::Native {
-                            provider: b,
-                            view: bv,
-                        },
-                    ) => a.value().publication_eq_with(b.value(), state) && edge(l, *av, r, *bv, w),
-                    _ => false,
+                    };
+                    typed && edge(l, a.view(), r, b.view(), w)
                 })
         }
         (PublishedNode::Depset(a), PublishedNode::Depset(b)) => {

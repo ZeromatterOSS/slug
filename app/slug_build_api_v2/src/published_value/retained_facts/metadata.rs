@@ -107,6 +107,9 @@ pub(super) fn row<B: checked_backing::Backing>(
                 meter.record()?;
                 match provider {
                     PublishedTargetProvider::Occurrence(edge) => draft.edge(*edge, meter)?,
+                    PublishedTargetProvider::FileDefault(default) => {
+                        draft.edge(default.view(), meter)?
+                    }
                     PublishedTargetProvider::Native { provider, view } => {
                         draft.edge(*view, meter)?;
                         meter.native(provider.retained_visits())?;
