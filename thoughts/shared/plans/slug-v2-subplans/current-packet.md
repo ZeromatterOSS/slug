@@ -58,16 +58,18 @@ backing bytes separately bounded. Typed source anchors derive their certificate
 from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
 and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
-owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing
-and root-closure projection admission pass 724 focused O3 tests. A 25.34 s
-original-clock replay reaches the same 65,536-visit capture refusal in
+owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing,
+root-closure projection and separate frozen-root binding pass 725 focused O3
+tests. A 25.31 s original-clock replay reaches the 65,536-visit refusal in
 `CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
 A later dependency shares 1,238 exact File occurrences and 288 exact Targets
 with the draft. Whole-arena reuse in depset members with indexed imports
 clears the `icu_properties` refusal and reaches an earlier
 `icu_normalizer` import at 131,658 facts against 131,072. All 726 focused O3
-tests pass on the prototype. Reuse needs a narrower physical closure with
-exact frozen provenance and cross-arena alias preservation.
+tests pass on the prototype. A sealed edge census finds early `CrateInfo`
+roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
+use more than 97% of their arena rows. Split independently retained native
+descriptors while preserving exact frozen provenance and cross-arena aliases.
 Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

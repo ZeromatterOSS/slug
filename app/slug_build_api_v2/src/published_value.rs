@@ -149,14 +149,12 @@ pub struct PublicationShape {
     pub depth: usize,
 }
 #[derive(Debug, Allocative)]
-struct PublishedValueArenaData {
+struct PublishedValueArenaStorage {
     rows: Box<[PublishedNode]>,
     edges: ArenaEdges,
     depset_inputs: Vec<u64>,
     imports: Arc<[PublishedValueArena]>,
     owners: Arc<[FunctionEvaluationOwner]>,
-    #[allocative(skip)]
-    originals: Arc<dyn PublishedOriginalBinding>,
     original_slots: builder::original_slots::OriginalSlots,
     feature_atoms: Vec<PublishedNodeId>,
     row_backings: builder::row_backing_accounting::RowBackings,
@@ -169,6 +167,69 @@ struct PublishedValueArenaData {
     shape: PublicationShape,
     local_shape: PublicationShape,
 }
+
+#[derive(Debug, Allocative)]
+struct PublishedValueArenaData {
+    storage: PublishedValueArenaStorage,
+    #[allocative(skip)]
+    originals: Arc<dyn PublishedOriginalBinding>,
+}
+
+impl std::ops::Deref for PublishedValueArenaData {
+    type Target = PublishedValueArenaStorage;
+
+    fn deref(&self) -> &Self::Target {
+        &self.storage
+    }
+}
+
+/// Validated descriptor storage awaiting the exact frozen root binding.
+/// This storage cannot produce a value or serve as an import before binding.
+pub struct PreparedPublishedValueArena {
+    storage: PublishedValueArenaStorage,
+    original_counts: (usize, usize),
+}
+
+impl PreparedPublishedValueArena {
+    pub fn imported_arenas(&self) -> Arc<[PublishedValueArena]> {
+        self.storage.imports.clone()
+    }
+
+    pub fn bind(
+        self,
+        originals: Arc<dyn PublishedOriginalBinding>,
+    ) -> Result<PublishedValueArena, PublishedValueError> {
+        if self.original_counts != (originals.root_count(), originals.retained_root_records())
+        {
+            return Err(PublishedValueError::Invalid("original imports"));
+        }
+        check_original_imports(&self.storage.imports, originals.imported_arenas())?;
+        Ok(self.bind_checked(originals))
+    }
+
+    fn bind_checked(self, originals: Arc<dyn PublishedOriginalBinding>) -> PublishedValueArena {
+        PublishedValueArena(Arc::new(PublishedValueArenaData {
+            originals,
+            storage: self.storage,
+        }))
+    }
+}
+
+fn check_original_imports(
+    expected: &[PublishedValueArena],
+    actual: &[PublishedValueArena],
+) -> Result<(), PublishedValueError> {
+    if actual.len() != expected.len()
+        || actual
+            .iter()
+            .zip(expected)
+            .any(|(a, b)| !Arc::ptr_eq(&a.0, &b.0))
+    {
+        return Err(PublishedValueError::Invalid("original imports"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct PublishedValueArena(Arc<PublishedValueArenaData>);
 #[derive(Debug, Clone, Dupe, Allocative)]

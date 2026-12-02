@@ -245,18 +245,24 @@ impl<'v> Publisher<'v> {
             .graph
             .finish_publication()
             .map_err(anyhow::Error::msg)?;
+        let anchors = roots.len();
         self.module.set_extra_value(
             self.module
                 .heap()
                 .alloc(starlark::values::tuple::AllocTuple(roots)),
         );
-        Ok(DraftPublication { graph, layout })
+        Ok(DraftPublication {
+            graph,
+            layout,
+            anchors,
+        })
     }
 }
 
 pub(super) struct DraftPublication {
     graph: PublishedValueArenaBuilder,
     layout: RootLayout,
+    anchors: usize,
 }
 
 pub(super) struct FrozenPublisher {
@@ -270,10 +276,14 @@ impl FrozenPublisher {
         graph: PublishedValueArenaBuilder,
         roots: OwnedFrozenValue,
     ) -> Result<Self, String> {
+        let anchors = TupleRef::from_value(roots.value())
+            .ok_or("publication original roots must be a frozen tuple")?
+            .len();
         Self::from_draft(
             DraftPublication {
                 graph,
                 layout: RootLayout::default(),
+                anchors,
             },
             roots,
         )
@@ -283,13 +293,20 @@ impl FrozenPublisher {
         draft: DraftPublication,
         roots: OwnedFrozenValue,
     ) -> Result<Self, String> {
-        let DraftPublication { graph, layout } = draft;
+        let DraftPublication {
+            graph,
+            layout,
+            anchors,
+        } = draft;
+        let graph = graph
+            .prepare_for_originals(layout.root_count(anchors), layout.retained_records(anchors))
+            .map_err(|error| error.to_string())?;
         let originals = Arc::new(StarlarkPublishedOriginals::with_layout(
             roots,
             layout,
-            Arc::from(graph.imports()),
+            graph.imported_arenas(),
         )?);
-        let graph = graph.seal(originals.clone()).map_err(|e| e.to_string())?;
+        let graph = graph.bind(originals.clone()).map_err(|e| e.to_string())?;
         Ok(Self {
             graph,
             originals,

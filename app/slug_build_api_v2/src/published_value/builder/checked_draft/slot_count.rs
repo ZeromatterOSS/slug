@@ -50,7 +50,12 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
     );
     let originals = binding(&probe, 0);
     let mut work = probe.charged_visits();
-    let (facts, sources) = probe.certify_local(originals.as_ref(), &mut work).unwrap();
+    let (facts, sources) = probe
+        .certify_local(
+            (originals.root_count(), originals.retained_root_records()),
+            &mut work,
+        )
+        .unwrap();
     assert_eq!(
         work,
         count + 14,

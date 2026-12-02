@@ -205,6 +205,9 @@ work and overlapping arrays, keeps the logical edge count, and uses checked
 unpacked storage when packing cannot fit.
 Native projection admits a root's complete sealed closure. Traversal along
 checked edges uses that admission and still pays new projection storage.
+Analysis validates native descriptor storage after the Starlark module freezes.
+Binding checks the admitted root layout counts and ordered import identities.
+The native arena and frozen binding share one immutable import table.
 Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

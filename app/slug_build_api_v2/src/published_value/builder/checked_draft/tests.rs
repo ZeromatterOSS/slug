@@ -200,7 +200,10 @@ fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
         .unwrap();
         let mut work = 0;
         let (checked, _) = builder
-            .certify_local(originals.as_ref(), &mut work)
+            .certify_local(
+                (originals.root_count(), originals.retained_root_records()),
+                &mut work,
+            )
             .unwrap();
         assert_eq!(checked.total, 8 + 2 * count + stored_words);
         assert_eq!(checked.total, raw.total);

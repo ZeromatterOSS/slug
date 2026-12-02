@@ -794,6 +794,33 @@ impl PublishedValueArenaBuilder {
         mut self,
         originals: Arc<dyn PublishedOriginalBinding>,
     ) -> Result<PublishedValueArena, PublishedValueError> {
+        let work = self.admit_seal()?;
+        let root_count = originals.root_count();
+        if root_count > NODE_LIMIT {
+            return Err(PublishedValueError::Invalid("original imports"));
+        }
+        let retained_root_records = originals.retained_root_records();
+        if retained_root_records > root_count {
+            return Err(PublishedValueError::Invalid("original imports"));
+        }
+        check_original_imports(&self.imports, originals.imported_arenas())?;
+        let draft = self.prepare_admitted(work, (root_count, retained_root_records))?;
+        Ok(draft.bind_checked(originals))
+    }
+
+    pub fn prepare_for_originals(
+        mut self,
+        root_count: usize,
+        retained_root_records: usize,
+    ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
+        let work = self.admit_seal()?;
+        if root_count > NODE_LIMIT || retained_root_records > root_count {
+            return Err(PublishedValueError::Invalid("original imports"));
+        }
+        self.prepare_admitted(work, (root_count, retained_root_records))
+    }
+
+    fn admit_seal(&mut self) -> Result<usize, PublishedValueError> {
         // The immutable outer allocation is independent of forecast row and
         // reference arrays. Charge before converting or publishing any storage.
         self.charge_bytes(
@@ -802,7 +829,7 @@ impl PublishedValueArenaBuilder {
         if self.complete_shape()?.depth > DEPTH_LIMIT {
             return Err(PublishedValueError::Limit("sealed closure depth"));
         }
-        let mut work = self.checked_producer_work().ok_or_else(|| {
+        let work = self.checked_producer_work().ok_or_else(|| {
             self.failed_budget = true;
             PublishedValueError::Limit("producer visits")
         })?;
@@ -831,17 +858,14 @@ impl PublishedValueArenaBuilder {
         {
             return Err(PublishedValueError::Limit("poisoned publication budget"));
         }
-        if originals.root_count() > NODE_LIMIT
-            || originals.retained_root_records() > originals.root_count()
-            || originals.imported_arenas().len() != self.imports.len()
-            || originals
-                .imported_arenas()
-                .iter()
-                .zip(&self.imports)
-                .any(|(a, b)| !Arc::ptr_eq(&a.0, &b.0))
-        {
-            return Err(PublishedValueError::Invalid("original imports"));
-        }
+        Ok(work)
+    }
+
+    fn prepare_admitted(
+        mut self,
+        mut work: usize,
+        original_counts @ (root_count, _): (usize, usize),
+    ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
         // Precharge every simultaneously retained validator array before any
         // allocation, in the same ledger as canonical sources/final seal arrays.
         let scratch =
@@ -850,7 +874,7 @@ impl PublishedValueArenaBuilder {
         // Inspect the borrowed, fully assembled draft before any final row/edge
         // conversion. Loan only producer work; cached owner facts remain paid
         // on the separate retained dimension. This consumes the builder on Err.
-        let (local_facts, sources) = self.certify_local(originals.as_ref(), &mut work)?;
+        let (local_facts, sources) = self.certify_local(original_counts, &mut work)?;
         // Restore the legacy total before any shape/certificate is observed.
         self.visits = work
             .checked_add(self.owner_payload.visits)
@@ -864,7 +888,7 @@ impl PublishedValueArenaBuilder {
         let (shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
         let slot_count = self.slots.len();
-        let original_slots = self.finish_original_slots(originals.root_count())?;
+        let original_slots = self.finish_original_slots(root_count)?;
         // Ordinary publication work has been paid. If the optional conversion
         // cannot fit the remaining work or peak bytes, retain the checked array.
         let packed_edges = self.pack_edge_words()?;
@@ -943,22 +967,24 @@ impl PublishedValueArenaBuilder {
             }
             None => ArenaEdges::Stored(self.edges.into_boxed_slice()),
         };
-        Ok(PublishedValueArena(Arc::new(PublishedValueArenaData {
-            shape: complete_shape,
-            local_shape: intrinsic_shape,
-            owners: self.owner_roots.into(),
-            rows,
-            edges,
-            depset_inputs: self.depset_inputs,
-            imports: self.imports.into(),
-            originals,
-            original_slots,
-            feature_atoms: self.feature_atoms,
-            row_backings,
-            name_rows,
-            sources: sources.into(),
-            source_body_paid,
-        })))
+        Ok(PreparedPublishedValueArena {
+            original_counts,
+            storage: PublishedValueArenaStorage {
+                shape: complete_shape,
+                local_shape: intrinsic_shape,
+                owners: self.owner_roots.into(),
+                rows,
+                edges,
+                depset_inputs: self.depset_inputs,
+                imports: self.imports.into(),
+                original_slots,
+                feature_atoms: self.feature_atoms,
+                row_backings,
+                name_rows,
+                sources: sources.into(),
+                source_body_paid,
+            },
+        })
     }
 }
 

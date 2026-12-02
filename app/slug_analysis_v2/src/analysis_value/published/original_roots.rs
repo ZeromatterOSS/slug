@@ -71,11 +71,11 @@ impl RootLayout {
         Ok(layout)
     }
 
-    pub(super) fn root_count(&self, anchors: usize) -> usize {
+    pub(crate) fn root_count(&self, anchors: usize) -> usize {
         anchors + self.omitted
     }
 
-    pub(super) fn retained_records(&self, anchors: usize) -> usize {
+    pub(crate) fn retained_records(&self, anchors: usize) -> usize {
         anchors + self.blocks.len()
     }
 

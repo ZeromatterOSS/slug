@@ -6,7 +6,7 @@ use super::*;
 impl PublishedValueArenaBuilder {
     pub(super) fn certify_local(
         &mut self,
-        originals: &dyn PublishedOriginalBinding,
+        original_counts: (usize, usize),
         work: &mut usize,
     ) -> Result<
         (
@@ -37,7 +37,7 @@ impl PublishedValueArenaBuilder {
                 draft,
                 &self.slots,
                 self.owner_roots.len(),
-                (originals.root_count(), originals.retained_root_records()),
+                original_counts,
                 work,
                 &mut self.bytes,
                 &mut self.producer_scratch_bytes,

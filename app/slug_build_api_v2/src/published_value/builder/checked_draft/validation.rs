@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn prepared_storage_checks_the_frozen_root_layout_and_ordered_imports() {
+    let left = seal(builder(0));
+    let right = seal(builder(0));
+    let prepare = || {
+        let mut draft = builder(0);
+        draft.import(left.clone()).unwrap();
+        draft.import(right.clone()).unwrap();
+        draft.prepare_for_originals(1, 1).unwrap()
+    };
+
+    let draft = prepare();
+    let imports = draft.imported_arenas();
+    let arena = draft
+        .bind(Arc::new(Originals {
+            roots: 1,
+            imports: imports.to_vec(),
+        }))
+        .unwrap();
+    assert!(Arc::ptr_eq(&arena.0.imports, &imports));
+    for (roots, imports) in [
+        (0, vec![left.clone(), right.clone()]),
+        (1, vec![right.clone(), left.clone()]),
+    ] {
+        assert!(matches!(
+            prepare().bind(Arc::new(Originals { roots, imports })),
+            Err(PublishedValueError::Invalid("original imports"))
+        ));
+    }
+}
+
+#[test]
 fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
     let make = |inline: bool| {
         let mut b = PublishedValueArenaBuilder::new();
