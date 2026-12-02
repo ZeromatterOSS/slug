@@ -65,6 +65,7 @@ impl<'v> PublicationBuilder<'v> {
                 Successor::Transitive(value) => {
                     // One paid encounter checks the existing row or reserves
                     // its slot. Its parent keeps the exact resolved edge.
+                    let slot = self.roots.len();
                     match self.record_value(value, depth)? {
                         ValueRecord::Existing(id) => {
                             self.graph
@@ -75,6 +76,7 @@ impl<'v> PublicationBuilder<'v> {
                         ValueRecord::Reserved(id) => {
                             let view = StarlarkDepset::borrow_from_value(value)
                                 .ok_or("transitive successor is not an actual depset")?;
+                            self.omit_original_anchor(slot)?;
                             draft.successors.push(PendingSuccessor::Transitive(id));
                             self.open_depset(&mut draft, id, view)?;
                         }
@@ -142,7 +144,7 @@ impl<'v> PublicationBuilder<'v> {
             self.host_visit()?;
             let edge = match successor {
                 PendingSuccessor::Direct(value) => {
-                    let node = self.value(value, lowerer, depth + 1)?;
+                    let node = self.original_child(value, lowerer, depth + 1)?;
                     if element_type == AnalysisValueType::Empty {
                         element_type = self.graph.value_type(node).map_err(|e| e.to_string())?;
                     }

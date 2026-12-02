@@ -3,6 +3,8 @@
 use std::mem::size_of;
 
 use slug_build_api_v2::published_value::*;
+use slug_loading_v2::provider::StarlarkDepset;
+use slug_loading_v2::provider::StarlarkDepsetSuccessorGen as Successor;
 use starlark::eval::ExecutionLimit;
 use starlark::values::FrozenValue;
 use starlark::values::OwnedFrozenValue;
@@ -286,6 +288,33 @@ fn visit_children<'v>(
                 .ok_or_else(|| "original file target default changed during freeze".to_owned())?;
             charge(1, 0)?;
             visit(target.default_view().view(), child.to_value())?;
+        }
+        PublishedNode::Depset(depset) => {
+            let view = StarlarkDepset::borrow_from_value(parent)
+                .ok_or_else(|| "original depset kind changed during freeze".to_owned())?;
+            let inputs = arena.depset_inputs(depset).map_err(|e| e.to_string())?;
+            if view.successor_count() != inputs.len()
+                || view.order != depset.order
+                || view.depth != depset.depth
+                || !view.occurrence.shares_with(&depset.occurrence)
+            {
+                return Err("original depset metadata changed during freeze"
+                    .to_owned()
+                    .into());
+            }
+            charge(inputs.len(), 0)?;
+            for (index, input) in inputs.iter().enumerate() {
+                let child = match view.successor(index) {
+                    Some(Successor::Direct(value)) if !input.is_transitive() => value,
+                    Some(Successor::Transitive(value)) if input.is_transitive() => value,
+                    _ => {
+                        return Err("original depset relation changed during freeze"
+                            .to_owned()
+                            .into());
+                    }
+                };
+                visit(input.edge(), child)?;
+            }
         }
         _ => {}
     }

@@ -399,14 +399,18 @@ impl<'v> PublicationBuilder<'v> {
                     | PublishedNode::RawProviderConstructor { .. }
             )
         {
-            let blocks = RootBlock::blocks_for(slot);
-            if blocks > self.original_blocks.len() {
-                self.original_block_credit
-                    .vector::<RootBlock>(&mut self.graph.producer_scratch(), blocks)?;
-            }
-            RootBlock::omit(&mut self.original_blocks, slot);
+            self.omit_original_anchor(slot)?;
         }
         Ok(id)
+    }
+    fn omit_original_anchor(&mut self, slot: usize) -> Result<(), String> {
+        let blocks = RootBlock::blocks_for(slot);
+        if blocks > self.original_blocks.len() {
+            self.original_block_credit
+                .vector::<RootBlock>(&mut self.graph.producer_scratch(), blocks)?;
+        }
+        RootBlock::omit(&mut self.original_blocks, slot);
+        Ok(())
     }
     /// Bind only after the record has admitted the map/root peaks and reserved a row.
     fn bind_reserved_value(&mut self, value: Value<'v>, id: PublishedNodeId) -> Result<(), String> {

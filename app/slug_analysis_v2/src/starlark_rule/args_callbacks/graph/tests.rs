@@ -207,6 +207,89 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
 }
 
 #[test]
+fn packed_original_roots_replay_typed_depset_diamond() {
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_loading_v2::provider::StarlarkDepset;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen as Successor;
+
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    fn child<'v>(parent: Value<'v>, transitive: bool, index: usize) -> Value<'v> {
+        let view = StarlarkDepset::borrow_from_value(parent).unwrap();
+        (0..view.successor_count())
+            .filter_map(|position| match view.successor(position).unwrap() {
+                Successor::Direct(value) if !transitive => Some(value),
+                Successor::Transitive(value) if transitive => Some(value),
+                _ => None,
+            })
+            .nth(index)
+            .unwrap()
+    }
+
+    let module = Module::new();
+    module.set(
+        "depset",
+        slug_loading_v2::alloc_frozen_analysis_builtin_callable(
+            module.frozen_heap(),
+            slug_loading_v2::AnalysisBuiltinCallableApi::Depset,
+        )
+        .to_value(),
+    );
+    Evaluator::new(&module)
+        .eval_module(
+            AstModule::parse(
+                "root_diamond.bzl",
+                concat!(
+                    "shared = depset([str(i) for i in range(80)])\n",
+                    "left = depset(['left'], transitive=[shared])\n",
+                    "right = depset(['right'], transitive=[shared])\n",
+                    "root = depset(['root'], transitive=[left, right])\n",
+                )
+                .to_owned(),
+                &Dialect::Bazel,
+            )
+            .unwrap(),
+            &GlobalsBuilder::standard().build(),
+        )
+        .unwrap();
+    let root = module.get("root").unwrap();
+    let shared = module.get("shared").unwrap();
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&module);
+    let root_id = publisher.capture(root, &mut lowerer).unwrap();
+    let shared_id = publisher.capture(shared, &mut lowerer).unwrap();
+    let last_id = publisher
+        .capture(child(shared, false, 79), &mut lowerer)
+        .unwrap();
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let module = module.freeze().unwrap();
+    let frozen =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    assert!(frozen.originals.root_count() > 80);
+    assert!(frozen.originals.retained_root_records() < 8);
+    drop(module);
+
+    let mut replay = OriginalReplay::default();
+    let root = replay
+        .owned_root(&frozen.graph.value(root_id).unwrap(), |_, _| unreachable!())
+        .unwrap();
+    let left = child(root.value(), true, 0);
+    let right = child(root.value(), true, 1);
+    assert!(!left.ptr_eq(right));
+    let shared = replay
+        .owned_root(&frozen.graph.value(shared_id).unwrap(), |_, _| Ok(()))
+        .unwrap();
+    assert!(shared.value().ptr_eq(child(left, true, 0)));
+    assert!(shared.value().ptr_eq(child(right, true, 0)));
+    let last = replay
+        .owned_root(&frozen.graph.value(last_id).unwrap(), |_, _| Ok(()))
+        .unwrap();
+    assert!(last.value().ptr_eq(child(shared.value(), false, 79)));
+}
+
+#[test]
 fn bounded_cc_variable_inputs_preserve_semantic_seed_and_aliases() {
     use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
     use slug_build_api_v2::cc_variables::CcVariablesKind;

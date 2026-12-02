@@ -129,7 +129,11 @@ have 155,684 raw facts and the owner needs 142,709 retained facts against
 source and 92,018 other raw facts across 25,900 rows and 30,036 stored edges.
 Packed depset ranges remove 7,951 facts with the same rows and ordinary edges.
 All 1,892 focused O3 tests pass. The pinned run needs 134,758 facts for `toml`
-at 25.45 s. `CrateInfo` comparison remains open.
+at 25.45 s. Exact depset root edges reduce the owner to 127,188 retained
+facts. All 314 selected O3 tests pass. The pinned retry stops at 26.58 s,
+and the diagnostic (26.79 s) places the next producer refusal in
+`toml`'s `RootLayout::pack` after 10,498 rows and 9,448 ordinary edges.
+`CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
