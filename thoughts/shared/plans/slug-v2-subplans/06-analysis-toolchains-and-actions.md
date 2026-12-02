@@ -210,6 +210,8 @@ Binding checks the admitted root layout counts and ordered import identities.
 The native arena and frozen binding share one immutable import table.
 Projection counts expanded containment references once and packs them into
 eight-byte words with 32-bit offsets. Repeated ranges retain their full count.
+A parent-first traversal composes the maximum incoming path with each row's
+native height. Incoming counts, heights and ready rows occupy 10 bytes per row.
 Configuration suffixes and arena-local source identities retain their charge.
 Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.

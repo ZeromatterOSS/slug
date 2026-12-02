@@ -267,6 +267,19 @@ pub(super) fn validate_complete(
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
+    let mut incoming = vec![0; rows.len()];
+    let adjacency = checked_adjacency(layout, rows, edges, depset_inputs, imports, &mut incoming)?;
+    validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
+}
+
+pub(super) fn checked_adjacency(
+    layout: ProjectionLayout,
+    rows: &[PublishedNode],
+    edges: &[PublishedEdge],
+    depset_inputs: &[u64],
+    imports: &[PublishedValueArena],
+    incoming: &mut [u32],
+) -> Result<ProjectionAdjacency, PublishedValueError> {
     let resolve = |e: PublishedEdge| -> Result<&PublishedNode, PublishedValueError> {
         match e {
             PublishedEdge::Local(n) => rows
@@ -286,8 +299,7 @@ pub(super) fn validate_complete(
             }
         }
     }
-    let adjacency = depth::adjacency(layout, rows, edges, depset_inputs, imports)?;
-    depth::validate(rows, &adjacency, imports)
+    depth::adjacency(layout, rows, edges, depset_inputs, imports, incoming)
 }
 
 pub(crate) fn validate_value(
@@ -527,5 +539,7 @@ use projection_children::validate_variables;
 
 #[path = "projection_depth.rs"]
 mod depth;
+pub(super) use depth::ProjectionAdjacency;
 pub(super) use depth::ProjectionLayout;
 pub(super) use depth::draft_layout as draft_depth_layout;
+pub(super) use depth::validate_ordered;

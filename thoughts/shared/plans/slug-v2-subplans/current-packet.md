@@ -60,7 +60,7 @@ and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
 owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing,
 compact containment validation and separate frozen-root binding pass 726
-focused O3 tests. A 25.38 s original-clock replay reaches the 65,536-visit refusal in
+focused O3 tests. A 25.33 s original-clock replay reaches the 65,536-visit refusal in
 `CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
 A later dependency shares 1,238 exact File occurrences and 288 exact Targets
 with the draft. Whole-arena reuse in depset members with indexed imports
@@ -72,8 +72,10 @@ use more than 97% of their arena rows. Split independently retained native
 descriptors while preserving exact frozen provenance and cross-arena aliases.
 The packed partition prototype finds 9,141 shared rows of 10,191 at
 `icu_normalizer`. It preserves local backing ties and original row order.
-The standalone planner takes 124,837 work units and 330,784 scratch bytes.
-Reuse the existing checked traversal for partitioning within the producer cap.
+The checked containment traversal reproduces the standalone partitions on
+14 sampled arenas. At `icu_normalizer` it reduces planning from 124,837 to
+92,467 work units. Assembly already spends 50,340 before sealing. Carry
+ownership through capture and place rows during the admitted storage move.
 Full `CrateInfo` and artifact short-path comparison remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

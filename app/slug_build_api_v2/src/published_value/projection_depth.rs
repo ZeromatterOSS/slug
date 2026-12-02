@@ -1,30 +1,22 @@
 //! Iterative native containment heights, distinct from typed depset depth.
 use super::*;
 
-struct Frame {
-    node: usize,
-    next: usize,
-    end: usize,
-    enclosing: usize,
-    intrinsic: usize,
-    complete: usize,
-    incoming: usize,
-}
-
-/// All four arrays coexist with the seal's canonical source scratch and final
+/// All five arrays coexist with the seal's canonical source scratch and final
 /// row arrays. The builder charges this conservative upper bound before seal.
 fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
     let adjacency = references.checked_mul(std::mem::size_of::<PublishedDepsetInput>())?;
     let offsets = rows
         .checked_add(1)?
         .checked_mul(std::mem::size_of::<u32>())?;
-    let colors = rows.checked_mul(std::mem::size_of::<(u16, u16)>())?;
-    let frames = rows.checked_mul(std::mem::size_of::<Frame>())?;
+    let rows = rows.checked_mul(
+        std::mem::size_of::<u32>()
+            + std::mem::size_of::<u16>()
+            + std::mem::size_of::<PublishedNodeId>(),
+    )?;
     adjacency
         .checked_add(offsets)?
-        .checked_add(colors)?
-        .checked_add(frames)?
-        .checked_add(4 * std::mem::size_of::<Vec<usize>>())
+        .checked_add(rows)?
+        .checked_add(5 * std::mem::size_of::<Vec<u32>>())
 }
 /// The exact number of expanded containment references, counted before
 /// allocating the validator. A stored range can be used by more than one row.
@@ -127,9 +119,19 @@ fn weighted_edges(
         })
     }
 }
-pub(super) struct ProjectionAdjacency {
+pub(in crate::published_value) struct ProjectionAdjacency {
     edges: Vec<PublishedDepsetInput>,
     offsets: Vec<u32>,
+}
+
+impl ProjectionAdjacency {
+    pub(in crate::published_value) fn inputs(
+        &self,
+        node: PublishedNodeId,
+    ) -> &[PublishedDepsetInput] {
+        let index = node.index();
+        &self.edges[self.offsets[index] as usize..self.offsets[index + 1] as usize]
+    }
 }
 
 pub(super) fn adjacency(
@@ -138,9 +140,10 @@ pub(super) fn adjacency(
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
+    incoming: &mut [u32],
 ) -> Result<ProjectionAdjacency, PublishedValueError> {
     const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
-    if rows.len() != layout.rows {
+    if rows.len() != layout.rows || incoming.len() != layout.rows {
         return Err(PublishedValueError::Invalid("projection row count"));
     }
     let mut adjacency = Vec::with_capacity(layout.references);
@@ -150,6 +153,11 @@ pub(super) fn adjacency(
         weighted_edges(row, rows, edges, depset_inputs, imports, |edge| {
             if adjacency.len() == layout.references {
                 return Err(PublishedValueError::Invalid("projection reference count"));
+            }
+            if let PublishedEdge::Local(node) = edge.edge() {
+                *incoming
+                    .get_mut(node.index())
+                    .ok_or(PublishedValueError::Invalid("node"))? += 1;
             }
             adjacency.push(edge);
             Ok(())
@@ -168,106 +176,74 @@ pub(super) fn adjacency(
 mod native;
 use native::base;
 
-fn merge(
-    frame: &mut Frame,
-    child: (usize, usize),
-    weight: usize,
-) -> Result<(), PublishedValueError> {
-    frame.intrinsic = frame.intrinsic.max(child.0.saturating_add(weight));
-    frame.complete = frame.complete.max(child.1.saturating_add(weight));
-    if frame.enclosing.saturating_add(frame.complete) > DEPTH_LIMIT {
-        return Err(PublishedValueError::Limit("projection depth"));
-    }
-    Ok(())
-}
-
-pub(super) fn validate(
+/// Visit each row after its local parents. The largest incoming distance
+/// accounts for every enclosing path before applying the row's native height.
+/// The observer receives a row boundary followed by its checked local edges.
+pub(in crate::published_value) fn validate_ordered(
     rows: &[PublishedNode],
     adjacency: &ProjectionAdjacency,
     imports: &[PublishedValueArena],
+    mut incoming: Vec<u32>,
+    mut observe: impl FnMut(PublishedNodeId, Option<PublishedNodeId>) -> Result<(), PublishedValueError>,
 ) -> Result<(usize, usize), PublishedValueError> {
-    let ProjectionAdjacency { edges, offsets } = adjacency;
-    // Each column: unseen0, active1, or completed2 + relative height.
-    let mut colors = vec![(0u16, 0u16); rows.len()];
-    let mut frames: Vec<Frame> = Vec::with_capacity(rows.len());
-    let mut maximum = (0usize, 0usize);
-    for root in 0..rows.len() {
-        if colors[root].1 >= 2 {
-            continue;
+    const { assert!(DEPTH_LIMIT < u16::MAX as usize) };
+    let mut heights = vec![0u16; rows.len()];
+    let mut ready = Vec::with_capacity(rows.len());
+    ready.extend(
+        incoming
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count == 0)
+            .map(|(index, _)| PublishedNodeId(index as u32)),
+    );
+    let mut next = 0;
+    let mut intrinsic = 0;
+    let mut complete = 0;
+    while let Some(&node) = ready.get(next) {
+        next += 1;
+        observe(node, None)?;
+        let arrival = usize::from(heights[node.index()]);
+        let local = arrival + base(&rows[node.index()])?;
+        if local > DEPTH_LIMIT {
+            return Err(PublishedValueError::Limit("projection depth"));
         }
-        colors[root] = (1, 1);
-        let root_base = base(&rows[root])?;
-        frames.push(Frame {
-            node: root,
-            next: offsets[root] as usize,
-            end: offsets[root + 1] as usize,
-            enclosing: 0,
-            intrinsic: root_base,
-            complete: root_base,
-            incoming: 0,
-        });
-        while let Some(frame) = frames.last_mut() {
-            if frame.next == frame.end {
-                let frame = frames.pop().unwrap();
-                let heights = (frame.intrinsic, frame.complete);
-                colors[frame.node] = ((heights.0 + 2) as u16, (heights.1 + 2) as u16);
-                maximum.0 = maximum.0.max(heights.0);
-                maximum.1 = maximum.1.max(heights.1);
-                if let Some(parent) = frames.last_mut() {
-                    merge(parent, heights, frame.incoming)?;
-                }
-                continue;
+        intrinsic = intrinsic.max(local);
+        complete = complete.max(local);
+        for input in adjacency.inputs(node) {
+            let next_height = arrival + usize::from(!input.is_transitive());
+            if next_height > DEPTH_LIMIT {
+                return Err(PublishedValueError::Limit("projection depth"));
             }
-            let input = edges[frame.next];
-            let weight = usize::from(!input.is_transitive());
-            frame.next += 1;
             match input.edge() {
+                PublishedEdge::Local(child) => {
+                    observe(node, Some(child))?;
+                    let child_height = &mut heights[child.index()];
+                    *child_height = (*child_height).max(next_height as u16);
+                    let count = &mut incoming[child.index()];
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(child);
+                    }
+                }
                 PublishedEdge::Imported { arena, node } => {
                     let arena = imports
                         .get(arena.index())
                         .ok_or(PublishedValueError::Invalid("import"))?;
                     arena.node(node)?;
-                    merge(frame, (0, arena.shape().depth), weight)?;
-                }
-                PublishedEdge::Local(id) => {
-                    let node = id.index();
-                    let color = *colors
-                        .get(node)
-                        .ok_or(PublishedValueError::Invalid("node"))?;
-                    if color.1 == 1 {
-                        return Err(PublishedValueError::Unsupported("cyclic native projection"));
+                    let foreign = next_height.saturating_add(arena.shape().depth);
+                    if foreign > DEPTH_LIMIT {
+                        return Err(PublishedValueError::Limit("projection depth"));
                     }
-                    if color.1 >= 2 {
-                        merge(
-                            frame,
-                            (usize::from(color.0 - 2), usize::from(color.1 - 2)),
-                            weight,
-                        )?;
-                    } else {
-                        let enclosing = frame.enclosing.saturating_add(weight);
-                        if enclosing > DEPTH_LIMIT {
-                            return Err(PublishedValueError::Limit("projection depth"));
-                        }
-                        let child_base = base(&rows[node])?;
-                        if enclosing.saturating_add(child_base) > DEPTH_LIMIT {
-                            return Err(PublishedValueError::Limit("projection depth"));
-                        }
-                        colors[node] = (1, 1);
-                        frames.push(Frame {
-                            node,
-                            next: offsets[node] as usize,
-                            end: offsets[node + 1] as usize,
-                            enclosing,
-                            intrinsic: child_base,
-                            complete: child_base,
-                            incoming: weight,
-                        });
-                    }
+                    intrinsic = intrinsic.max(next_height);
+                    complete = complete.max(foreign);
                 }
             }
         }
     }
-    Ok(maximum)
+    if next != rows.len() {
+        return Err(PublishedValueError::Unsupported("cyclic native projection"));
+    }
+    Ok((intrinsic, complete))
 }
 
 #[cfg(test)]

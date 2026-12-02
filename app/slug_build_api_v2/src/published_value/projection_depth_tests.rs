@@ -7,8 +7,9 @@ fn validate(
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
     let layout = count_layout(rows.iter().map(Ok), edges, depset_inputs)?;
-    let adjacency = adjacency(layout, rows, edges, depset_inputs, imports)?;
-    super::validate(rows, &adjacency, imports)
+    let mut incoming = vec![0; rows.len()];
+    let adjacency = adjacency(layout, rows, edges, depset_inputs, imports, &mut incoming)?;
+    validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
 }
 
 fn local(index: usize) -> PublishedEdge {
@@ -167,16 +168,21 @@ fn imported_chain(depth: usize) -> (PublishedValueArena, PublishedNodeId) {
 
 #[test]
 fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
-    let (prior, top) = imported_chain(DEPTH_LIMIT);
-    let imported = PublishedEdge::Imported {
-        arena: PublishedImportId::new(0).unwrap(),
-        node: top,
-    };
-    let rows = [PublishedNode::List(PublishedEdgeRange { start: 0, len: 1 })];
-    assert_eq!(
-        validate(&rows, &[imported], &[], &[prior]),
-        Err(PublishedValueError::Limit("projection depth"))
-    );
+    for (depth, expected) in [
+        (7, Ok((1, 8))),
+        (
+            DEPTH_LIMIT,
+            Err(PublishedValueError::Limit("projection depth")),
+        ),
+    ] {
+        let (prior, top) = imported_chain(depth);
+        let imported = PublishedEdge::Imported {
+            arena: PublishedImportId::new(0).unwrap(),
+            node: top,
+        };
+        let rows = [PublishedNode::List(PublishedEdgeRange { start: 0, len: 1 })];
+        assert_eq!(validate(&rows, &[imported], &[], &[prior]), expected);
+    }
     assert!(scratch_bytes(usize::MAX, 0).is_none());
     assert!(scratch_bytes(0, usize::MAX).is_none());
     let rows = 3501usize;
@@ -185,9 +191,11 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
         scratch_bytes(rows, refs).unwrap(),
         refs * std::mem::size_of::<PublishedDepsetInput>()
             + (rows + 1) * std::mem::size_of::<u32>()
-            + rows * std::mem::size_of::<(u16, u16)>()
-            + rows * std::mem::size_of::<Frame>()
-            + 4 * std::mem::size_of::<Vec<usize>>()
+            + rows
+                * (std::mem::size_of::<u32>()
+                    + std::mem::size_of::<u16>()
+                    + std::mem::size_of::<PublishedNodeId>())
+            + 5 * std::mem::size_of::<Vec<u32>>()
     );
 }
 
@@ -223,7 +231,7 @@ fn compact_adjacency_refuses_growth_beyond_the_counted_layout() {
         references: 1,
     };
     assert!(matches!(
-        adjacency(layout, &rows, &edges, &[], &[]),
+        adjacency(layout, &rows, &edges, &[], &[], &mut [0; 3]),
         Err(PublishedValueError::Invalid("projection reference count"))
     ));
 }
