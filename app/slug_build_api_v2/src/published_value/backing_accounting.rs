@@ -1,4 +1,5 @@
 //! Compose exact immutable backings guarded by owners and published rows.
+use super::owner_runfiles::RunfilesBackingKey;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
@@ -10,7 +11,8 @@ enum Backing {
     FeatureModel(usize),
     Row(RowBackingKind, usize),
     NameTable(usize),
-    OwnerRunfiles(usize),
+    RunfilesEntries(usize),
+    RunfilesPackage(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +77,7 @@ impl SharedBackingReuse {
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
-            (_, Backing::OwnerRunfiles(_)) => {
+            (_, Backing::RunfilesEntries(_) | Backing::RunfilesPackage(_)) => {
                 return Err(PublishedValueError::Invalid("owner runfiles backing route"));
             }
         };
@@ -138,9 +140,13 @@ impl PublishedValueArenaBuilder {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
-            for (key, visits) in backings.runfiles_mappings() {
+            for (key, visits) in backings.runfiles() {
                 self.charge_visit()?;
-                self.admit_backing(&mut shared, Backing::OwnerRunfiles(key), visits, 0, route)?;
+                let backing = match key {
+                    RunfilesBackingKey::Entries(key) => Backing::RunfilesEntries(key),
+                    RunfilesBackingKey::Package(key) => Backing::RunfilesPackage(key),
+                };
+                self.admit_backing(&mut shared, backing, visits, 0, route)?;
             }
             for store in backings.file_stores() {
                 for row in store.backings()? {

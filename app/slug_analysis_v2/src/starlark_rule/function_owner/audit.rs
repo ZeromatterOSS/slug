@@ -1,5 +1,6 @@
 //! Complete borrowed owner input frontier and phase-local quota accounting.
 
+#[cfg(test)]
 use slug_build_api_v2::RunfilesRepositoryMapping;
 use slug_configuration_v2::SlugConfiguration;
 
@@ -13,8 +14,6 @@ mod tests;
 #[derive(Default)]
 pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
-    pub(super) runfiles_stores:
-        slug_build_api_v2::DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
 }
 
 impl Audit {
@@ -302,37 +301,15 @@ impl Audit {
     ) -> Result<(), String> {
         self.depth(depth)?;
         self.edge()?;
-        // One owning memo spans every package root in this owner. The physical
-        // visitor charges before retaining a store guard or growing traversal
-        // scratch, and sees hidden rows/leaves as well as the selected root.
-        let mut stores = std::mem::take(&mut self.runfiles_stores);
-        let result = packages.visit_storage_bounded_with(&mut stores, depth, |event| match event {
-            slug_build_api_v2::DepsetStorageEvent::Charge(charge) => self
-                .native
-                .charge_storage(charge)
-                .map_err(|e| e.to_string()),
-            slug_build_api_v2::DepsetStorageEvent::Node { depth, .. } => self.depth(depth),
-            slug_build_api_v2::DepsetStorageEvent::Value { value, depth } => {
-                self.depth(depth)?;
-                self.row::<RunfilesPackageMetadata>()?;
-                self.text(value.package().repo().as_str())?;
-                self.text(value.package().package().as_str())?;
-                self.runfiles_mapping(value.mapping())
-            }
-        });
-        // Keep the poisoned memo too: partial audits must never become reusable
-        // successes, and every retained address continues to have its guard.
-        self.runfiles_stores = stores;
-        result.map_err(|e| e.to_string())
+        self.native
+            .audit_owner_runfiles_packages(packages, depth)
+            .map_err(|e| e.to_string())
     }
 
+    #[cfg(test)]
     fn runfiles_mapping(&mut self, mapping: &RunfilesRepositoryMapping) -> Result<(), String> {
-        self.bytes(size_of::<RunfilesRepositoryMapping>() + 2 * size_of::<usize>())?;
-        if let Some(group) = mapping.compact_group() {
-            self.text(group)?;
-        }
         self.native
-            .audit_owner_runfiles_mapping(mapping)
+            .audit_owner_runfiles_mapping_view(mapping)
             .map_err(|e| e.to_string())
     }
 }

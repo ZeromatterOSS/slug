@@ -217,8 +217,10 @@ own facts. Draft memos drop before publication or owner construction.
 The owner and evaluator share one ordered slice of audited dependency rows.
 Each row keeps its original key, providers and optional executable. Joint
 publication equality checks aliases across these rows and remaining value roots.
-Completed owners retain compact guards for audited runfiles mappings and
-closed file stores. Each exact mapping contributes its entry facts once.
+Completed owners retain compact guards for exact runfiles package bodies,
+mapping arrays and closed file stores. The runfiles store walk pays every
+reference and reapplies depth checks. Revisits spend producer work. Each exact
+package and mapping array supplies its retained facts once in the closure.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that
 store. Configured package closure assembly still validates keys, mappings and
 contributing edges before joining children.

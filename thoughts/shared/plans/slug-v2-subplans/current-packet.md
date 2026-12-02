@@ -167,13 +167,12 @@ One dense backing list carries exact child-slice proofs into import and seal.
 The next refusal is the nightly `rust_toolchain` owner at 136,023 facts.
 Its 22 imports contain 15,277 local depset successors across 4,534 rows
 (`5aad5d67c`). Inline short ranges and packed local successor words clear it.
-All 666 selected O3 tests pass. The pinned replay (25.39 s) stops at
-`cargo_util_schemas` owner completion with 149,173 facts against 131,072.
-Its intrinsic owner has 21,591 facts, with 14,008 from runfiles packages.
-The O3 census (25.32 s) finds 163 stores, 4,022 successors, 3,630 external
-handles and 392 leaf slots holding 87 exact packages. The 17 stores shared
-with prior configured owners represent 126 physical records.
-`CrateInfo` comparison remains open.
+The next refusal is `cargo_util_schemas` owner completion at 149,173 facts.
+The runfiles census finds 163 stores, 4,022 successors, 3,630 external handles
+and 392 leaf slots with 87 exact packages (`558982e28`). Package-body proofs
+and producer-only revisit accounting reduce intrinsic facts from 21,591 to
+16,879. All 667 selected O3 tests pass. The pinned replay (25.32 s) requires
+144,266 retained facts against 131,072. `CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

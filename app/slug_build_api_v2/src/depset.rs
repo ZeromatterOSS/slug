@@ -22,6 +22,7 @@ use fxhash::FxHashSet;
 use fxhash::hash64;
 
 mod bounded_storage;
+pub(crate) use bounded_storage::AccountedStorageEvent;
 mod bounded_traversal;
 pub use bounded_storage::DepsetStorageCharge;
 pub use bounded_storage::DepsetStorageEvent;

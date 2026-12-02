@@ -357,7 +357,7 @@ fn runfiles_owner_audit_charges_linear_graph_work_and_owns_shared_node_guards() 
         let root = RunfilesPackageDepset::new(DepsetOrder::Default, Vec::new(), branches).unwrap();
         let mut audit = Audit::default();
         audit.runfiles(&root, 0).unwrap();
-        assert_eq!(audit.runfiles_stores.len(), width + 2);
+        assert_eq!(audit.native.audited_owner_runfiles_store_count(), width + 2);
         (audit, shared, weak)
     }
 
@@ -373,17 +373,19 @@ fn runfiles_owner_audit_charges_linear_graph_work_and_owns_shared_node_guards() 
     assert_eq!(c.depth, 4);
     // Every branch reaches the common child, but its payload is audited once.
     assert!(c.visits < 20 * 2048);
-    assert_eq!(large.runfiles_stores.len(), 2050);
+    assert_eq!(large.native.audited_owner_runfiles_store_count(), 2050);
 
     // The shared root can be audited again independently of the wide parent;
     // its whole store is already retained and its payload must not be revisited.
     assert!(weak.upgrade().is_some());
+    let intrinsic = large.intrinsic_shape().visits;
     large.runfiles(&retained, 0).unwrap();
     let repeated = large.native.local_shape();
     assert_eq!(repeated.visits, c.visits + 2);
+    assert_eq!(large.intrinsic_shape().visits, intrinsic + 1);
     assert_eq!(repeated.edges, c.edges + 1);
     assert_eq!(repeated.bytes, c.bytes + size_of::<usize>());
-    assert_eq!(large.runfiles_stores.len(), 2050);
+    assert_eq!(large.native.audited_owner_runfiles_store_count(), 2050);
 
     let separate = RunfilesPackageDepset::from_direct(
         DepsetOrder::Default,
@@ -396,7 +398,7 @@ fn runfiles_owner_audit_charges_linear_graph_work_and_owns_shared_node_guards() 
     );
     assert_ne!(retained.node_key(), separate.node_key());
     large.runfiles(&separate, 0).unwrap();
-    assert_eq!(large.runfiles_stores.len(), 2051);
+    assert_eq!(large.native.audited_owner_runfiles_store_count(), 2051);
     assert!(large.native.local_shape().visits > repeated.visits + 1);
     drop(retained);
     assert!(
@@ -449,7 +451,7 @@ fn runfiles_owner_storage_preflight_precedes_payload_and_mapping_bytes_share_bud
             .contains("visits")
     );
     assert!(
-        limited.runfiles_stores.is_empty(),
+        limited.native.audited_owner_runfiles_store_count() == 0,
         "a refused store must not grow the memo"
     );
     // Only the enclosing edge and physical forecast were charged. Reading the
@@ -471,7 +473,7 @@ fn runfiles_owner_storage_preflight_precedes_payload_and_mapping_bytes_share_bud
             .contains("bytes")
     );
     assert_eq!(
-        byte_limited.runfiles_stores.len(),
+        byte_limited.native.audited_owner_runfiles_store_count(),
         1,
         "the small store passed before its large mapping was refused"
     );
@@ -480,7 +482,7 @@ fn runfiles_owner_storage_preflight_precedes_payload_and_mapping_bytes_share_bud
     // same immutable package, including its full mapping payload, normally.
     let mut fresh = Audit::default();
     fresh.runfiles(&packages, 0).unwrap();
-    assert_eq!(fresh.runfiles_stores.len(), 1);
+    assert_eq!(fresh.native.audited_owner_runfiles_store_count(), 1);
     assert!(fresh.native.charged_bytes() >= "mapping-owner".len() * 1024);
 }
 

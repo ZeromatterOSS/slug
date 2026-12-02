@@ -17,6 +17,21 @@ pub enum DepsetStorageEvent<'a, T, M> {
     Node { metadata: &'a M, depth: usize },
     Value { value: &'a T, depth: usize },
 }
+
+pub(crate) enum AccountedStorageEvent<'a, T, M> {
+    Body(DepsetStorageEvent<'a, T, M>),
+    Revisit(DepsetStorageCharge),
+}
+
+impl<'a, T, M> AccountedStorageEvent<'a, T, M> {
+    fn into_event(self) -> DepsetStorageEvent<'a, T, M> {
+        match self {
+            Self::Body(event) => event,
+            Self::Revisit(charge) => DepsetStorageEvent::Charge(charge),
+        }
+    }
+}
+
 struct Stored<T, M> {
     // An owning guard prevents address reuse across successive root inspections.
     _store: Arc<DenseDepsetStore<T, M>>,
@@ -78,7 +93,9 @@ impl<T, M> Depset<T, M> {
         &'a self,
         mut visitor: impl FnMut(DepsetStorageEvent<'a, T, M>) -> Result<(), E>,
     ) -> Result<(), E> {
-        inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut visitor)
+        inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut |event| {
+            visitor(event.into_event())
+        })
     }
     /// Reuse a physical audit session across roots. The enclosing depth is an
     /// audit context, not a semantic depset identity. At a greater enclosing
@@ -91,6 +108,17 @@ impl<T, M> Depset<T, M> {
         seen: &mut DepsetStorageVisitSet<T, M>,
         enclosing_depth: usize,
         mut visitor: impl FnMut(DepsetStorageEvent<'a, T, M>) -> Result<(), E>,
+    ) -> Result<(), DepsetStorageVisitError<E>> {
+        self.visit_storage_accounted_with(seen, enclosing_depth, |event| {
+            visitor(event.into_event())
+        })
+    }
+
+    pub(crate) fn visit_storage_accounted_with<'a, E>(
+        &'a self,
+        seen: &mut DepsetStorageVisitSet<T, M>,
+        enclosing_depth: usize,
+        mut visitor: impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
     ) -> Result<(), DepsetStorageVisitError<E>> {
         if seen.poisoned {
             return Err(DepsetStorageVisitError::Poisoned);
@@ -108,7 +136,7 @@ fn inspect<'a, T, M, E>(
     root: &'a Depset<T, M>,
     seen: &mut DepsetStorageVisitSet<T, M>,
     enclosing_depth: usize,
-    visitor: &mut impl FnMut(DepsetStorageEvent<'a, T, M>) -> Result<(), E>,
+    visitor: &mut impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut pending = Vec::new();
     discover(&root.store, seen, enclosing_depth, &mut pending, visitor)?;
@@ -116,16 +144,16 @@ fn inspect<'a, T, M, E>(
         let mut maximum_depth = 0;
         for node in &store.nodes {
             maximum_depth = maximum_depth.max(node.depth);
-            visitor(DepsetStorageEvent::Node {
+            visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Node {
                 metadata: &node.metadata,
                 depth: enclosing_depth.saturating_add(node.depth),
-            })?;
+            }))?;
         }
         for value in &store.leaves {
-            visitor(DepsetStorageEvent::Value {
+            visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Value {
                 value,
                 depth: enclosing_depth.saturating_add(maximum_depth),
-            })?;
+            }))?;
         }
         for value in &store.external_depsets {
             discover(&value.store, seen, enclosing_depth, &mut pending, visitor)?;
@@ -141,12 +169,12 @@ fn discover<'a, T, M, E>(
     seen: &mut DepsetStorageVisitSet<T, M>,
     enclosing_depth: usize,
     pending: &mut Vec<&'a DenseDepsetStore<T, M>>,
-    visitor: &mut impl FnMut(DepsetStorageEvent<'a, T, M>) -> Result<(), E>,
+    visitor: &mut impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
 ) -> Result<(), E> {
     let identity = Arc::as_ptr(store) as usize;
     let previous = seen.stores.get(&identity).map(|s| s.enclosing_depth);
     if previous.is_some_and(|depth| depth >= enclosing_depth) {
-        return visitor(DepsetStorageEvent::Charge(DepsetStorageCharge {
+        return visitor(AccountedStorageEvent::Revisit(DepsetStorageCharge {
             visits: 1,
             ..DepsetStorageCharge::default()
         }));
@@ -176,7 +204,13 @@ fn discover<'a, T, M, E>(
             .saturating_add(std::mem::size_of_val(store.external_rows.as_ref()))
             .saturating_add(8 * std::mem::size_of::<usize>());
     }
-    visitor(DepsetStorageEvent::Charge(charge))?;
+    if previous.is_some() {
+        visitor(AccountedStorageEvent::Revisit(charge))?;
+    } else {
+        visitor(AccountedStorageEvent::Body(DepsetStorageEvent::Charge(
+            charge,
+        )))?;
+    }
     if let Some(entry) = seen.stores.get_mut(&identity) {
         entry.enclosing_depth = enclosing_depth;
     } else {
