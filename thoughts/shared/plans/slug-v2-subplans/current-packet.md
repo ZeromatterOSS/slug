@@ -98,8 +98,11 @@ on the original O3 retry and 26.02 s diagnostically. The 27-arena census
 finds 1,156 singleton executables. Sharing their exact artifact bodies across
 file stores and standalone rows clears that import. At 25.92 s on the original
 O3 clock, the pinned query reaches the `toml_edit` configured owner and
-refuses 174,276 retained visits against 131,072. The input-validity certificate
-contributes 42,559 visits. `CrateInfo` comparison remains open.
+refuses 174,276 retained visits against 131,072. Its 519 dependency rows
+and resolved attributes account for 24,660 visits. Sharing the prepared rows
+between evaluation and the owner reduces input validity from 42,559 to 38,909
+and the closure to 170,245 at 25.99 s on the original O3 clock.
+`CrateInfo` comparison remains open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

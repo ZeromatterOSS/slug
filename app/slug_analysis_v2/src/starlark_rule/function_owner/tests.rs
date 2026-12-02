@@ -8,6 +8,72 @@ use starlark::syntax::Dialect;
 
 use super::*;
 
+#[test]
+fn dependency_rows_preserve_aliases_across_provider_executable_and_attribute() {
+    use slug_build_api_v2::FilesToRunProvider;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::ProviderOccurrence;
+    use slug_identity_v2::CanonicalLabel;
+
+    let label = CanonicalLabel::parse("@@//pkg:tool").unwrap();
+    let executable = || {
+        FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(
+            label.clone(),
+        ))
+    };
+    let make = || {
+        let executable = executable();
+        let files = AnalysisValue::depset(executable.files().clone());
+        let providers = ProviderCollection::from_values(
+            vec![ProviderValue::Occurrence(ProviderOccurrence::new(
+                ProviderIdentity::builtin("TestInfo"),
+                [("files", files.clone())],
+            ))],
+            false,
+        )
+        .unwrap();
+        (
+            [PreparedDependency {
+                key: ConfiguredNodeKey::null(label.clone()),
+                providers,
+                attribute: "tool".into(),
+                filtered: false,
+                executable: Some(executable),
+            }],
+            AnalysisValue::tuple([files]),
+        )
+    };
+    let (left, left_attributes) = make();
+    let (mut right, right_attributes) = make();
+    assert!(dependency_inputs_eq(
+        &left,
+        &right,
+        (&left_attributes, &right_attributes),
+    ));
+    let detached = AnalysisValue::tuple([AnalysisValue::depset(executable().files().clone())]);
+    assert!(right_attributes.publication_eq(&detached));
+    assert!(!dependency_inputs_eq(
+        &left,
+        &right,
+        (&left_attributes, &detached),
+    ));
+
+    right[0].executable = Some(executable());
+    assert!(!dependency_inputs_eq(
+        &left,
+        &right,
+        (&left_attributes, &right_attributes),
+    ));
+
+    let (mut right, right_attributes) = make();
+    right[0].attribute = "another_tool".into();
+    assert!(!dependency_inputs_eq(
+        &left,
+        &right,
+        (&left_attributes, &right_attributes),
+    ));
+}
+
 #[derive(Debug, Allocative)]
 struct TestPart {
     visits: usize,

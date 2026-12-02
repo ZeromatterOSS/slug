@@ -2220,12 +2220,12 @@ pub(crate) fn evaluate_loaded_rule(
             .action_context()
             .clone(),
     )?;
-    let function_symbols = function_owner::prepare(
+    let (function_symbols, dependencies) = function_owner::prepare(
         package,
         implementation,
         &key,
         &workspace_status,
-        &dependencies,
+        dependencies,
         &resolved_attributes,
         &configured_attributes,
         &exec_groups,
@@ -2407,18 +2407,18 @@ pub(crate) fn evaluate_loaded_rule(
             })
             .collect::<Arc<[_]>>();
         let dependencies = dependencies
-            .into_iter()
+            .iter()
             .map(|dependency| {
                 let target = if dependency.filtered {
                     None
                 } else {
-                    Some(
-                        materializer
-                            .configured_dependency_target(&dependency.key, dependency.providers)?,
-                    )
+                    Some(materializer.configured_dependency_target(
+                        &dependency.key,
+                        dependency.providers.clone(),
+                    )?)
                 };
                 Ok(AnalysisDependency {
-                    attribute: dependency.attribute,
+                    attribute: dependency.attribute.clone(),
                     target,
                 })
             })

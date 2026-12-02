@@ -8,16 +8,11 @@ impl Audit {
         configured_attributes: &[PreparedConfiguredAttribute],
         resolved_attributes: &[ResolvedRuleAttribute],
     ) -> Result<(), String> {
+        self.bytes(2 * size_of::<usize>())?;
         for dependency in dependencies {
             self.edge()?;
-            self.row::<DependencyMetadata>()?;
+            self.row::<PreparedDependency>()?;
             self.node_key(&dependency.key)?;
-            // The native target and metadata retain separate keys. A Slug
-            // configuration's canonical byte allocation is shared by both.
-            self.node_key(&dependency.key)?;
-            self.row::<ConfiguredTargetValue>()?;
-            self.row::<AnalysisValue>()?;
-            self.row::<AnalysisValue>()?;
             self.text(&dependency.attribute)?;
             for (_, value) in dependency.providers.iter() {
                 self.edge()?;

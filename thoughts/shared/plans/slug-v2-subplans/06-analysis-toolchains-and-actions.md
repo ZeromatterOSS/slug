@@ -172,6 +172,9 @@ Host min(host-remaining, native-remaining) clipping stay unchanged.
 Configured rule drafts charge runfiles mapping entries and canonical
 configuration bytes once per guarded allocation. Keys, contexts and mapping
 references retain their own facts. Memos drop before owner construction.
+The owner and evaluator share one ordered slice of audited dependency rows.
+Each row keeps its original key, providers and optional executable. Joint
+publication equality checks aliases across these rows and remaining value roots.
 Completed owners retain compact guards for audited runfiles mappings and
 closed file stores. Each exact mapping contributes its entry facts once.
 A loaded package owns its singleton runfiles depset. Native leaves reuse that

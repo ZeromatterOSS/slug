@@ -5,9 +5,8 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::mem::size_of;
 
-use slug_build_api_v2::AnalysisTargetIdentity;
-use slug_build_api_v2::ConfiguredTargetValue;
 use slug_build_api_v2::WorkspaceStatusArtifacts;
+use slug_build_api_v2::analysis_value::publication_eq_dependency_inputs;
 use slug_build_api_v2::published_value::FunctionEvaluationOwner;
 #[cfg(test)]
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
@@ -45,14 +44,6 @@ struct CallableWitness {
 }
 
 #[derive(Debug, PartialEq, Eq, Allocative)]
-struct DependencyMetadata {
-    key: ConfiguredNodeKey,
-    attribute: CompactString,
-    filtered: bool,
-    executable: bool,
-}
-
-#[derive(Debug, PartialEq, Eq, Allocative)]
 struct ConfiguredAttributeMetadata {
     owner: Option<Arc<SubruleIdentity>>,
     user_name: Option<CompactString>,
@@ -71,7 +62,7 @@ struct ResolvedAttributeMetadata {
 struct InputValidity {
     implementation: StarlarkRuleImplementation,
     callables: Vec<CallableWitness>,
-    dependencies: Vec<DependencyMetadata>,
+    dependencies: Arc<[PreparedDependency]>,
     configured_attributes: Vec<ConfiguredAttributeMetadata>,
     resolved_attributes: Vec<ResolvedAttributeMetadata>,
     exec_groups: ConfiguredExecGroupCollection,
@@ -93,7 +84,6 @@ impl PartialEq for InputValidity {
     fn eq(&self, other: &Self) -> bool {
         self.implementation == other.implementation
             && self.callables == other.callables
-            && self.dependencies == other.dependencies
             && self.configured_attributes == other.configured_attributes
             && self.resolved_attributes == other.resolved_attributes
             && self.exec_groups == other.exec_groups
@@ -101,10 +91,37 @@ impl PartialEq for InputValidity {
             && self.workspace_status == other.workspace_status
             && self.runfiles_packages == other.runfiles_packages
             && self.cc_context == other.cc_context
-            && self.native_values.publication_eq(&other.native_values)
+            && dependency_inputs_eq(
+                &self.dependencies,
+                &other.dependencies,
+                (&self.native_values, &other.native_values),
+            )
     }
 }
 impl Eq for InputValidity {}
+
+fn dependency_inputs_eq(
+    left: &[PreparedDependency],
+    right: &[PreparedDependency],
+    remaining: (&AnalysisValue, &AnalysisValue),
+) -> bool {
+    let pairs = left.iter().zip(right);
+    left.len() == right.len()
+        && pairs.clone().all(|(left, right)| {
+            left.key == right.key
+                && left.attribute == right.attribute
+                && left.filtered == right.filtered
+        })
+        && publication_eq_dependency_inputs(
+            pairs.map(|(left, right)| {
+                (
+                    (&left.providers, left.executable.as_ref()),
+                    (&right.providers, right.executable.as_ref()),
+                )
+            }),
+            remaining,
+        )
+}
 
 impl StructuralFunctionOwnerPart for StableKey {
     fn as_any(&self) -> &dyn Any {
@@ -184,14 +201,14 @@ pub(super) fn prepare(
     implementation: &StarlarkRuleImplementation,
     key: &ConfiguredTargetKey,
     workspace_status: &Arc<WorkspaceStatusArtifacts>,
-    dependencies: &[PreparedDependency],
+    dependencies: Vec<PreparedDependency>,
     resolved_attributes: &[ResolvedRuleAttribute],
     configured_attributes: &[PreparedConfiguredAttribute],
     exec_groups: &ConfiguredExecGroupCollection,
     platform_cpu: &str,
     runfiles_packages: &RunfilesPackageDepset,
     cc_context: &CcContextProjection,
-) -> Result<FunctionSymbolSession, String> {
+) -> Result<(FunctionSymbolSession, Arc<[PreparedDependency]>), String> {
     let mut audit = Audit::default();
     audit.row::<StableKey>()?;
     audit.key(key)?;
@@ -217,7 +234,7 @@ pub(super) fn prepare(
     for value in implementation.owner_subrule_functions() {
         audit.callable(value.ok_or("configured subrule requires an actual Starlark Def")?)?;
     }
-    audit.dependency_inputs(dependencies, configured_attributes, resolved_attributes)?;
+    audit.dependency_inputs(&dependencies, configured_attributes, resolved_attributes)?;
     audit.execution_inputs(exec_groups)?;
     audit.configuration_inputs(
         platform_cpu,
@@ -247,33 +264,8 @@ pub(super) fn prepare(
 
     // Everything below retains immutable data only after the complete borrowed
     // audit, including all imported publication closures, has succeeded.
+    let dependencies: Arc<[PreparedDependency]> = dependencies.into();
     let mut values = Vec::new();
-    let mut dependency_metadata = Vec::new();
-    for dependency in dependencies {
-        let identity = match &dependency.key {
-            ConfiguredNodeKey::Configured(key) => AnalysisTargetIdentity::Configured(
-                crate::analysis_value::analysis_configured_key(key),
-            ),
-            ConfiguredNodeKey::Null(label) => AnalysisTargetIdentity::null(label.clone()),
-        };
-        values.push(AnalysisValue::configured_target(
-            ConfiguredTargetValue::new(identity, dependency.providers.clone()),
-        ));
-        values.push(
-            dependency
-                .executable
-                .as_ref()
-                .map_or_else(AnalysisValue::none, |value| {
-                    AnalysisValue::provider(value.to_occurrence())
-                }),
-        );
-        dependency_metadata.push(DependencyMetadata {
-            key: dependency.key.clone(),
-            attribute: dependency.attribute.clone(),
-            filtered: dependency.filtered,
-            executable: dependency.executable.is_some(),
-        });
-    }
     values.extend(
         configured_attributes
             .iter()
@@ -302,7 +294,7 @@ pub(super) fn prepare(
     let validity = InputValidity {
         implementation: implementation.clone(),
         callables,
-        dependencies: dependency_metadata,
+        dependencies: dependencies.clone(),
         configured_attributes: configured_attributes
             .iter()
             .map(|attribute| ConfiguredAttributeMetadata {
@@ -350,8 +342,9 @@ pub(super) fn prepare(
         backings,
     )
     .map_err(|e| format!("{e} (configured rule {})", key.label()))?;
-    Ok(slug_loading_v2::function_owner::function_symbol_session(
-        owner,
+    Ok((
+        slug_loading_v2::function_owner::function_symbol_session(owner),
+        dependencies,
     ))
 }
 

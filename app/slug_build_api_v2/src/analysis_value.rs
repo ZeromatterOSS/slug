@@ -1958,6 +1958,31 @@ impl AnalysisValue {
     }
 }
 
+type DependencyValues<'a> = (&'a ProviderCollection, Option<&'a FilesToRunProvider>);
+
+/// Compare the value roots of ordered dependency rows and other rule inputs
+/// in one alias bijection. The caller checks the dependency keys and metadata.
+#[doc(hidden)]
+pub fn publication_eq_dependency_inputs<'a>(
+    pairs: impl IntoIterator<Item = (DependencyValues<'a>, DependencyValues<'a>)>,
+    remaining: (&AnalysisValue, &AnalysisValue),
+) -> bool {
+    let mut state = PublicationEqState::default();
+    pairs
+        .into_iter()
+        .all(|((left, left_run), (right, right_run))| {
+            left.publication_eq_with(right, &mut state)
+                && match (left_run, right_run) {
+                    // The synthetic provider's files field uses the depset in
+                    // this body. Its other fields project the same artifacts.
+                    (Some(left), Some(right)) => left.publication_eq_with(right, &mut state),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
+        && remaining.0.publication_eq_with(remaining.1, &mut state)
+}
+
 fn publication_slice_eq(
     left: &[AnalysisValue],
     right: &[AnalysisValue],
