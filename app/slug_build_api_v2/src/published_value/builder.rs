@@ -739,6 +739,7 @@ pub use retained_work_refusal::PublicationRetainedCertificateWorkRefusal;
 #[path = "retained_fact_refusal.rs"]
 mod retained_fact_refusal;
 pub use retained_fact_refusal::PublicationRetainedFactRefusal;
+pub use retained_fact_refusal::PublicationImportVisitRefusal;
 
 #[path = "owner_retained_visit_refusal.rs"]
 mod owner_retained_visit_refusal;

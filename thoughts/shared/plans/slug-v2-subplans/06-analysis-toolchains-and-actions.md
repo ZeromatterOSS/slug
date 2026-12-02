@@ -134,7 +134,9 @@ Mapping-byte proofs share one private publisher lifetime, using guarded actual
 Arcs without changing full per-occurrence forecasts or source equality. Pending
 borrowed proofs require joint growth/output/work admission before commit; failed
 source attempts poison the session and builder before further cache shortcuts.
-Sealed retained facts remain separate from producer work. Completed immutable
+Sealed retained facts remain separate from producer work. An import visit
+refusal reports prospective adjusted import and owner facts and certified
+shared facts before committing the incoming body. Completed immutable
 owners lend a private, zero-retained-storage shared-audit witness over their
 exact guarded inputs; raw wrappers cannot certify them. Strict owner construction
 pays full shared work recursively through owners/imports. Consumer encounters,

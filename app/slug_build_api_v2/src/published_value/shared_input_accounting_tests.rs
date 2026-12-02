@@ -493,7 +493,9 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
     );
     assert!(matches!(
         cached.import(later.clone()),
-        Err(PublishedValueError::Limit("import visits"))
+        Err(PublishedValueError::ImportRetainedVisitBudget(report))
+            if report.checked_total_facts == Some(RETAINED_FACT_LIMIT + 3)
+                && report.certified_shared_facts == cached.certified_shared_visits
     ));
     assert_eq!(
         (

@@ -1,6 +1,19 @@
 //! Complete scalar contributions at the final canonical retained-fact gate.
 use super::*;
 
+/// Scalar context for a prospective import rejected before committing its body.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PublicationImportVisitRefusal {
+    pub prior_raw_imports: usize,
+    pub incoming_local_facts: usize,
+    pub adjusted_imports: Option<usize>,
+    pub raw_owner_facts: usize,
+    pub adjusted_owners: Option<usize>,
+    pub certified_shared_facts: usize,
+    pub checked_total_facts: Option<usize>,
+    pub limit_facts: usize,
+}
+
 /// Admission-origin facts, not unique physical storage or producer history.
 /// C is a subset of shared_facts. The final total counts a shared source
 /// mapping backing once across imported and local source bodies.
@@ -60,6 +73,26 @@ pub(super) fn checked_total(i: usize, o: usize, s: usize, l: usize) -> Option<us
         .and_then(|n| n.checked_add(l))
 }
 impl PublishedValueArenaBuilder {
+    pub(super) fn refuse_import_visits(
+        &mut self,
+        incoming_local_facts: usize,
+        adjusted_imports: Option<usize>,
+        adjusted_owners: Option<usize>,
+        checked_total_facts: Option<usize>,
+    ) -> PublishedValueError {
+        self.failed_budget = true;
+        PublishedValueError::ImportRetainedVisitBudget(Box::new(PublicationImportVisitRefusal {
+            prior_raw_imports: self.import_visits,
+            incoming_local_facts,
+            adjusted_imports,
+            raw_owner_facts: self.owner_payload.visits,
+            adjusted_owners,
+            certified_shared_facts: self.certified_shared_visits,
+            checked_total_facts,
+            limit_facts: RETAINED_FACT_LIMIT,
+        }))
+    }
+
     // Only the final gate calls this, after successful local audit and poisoning.
     pub(super) fn retained_fact_refusal(
         &self,

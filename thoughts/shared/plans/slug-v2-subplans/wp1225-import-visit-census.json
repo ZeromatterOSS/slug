@@ -1,0 +1,47 @@
+{
+  "base": "f22975682",
+  "prior": "wp1225-seal-row-counts.json",
+  "change": "A refused import reports bounded scalar accounting before committing the incoming body. The admission predicate and cap are unchanged.",
+  "verification": {
+    "profile": "locked nightly-2025-09-14 Cargo release, opt-level 3",
+    "passed": {"build_api": 329, "analysis": 216}
+  },
+  "pinned_fixture": {
+    "git": "fb7ee35d351d78d3597d9e84914e82873e84e501",
+    "inventory_sha256": "5d22db7e5876c9697404f5c3a8e728f71862109b90e2a4b9db495be2c4a5b087",
+    "limits": "1 DICE worker, 512 MiB, 512 FDs, 8 GiB backing, 256 KiB stack, Source64",
+    "ordinary": {"cutoff_s": 27, "adopted": 48, "required": 76, "result": "SourceService(WorkDeadline)"},
+    "diagnostic": {
+      "cutoff_s": 54,
+      "cleanup_reserve_s": 3,
+      "raw_import_facts": 154141,
+      "deductions": {"source_mappings": 15581, "feature_models": 1669, "file_stores": 25003},
+      "adjusted_import_facts": 111888,
+      "raw_owner_facts": 14572,
+      "adjusted_owner_facts": 13679,
+      "certified_shared_facts": 5623,
+      "checked_total_facts": 131190,
+      "limit_facts": 131072,
+      "result": "Import visit refusal before CrateInfo."
+    },
+    "overlap_census": {
+      "arenas": 19,
+      "rows": 12430,
+      "name_tables_shared_across_arenas": 0,
+      "equal_name_tables_in_distinct_allocations": 528,
+      "repeated_source_authority_backings": 0,
+      "repeated_source_array_backings": 0,
+      "repeated_direct_native_backings": 0,
+      "root_file_stores": 369,
+      "physical_file_stores": 369,
+      "additional_nested_file_store_record_floor": 0
+    },
+    "configuration_trial": "Counting pointer-identical canonical configuration bytes once changed none of the pinned import counters. The trial was discarded."
+  },
+  "stream_cap_bytes": 16384,
+  "stderr_bytes_and_sha256": {
+    "baseline_observer": [8008, "08c5ac741cc35aa087dd2a124ebc75191e54a9de32a970526a954bc46afa1511"],
+    "overlap_observer": [8214, "f4ddd45b81b4b2b4b4a791258c401a76bfa9b86033ea4a2d6fccf9d2594f5382"]
+  },
+  "scratch": "One scoped root per diagnostic, with cleanup verified."
+}

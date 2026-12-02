@@ -58,21 +58,24 @@ impl PublishedValueArenaBuilder {
             .import_visits
             .checked_add(shape.visits)
             .ok_or_else(|| {
-                self.failed_budget = true;
-                PublishedValueError::Limit("import visits")
+                self.refuse_import_visits(shape.visits, None, self.cached_owner_visits(), None)
             })?;
         let check_visits = |this: &mut Self, shared: backing_accounting::SharedBackingReuse| {
-            let fits = shared
-                .remove_from(next_import_visits)
-                .zip(this.cached_owner_visits())
+            let adjusted_imports = shared.remove_from(next_import_visits);
+            let adjusted_owners = this.cached_owner_visits();
+            let checked_total = adjusted_imports
+                .zip(adjusted_owners)
                 .and_then(|(imports, owners)| imports.checked_add(owners))
-                .and_then(|facts| facts.checked_add(this.certified_shared_visits))
-                .is_some_and(|cached| cached <= RETAINED_FACT_LIMIT);
-            if fits {
+                .and_then(|facts| facts.checked_add(this.certified_shared_visits));
+            if checked_total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT) {
                 Ok(())
             } else {
-                this.failed_budget = true;
-                Err(PublishedValueError::Limit("import visits"))
+                Err(this.refuse_import_visits(
+                    shape.visits,
+                    adjusted_imports,
+                    adjusted_owners,
+                    checked_total,
+                ))
             }
         };
         let has_backings = !arena.sources().is_empty()

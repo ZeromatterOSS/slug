@@ -151,10 +151,22 @@ fn sealed_import_work_and_fact_limits_are_independent_and_body_failure_commits_n
         if extra == 0 {
             assert_eq!(b.import_visits, RETAINED_FACT_LIMIT);
         } else {
-            assert!(matches!(
-                result,
-                Err(PublishedValueError::Limit("import visits"))
-            ));
+            let Err(PublishedValueError::ImportRetainedVisitBudget(report)) = result else {
+                panic!("expected import visit refusal");
+            };
+            assert_eq!(
+                *report,
+                PublicationImportVisitRefusal {
+                    prior_raw_imports: NODE_LIMIT,
+                    incoming_local_facts: NODE_LIMIT + 1,
+                    adjusted_imports: Some(RETAINED_FACT_LIMIT + 1),
+                    raw_owner_facts: 0,
+                    adjusted_owners: Some(0),
+                    certified_shared_facts: 0,
+                    checked_total_facts: Some(RETAINED_FACT_LIMIT + 1),
+                    limit_facts: RETAINED_FACT_LIMIT,
+                }
+            );
             assert_eq!(b.import_visits, NODE_LIMIT);
             assert_eq!(
                 b.charged_bytes(),

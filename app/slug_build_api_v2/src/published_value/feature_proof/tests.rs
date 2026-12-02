@@ -212,7 +212,8 @@ fn import_at_limit_requires_exact_model_backing_reuse() {
     refused.import(right).unwrap();
     assert!(matches!(
         refused.import(distinct),
-        Err(PublishedValueError::Limit("import visits"))
+        Err(PublishedValueError::ImportRetainedVisitBudget(report))
+            if report.checked_total_facts.is_some_and(|total| total > RETAINED_FACT_LIMIT)
     ));
     assert_eq!(refused.import_visits, filler);
     assert!(refused.failed_budget);
