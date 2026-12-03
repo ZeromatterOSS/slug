@@ -108,8 +108,12 @@ focused O3 tests and three Core checks. It reaches 140,966 facts in 25.437 s.
 Preserve joint original coordinates for callable and provider leaves. Packing
 edges to their checked ordinal widths saves 8,093 records and passes 813
 focused O3 tests and three Core checks. The 25.344 s replay reaches 132,873
-facts. Preserve logical source-artifact IDs while packing their 8,679 aliases.
-Full `CrateInfo` and both artifact short paths remain open.
+facts. Packed source aliases preserve logical IDs, original slots and anchor
+edges. The local trial passes 814 focused O3 tests and three Core checks. The
+25.526 s replay admits the `icu_normalizer` input owner, then exhausts regional
+producer work auditing an ordinary import in region four. Earlier region
+imports spent 13,985 visits. Full `CrateInfo` and both artifact short paths
+remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
