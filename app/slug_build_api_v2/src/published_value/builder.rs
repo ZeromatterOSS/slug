@@ -518,6 +518,7 @@ impl PublishedValueArenaBuilder {
             };
         self.check_inline_edge_capacity(edges)?;
         self.charge_bytes(bytes)?;
+        self.admit_source_artifact_storage(&row)?;
         let inspection = retained_facts::InspectedRow::inspect(&row);
         if let Some(code) = inspection.code() {
             let identity = code.source.storage_identity();

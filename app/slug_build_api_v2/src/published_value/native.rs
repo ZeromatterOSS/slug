@@ -41,15 +41,19 @@ pub(super) fn charge_label_storage(
     b: &mut PublishedValueArenaBuilder,
     label: &slug_identity_v2::CanonicalLabel,
 ) -> Result<usize, PublishedValueError> {
-    let (records, bytes) = label_texts(label).fold((0, 0usize), |(records, bytes), text| {
+    let (records, bytes) = label_storage(label);
+    b.charge_owner_edges(records)?;
+    b.charge_bytes(bytes)?;
+    Ok(records)
+}
+
+pub(super) fn label_storage(label: &slug_identity_v2::CanonicalLabel) -> (usize, usize) {
+    label_texts(label).fold((0, 0usize), |(records, bytes), text| {
         let bytes = bytes
             .saturating_add(text.len())
             .saturating_add(std::mem::size_of::<compact_str::CompactString>());
         (records + 1, bytes)
-    });
-    b.charge_owner_edges(records)?;
-    b.charge_bytes(bytes)?;
-    Ok(records)
+    })
 }
 fn label(
     b: &mut PublishedValueArenaBuilder,

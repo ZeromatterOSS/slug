@@ -6,6 +6,29 @@ use super::*;
 use crate::AnalysisValue;
 
 impl PublishedValueArenaBuilder {
+    pub(super) fn admit_source_artifact_storage(
+        &mut self,
+        row: &PublishedNode,
+    ) -> Result<(), PublishedValueError> {
+        let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
+            value,
+            body_facts,
+        })) = row
+        else {
+            return Ok(());
+        };
+        let (_, label) = value
+            .source_artifact_backing()
+            .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
+        if source_artifact_visits(label) != u32::from(*body_facts) {
+            return Err(PublishedValueError::Invalid("source artifact facts"));
+        }
+        let (edges, bytes) = super::super::native::label_storage(label);
+        let bytes = size_of::<AnalysisValue>() + bytes;
+        self.charge_owner_edges(edges)?;
+        self.charge_bytes(bytes)
+    }
+
     pub(in crate::published_value) fn reuse_checked_source_file(
         &mut self,
         value: &AnalysisValue,
@@ -70,8 +93,6 @@ impl PublishedValueArenaBuilder {
         }
         // This backing is a closed, origin-free source leaf. Its row holds the
         // body count directly, and the typed label specifies every text edge.
-        self.charge_bytes(size_of::<AnalysisValue>())?;
-        super::super::native::charge_label_storage(self, label)?;
         let facts = source_artifact_visits(label);
         self.charge_visit()?;
         let index = &self.source_artifact_rows;
