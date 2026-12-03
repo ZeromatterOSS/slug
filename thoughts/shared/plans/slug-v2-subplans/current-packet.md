@@ -95,7 +95,10 @@ probe finds one shared empty runfiles value across both DefaultInfo fields
 and both targets. Sharing that value in Slug saves 2,128 facts. The 25.482 s
 O3 replay stops at 131,196 import facts against 131,072. The standalone
 singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
-Full `CrateInfo` and both artifact short paths remain open.
+Dense edge lanes advance the import walk past that refusal. The 25.582 s
+replay stops at a later import in `cargo_util_schemas` at 131,469 facts.
+All 365 standalone Build API tests pass at O3. Full `CrateInfo` and both
+artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
