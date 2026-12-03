@@ -102,7 +102,10 @@ The replay advances to 152,510 prior raw import facts. Derived artifact label
 text and repeated native provider tables remove another 123 facts. The
 26.118 s O3 replay stops at 131,251 against 131,072 while auditing providers
 at dependency index 21 of 43. All 703 standalone O3 checks, 819 focused
-integration checks and three Core checks pass.
+integration checks and three Core checks pass. The remaining provider roots
+reach 260 additional arenas with 124,997 raw local facts. A bounded prefix
+sample finds 819 repeated frozen providers, 142 compound depsets and 2,638
+containers. Scope reuse to arenas the provider group already retains.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
