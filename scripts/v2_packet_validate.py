@@ -6,6 +6,7 @@ import argparse
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.v2_oracle_lib.fixture import Fixture, discover_fixtures
+from tools.v2_oracle.scoped_run import scratch_directory, scratch_env
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -127,6 +129,13 @@ def _daemon_markers(run_root: Path) -> list[Path]:
     )
 
 
+def _retire_fixture_output(run_root: Path) -> None:
+    for name in ("ob", "runs"):
+        output = run_root / name
+        if output.exists():
+            shutil.rmtree(output)
+
+
 def _run_fixture(
     fixture: Fixture, slug: Path, run_root: Path, timeout: int, env: dict[str, str]
 ) -> int | None:
@@ -166,9 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        with _packet_lock(), tempfile.TemporaryDirectory(prefix="sv2-") as scratch:
-            run_root = Path(scratch)
-            child_env = {**os.environ, "TMPDIR": scratch, "TEST_TMPDIR": scratch}
+        with _packet_lock(), scratch_directory(Path(tempfile.gettempdir())) as run_root:
+            child_env = scratch_env(run_root)
             daemon_path_failures = _validate_daemon_socket_paths(selected, run_root)
             if daemon_path_failures:
                 for failure in daemon_path_failures:
@@ -193,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 markers = _daemon_markers(run_root)
                 if markers:
                     failures.extend(f"{fixture.name}: leftover daemon marker: {marker}" for marker in markers)
+                _retire_fixture_output(run_root)
 
             if failures:
                 for failure in failures:
@@ -203,6 +212,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     except RuntimeError as exc:
         print(f"validation lock failed: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"validation scratch failed: {exc}", file=sys.stderr)
         return 2
 
 

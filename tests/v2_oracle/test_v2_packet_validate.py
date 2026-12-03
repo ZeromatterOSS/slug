@@ -161,7 +161,11 @@ class PacketValidateTest(unittest.TestCase):
                 return self.completed()
             self.assertEqual(Path(argv[argv.index("--run-root") + 1]), scratch)
             self.assertTrue((scratch / "compiler-scratch").is_dir())
-            (scratch / f"fixture-scratch-{argv[-1]}").mkdir()
+            for name in ("ob", "runs"):
+                directory = scratch / name / argv[-1]
+                self.assertFalse(directory.parent.exists())
+                directory.mkdir(parents=True)
+                (directory / "output").touch()
             return self.completed(int(argv[-1] == "first"))
 
         with (
