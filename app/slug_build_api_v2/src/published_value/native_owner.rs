@@ -72,6 +72,9 @@ pub(super) fn configured_target(
     } else {
         label(b, target.identity().label())?;
     }
+    if b.owner_audit {
+        return b.audit_owner_provider_collection(target.providers(), depth + 1, false);
+    }
     for (_, provider) in target.providers().iter() {
         provider_value(b, provider, depth + 1)?;
     }

@@ -150,7 +150,9 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Owners also share inline provider headers when they retain the same immutable
-native provider collection, including projected occurrence headers. Output-group
+native provider collection, including projected occurrence headers. The
+dependency and configured-value audits share this proof within an owner.
+Each encounter pays the native walk, imports and depth. Output-group
 names use the exact ordered map as their guard. Shared DefaultInfo details
 include the details header and its two runfiles prefixes. Every dependency
 pays its references, and native file-store bodies keep their own proofs.

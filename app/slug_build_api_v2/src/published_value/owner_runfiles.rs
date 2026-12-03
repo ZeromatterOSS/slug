@@ -294,13 +294,34 @@ impl PublishedValueArenaBuilder {
         &mut self,
         providers: &ProviderCollection,
     ) -> Result<(), PublishedValueError> {
+        let prior = self.owner_audit;
+        self.owner_audit = true;
+        let result = self.audit_owner_provider_collection(providers, 0, true);
+        self.owner_audit = prior;
+        result
+    }
+
+    pub(in crate::published_value) fn audit_owner_provider_collection(
+        &mut self,
+        providers: &ProviderCollection,
+        depth: usize,
+        dependency_references: bool,
+    ) -> Result<(), PublishedValueError> {
         self.ensure_owner_backing_draft_open()?;
+        if providers.len() == 0 {
+            return Ok(());
+        }
+        let key = OwnerBackingKey::Providers(providers.storage_identity());
+        let repeated = self.has_owner_backing(key)?;
+        let prior = self.direct_visits();
         let mut inline_records = 0;
         for (_, value) in providers.iter() {
-            self.charge_owner_edge()?;
-            self.charge_visit()?;
-            self.charge_bytes(size_of::<usize>())?;
-            self.audit_owner_provider_value(value)?;
+            if dependency_references {
+                self.charge_owner_edge()?;
+                self.charge_visit()?;
+                self.charge_bytes(size_of::<usize>())?;
+            }
+            native::provider_value(self, value, depth)?;
             // The native occurrence and FilesToRun headers are inline in the
             // table. Their imported origins and file stores have separate proofs.
             inline_records += 1;
@@ -323,11 +344,16 @@ impl PublishedValueArenaBuilder {
                 _ => {}
             }
         }
-        if inline_records == 0 {
-            return Ok(());
-        }
-        let key = OwnerBackingKey::Providers(providers.storage_identity());
-        if !self.has_owner_backing(key)? {
+        if repeated {
+            // Each occurrence pays the native walk, imports and depth. The
+            // draft already owns the exact table's inline records.
+            let count = inline_records as usize;
+            if self.direct_visits().saturating_sub(prior) < count {
+                self.failed_budget = true;
+                return Err(PublishedValueError::Invalid("repeated provider body facts"));
+            }
+            self.closure_walk_visits += count;
+        } else {
             self.remember_owner_backing(key, || {
                 OwnerBacking::Providers(providers.dupe(), inline_records)
             })?;
@@ -454,6 +480,24 @@ mod tests {
             separate.retained_shape().visits - names_only.retained_shape().visits,
             2
         );
+
+        let dependency_and_attribute = |providers: &ProviderCollection| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.audit_owner_dependency_providers(&shared).unwrap();
+            let identity = crate::AnalysisTargetIdentity::null(
+                CanonicalLabel::parse("@@//pkg:dependency").unwrap(),
+            );
+            let value = crate::AnalysisValue::configured_target(crate::ConfiguredTargetValue::new(
+                identity,
+                providers.clone(),
+            ));
+            draft.audit_owner_native(&value).unwrap();
+            (draft.owner_draft_shape().visits, draft.charged_visits())
+        };
+        let (shared_facts, shared_work) = dependency_and_attribute(&shared);
+        let (distinct_facts, distinct_work) = dependency_and_attribute(&shared_names);
+        assert_eq!(distinct_facts - shared_facts, 6);
+        assert_eq!(distinct_work - shared_work, 1); // Only the new guard costs extra work.
 
         let detailed = || {
             let mut runfiles = crate::RetainedRunfiles::empty();
