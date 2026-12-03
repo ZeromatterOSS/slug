@@ -100,8 +100,11 @@ owner admission at 142,945 facts against 131,072. The follow-up census counts
 106,472 adjusted import facts across 49,955 rows. Existing storage proofs reduce
 3,669 source artifact records to 974 allocations and 3,281 file-store records to
 891 allocations. The 25.586 s O3 replay finds 147 existing slot records across
-all 135 arenas. Additional slot packing saves no facts. Measure successor and
-row storage next. Full `CrateInfo` and both artifact short paths remain open.
+all 135 arenas. Additional slot packing saves no facts. Mixed depset successor
+packing can save 271 facts. The returned-provider region selector reaches
+141,923 facts in 24.975 s at O3. Its 30,439 provider-name records already share
+360 physical records. Trace exact transitive depset origins across publications.
+Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
