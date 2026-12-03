@@ -91,10 +91,11 @@ refusal in the 25.288 s pinned O3 replay. All 746 focused tests and three Core
 checks pass. `icu_normalizer` next refuses at 131,527 facts against 131,072.
 The census finds 768 repeated provider field names on the same exact identities.
 Packed field selection keeps the declared schema and the exact visible fields.
-It passes 747 focused O3 tests and three Core checks. The pinned replay reaches
-a different `icu_normalizer` import at 131,785 facts. Exact source body reuse
-preserves each reference (`516cecede`). The 25.453 s replay repeats the same
-owner refusal. Trace how defining modules allocate authorities across arenas.
+It passes 747 focused O3 tests and three Core checks. Exact source body reuse
+preserves each reference (`516cecede`). The 25.338 s pinned O3 census reaches an
+`icu_normalizer` import at 131,785 facts against 131,072. Its 80 source authorities
+have 29 distinct contents. Copied descriptor arrays account for 2,168 repeated
+facts. Carry the defining module's immutable arrays across publications.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
