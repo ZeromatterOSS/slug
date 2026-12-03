@@ -96,11 +96,11 @@ and both targets. Sharing that value in Slug saves 2,128 facts. The 25.482 s
 O3 replay stops at 131,196 import facts against 131,072. The standalone
 singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
 Dense edge lanes reach a later import in `cargo_util_schemas` at 131,469 facts.
-Provider headers and exact output-group names remove 390 facts. Sharing the
-`DefaultInfo` details allocation removes another 72 and admits the previous
-prefix. The 26.090 s O3 replay reaches a later import at 131,131 against
-131,072. All 702 standalone O3 checks, 818 focused integration checks and
-three Core checks pass.
+Provider headers, exact output-group names and `DefaultInfo` details remove
+462 facts. Configured inputs share the label allocation across key clones.
+The 26.281 s O3 replay advances to 152,510 prior raw import facts and stops
+at a later import at 131,374 against 131,072. All 703 standalone O3 checks,
+819 focused integration checks and three Core checks pass.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

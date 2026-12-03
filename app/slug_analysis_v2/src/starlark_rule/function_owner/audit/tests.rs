@@ -36,6 +36,29 @@ fn configured_owner_label_audit_covers_complete_mapping_id_before_retention() {
     assert!(bounded.native.charge_visit().is_err());
 }
 
+#[test]
+fn configured_dependencies_share_the_exact_cloned_label() {
+    let label = mapped_label("short");
+    let configuration = crate::key::ConfigurationKey::target("cfg").unwrap();
+    let key = ConfiguredTargetKey::new(label.clone(), configuration.clone());
+    let shared = key.clone();
+    let distinct = ConfiguredTargetKey::new(label, configuration);
+    assert_eq!(key, distinct);
+    assert!(Arc::ptr_eq(key.label_owner(), shared.label_owner()));
+
+    let first = ConfiguredNodeKey::configured(key);
+    let visit_count = |second| {
+        let mut audit = Audit::default();
+        audit.node_key(&first).unwrap();
+        audit
+            .node_key(&ConfiguredNodeKey::configured(second))
+            .unwrap();
+        audit.intrinsic_shape().visits
+    };
+    // The guarded allocation holds the label and its four text slots.
+    assert_eq!(visit_count(distinct) - visit_count(shared), 5);
+}
+
 fn mapping_entries() -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
     Arc::from([(
         ApparentRepoName::new("dependency").unwrap(),

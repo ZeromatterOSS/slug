@@ -2,6 +2,7 @@
 use std::mem::size_of;
 
 use slug_identity_v2::ApparentRepoName;
+use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
 use starlark_map::small_map::SmallMap;
 
@@ -33,6 +34,7 @@ pub(super) enum OwnerBackingKey {
     Providers(usize),
     OutputGroupNames(usize),
     DefaultInfoDetails(usize),
+    Label(usize),
 }
 
 #[derive(Debug, allocative::Allocative)]
@@ -42,6 +44,7 @@ enum OwnerBacking {
     Providers(ProviderCollection, u32),
     OutputGroupNames(OutputGroupInfo),
     DefaultInfoDetails(Arc<DefaultInfoDetails>),
+    Label(Arc<CanonicalLabel>),
 }
 
 impl OwnerBacking {
@@ -64,6 +67,7 @@ impl OwnerBacking {
                 default_info_details_key(details),
                 DEFAULT_INFO_DETAILS_VISITS,
             ),
+            Self::Label(label) => (label_key(label), 1 + native::label_visits(label) as usize),
         }
     }
 }
@@ -105,6 +109,10 @@ fn package_key(package: &Arc<RunfilesPackageMetadata>) -> OwnerBackingKey {
 
 fn default_info_details_key(details: &Arc<DefaultInfoDetails>) -> OwnerBackingKey {
     OwnerBackingKey::DefaultInfoDetails(Arc::as_ptr(details) as usize)
+}
+
+fn label_key(label: &Arc<CanonicalLabel>) -> OwnerBackingKey {
+    OwnerBackingKey::Label(Arc::as_ptr(label) as usize)
 }
 
 impl PublishedValueArenaBuilder {
@@ -257,6 +265,26 @@ impl PublishedValueArenaBuilder {
             self.remember_owner_backing(key, || OwnerBacking::DefaultInfoDetails(details.clone()))?;
         }
         Ok(())
+    }
+
+    /// The containing configured key already accounts for its label reference.
+    #[doc(hidden)]
+    pub fn audit_owner_shared_label(
+        &mut self,
+        label: &Arc<CanonicalLabel>,
+    ) -> Result<(), PublishedValueError> {
+        let key = label_key(label);
+        if self.has_owner_backing(key)? {
+            return Ok(());
+        }
+        let (records, bytes) = native::label_storage(label);
+        for _ in 0..=records {
+            self.charge_visit()?;
+        }
+        self.charge_bytes(
+            bytes.saturating_add(size_of::<CanonicalLabel>() + 2 * size_of::<usize>()),
+        )?;
+        self.remember_owner_backing(key, || OwnerBacking::Label(label.clone()))
     }
 
     /// Audit all dependency provider references. Retain one guard for the

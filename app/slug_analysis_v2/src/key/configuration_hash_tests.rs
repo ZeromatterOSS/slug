@@ -208,16 +208,13 @@ fn configuration_bucket_preserves_full_identity_and_layout() {
         size_of::<ConfigurationIdentity>()
     );
     #[allow(dead_code)]
-    struct OriginalTargetLayout {
-        label: CanonicalLabel,
+    struct TargetLayout {
+        label: Arc<CanonicalLabel>,
         configuration: ConfigurationKey,
         should_apply_rule_transition: bool,
         toolchain_execution_platform: Option<Arc<CanonicalLabel>>,
     }
-    assert_eq!(
-        size_of::<ConfiguredTargetKey>(),
-        size_of::<OriginalTargetLayout>()
-    );
+    assert_eq!(size_of::<ConfiguredTargetKey>(), size_of::<TargetLayout>());
     // Every bucket collides. Complete Eq, never a digest/bucket, selects entries.
     let mut map = HashMap::<ConfigurationKey, usize, BuildHasherDefault<Work>>::default();
     for (index, key) in keys.iter().enumerate() {

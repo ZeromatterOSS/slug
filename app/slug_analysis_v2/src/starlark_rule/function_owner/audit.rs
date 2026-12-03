@@ -49,8 +49,18 @@ impl Audit {
         Ok(())
     }
     pub(super) fn key(&mut self, key: &ConfiguredTargetKey) -> Result<(), String> {
+        self.configured_key(key, false)
+    }
+    pub(super) fn input_key(&mut self, key: &ConfiguredTargetKey) -> Result<(), String> {
+        self.configured_key(key, true)
+    }
+    fn configured_key(
+        &mut self,
+        key: &ConfiguredTargetKey,
+        share_label: bool,
+    ) -> Result<(), String> {
         self.row::<ConfiguredTargetKey>()?;
-        self.label(key.label())?;
+        self.key_label(key.label_owner(), share_label)?;
         if let Some(config) = key.configuration().slug_configuration() {
             self.configuration(config)?;
         } else {
@@ -82,9 +92,25 @@ impl Audit {
             }
         }
         if let Some(platform) = key.toolchain_execution_platform() {
-            self.label(platform)?;
+            self.key_label(platform, share_label)?;
         }
         Ok(())
+    }
+    fn key_label(
+        &mut self,
+        label: &Arc<slug_identity_v2::CanonicalLabel>,
+        share_label: bool,
+    ) -> Result<(), String> {
+        if share_label {
+            self.native
+                .audit_owner_shared_label(label)
+                .map_err(|e| e.to_string())
+        } else {
+            self.native
+                .charge_bytes(2 * size_of::<usize>())
+                .map_err(|e| e.to_string())?;
+            self.label(label)
+        }
     }
     pub(super) fn configuration(&mut self, config: &SlugConfiguration) -> Result<(), String> {
         self.native
@@ -93,7 +119,7 @@ impl Audit {
     }
     pub(super) fn node_key(&mut self, key: &ConfiguredNodeKey) -> Result<(), String> {
         match key {
-            ConfiguredNodeKey::Configured(key) => self.key(key),
+            ConfiguredNodeKey::Configured(key) => self.input_key(key),
             ConfiguredNodeKey::Null(label) => self.label(label),
         }
     }
@@ -228,17 +254,17 @@ impl Audit {
         context: &crate::result::ConfiguredActionToolchainContext,
     ) -> Result<(), String> {
         self.row::<crate::result::ConfiguredActionToolchainContext>()?;
-        self.key(context.execution_platform())?;
+        self.input_key(context.execution_platform())?;
         for row in context.rows() {
             self.edge()?;
             self.row::<crate::result::ConfiguredToolchainContextRow>()?;
-            self.key(row.requested())?;
-            self.key(row.actual())?;
+            self.input_key(row.requested())?;
+            self.input_key(row.actual())?;
             if let Some(selected) = row.selected() {
                 self.row::<crate::result::ConfiguredToolchainSelection>()?;
                 self.label(selected.declaration())?;
-                self.key(selected.implementation())?;
-                self.key(selected.actual_implementation())?;
+                self.input_key(selected.implementation())?;
+                self.input_key(selected.actual_implementation())?;
                 self.row::<AnalysisValue>()?;
                 self.native
                     .audit_owner_provider_occurrence(selected.info())
@@ -261,10 +287,10 @@ impl Audit {
         context: &ConfiguredActionOwnerContext,
     ) -> Result<(), String> {
         self.row::<ConfiguredActionOwnerContext>()?;
-        self.key(context.owner())?;
+        self.input_key(context.owner())?;
         self.group(context.exec_group())?;
         if let Some(platform) = context.execution_platform() {
-            self.key(platform)?;
+            self.input_key(platform)?;
         }
         for fact in [context.platform_fact(), context.raw_platform_fact()]
             .into_iter()
@@ -283,8 +309,8 @@ impl Audit {
         for constraint in context.platform_constraints() {
             self.edge()?;
             self.row::<crate::result::ConfiguredActionPlatformConstraint>()?;
-            self.key(constraint.constraint_value())?;
-            self.key(constraint.constraint_setting())?;
+            self.input_key(constraint.constraint_value())?;
+            self.input_key(constraint.constraint_setting())?;
             if let Some(label) = constraint.default_constraint_value() {
                 self.label(label)?;
             }

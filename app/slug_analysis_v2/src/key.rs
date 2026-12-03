@@ -259,7 +259,7 @@ impl fmt::Display for ConfigurationKey {
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
 pub struct ConfiguredTargetKey {
-    label: CanonicalLabel,
+    label: Arc<CanonicalLabel>,
     configuration: ConfigurationKey,
     should_apply_rule_transition: bool,
     toolchain_execution_platform: Option<Arc<CanonicalLabel>>,
@@ -273,7 +273,7 @@ impl ConfiguredTargetKey {
 
     pub fn new(label: CanonicalLabel, configuration: ConfigurationKey) -> Self {
         Self {
-            label,
+            label: Arc::new(label),
             configuration,
             should_apply_rule_transition: true,
             toolchain_execution_platform: None,
@@ -285,7 +285,7 @@ impl ConfiguredTargetKey {
         configuration: ConfigurationKey,
     ) -> Self {
         Self {
-            label,
+            label: Arc::new(label),
             configuration,
             should_apply_rule_transition: false,
             toolchain_execution_platform: None,
@@ -303,6 +303,10 @@ impl ConfiguredTargetKey {
     }
 
     pub fn label(&self) -> &CanonicalLabel {
+        &self.label
+    }
+
+    pub(crate) fn label_owner(&self) -> &Arc<CanonicalLabel> {
         &self.label
     }
 
@@ -407,7 +411,7 @@ mod tests {
         assert_ne!(hash(&applying), hash(&skipped));
         let retained_size = std::mem::size_of::<ConfiguredTargetKey>();
         let identity_fields_size = std::mem::size_of::<(
-            CanonicalLabel,
+            Arc<CanonicalLabel>,
             ConfigurationKey,
             Option<Arc<CanonicalLabel>>,
         )>();

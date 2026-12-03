@@ -79,10 +79,10 @@ impl Audit {
         self.row::<crate::result::ToolchainTopology>()?;
         for platform in topology.candidate_execution_platforms() {
             self.edge()?;
-            self.key(platform)?;
+            self.input_key(platform)?;
         }
         if let Some(platform) = topology.known_preferred_execution_platform() {
-            self.key(platform)?;
+            self.input_key(platform)?;
         }
         if let Some(toolchain) = topology.toolchain() {
             self.toolchain(toolchain)?;
