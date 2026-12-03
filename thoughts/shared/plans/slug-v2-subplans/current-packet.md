@@ -69,11 +69,13 @@ Capture checks owner depth and the destination admits its closure. Exact frozen
 origins keep the `toml_datetime` draft to 26,115 visits. Reusing paid immutable
 bodies clears the regional byte refusal under the 128 MiB cap. Outward projection
 charged 90.5 MB for five complete arena closures. Shared body admission clears
-that refusal. Target row certification reuses the checked provider walk and
-agrees with the raw counter. All 740 focused O3 tests and three Core toolchain
-checks pass. The original-clock replay reaches `toml_edit` region five with
-246 visits left after 11,795 earlier import visits. `icu_collections` also
-reaches the 65,536-visit cap. Share exact import proofs across regions.
+that refusal. Target row certification agrees with the raw counter. The import
+census found 4,603 rows in distinct arena backing tables across completed
+`toml_edit` regions. Capture now pays imported storage and the destination
+certifies the complete closure. Draft work falls from 48,797 to 39,457 visits.
+All 741 focused O3 tests and three Core toolchain checks pass. The original-clock
+replay reaches region five with 9,586 visits left and refuses a larger import
+closure at 65,536. `icu_locid_transform` also reaches the work cap.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
