@@ -83,12 +83,13 @@ and reuses them at seal. All 743 focused O3 tests and three Core checks pass.
 The row-only replay reaches region ten with 488 visits left. Its largest sibling
 has 2,593 row proofs and 46 imports. Borrowing the sealed closure preserves
 regional facts and owner slots. The pinned census finds 3,712 extra row misses.
-The membership filter exhausted the seal budget merging its own words. The
-budgeted fallback keeps the exact proof and passes 746 focused O3 tests and
-three Core checks. The 27.104 s replay reaches `toml_edit` region ten imports
-with 31 visits left. `icu_normalizer` owner admission counts 131,381 retained
-facts against 131,072. Avoid indexes for unimported regions and trace the excess
-retained owner facts.
+The filter falls back to the exact proof when its merge cannot fit. Only
+regions with sibling consumers seal reusable indexes. The candidate passes 746
+focused O3 tests and three Core checks. The 27.336 s replay reaches `toml_edit`
+region ten imports with 26 visits left. Reused import coordinates charge their
+lookup work once per encounter (`d99cce4b2`). The separate O3 diagnostic counts
+131,368 retained facts for `icu_normalizer`, down 13 against a 131,072 limit.
+Measure seeded import admission and identify further shared owner backings.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
