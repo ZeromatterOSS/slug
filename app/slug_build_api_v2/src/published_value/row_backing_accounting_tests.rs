@@ -65,7 +65,7 @@ fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
         PublishedNode::Provider(first),
         PublishedNode::Provider(second),
         PublishedNode::Provider(other),
-    ] = &*arena.0.rows
+    ] = [0, 1, 2].map(|index| arena.node(PublishedNodeId::new(index).unwrap()).unwrap())
     else {
         panic!("expected the three installed provider rows");
     };
@@ -869,4 +869,70 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
             Some(raw - body - graph_body - 2 * source_visits)
         );
     }
+}
+
+#[test]
+fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
+    let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
+    let sources = [
+        AnalysisValue::artifact(AnalysisArtifact::Source(label.clone())),
+        AnalysisValue::artifact(AnalysisArtifact::Source(label)),
+    ];
+    let count = 109;
+    let build = |pack: bool| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        for index in 0..count {
+            let id = builder.reserve().unwrap();
+            builder
+                .set_source_artifact(id, &sources[index % 2])
+                .unwrap();
+            builder
+                .set_original_slot(id, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        if !pack {
+            builder.source_rows = Default::default();
+        }
+        finish(builder).unwrap()
+    };
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
+    assert_eq!(packed.shape().nodes, count);
+    assert_eq!(packed.shape().edges, dense.shape().edges);
+    assert_eq!(
+        dense.shape().visits - packed.shape().visits,
+        107 - (1 + 2 + 3 + 2)
+    );
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    for (id, row) in packed.local_nodes() {
+        let PublishedNode::SourceArtifact(artifact) = row else {
+            panic!("expected source artifact");
+        };
+        let anchor = id.index() % 2;
+        assert!(
+            packed
+                .source_artifact(artifact)
+                .unwrap()
+                .shares_storage_with(&sources[anchor])
+        );
+        assert_eq!(packed.original_slot(id).unwrap().index(), id.index());
+        let reference = packed.value(id).unwrap();
+        if id.index() < 2 {
+            assert!(matches!(artifact.0, SourceArtifactStorage::Anchor { .. }));
+        } else {
+            let anchor = PublishedNodeId::new(anchor).unwrap();
+            assert!(matches!(artifact.0, SourceArtifactStorage::Local(id) if id == anchor));
+            assert!(!reference.same_original(&packed.value(anchor).unwrap()));
+        }
+        assert!(reference.publication_eq(&dense.value(id).unwrap()));
+    }
+    let shared = packed.node(PublishedNodeId(100)).unwrap();
+    assert!(std::ptr::eq(
+        shared,
+        packed.node(PublishedNodeId(102)).unwrap()
+    ));
+    let mut foreign = PublishedValueArenaBuilder::new();
+    let slot = foreign.reserve().unwrap();
+    assert!(foreign.set_node(slot, shared.clone()).is_err());
 }

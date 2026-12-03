@@ -21,6 +21,7 @@ pub(crate) mod projection;
 mod rows;
 mod runfiles;
 mod shared_input;
+mod source_alias_rows;
 #[doc(hidden)]
 pub use builder::PublicationByteContext;
 pub use builder::PublicationByteRefusal;
@@ -149,8 +150,42 @@ pub struct PublicationShape {
     pub depth: usize,
 }
 #[derive(Debug, Allocative)]
+enum ArenaRows {
+    Dense(Box<[PublishedNode]>),
+    SourceAliases(Box<source_alias_rows::PackedSourceRows>),
+}
+
+impl ArenaRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Dense(rows) => rows.len(),
+            Self::SourceAliases(rows) => rows.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<&PublishedNode> {
+        match self {
+            Self::Dense(rows) => rows.get(index),
+            Self::SourceAliases(rows) => rows.get(index),
+        }
+    }
+
+    fn iter(&self) -> impl ExactSizeIterator<Item = &PublishedNode> {
+        (0..self.len()).map(|index| &self[index])
+    }
+}
+
+impl std::ops::Index<usize> for ArenaRows {
+    type Output = PublishedNode;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index).expect("published row index")
+    }
+}
+
+#[derive(Debug, Allocative)]
 struct PublishedValueArenaStorage {
-    rows: Box<[PublishedNode]>,
+    rows: ArenaRows,
     edges: ArenaEdges,
     depset_inputs: Vec<u64>,
     imports: Arc<[PublishedValueArena]>,

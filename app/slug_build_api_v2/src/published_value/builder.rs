@@ -19,6 +19,7 @@ pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
     row_facts: retained_facts::DraftRows,
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
+    source_rows: source_alias_rows::SourceRowCounts,
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
     backing_ordinals: EdgeOrdinals,
@@ -562,6 +563,7 @@ impl PublishedValueArenaBuilder {
         if !projection::is_symbolic(&row) {
             self.containment_references += edges;
         }
+        self.source_rows.observe(&row);
         self.rows[id.index()] = Some(row);
         Ok(())
     }
@@ -891,12 +893,14 @@ impl PublishedValueArenaBuilder {
         let replaced_edge_records = packed_edges
             .as_ref()
             .map_or(0, |edges| edges.len - edges.words.len());
-        // Count the stored mapping records and interned name bodies. The
-        // Physical original roots, rows and imports remain fully accounted for.
+        let source_aliases = self.admit_source_alias_packing()?;
+        // Count stored rows and their index alongside the original roots,
+        // interned name bodies and imports.
         let local_facts = retained_facts::LocalRetainedFacts {
             total: local_facts.total
                 - (slot_count - original_slots.record_count())
                 - replaced_edge_records
+                - source_aliases.map_or(0, source_alias_rows::SourceAliasPacking::saved_records)
                 - self.name_tables.repeated_records,
             ..local_facts
         };
@@ -927,11 +931,15 @@ impl PublishedValueArenaBuilder {
             &self.depset_inputs,
             &self.imports,
         )?;
-        let rows = self
-            .rows
-            .into_iter()
-            .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
-            .collect::<Result<Box<[_]>, _>>()?;
+        let rows = match source_aliases {
+            Some(packing) => ArenaRows::SourceAliases(packing.pack(self.rows)?),
+            None => ArenaRows::Dense(
+                self.rows
+                    .into_iter()
+                    .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
+                    .collect::<Result<Box<[_]>, _>>()?,
+            ),
+        };
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
         complete_shape.depth = complete_shape.depth.max(complete_depth);
         // Host maps dropped at producer finish, and validators above returned
