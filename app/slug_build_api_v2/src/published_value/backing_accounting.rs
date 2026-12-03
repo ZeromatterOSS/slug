@@ -184,7 +184,7 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    pub(super) fn count_import_backing_reuse(
+    pub(super) fn admit_import_backings(
         &mut self,
         arena: &PublishedValueArena,
     ) -> Result<SharedBackingReuse, PublishedValueError> {
@@ -195,6 +195,14 @@ impl PublishedValueArenaBuilder {
                 self.charge_visit()?;
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
                 self.count_mapping_reuse(source, paid, &mut shared)?;
+                // The active arena owns this authority while both its mapping
+                // proof and imported payment guard are admitted.
+                let identity = source.storage_identity();
+                if !self.source_seen.contains_key(&identity) {
+                    self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
+                    self.source_seen.insert(identity, false);
+                    self.sources.push(source.clone());
+                }
             }
             self.count_imported_rows(&arena.0.row_backings, &mut shared)?;
             for id in &arena.0.name_rows {

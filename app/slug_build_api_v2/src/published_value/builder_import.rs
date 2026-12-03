@@ -92,7 +92,7 @@ impl PublishedValueArenaBuilder {
         if has_backings {
             // Keep the arena owning every address added to the memo, including
             // on a refusal. A failed admission poisons the enclosing builder.
-            shared = self.count_import_backing_reuse(arena).inspect_err(|_| {
+            shared = self.admit_import_backings(arena).inspect_err(|_| {
                 self.failed_budget = true;
             })?;
             check_visits(self, shared)?;
@@ -130,15 +130,6 @@ impl PublishedValueArenaBuilder {
         }
         for imported in arena.imports() {
             self.audit_arena_closure(imported, depth.saturating_add(1))?;
-        }
-        for source in arena.sources() {
-            self.charge_closure_visit()?;
-            let identity = source.storage_identity();
-            if !self.source_seen.contains_key(&identity) {
-                self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
-                self.source_seen.insert(identity, false);
-                self.sources.push(source.clone());
-            }
         }
         self.charge_bytes(std::mem::size_of::<PublishedArenaIdentity>() * 3)?;
         self.arena_active.remove(&key);

@@ -94,20 +94,20 @@ fn sealed_source_count_survives_scalar_reuse_with_independent_import_work() {
     assert_eq!(prior.sources()[0], authority);
     let full_facts = prior.0.local_shape.visits;
     assert_eq!(full_facts, authority.fact_count() + 4);
-    // Two arena/registration visits, one source retention visit, and one
-    // source header, two mapping lookups and one insertion for the backing.
-    for remaining in [7, 6] {
+    // Two arena/registration visits, one source header and payment guard,
+    // two mapping lookups, and one insertion for the backing.
+    for remaining in [6, 5] {
         let mut imported = PublishedValueArenaBuilder::new();
         for _ in 0..NODE_LIMIT - remaining {
             imported.charge_visit().unwrap();
         }
         let result = imported.import(prior.clone());
-        assert_eq!(result.is_ok(), remaining == 7);
+        assert_eq!(result.is_ok(), remaining == 6);
         assert_eq!(imported.charged_visits(), NODE_LIMIT);
         assert_eq!(imported.import_visits, full_facts);
         assert_eq!(imported.cached_import_visits(), Some(full_facts - 2048));
         assert_eq!(imported.sources[0], authority);
-        if remaining == 7 {
+        if remaining == 6 {
             assert_eq!(
                 imported.complete_shape().unwrap().visits,
                 NODE_LIMIT + full_facts
