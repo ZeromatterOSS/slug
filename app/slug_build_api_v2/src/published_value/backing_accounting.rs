@@ -20,6 +20,7 @@ enum Backing {
     RunfilesEntries(usize),
     RunfilesPackage(usize),
     OwnerProviders(usize),
+    OutputGroupNames(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -96,7 +97,8 @@ impl SharedBackingReuse {
                 _,
                 Backing::RunfilesEntries(_)
                 | Backing::RunfilesPackage(_)
-                | Backing::OwnerProviders(_),
+                | Backing::OwnerProviders(_)
+                | Backing::OutputGroupNames(_),
             ) => {
                 return Err(PublishedValueError::Invalid("native owner backing route"));
             }
@@ -214,6 +216,7 @@ impl PublishedValueArenaBuilder {
                     OwnerBackingKey::Entries(key) => Backing::RunfilesEntries(key),
                     OwnerBackingKey::Package(key) => Backing::RunfilesPackage(key),
                     OwnerBackingKey::Providers(key) => Backing::OwnerProviders(key),
+                    OwnerBackingKey::OutputGroupNames(key) => Backing::OutputGroupNames(key),
                 };
                 self.admit_backing(&mut shared, backing, visits, 0, route)?;
             }

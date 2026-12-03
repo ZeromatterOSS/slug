@@ -71,6 +71,10 @@ impl OutputGroupInfo {
         &self.groups
     }
 
+    pub(crate) fn storage_identity(&self) -> usize {
+        Arc::as_ptr(&self.groups) as usize
+    }
+
     pub fn to_occurrence(&self) -> ProviderOccurrence {
         ProviderOccurrence::new(
             ProviderIdentity::builtin("OutputGroupInfo"),

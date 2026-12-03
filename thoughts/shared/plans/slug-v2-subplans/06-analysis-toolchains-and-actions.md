@@ -150,8 +150,9 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Owners also share inline provider headers when they retain the same immutable
-native provider collection. Every dependency still pays its own references,
-and native file-store bodies keep their independent proofs.
+native provider collection, including projected occurrence headers. Output-group
+names use the exact ordered map as their guard. Every dependency pays its
+references, and native file-store bodies keep their own proofs.
 Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
 identically ordered field lists reuse their source allocations. Published

@@ -9,6 +9,7 @@ use super::owner_file_stores::AuditedFileStore;
 use super::*;
 use crate::DepsetStorageVisitError;
 use crate::DepsetStorageVisitSet;
+use crate::OutputGroupInfo;
 use crate::ProviderCollection;
 use crate::ProviderValue;
 use crate::RunfilesPackageDepset;
@@ -27,6 +28,7 @@ pub(super) enum OwnerBackingKey {
     Entries(usize),
     Package(usize),
     Providers(usize),
+    OutputGroupNames(usize),
 }
 
 #[derive(Debug, allocative::Allocative)]
@@ -34,6 +36,7 @@ enum OwnerBacking {
     Entries(Entries),
     Package(Arc<RunfilesPackageMetadata>),
     Providers(ProviderCollection, u32),
+    OutputGroupNames(OutputGroupInfo),
 }
 
 impl OwnerBacking {
@@ -47,6 +50,10 @@ impl OwnerBacking {
             Self::Providers(providers, visits) => (
                 OwnerBackingKey::Providers(providers.storage_identity()),
                 *visits as usize,
+            ),
+            Self::OutputGroupNames(info) => (
+                OwnerBackingKey::OutputGroupNames(info.storage_identity()),
+                info.groups().len(),
             ),
         }
     }
@@ -240,16 +247,26 @@ impl PublishedValueArenaBuilder {
             self.charge_visit()?;
             self.charge_bytes(size_of::<usize>())?;
             self.audit_owner_provider_value(value)?;
-            // ProviderValue and the embedded FilesToRun header live in the
-            // table. File-store bodies retain their separate owner proof.
+            // The native occurrence and FilesToRun headers are inline in the
+            // table. Their imported origins and file stores have separate proofs.
             inline_records += 1;
-            let files = match value {
-                ProviderValue::DefaultInfo(default) => Some(default.files_to_run()),
-                ProviderValue::FilesToRunProvider(files) => Some(files),
-                _ => None,
-            };
-            if let Some(files) = files {
-                inline_records += 1 + u32::from(files.executable_file().is_some());
+            match value {
+                ProviderValue::DefaultInfo(default) => {
+                    inline_records += files_to_run_inline_records(default.files_to_run());
+                }
+                ProviderValue::FilesToRunProvider(files) => {
+                    inline_records += files_to_run_inline_records(files);
+                }
+                ProviderValue::Occurrence(_) => inline_records += 1,
+                ProviderValue::OutputGroupInfo(info) if !info.groups().is_empty() => {
+                    let key = OwnerBackingKey::OutputGroupNames(info.storage_identity());
+                    if !self.has_owner_backing(key)? {
+                        self.remember_owner_backing(key, || {
+                            OwnerBacking::OutputGroupNames(info.dupe())
+                        })?;
+                    }
+                }
+                _ => {}
             }
         }
         if inline_records == 0 {
@@ -286,6 +303,10 @@ impl PublishedValueArenaBuilder {
     }
 }
 
+fn files_to_run_inline_records(files: &crate::FilesToRunProvider) -> u32 {
+    1 + u32::from(files.executable_file().is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,13 +338,31 @@ mod tests {
     }
 
     #[test]
-    fn configured_owners_share_inline_headers_of_the_exact_provider_collection() {
+    fn configured_owners_share_only_exact_provider_and_group_name_allocations() {
         let label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:file").unwrap();
         let file = crate::DefaultInfo::from_file_target(crate::AnalysisArtifact::Source(label));
-        let collection =
-            || ProviderCollection::new(vec![ProviderValue::DefaultInfo(file.clone())]).unwrap();
-        let shared = collection();
-        let distinct = collection();
+        let groups = || {
+            OutputGroupInfo::new([
+                ("files_a", file.files().clone()),
+                ("files_b", file.files().clone()),
+            ])
+            .unwrap()
+        };
+        let collection = |info| {
+            ProviderCollection::new(vec![
+                ProviderValue::DefaultInfo(file.clone()),
+                ProviderValue::Occurrence(crate::ProviderOccurrence::empty(
+                    crate::ProviderIdentity::builtin("ExampleInfo"),
+                )),
+                ProviderValue::OutputGroupInfo(info),
+            ])
+            .unwrap()
+        };
+        let names = groups();
+        let shared = collection(names.clone());
+        let shared_names = collection(names);
+        let distinct = collection(groups());
+        assert_eq!(shared, shared_names);
         assert_eq!(shared, distinct);
 
         let owner = |providers: &ProviderCollection, parents| {
@@ -345,16 +384,21 @@ mod tests {
         };
         let first = owner(&shared, Vec::new());
         let reused = owner(&shared, vec![first.clone()]);
+        let names_only = owner(&shared_names, vec![first.clone()]);
         let separate = owner(&distinct, vec![first]);
         assert_eq!(
             separate.intrinsic_shape().visits,
             reused.intrinsic_shape().visits
         );
-        // The cloned file store already shares its own backing with both
-        // owners. Only the exact provider collection can share these headers.
+        // Each owner already uses the same file store. The two proofs
+        // independently account for headers and for the ordered name records.
         assert_eq!(
-            separate.retained_shape().visits - reused.retained_shape().visits,
-            3
+            names_only.retained_shape().visits - reused.retained_shape().visits,
+            6
+        );
+        assert_eq!(
+            separate.retained_shape().visits - names_only.retained_shape().visits,
+            2
         );
     }
 

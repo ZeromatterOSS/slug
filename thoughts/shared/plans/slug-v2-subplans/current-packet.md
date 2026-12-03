@@ -95,13 +95,11 @@ probe finds one shared empty runfiles value across both DefaultInfo fields
 and both targets. Sharing that value in Slug saves 2,128 facts. The 25.482 s
 O3 replay stops at 131,196 import facts against 131,072. The standalone
 singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
-Dense edge lanes advance the import walk past that refusal. The 25.582 s
-replay stops at a later import in `cargo_util_schemas` at 131,469 facts.
-Exact native provider collections share their inline headers across owners.
-The O3 replay removes 264 facts and stops at 131,205 in 25.915 s. All 702
-standalone O3 checks, 818 focused integration checks and three Core checks
-pass. The rejected alternatives found no shared published FilesToRun headers
-and saved only seven words with ordinal bases across 158 arenas.
+Dense edge lanes reach a later import in `cargo_util_schemas` at 131,469 facts.
+Shared provider collection headers remove 264 facts. Native occurrence headers
+and exact output-group names remove 126 more. The 25.530 s O3 replay stops at
+131,079 against 131,072. All 702 standalone O3 checks, 818 focused integration
+checks and three Core checks pass.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
