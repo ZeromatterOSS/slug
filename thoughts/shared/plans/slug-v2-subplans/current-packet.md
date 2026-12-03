@@ -75,7 +75,9 @@ census found 4,603 rows in distinct arena backing tables across completed
 certifies the complete closure. Draft work falls from 48,797 to 39,457 visits.
 All 741 focused O3 tests and three Core toolchain checks pass. The original-clock
 replay reaches region five with 9,586 visits left and refuses a larger import
-closure at 65,536. `icu_locid_transform` also reaches the work cap.
+closure at 65,536. Arena backing proofs consume 5,402 of those visits and owner
+backings consume 758. In `icu_locid_transform`, they consume 5,710 and 227 of
+8,782. Reuse sealed arena backing proofs while checking cross-closure aliases.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
