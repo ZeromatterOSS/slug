@@ -75,10 +75,10 @@ arenas. At `icu_normalizer`, 15,398 checked containment references are reused
 and rebasing costs 5,943 of 8,870 available work units. Counts that overstate
 or understate a row's references are refused. The 26.16 s O3 replay still
 carries the aggregate comparison arena and reaches `cargo_util_schemas` at
-139,463 retained facts against 131,072. Finalize each emitted region with its
-own certificates and exact frozen anchors, promoting omitted children whose
-carrier is in another region. Full `CrateInfo` and artifact short-path parity
-remain open.
+139,463 retained facts against 131,072. The frozen-root fixture promotes
+the exact cross-region child and preserves 70 same-region omissions. All 728
+focused O3 tests pass. Finalize and bind independent region certificates.
+Full `CrateInfo` and artifact short-path parity remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
