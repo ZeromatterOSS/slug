@@ -80,13 +80,15 @@ region imports fall from 11,795 to 9,641 visits. The mapping index passes 585
 isolated O3 tests. `toml_edit` exhausts its last 671 visits matching backings at
 final seal in region five. The regional lookup checks overlaps during admission
 and reuses them at seal. All 743 focused O3 tests and three Core checks pass.
-The replay reaches region ten with 488 visits left. The largest sibling has
-2,593 row proofs and 46 imports. Borrowing the sealed closure preserves the
-regional facts and owner slots in 745 focused O3 tests and three Core checks.
-The pinned census finds 3,712 extra misses across inherited row proofs. A
-membership filter advances the refusal from region five's imports to region
-seven's final seal. The 27.026 s O3 replay also reports `icu_normalizer` owner
-admission failure. Reduce the repeated exact checks across regional layers.
+The row-only replay reaches region ten with 488 visits left. Its largest sibling
+has 2,593 row proofs and 46 imports. Borrowing the sealed closure preserves
+regional facts and owner slots. The pinned census finds 3,712 extra row misses.
+The membership filter exhausted the seal budget merging its own words. The
+budgeted fallback keeps the exact proof and passes 746 focused O3 tests and
+three Core checks. The 27.104 s replay reaches `toml_edit` region ten imports
+with 31 visits left. `icu_normalizer` owner admission counts 131,381 retained
+facts against 131,072. Avoid indexes for unimported regions and trace the excess
+retained owner facts.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
