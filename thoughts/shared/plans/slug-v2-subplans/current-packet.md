@@ -73,12 +73,13 @@ descriptors while preserving exact frozen provenance and cross-arena aliases.
 Fused row moves and reference rewrites match independent checks on 14 pinned
 arenas. Rebasing `icu_normalizer` costs 5,943 of 8,870 available work units.
 The aggregate O3 comparison reaches `cargo_util_schemas` at 139,463 retained
-facts against 131,072. Independent binding passes 733 focused O3 tests.
-Collect backing proofs in the destination and reuse the largest sibling's
-checked index while preserving import ordinals and retained overlap counts.
-The original-clock replay reaches `icu_normalizer`. A later `toml_edit`
-import has 904 backing rows with
-1,357 work units left. Share exact overlap proofs across subsequent imports.
+facts against 131,072. Independent binding passes 736 focused O3 tests.
+Regional binding preserves checked backing indexes, source payments, and
+source-artifact label storage. Capture checks function-owner depth and the
+destination admits its closure. The original-clock replay passes the
+`toml_edit` refusal and reaches `toml` and `icu_normalizer`. The failing `toml`
+sibling has 1,981 backing rows with 15 work units left. Share exact overlap
+proofs across sibling imports under the existing caps.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
