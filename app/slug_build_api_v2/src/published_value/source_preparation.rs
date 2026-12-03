@@ -1,6 +1,7 @@
 //! Same-builder payment for one actual, constructor-validated source allocation.
 use std::mem::align_of;
 use std::mem::size_of;
+use std::num::NonZeroU32;
 
 use super::*;
 
@@ -14,6 +15,42 @@ pub(super) struct SourcePreparations {
     paid: fxhash::FxHashMap<usize, PaidAuthority>,
     credit: usize,
     header_admitted: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SourceUse {
+    pub(super) paid_locally: bool,
+    // Store one plus the row count so an unaudited authority needs no tag.
+    mapping_rows: Option<NonZeroU32>,
+    all_mappings_paid: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MappingUse {
+    pub(super) rows: u32,
+    pub(super) all_paid: bool,
+}
+
+impl SourceUse {
+    pub(super) fn local() -> Self {
+        Self {
+            paid_locally: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn mappings(&self) -> Option<MappingUse> {
+        self.mapping_rows.map(|rows| MappingUse {
+            rows: rows.get() - 1,
+            all_paid: self.all_mappings_paid,
+        })
+    }
+
+    pub(super) fn remember_mappings(&mut self, rows: usize, paid: bool) {
+        // The complete authority constructor caps all mapping facts at 65,536.
+        self.mapping_rows = NonZeroU32::new(rows as u32 + 1);
+        self.all_mappings_paid = paid;
+    }
 }
 
 /// A trusted native producer's borrowed complete source-output admission.

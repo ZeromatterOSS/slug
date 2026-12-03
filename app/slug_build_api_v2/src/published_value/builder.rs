@@ -5,8 +5,8 @@ use super::*;
 use crate::AnalysisValue;
 use crate::FilesToRunProvider;
 
-const SOURCE_REFERENCE_BYTES: usize =
-    2 * std::mem::size_of::<CallableSourceAuthority>() + 3 * std::mem::size_of::<(usize, bool)>();
+const SOURCE_REFERENCE_BYTES: usize = 2 * std::mem::size_of::<CallableSourceAuthority>()
+    + 3 * std::mem::size_of::<(usize, source_preparation::SourceUse)>();
 
 #[derive(Debug)]
 struct AuditedConfiguration {
@@ -56,8 +56,8 @@ pub struct PublishedValueArenaBuilder {
     arena_active: fxhash::FxHashSet<PublishedArenaIdentity>,
     import_depth: usize,
     owner_seen: fxhash::FxHashMap<usize, owner_accounting::SeenOwner>,
-    // Each key is guarded by sources. True means this draft paid for the body.
-    source_seen: fxhash::FxHashMap<usize, bool>,
+    // Each key is guarded by sources.
+    source_seen: fxhash::FxHashMap<usize, source_preparation::SourceUse>,
     sources: Vec<CallableSourceAuthority>,
     closure_seen: fxhash::FxHashSet<PublishedArenaIdentity>,
     imported_nodes: usize,
@@ -79,6 +79,11 @@ pub struct PublishedValueArenaBuilder {
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
+    #[doc(hidden)]
+    pub const fn source_reference_storage_bytes() -> usize {
+        SOURCE_REFERENCE_BYTES
+    }
+
     pub fn owners(&self) -> &[FunctionEvaluationOwner] {
         &self.owner_roots
     }
@@ -535,7 +540,7 @@ impl PublishedValueArenaBuilder {
                         self.charge_visit()?;
                     }
                 }
-                self.source_seen.insert(identity, true);
+                self.source_seen.insert(identity, source_preparation::SourceUse::local());
                 self.sources.push(code.source.clone());
             }
         }

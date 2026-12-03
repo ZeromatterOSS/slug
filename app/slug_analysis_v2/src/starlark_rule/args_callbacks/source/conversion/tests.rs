@@ -23,7 +23,7 @@ fn cost(manifest: &BzlLoadManifest) -> usize {
 }
 
 // Observe the ordinary unprepared native binding path, not a second copy of
-// the private authority layout formula. Row/name and four handle costs stay
+// the private authority layout formula. Row/name and reference costs stay
 // independently admitted; the remaining delta is the native payload Q.
 pub(super) fn native_cost(authority: &CallableSourceAuthority) -> usize {
     use slug_build_api_v2::published_value::PublishedCode;
@@ -44,7 +44,7 @@ pub(super) fn native_cost(authority: &CallableSourceAuthority) -> usize {
             }),
         )
         .unwrap();
-    let reference_bytes = 2 * size_of::<CallableSourceAuthority>() + 3 * size_of::<(usize, bool)>();
+    let reference_bytes = PublishedValueArenaBuilder::source_reference_storage_bytes();
     builder.charged_bytes() - before - "source".len() - reference_bytes
 }
 
