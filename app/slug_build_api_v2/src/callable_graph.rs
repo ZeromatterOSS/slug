@@ -73,6 +73,34 @@ struct CallableSourceAuthorityStorage {
     // Only complete successful constructors create these private certificates.
     fact_count: usize,
     byte_cost: usize,
+    mapping_backings: MappingBackings,
+}
+
+#[derive(Debug, Allocative)]
+struct MappingBackings {
+    // The authority owns every guard. Each ordinal points at the first module
+    // holding one exact mapping allocation in declaration order.
+    first_slots: Vec<u16>,
+    repeated_rows: u32,
+}
+
+impl MappingBackings {
+    fn new(identity_count: usize) -> Self {
+        const { assert!(CALLABLE_GRAPH_NODE_LIMIT <= u16::MAX as usize + 1) };
+        Self {
+            first_slots: Vec::with_capacity(identity_count),
+            repeated_rows: 0,
+        }
+    }
+
+    fn record(&mut self, slot: usize, rows: usize, repeated: bool) {
+        // Every slot and mapping row is included in the checked fact count.
+        if repeated {
+            self.repeated_rows += rows as u32;
+        } else {
+            self.first_slots.push(slot as u16);
+        }
+    }
 }
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct CallableSourceAuthority(Arc<CallableSourceAuthorityStorage>);
@@ -88,6 +116,7 @@ pub(crate) struct PreparedCallableSourceAuthority {
     data: CallableSourceAuthorityData,
     fact_count: usize,
     bytes: usize,
+    mapping_backings: MappingBackings,
 }
 impl PreparedCallableSourceAuthority {
     pub(crate) fn byte_cost(&self) -> usize {
@@ -98,6 +127,7 @@ impl PreparedCallableSourceAuthority {
             data: self.data,
             fact_count: self.fact_count,
             byte_cost: self.bytes,
+            mapping_backings: self.mapping_backings,
         }))
     }
 }
@@ -122,10 +152,18 @@ impl CallableSourceAuthority {
         if bytes > CALLABLE_GRAPH_BYTE_LIMIT {
             return Err(CallableGraphError::Limit("source bytes"));
         }
+        let mut mapping_backings = MappingBackings::new(Self::identity_count(&data));
+        let mut seen = fxhash::FxHashSet::default();
+        for (slot, module) in source_audit::identities(&data).enumerate() {
+            let mapping = &module.repository_mapping;
+            let key = Arc::as_ptr(mapping).cast::<()>() as usize;
+            mapping_backings.record(slot, mapping.len(), !seen.insert(key));
+        }
         Ok(PreparedCallableSourceAuthority {
             data,
             fact_count,
             bytes,
+            mapping_backings,
         })
     }
     pub(crate) fn publication_audit_scratch_bytes(
@@ -165,15 +203,34 @@ impl CallableSourceAuthority {
         &self,
     ) -> impl Iterator<Item = &Arc<[(ApparentRepoName, CanonicalRepoName)]>> {
         let data = self.data();
-        std::iter::once(&data.root)
-            .chain(data.direct_children.iter())
-            .chain(
-                data.environment_bindings
-                    .iter()
-                    .map(|binding| &binding.module),
-            )
-            .chain(data.reachable.iter().map(|source| &source.identity))
-            .map(|identity| &identity.repository_mapping)
+        self.0.mapping_backings.first_slots.iter().map(|slot| {
+            let slot = usize::from(*slot);
+            if slot == 0 {
+                return &data.root.repository_mapping;
+            }
+            let slot = slot - 1;
+            if let Some(child) = data.direct_children.get(slot) {
+                return &child.repository_mapping;
+            }
+            let slot = slot - data.direct_children.len();
+            if let Some(binding) = data.environment_bindings.get(slot) {
+                return &binding.module.repository_mapping;
+            }
+            &data.reachable[slot - data.environment_bindings.len()]
+                .identity
+                .repository_mapping
+        })
+    }
+    pub(crate) fn repeated_mapping_rows(&self) -> u32 {
+        self.0.mapping_backings.repeated_rows
+    }
+    #[doc(hidden)]
+    pub fn mapping_backing_index_bytes(identity_count: usize) -> usize {
+        // Storage for the complete reserved index, including unused capacity.
+        identity_count.saturating_mul(std::mem::size_of::<u16>())
+    }
+    fn identity_count(data: &CallableSourceAuthorityData) -> usize {
+        1 + data.direct_children.len() + data.environment_bindings.len() + data.reachable.len()
     }
     fn data_fact_count(data: &CallableSourceAuthorityData) -> usize {
         std::iter::once(&data.root)
@@ -242,6 +299,9 @@ impl CallableSourceAuthority {
             )
             .saturating_add(Self::storage_overhead_bytes())
             .saturating_add(6 * std::mem::size_of::<usize>())
+            .saturating_add(Self::mapping_backing_index_bytes(Self::identity_count(
+                data,
+            )))
     }
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]

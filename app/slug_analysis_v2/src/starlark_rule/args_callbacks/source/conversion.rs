@@ -93,6 +93,10 @@ fn forecast_manifest<'a>(
         + CallableSourceAuthority::storage_overhead_bytes();
     add(
         &mut bytes,
+        CallableSourceAuthority::mapping_backing_index_bytes(identity_bound(manifest)?),
+    )?;
+    add(
+        &mut bytes,
         array::<CallableModuleIdentity>(manifest.direct_children().len())?,
     )?;
     add(

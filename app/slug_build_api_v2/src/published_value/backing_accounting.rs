@@ -362,7 +362,8 @@ impl PublishedValueArenaBuilder {
             // this exact authority are now repeats, including its own aliases.
             return shared.repeat_mapping_authority(previous.rows, paid);
         }
-        let mut rows = 0;
+        let internal_repeats = source.repeated_mapping_rows();
+        let mut rows = internal_repeats as usize;
         for mapping in source.mapping_backings() {
             self.charge_visit()?;
             let backing = Backing::Mapping(Arc::as_ptr(mapping).cast::<()>() as usize);
@@ -376,6 +377,7 @@ impl PublishedValueArenaBuilder {
             self.admit_backing(shared, backing, mapping.len(), bytes, BackingRoute::Arena)?;
             rows += mapping.len();
         }
+        shared.repeat_mapping_authority(internal_repeats, paid)?;
         self.source_seen
             .get_mut(&identity)
             .unwrap()
@@ -542,7 +544,7 @@ mod tests {
         assert!(initial >= 2);
         assert_eq!((rows, bytes), (16, 0));
         assert_eq!(count(&mut draft, &mut shared, false), (0, 32, 0));
-        assert_eq!(count(&mut draft, &mut shared, true), (2, 32, mapping_bytes));
+        assert_eq!(count(&mut draft, &mut shared, true), (1, 32, mapping_bytes));
         assert_eq!(
             count(&mut draft, &mut shared, true),
             (0, 32, 2 * mapping_bytes)
@@ -555,6 +557,6 @@ mod tests {
         draft
             .count_mapping_reuse(&distinct, true, &mut shared)
             .unwrap();
-        assert_eq!(draft.charged_visits() - visits, 2);
+        assert_eq!(draft.charged_visits() - visits, 1);
     }
 }

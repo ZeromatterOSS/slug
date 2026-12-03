@@ -15,6 +15,8 @@ struct Volume<'a> {
 struct Memo<'a> {
     volumes: fxhash::FxHashMap<usize, Volume<'a>>,
     bound: usize,
+    slot: usize,
+    backings: MappingBackings,
 }
 
 pub(super) fn scratch_bytes(bound: usize) -> Result<usize, PublishedValueError> {
@@ -35,7 +37,9 @@ pub(super) fn scratch_bytes(bound: usize) -> Result<usize, PublishedValueError> 
         .and_then(|n| n.checked_add(size_of::<(usize, Volume<'_>)>()))
         .ok_or(PublishedValueError::Limit("source audit bytes"))
 }
-fn identities(data: &CallableSourceAuthorityData) -> impl Iterator<Item = &CallableModuleIdentity> {
+pub(super) fn identities(
+    data: &CallableSourceAuthorityData,
+) -> impl Iterator<Item = &CallableModuleIdentity> {
     std::iter::once(&data.root)
         .chain(data.direct_children.iter())
         .chain(data.environment_bindings.iter().map(|b| &b.module))
@@ -65,6 +69,7 @@ impl<'a> Memo<'a> {
             if !Arc::ptr_eq(volume.guard, mapping) {
                 return Err(PublishedValueError::Invalid("source mapping guard"));
             }
+            self.backings.record(self.slot, mapping.len(), true);
             volume.bytes
         } else {
             let count = self
@@ -94,8 +99,10 @@ impl<'a> Memo<'a> {
                     bytes: volume,
                 },
             );
+            self.backings.record(self.slot, mapping.len(), false);
             volume
         };
+        self.slot += 1;
         add(&mut bytes, volume)?;
         Ok(bytes)
     }
@@ -134,12 +141,14 @@ pub(super) fn prepare(
         return Err(PublishedValueError::Limit("source facts"));
     }
     debug_assert!(count <= bound);
-    let bytes = {
+    let (bytes, mapping_backings) = {
         // The length-only full-F pass must precede allocation/row scans, just
         // as ordinary new rejects source facts before source bytes.
         let mut memo = Memo {
             volumes: fxhash::FxHashMap::with_capacity_and_hasher(bound, Default::default()),
             bound,
+            slot: 0,
+            backings: MappingBackings::new(count),
         };
         let mut bytes = memo.module(&data.root, &mut charge)?;
         for module in &*data.direct_children {
@@ -174,7 +183,11 @@ pub(super) fn prepare(
             CallableSourceAuthority::storage_overhead_bytes(),
         )?;
         add(&mut bytes, 6 * size_of::<usize>())?;
-        bytes
+        add(
+            &mut bytes,
+            CallableSourceAuthority::mapping_backing_index_bytes(count),
+        )?;
+        (bytes, memo.backings)
         // Every borrowed mapping guard/table is dropped before moving Data.
     };
     charge()?;
@@ -185,6 +198,7 @@ pub(super) fn prepare(
         data,
         fact_count: facts,
         bytes,
+        mapping_backings,
     })
 }
 

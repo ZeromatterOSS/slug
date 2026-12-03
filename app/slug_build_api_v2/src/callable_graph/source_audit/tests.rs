@@ -45,6 +45,8 @@ fn actual_mapping_reuse_keeps_full_count_bytes_and_final_fields() {
     assert_eq!(work, 24); // 3 + 4*3 + 8 pairs + 1 insertion
     assert_eq!(authority.fact_count(), 27);
     assert_eq!(authority.byte_cost(), reference_bytes);
+    assert_eq!(authority.mapping_backings().count(), 1);
+    assert_eq!(authority.repeated_mapping_rows(), 16);
     assert_eq!(
         authority,
         CallableSourceAuthority::new(shared.clone()).unwrap()
@@ -62,6 +64,8 @@ fn actual_mapping_reuse_keeps_full_count_bytes_and_final_fields() {
     assert_eq!(foreign, authority);
     assert_eq!(foreign.fact_count(), authority.fact_count());
     assert_eq!(foreign.byte_cost(), authority.byte_cost());
+    assert_eq!(foreign.mapping_backings().count(), 3);
+    assert_eq!(foreign.repeated_mapping_rows(), 0);
 
     let mut rows = shared.root.repository_mapping.to_vec();
     let old = rows[7].1.as_str().len();

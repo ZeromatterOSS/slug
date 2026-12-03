@@ -58,6 +58,7 @@ fn constructor_certifies_complete_count_and_full_data_equality() {
         data: original.data().clone(),
         fact_count: original.fact_count() + 1,
         byte_cost: original.byte_cost(),
+        mapping_backings: MappingBackings::new(0),
     }));
     assert_eq!(original, forged);
     assert_eq!(forged.fact_count(), original.fact_count() + 1);
@@ -158,7 +159,10 @@ fn native_retention_covers_full_envelope_and_nested_arc_allocations() {
     // immutable mapping allocations conservatively is intentional.
     assert_eq!(
         authority.byte_cost(),
-        allocation + arrays + 4 * (prefix_bytes + mapping_bytes)
+        allocation
+            + arrays
+            + 4 * (prefix_bytes + mapping_bytes)
+            + CallableSourceAuthority::mapping_backing_index_bytes(4)
     );
     assert!(authority.byte_cost() >= allocation + arrays + 4 * prefix_bytes + mapping_bytes);
     let mut empty = data();
@@ -168,7 +172,10 @@ fn native_retention_covers_full_envelope_and_nested_arc_allocations() {
     let empty = CallableSourceAuthority::new(empty).unwrap();
     assert_eq!(
         empty.byte_cost(),
-        allocation + 8 * std::mem::size_of::<usize>() + prefix_bytes
+        allocation
+            + 8 * std::mem::size_of::<usize>()
+            + prefix_bytes
+            + CallableSourceAuthority::mapping_backing_index_bytes(1)
     );
 }
 

@@ -73,14 +73,13 @@ that refusal. Target row certification agrees with the raw counter. The import
 census found 4,603 rows in distinct arena backing tables across completed
 `toml_edit` regions. Capture now pays imported storage and the destination
 certifies the complete closure. Draft work falls from 48,797 to 39,457 visits.
-All 742 focused O3 tests and three Core toolchain checks pass. The original-clock
-replay reaches region five with 9,586 visits left and refuses a larger import
-closure at 65,536. Arena backing proofs use 5,402 visits: 2,370 for sources and
-2,674 for row backings. `icu_locid_transform` has 1,826 source and 3,655 row
-backing visits. Same-authority mapping proofs now reuse exact counts within the
-existing entry size. The change passes 585 isolated O3 tests on `main`. The
-pinned refusal is unchanged. Reuse guarded mappings across distinct authorities
-and sealed row proofs across closures.
+The import census found 2,306 mapping references to 228 exact allocations
+within their authorities in the failing `toml_edit` prefix. The compact backing
+index checks each allocation once and preserves every raw reference. Earlier
+region imports fall from 11,795 to 9,641 visits. `toml_edit` reaches final seal
+in region five. `icu_properties` hits the 65,536-visit cap during import.
+The mapping index passes 585 isolated O3 tests, 742 focused prototype tests and
+three Core checks. Reuse sealed row proofs while checking cross-closure aliases.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
