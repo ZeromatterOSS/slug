@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from tools.v2_oracle import rust_toolchain_fixture
+from tools.v2_oracle.scoped_run import scratch_directory, scratch_env, terminating_signals
 from tools.v2_oracle_lib.bounded_process import capture
 from tools.v2_oracle_lib.compare import load_expected
 from tools.v2_oracle_lib.fixture import FixtureCommand, load_fixture
@@ -58,6 +61,7 @@ def _run_lane(
     cases: tuple[tuple[FixtureCommand, bytes], ...],
     startup: list[str],
     timeout: float,
+    env: dict[str, str],
     sample_daemon: Callable[[], int] | None = None,
 ) -> None:
     directory.mkdir()
@@ -71,12 +75,15 @@ def _run_lane(
         _apply_mutations(workspace, command)
         result = capture(
             [*startup, *command.argv, *repositories],
-            cwd=workspace, timeout=timeout, log_prefix=directory / command.name,
+            cwd=workspace, timeout=timeout, env=env, log_prefix=directory / command.name,
         )
         if result.returncode != 0 or result.stdout != expected or result.stderr:
             raise RuntimeError(
                 f"{directory.name}/{command.name}: expected exit 0, exact CrateInfo stdout "
-                f"and empty Slug stderr, observed exit {result.returncode}; see {directory}"
+                f"and empty Slug stderr, observed exit {result.returncode}\n"
+                f"expected stdout: {expected[:1024]!r}\n"
+                f"observed stdout: {result.stdout[:1024]!r}\n"
+                f"observed stderr: {result.stderr[:1024]!r}"
             )
         if sample_daemon is not None:
             sample_daemon()
@@ -86,7 +93,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slug", type=Path, required=True, help="absolute path to the built CLI")
     parser.add_argument("--cache-root", type=Path, required=True, help="pinned Bazel archive CAS sha256 directory")
-    parser.add_argument("--output", type=Path, required=True, help="fresh destination in a protected parent")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--scratch-dir", type=Path, help="parent of the disposable run directory")
+    storage.add_argument("--output", type=Path, help="fresh destination for retained outputs")
     parser.add_argument("--timeout", type=int, default=120, help="deadline per cquery in seconds")
     args = parser.parse_args()
     if not args.slug.is_absolute() or args.timeout <= 0:
@@ -97,17 +106,26 @@ def main() -> int:
     try:
         slug = args.slug.resolve(strict=True)
         cases = _cases()
-        destination = args.output.absolute()
-        output_base = destination / "o"
-        managed = InstalledDaemon(output_base, slug)
-        destination.mkdir(mode=0o700)
-        inputs = rust_toolchain_fixture.assemble(args.cache_root, destination / "inputs")
-        _run_lane(destination / "one-shot", inputs, cases, [str(slug)], args.timeout)
-        with managed as daemon:
+        with terminating_signals(), ExitStack() as cleanup:
+            if args.output is None:
+                parent = args.scratch_dir or Path(tempfile.gettempdir())
+                destination = cleanup.enter_context(scratch_directory(parent))
+            else:
+                destination = args.output.absolute()
+            env = scratch_env(destination)
+            output_base = destination / "o"
+            managed = InstalledDaemon(output_base, slug)
+            if args.output is not None:
+                destination.mkdir(mode=0o700)
+            inputs = rust_toolchain_fixture.assemble(args.cache_root, destination / "inputs")
             _run_lane(
-                destination / "daemon", inputs, cases,
-                [str(slug), f"--output_base={output_base}"], args.timeout, daemon.sample,
+                destination / "one-shot", inputs, cases, [str(slug)], args.timeout, env,
             )
+            with managed as daemon:
+                _run_lane(
+                    destination / "daemon", inputs, cases,
+                    [str(slug), f"--output_base={output_base}"], args.timeout, env, daemon.sample,
+                )
         print(json.dumps({
             "fixture": rust_toolchain_fixture.FIXTURE_ROOT.name,
             "cases_per_route": len(cases),

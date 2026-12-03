@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import subprocess
@@ -180,6 +180,40 @@ class WorkflowHelpersTest(unittest.TestCase):
         ):
             self.assertEqual(0, startup_compare.main())
             self.assertEqual(8, run.call_count)
+        self.assertEqual([], list(scratch_parent.iterdir()))
+
+    def test_rust_comparison_retires_daemon_before_removing_failed_run(self) -> None:
+        from tools.v2_oracle import installed_daemon_witness, rust_toolchain_compare
+
+        scratch_parent = self.root / "scratch"
+        scratch_parent.mkdir()
+        argv = ["rust_toolchain_compare", "--slug", sys.executable,
+                "--cache-root", str(self.root), "--scratch-dir", str(scratch_parent)]
+
+        def run_lane(directory, _inputs, _cases, _startup, _timeout, env, _sample=None):
+            scope = directory.parent
+            self.assertEqual([scope], list(scratch_parent.iterdir()))
+            self.assertEqual(str(scope), env["TMPDIR"])
+            self.assertEqual(str(scope), env["TEST_TMPDIR"])
+            if directory.name == "daemon":
+                raise RuntimeError("CrateInfo mismatch")
+
+        def retire_daemon(*_exc):
+            self.assertEqual(1, len(list(scratch_parent.iterdir())))
+            return False
+
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(rust_toolchain_compare.rust_toolchain_fixture, "assemble"),
+            mock.patch.object(rust_toolchain_compare, "_run_lane", side_effect=run_lane) as run,
+            mock.patch.object(installed_daemon_witness, "InstalledDaemon") as daemon,
+            redirect_stderr(StringIO()) as diagnostics,
+        ):
+            daemon.return_value.__exit__.side_effect = retire_daemon
+            self.assertEqual(1, rust_toolchain_compare.main())
+            self.assertEqual(2, run.call_count)
+            daemon.return_value.__exit__.assert_called_once()
+        self.assertIn("CrateInfo mismatch", diagnostics.getvalue())
         self.assertEqual([], list(scratch_parent.iterdir()))
 
 
