@@ -167,12 +167,12 @@ command, exit status, selected/pass count, elapsed time, and failure output.
 Use fresh-root Bazel replays only for state/non-hermetic behavior. Format changed
 Rust and always run `git diff --check`.
 
-Reuse the active checkout and one Cargo target cache for solo validation.
-Use `CARGO_INCREMENTAL=0` for O3. Run each batch in one disposable scratch
-root outside the workspace with `python3 -B -m tools.v2_oracle.scoped_run`.
-Set the scratch volume's free-space requirement for large trials. Keep logs
-and temporary outputs under that root and shut down any daemons before
-cleanup. Verify removal before the next batch and keep one bounded receipt.
+Use the active checkout and one existing Cargo target cache for solo validation.
+Use `CARGO_INCREMENTAL=0` for O3. Run each batch in one disposable scratch root
+outside the workspace with `python3 -B -m tools.v2_oracle.scoped_run`. Keep Bazel
+output bases, unpacked fixtures, and bounded logs inside that root. Check free
+space before large trials, shut down any daemons before cleanup, and verify
+scratch removal before starting the next batch.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan
