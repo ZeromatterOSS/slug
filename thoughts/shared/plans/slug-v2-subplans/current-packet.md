@@ -84,12 +84,13 @@ The row-only replay reaches region ten with 488 visits left. Its largest sibling
 has 2,593 row proofs and 46 imports. Borrowing the sealed closure preserves
 regional facts and owner slots. The pinned census finds 3,712 extra row misses.
 The filter falls back to the exact proof when its merge cannot fit. Only
-regions with sibling consumers seal reusable indexes. The candidate passes 746
-focused O3 tests and three Core checks. The 27.336 s replay reaches `toml_edit`
-region ten imports with 26 visits left. Reused import coordinates charge their
-lookup work once per encounter (`d99cce4b2`). The separate O3 diagnostic counts
-131,368 retained facts for `icu_normalizer`, down 13 against a 131,072 limit.
-Measure seeded import admission and identify further shared owner backings.
+regions with sibling consumers seal reusable indexes. Region ten exhausted
+visits copying the 25th of 34 owner imports. The owner already guards those
+arenas. Restricting import slots to addressed references clears the `toml_edit`
+refusal in the 25.288 s pinned O3 replay. All 746 focused tests and three Core
+checks pass. `icu_normalizer` next refuses at 131,527 facts against 131,072.
+The census finds 768 repeated provider field names on the same exact identities.
+Keep the declared provider schema and pack the supplied field selection.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
