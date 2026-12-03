@@ -9,6 +9,8 @@ use super::owner_file_stores::AuditedFileStore;
 use super::*;
 use crate::DepsetStorageVisitError;
 use crate::DepsetStorageVisitSet;
+use crate::ProviderCollection;
+use crate::ProviderValue;
 use crate::RunfilesPackageDepset;
 use crate::RunfilesPackageMetadata;
 use crate::RunfilesRepositoryMapping;
@@ -21,24 +23,30 @@ const VISITS_PER_ENTRY: usize = 3;
 const PACKAGE_VISITS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum RunfilesBackingKey {
+pub(super) enum OwnerBackingKey {
     Entries(usize),
     Package(usize),
+    Providers(usize),
 }
 
 #[derive(Debug, allocative::Allocative)]
-enum RunfilesBacking {
+enum OwnerBacking {
     Entries(Entries),
     Package(Arc<RunfilesPackageMetadata>),
+    Providers(ProviderCollection, u32),
 }
 
-impl RunfilesBacking {
-    fn certificate(&self) -> (RunfilesBackingKey, usize) {
+impl OwnerBacking {
+    fn certificate(&self) -> (OwnerBackingKey, usize) {
         match self {
             Self::Entries(entries) => (entry_key(entries), entries.len() * VISITS_PER_ENTRY),
             Self::Package(package) => (
                 package_key(package),
                 PACKAGE_VISITS + usize::from(package.mapping().compact_group().is_some()),
+            ),
+            Self::Providers(providers, visits) => (
+                OwnerBackingKey::Providers(providers.storage_identity()),
+                *visits as usize,
             ),
         }
     }
@@ -47,14 +55,14 @@ impl RunfilesBacking {
 #[doc(hidden)]
 #[derive(Debug, Default, allocative::Allocative)]
 pub struct AuditedOwnerBackings {
-    runfiles: Box<[RunfilesBacking]>,
+    native: Box<[OwnerBacking]>,
     files: Box<[AuditedFileStore]>,
     pub(in crate::published_value) visits: usize,
 }
 
 impl AuditedOwnerBackings {
-    pub(super) fn runfiles(&self) -> impl Iterator<Item = (RunfilesBackingKey, usize)> + '_ {
-        self.runfiles.iter().map(RunfilesBacking::certificate)
+    pub(super) fn native_bodies(&self) -> impl Iterator<Item = (OwnerBackingKey, usize)> + '_ {
+        self.native.iter().map(OwnerBacking::certificate)
     }
 
     pub(super) fn file_stores(&self) -> &[AuditedFileStore] {
@@ -63,20 +71,20 @@ impl AuditedOwnerBackings {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct OwnerRunfilesDraft {
+pub(super) struct OwnerBackingDraft {
     stores: DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
-    backings: SmallMap<RunfilesBackingKey, RunfilesBacking>,
+    backings: SmallMap<OwnerBackingKey, OwnerBacking>,
     visits: usize,
     finished: bool,
     pub(super) scratch_bytes: usize,
 }
 
-fn entry_key(entries: &Entries) -> RunfilesBackingKey {
-    RunfilesBackingKey::Entries(Arc::as_ptr(entries).cast::<()>() as usize)
+fn entry_key(entries: &Entries) -> OwnerBackingKey {
+    OwnerBackingKey::Entries(Arc::as_ptr(entries).cast::<()>() as usize)
 }
 
-fn package_key(package: &Arc<RunfilesPackageMetadata>) -> RunfilesBackingKey {
-    RunfilesBackingKey::Package(Arc::as_ptr(package) as usize)
+fn package_key(package: &Arc<RunfilesPackageMetadata>) -> OwnerBackingKey {
+    OwnerBackingKey::Package(Arc::as_ptr(package) as usize)
 }
 
 impl PublishedValueArenaBuilder {
@@ -88,8 +96,8 @@ impl PublishedValueArenaBuilder {
         packages: &RunfilesPackageDepset,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        self.ensure_runfiles_draft_open()?;
-        let mut stores = std::mem::take(&mut self.owner_runfiles_draft.stores);
+        self.ensure_owner_backing_draft_open()?;
+        let mut stores = std::mem::take(&mut self.owner_backing_draft.stores);
         let result =
             packages.visit_storage_accounted_with(&mut stores, depth, |event| match event {
                 AccountedStorageEvent::Charge {
@@ -102,7 +110,7 @@ impl PublishedValueArenaBuilder {
                     self.audit_owner_runfiles_package(value)
                 }
             });
-        self.owner_runfiles_draft.stores = stores;
+        self.owner_backing_draft.stores = stores;
         result.map_err(|error| {
             self.failed_budget = true;
             match error {
@@ -116,7 +124,7 @@ impl PublishedValueArenaBuilder {
 
     #[doc(hidden)]
     pub fn audited_owner_runfiles_store_count(&self) -> usize {
-        self.owner_runfiles_draft.stores.len()
+        self.owner_backing_draft.stores.len()
     }
 
     fn audit_owner_runfiles_package(
@@ -124,7 +132,7 @@ impl PublishedValueArenaBuilder {
         package: &Arc<RunfilesPackageMetadata>,
     ) -> Result<(), PublishedValueError> {
         let key = package_key(package);
-        if self.has_runfiles_backing(key)? {
+        if self.has_owner_backing(key)? {
             return Ok(());
         }
 
@@ -133,7 +141,7 @@ impl PublishedValueArenaBuilder {
         self.charge_owner_runfiles_text(package.package().repo().as_str())?;
         self.charge_owner_runfiles_text(package.package().package().as_str())?;
         self.audit_owner_runfiles_mapping_view(package.mapping())?;
-        self.remember_runfiles_backing(key, || RunfilesBacking::Package(package.clone()))
+        self.remember_owner_backing(key, || OwnerBacking::Package(package.clone()))
     }
 
     /// Audit a mapping object's header, optional group, and exact ordered array.
@@ -164,7 +172,7 @@ impl PublishedValueArenaBuilder {
     ) -> Result<(), PublishedValueError> {
         let entries = mapping.entries_owner();
         let key = entry_key(entries);
-        if self.has_runfiles_backing(key)? {
+        if self.has_owner_backing(key)? {
             return Ok(());
         }
         self.charge_visit()?;
@@ -181,64 +189,99 @@ impl PublishedValueArenaBuilder {
                     + canonical.retained_capacity_bytes(),
             )?;
         }
-        self.remember_runfiles_backing(key, || RunfilesBacking::Entries(entries.clone()))
+        self.remember_owner_backing(key, || OwnerBacking::Entries(entries.clone()))
     }
 
-    fn ensure_runfiles_draft_open(&mut self) -> Result<(), PublishedValueError> {
-        if self.owner_runfiles_draft.finished {
+    fn ensure_owner_backing_draft_open(&mut self) -> Result<(), PublishedValueError> {
+        if self.owner_backing_draft.finished {
             self.failed_budget = true;
-            return Err(PublishedValueError::Invalid("finished runfiles draft"));
+            return Err(PublishedValueError::Invalid("finished owner backing draft"));
         }
         Ok(())
     }
 
-    fn has_runfiles_backing(
-        &mut self,
-        key: RunfilesBackingKey,
-    ) -> Result<bool, PublishedValueError> {
-        self.ensure_runfiles_draft_open()?;
+    fn has_owner_backing(&mut self, key: OwnerBackingKey) -> Result<bool, PublishedValueError> {
+        self.ensure_owner_backing_draft_open()?;
         self.charge_closure_visit()?;
-        Ok(self.owner_runfiles_draft.backings.contains_key(&key))
+        Ok(self.owner_backing_draft.backings.contains_key(&key))
     }
 
-    fn remember_runfiles_backing(
+    fn remember_owner_backing(
         &mut self,
-        key: RunfilesBackingKey,
-        backing: impl FnOnce() -> RunfilesBacking,
+        key: OwnerBackingKey,
+        backing: impl FnOnce() -> OwnerBacking,
     ) -> Result<(), PublishedValueError> {
         self.charge_closure_visit()?;
-        let count = self.owner_runfiles_draft.backings.len() + 1;
+        let count = self.owner_backing_draft.backings.len() + 1;
         // Bound both ordered storage and its optional hash index, including
         // overlapping old and new allocations.
-        let required = 8 * count.max(4) * (size_of::<(RunfilesBackingKey, RunfilesBacking)>() + 24)
-            + size_of::<OwnerRunfilesDraft>();
-        let growth = required - self.owner_runfiles_draft.scratch_bytes;
+        let required = 8 * count.max(4) * (size_of::<(OwnerBackingKey, OwnerBacking)>() + 24)
+            + size_of::<OwnerBackingDraft>();
+        let growth = required - self.owner_backing_draft.scratch_bytes;
         self.producer_scratch().charge_bytes(growth)?;
-        self.owner_runfiles_draft.scratch_bytes = required;
+        self.owner_backing_draft.scratch_bytes = required;
         let backing = backing();
-        self.owner_runfiles_draft.visits += backing.certificate().1;
-        self.owner_runfiles_draft.backings.insert(key, backing);
+        self.owner_backing_draft.visits += backing.certificate().1;
+        self.owner_backing_draft.backings.insert(key, backing);
         Ok(())
     }
 
-    /// Transfer the exact package, mapping, and file-store guards into an owner proof.
+    /// Audit all dependency provider references. Retain one guard for the
+    /// inline records owned by this exact immutable provider collection.
+    #[doc(hidden)]
+    pub fn audit_owner_dependency_providers(
+        &mut self,
+        providers: &ProviderCollection,
+    ) -> Result<(), PublishedValueError> {
+        self.ensure_owner_backing_draft_open()?;
+        let mut inline_records = 0;
+        for (_, value) in providers.iter() {
+            self.charge_owner_edge()?;
+            self.charge_visit()?;
+            self.charge_bytes(size_of::<usize>())?;
+            self.audit_owner_provider_value(value)?;
+            // ProviderValue and the embedded FilesToRun header live in the
+            // table. File-store bodies retain their separate owner proof.
+            inline_records += 1;
+            let files = match value {
+                ProviderValue::DefaultInfo(default) => Some(default.files_to_run()),
+                ProviderValue::FilesToRunProvider(files) => Some(files),
+                _ => None,
+            };
+            if let Some(files) = files {
+                inline_records += 1 + u32::from(files.executable_file().is_some());
+            }
+        }
+        if inline_records == 0 {
+            return Ok(());
+        }
+        let key = OwnerBackingKey::Providers(providers.storage_identity());
+        if !self.has_owner_backing(key)? {
+            self.remember_owner_backing(key, || {
+                OwnerBacking::Providers(providers.dupe(), inline_records)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Transfer the exact native storage guards into an owner proof.
     #[doc(hidden)]
     pub fn finish_owner_backings(&mut self) -> Result<AuditedOwnerBackings, PublishedValueError> {
-        self.ensure_runfiles_draft_open()?;
+        self.ensure_owner_backing_draft_open()?;
         let (files, file_visits) = self.finish_audited_file_stores()?;
-        let count = self.owner_runfiles_draft.backings.len();
-        self.charge_bytes(count * size_of::<RunfilesBacking>())?;
+        let count = self.owner_backing_draft.backings.len();
+        self.charge_bytes(count * size_of::<OwnerBacking>())?;
         for _ in 0..count {
             self.charge_closure_visit()?;
         }
-        let runfiles = std::mem::take(&mut self.owner_runfiles_draft.backings)
+        let native = std::mem::take(&mut self.owner_backing_draft.backings)
             .into_values()
             .collect();
-        self.owner_runfiles_draft.finished = true;
+        self.owner_backing_draft.finished = true;
         Ok(AuditedOwnerBackings {
-            runfiles,
+            native,
             files,
-            visits: self.owner_runfiles_draft.visits + file_visits,
+            visits: self.owner_backing_draft.visits + file_visits,
         })
     }
 }
@@ -271,6 +314,48 @@ mod tests {
         fn retained_owners(&self) -> &[FunctionEvaluationOwner] {
             &self.parents
         }
+    }
+
+    #[test]
+    fn configured_owners_share_inline_headers_of_the_exact_provider_collection() {
+        let label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:file").unwrap();
+        let file = crate::DefaultInfo::from_file_target(crate::AnalysisArtifact::Source(label));
+        let collection =
+            || ProviderCollection::new(vec![ProviderValue::DefaultInfo(file.clone())]).unwrap();
+        let shared = collection();
+        let distinct = collection();
+        assert_eq!(shared, distinct);
+
+        let owner = |providers: &ProviderCollection, parents| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.audit_owner_dependency_providers(providers).unwrap();
+            let backings = draft.finish_owner_backings().unwrap();
+            FunctionEvaluationOwner::new_configured_rule(
+                Arc::new(Part {
+                    shape: PublicationShape::default(),
+                    parents: Vec::new(),
+                }),
+                Arc::new(Part {
+                    shape: draft.owner_draft_shape(),
+                    parents,
+                }),
+                backings,
+            )
+            .unwrap()
+        };
+        let first = owner(&shared, Vec::new());
+        let reused = owner(&shared, vec![first.clone()]);
+        let separate = owner(&distinct, vec![first]);
+        assert_eq!(
+            separate.intrinsic_shape().visits,
+            reused.intrinsic_shape().visits
+        );
+        // The cloned file store already shares its own backing with both
+        // owners. Only the exact provider collection can share these headers.
+        assert_eq!(
+            separate.retained_shape().visits - reused.retained_shape().visits,
+            3
+        );
     }
 
     fn owner(entries: Entries, parents: Vec<FunctionEvaluationOwner>) -> FunctionEvaluationOwner {

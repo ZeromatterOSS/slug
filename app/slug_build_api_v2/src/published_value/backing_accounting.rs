@@ -1,7 +1,7 @@
 //! Compose exact immutable backings guarded by owners and published rows.
 use std::collections::hash_map::Entry;
 
-use super::owner_runfiles::RunfilesBackingKey;
+use super::owner_runfiles::OwnerBackingKey;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
@@ -19,6 +19,7 @@ enum Backing {
     NameTable(usize),
     RunfilesEntries(usize),
     RunfilesPackage(usize),
+    OwnerProviders(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +92,13 @@ impl SharedBackingReuse {
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
-            (_, Backing::RunfilesEntries(_) | Backing::RunfilesPackage(_)) => {
-                return Err(PublishedValueError::Invalid("owner runfiles backing route"));
+            (
+                _,
+                Backing::RunfilesEntries(_)
+                | Backing::RunfilesPackage(_)
+                | Backing::OwnerProviders(_),
+            ) => {
+                return Err(PublishedValueError::Invalid("native owner backing route"));
             }
         };
         *repeated = repeated
@@ -202,11 +208,12 @@ impl PublishedValueArenaBuilder {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
-            for (key, visits) in backings.runfiles() {
+            for (key, visits) in backings.native_bodies() {
                 self.charge_visit()?;
                 let backing = match key {
-                    RunfilesBackingKey::Entries(key) => Backing::RunfilesEntries(key),
-                    RunfilesBackingKey::Package(key) => Backing::RunfilesPackage(key),
+                    OwnerBackingKey::Entries(key) => Backing::RunfilesEntries(key),
+                    OwnerBackingKey::Package(key) => Backing::RunfilesPackage(key),
+                    OwnerBackingKey::Providers(key) => Backing::OwnerProviders(key),
                 };
                 self.admit_backing(&mut shared, backing, visits, 0, route)?;
             }

@@ -97,8 +97,12 @@ O3 replay stops at 131,196 import facts against 131,072. The standalone
 singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
 Dense edge lanes advance the import walk past that refusal. The 25.582 s
 replay stops at a later import in `cargo_util_schemas` at 131,469 facts.
-All 365 standalone Build API tests pass at O3. Full `CrateInfo` and both
-artifact short paths remain open.
+Exact native provider collections share their inline headers across owners.
+The O3 replay removes 264 facts and stops at 131,205 in 25.915 s. All 702
+standalone O3 checks, 818 focused integration checks and three Core checks
+pass. The rejected alternatives found no shared published FilesToRun headers
+and saved only seven words with ordinal bases across 158 arenas.
+Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

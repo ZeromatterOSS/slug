@@ -919,6 +919,10 @@ struct ProviderCollectionData {
 }
 
 impl ProviderCollection {
+    pub(crate) fn storage_identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn len(&self) -> usize {
         self.0.providers.len()
     }

@@ -14,12 +14,9 @@ impl Audit {
             self.row::<PreparedDependency>()?;
             self.node_key(&dependency.key)?;
             self.text(&dependency.attribute)?;
-            for (_, value) in dependency.providers.iter() {
-                self.edge()?;
-                self.native
-                    .audit_owner_provider_value(value)
-                    .map_err(|e| e.to_string())?;
-            }
+            self.native
+                .audit_owner_dependency_providers(&dependency.providers)
+                .map_err(|e| e.to_string())?;
             if let Some(executable) = &dependency.executable {
                 self.native
                     .audit_owner_files_to_run(executable)

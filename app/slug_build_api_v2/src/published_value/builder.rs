@@ -69,7 +69,7 @@ pub struct PublishedValueArenaBuilder {
     local_row_backings: row_backing_accounting::LocalRowBackings,
     name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
-    owner_runfiles_draft: owner_runfiles::OwnerRunfilesDraft,
+    owner_backing_draft: owner_runfiles::OwnerBackingDraft,
     owner_file_stores: owner_file_stores::OwnerFileStores,
     configuration_backings: fxhash::FxHashMap<usize, AuditedConfiguration>,
     configuration_body_bytes: usize,
