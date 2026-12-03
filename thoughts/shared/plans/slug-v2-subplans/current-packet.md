@@ -63,57 +63,29 @@ compact containment validation and separate frozen-root binding preserve exact
 provenance. The edge census finds early `CrateInfo` roots using 38–96 rows of
 338–396. Four `cargo_util_schemas` donors use more than 97% of their arena rows.
 Fused row moves and reference rewrites agree on 14 pinned arenas. Whole-arena
-reuse in depset members clears the `icu_properties` import refusal.
-Regional binding keeps checked names, edges, sources and source-artifact labels.
-Capture checks owner depth and the destination admits its closure. Exact frozen
-origins keep the `toml_datetime` draft to 26,115 visits. Reusing paid immutable
-bodies clears the regional byte refusal under the 128 MiB cap. Outward projection
-charged 90.5 MB for five complete arena closures. Shared body admission clears
-that refusal. Target row certification agrees with the raw counter. The import
-census found 4,603 rows in distinct arena backing tables across completed
-`toml_edit` regions. Capture now pays imported storage and the destination
-certifies the complete closure. Draft work falls from 48,797 to 39,457 visits.
-The import census found 2,306 mapping references to 228 exact allocations
-within their authorities in the failing `toml_edit` prefix. The compact backing
-index checks each allocation once and preserves every raw reference. Earlier
-region imports fall from 11,795 to 9,641 visits. The mapping index passes 585
-isolated O3 tests. `toml_edit` exhausts its last 671 visits matching backings at
-final seal in region five. The regional lookup checks overlaps during admission
-and reuses them at seal. All 743 focused O3 tests and three Core checks pass.
-The row-only replay reaches region ten with 488 visits left. Its largest sibling
-has 2,593 row proofs and 46 imports. Borrowing the sealed closure preserves
-regional facts and owner slots. The pinned census finds 3,712 extra row misses.
-The filter falls back to the exact proof when its merge cannot fit. Only
-regions with sibling consumers seal reusable indexes. Region ten exhausted
-visits copying the 25th of 34 owner imports. The owner already guards those
-arenas. Restricting import slots to addressed references clears the `toml_edit`
-refusal in the 25.288 s pinned O3 replay. All 746 focused tests and three Core
-checks pass. `icu_normalizer` next refuses at 131,527 facts against 131,072.
-The census finds 768 repeated provider field names on the same exact identities.
-Packed field selection keeps the declared schema and the exact visible fields.
-It passes 747 focused O3 tests and three Core checks. Exact source body reuse
-preserves each reference (`516cecede`). The pinned census finds 2,168 copied
-descriptor facts across 80 source authorities. Sharing the defining module's
-arrays (`209c72428`) passes 812 focused O3 tests and three Core checks and clears
-the `icu_normalizer` import refusal. The 25.402 s pinned O3 replay reaches final
-owner admission at 142,945 facts against 131,072. The follow-up census counts
-106,472 adjusted import facts across 49,955 rows. Existing storage proofs reduce
-3,669 source artifact records to 974 allocations and 3,281 file-store records to
-891 allocations. The 25.586 s O3 replay finds 147 existing slot records across
-all 135 arenas. Additional slot packing saves no facts. Mixed depset successor
-packing can save 271 facts. The returned-provider region selector reaches
-141,923 facts in 24.975 s at O3. Its 30,439 provider-name records already share
-360 physical records. The local scalar and File depset reuse trial passes 813
-focused O3 tests and three Core checks. It reaches 140,966 facts in 25.437 s.
-Preserve joint original coordinates for callable and provider leaves. Packing
-edges to their checked ordinal widths saves 8,093 records and passes 813
-focused O3 tests and three Core checks. The 25.344 s replay reaches 132,873
-facts. Packed source aliases preserve logical IDs, original slots and anchor
-edges. The local trial passes 814 focused O3 tests and three Core checks. The
-25.526 s replay admits the `icu_normalizer` input owner, then exhausts regional
-producer work auditing an ordinary import in region four. Earlier region
-imports spent 13,985 visits. Full `CrateInfo` and both artifact short paths
-remain open.
+depset reuse clears `icu_properties`. Capture pays immutable body storage and
+owner depth. The destination certifies each closure and reuses exact mapping
+allocations and row overlaps. Bounded sibling indexes and addressed owner
+imports clear `toml_edit` in 25.288 s at O3. All 746 focused tests and three
+Core checks pass. Keep exact lookup when the optional membership filter cannot
+fit.
+
+`icu_normalizer` next requires 131,527 import facts against 131,072. Packed
+provider field selection preserves the schema and visible fields. Exact source
+body reuse (`516cecede`) and shared defining-module arrays (`209c72428`) clear
+the import refusal. Final owner admission then requires 142,945 facts. Existing
+slot packing leaves no further savings across 135 arenas (`e560e200f`).
+The returned-provider region selector and exact scalar and File depset origins
+reach 140,966 facts (`8221b686c`). Callable and provider leaves retain joint
+original coordinates. Checked ordinal edge packing (`26d77371a`) saves 8,093
+records and reaches 132,873 facts. Packed source aliases preserve logical IDs,
+original slots and anchor edges. The 25.526 s replay admits the input owner
+and exhausts producer work in output region four (`8000077f3`). Reusing an
+exact prior closure across regions clears that refusal. All 815 focused O3
+tests and three Core checks pass. The 25.641 s replay reaches `idna_adapter`
+owner admission at 139,932 facts against 131,072. Check exact leaf-occurrence
+and backing reuse across the 266 imported arenas. Full `CrateInfo` and both
+artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
