@@ -528,7 +528,7 @@ fn utils_digest(result: &ConfiguredNodeResult) -> [u8; 32] {
         .iter()
         .find(|source| source.identity.label.to_string() == "@@rules_rust+//rust/private:utils.bzl")
         .unwrap()
-        .digest
+        .source_digest
 }
 
 fn prove_callback_mode(observed: bool) {
