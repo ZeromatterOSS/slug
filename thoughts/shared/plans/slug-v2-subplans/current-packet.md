@@ -99,8 +99,9 @@ the `icu_normalizer` import refusal. The 25.402 s pinned O3 replay reaches final
 owner admission at 142,945 facts against 131,072. The follow-up census counts
 106,472 adjusted import facts across 49,955 rows. Existing storage proofs reduce
 3,669 source artifact records to 974 allocations and 3,281 file-store records to
-891 allocations. Measure row and reference storage next. Full `CrateInfo` and
-both artifact short paths remain open.
+891 allocations. The 25.586 s O3 replay finds 147 existing slot records across
+all 135 arenas. Additional slot packing saves no facts. Measure successor and
+row storage next. Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
