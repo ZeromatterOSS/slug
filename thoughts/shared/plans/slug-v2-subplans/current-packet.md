@@ -78,14 +78,17 @@ slot packing leaves no further savings across 135 arenas (`e560e200f`).
 The returned-provider region selector and exact scalar and File depset origins
 reach 140,966 facts (`8221b686c`). Callable and provider leaves retain joint
 original coordinates. Checked ordinal edge packing (`26d77371a`) saves 8,093
-records and reaches 132,873 facts. Packed source aliases preserve logical IDs,
-original slots and anchor edges. The 25.526 s replay admits the input owner
+records and reaches 132,873 facts. Packed source aliases (`82289869a`)
+preserve logical IDs, original slots and anchor edges. All 364 standalone
+Build API tests pass at O3. The 25.526 s replay admits the input owner
 and exhausts producer work in output region four (`8000077f3`). Reusing an
 exact prior closure across regions clears that refusal. All 815 focused O3
 tests and three Core checks pass. The 25.641 s replay reaches `idna_adapter`
-owner admission at 139,932 facts against 131,072. Check exact leaf-occurrence
-and backing reuse across the 266 imported arenas. Full `CrateInfo` and both
-artifact short paths remain open.
+owner admission at 139,932 facts against 131,072. All 5,888 repeated empty
+runfiles rows repeat across arenas. Restored-provider leaf reuse leaves the
+25.366 s replay at the same total. Inspect native source-target publication
+for the repeated exact occurrences. Full `CrateInfo` and both artifact short
+paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
