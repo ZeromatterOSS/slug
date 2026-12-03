@@ -76,10 +76,13 @@ certifies the complete closure. Draft work falls from 48,797 to 39,457 visits.
 The import census found 2,306 mapping references to 228 exact allocations
 within their authorities in the failing `toml_edit` prefix. The compact backing
 index checks each allocation once and preserves every raw reference. Earlier
-region imports fall from 11,795 to 9,641 visits. `toml_edit` reaches final seal
-in region five. `icu_properties` hits the 65,536-visit cap during import.
-The mapping index passes 585 isolated O3 tests, 742 focused prototype tests and
-three Core checks. Reuse sealed row proofs while checking cross-closure aliases.
+region imports fall from 11,795 to 9,641 visits. The mapping index passes 585
+isolated O3 tests. `toml_edit` exhausts its last 671 visits matching backings at
+final seal in region five. The regional lookup checks overlaps during admission
+and reuses them at seal. All 743 focused O3 tests and three Core checks pass.
+The replay clears region five and reaches a larger sibling closure in region
+ten with 488 visits left. `icu_properties` still hits the import cap. Reuse the
+bound sibling's full row proof and check aliases outside that closure.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
