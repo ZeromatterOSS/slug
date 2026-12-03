@@ -1,4 +1,6 @@
 //! Compose exact immutable backings guarded by owners and published rows.
+use std::collections::hash_map::Entry;
+
 use super::owner_runfiles::RunfilesBackingKey;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
@@ -92,6 +94,30 @@ impl SharedBackingReuse {
 struct BackingProof {
     visits: u32,
     mapping_paid: bool,
+}
+
+impl BackingProof {
+    fn repeat(
+        &mut self,
+        shared: &mut SharedBackingReuse,
+        backing: Backing,
+        facts: usize,
+        mapping_bytes: usize,
+        route: BackingRoute,
+    ) -> Result<(), PublishedValueError> {
+        if self.visits as usize != facts {
+            return Err(PublishedValueError::Invalid("shared backing visit proof"));
+        }
+        if self.mapping_paid {
+            shared.mapping_bytes = shared
+                .mapping_bytes
+                .checked_add(mapping_bytes)
+                .ok_or(PublishedValueError::Limit("shared mapping bytes"))?;
+        } else {
+            self.mapping_paid = mapping_bytes != 0;
+        }
+        shared.repeat(backing, facts, route)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -379,30 +405,41 @@ impl PublishedValueArenaBuilder {
         mapping_bytes: usize,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
-        if facts == 0 || self.reuse_backing(shared, backing, facts, mapping_bytes, route)? {
+        if facts == 0 {
             return Ok(());
         }
-        self.charge_visit()?;
-        let map = &self.retained_backings.seen;
+        let map = &mut self.retained_backings.seen;
         if map.len() == map.capacity() {
-            // Pay each new table before growth while the old table is live.
-            // Only this producer memo drops before retained publication.
+            if let Some(prior) = map.get_mut(&backing) {
+                return prior.repeat(shared, backing, facts, mapping_bytes, route);
+            }
+            // A full table needs an extra probe and a metered reservation
+            // before asking for an entry. Hits must never grow the table.
             let buckets = ((map.len() + 1) * 4).next_power_of_two().max(4);
             let scratch = buckets * (std::mem::size_of::<(Backing, BackingProof)>() + 1) + 32;
+            self.charge_visit()?;
             self.producer_scratch().charge_bytes(scratch)?;
             self.retained_backings.scratch_bytes += scratch;
             self.retained_backings.seen.reserve(1);
         }
-        self.retained_backings.seen.insert(
-            backing,
-            BackingProof {
-                visits: u32::try_from(facts)
-                    .map_err(|_| PublishedValueError::Limit("shared backing visits"))?,
-                mapping_paid: mapping_bytes != 0,
-            },
-        );
-        self.retained_backings.has_row_proofs |= matches!(backing, Backing::Row(..));
-        Ok(())
+        // The caller paid for this backing encounter. Within paid capacity,
+        // matching and installing share one probe of the producer memo.
+        match self.retained_backings.seen.entry(backing) {
+            Entry::Occupied(mut prior) => {
+                prior
+                    .get_mut()
+                    .repeat(shared, backing, facts, mapping_bytes, route)
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(BackingProof {
+                    visits: u32::try_from(facts)
+                        .map_err(|_| PublishedValueError::Limit("shared backing visits"))?,
+                    mapping_paid: mapping_bytes != 0,
+                });
+                self.retained_backings.has_row_proofs |= matches!(backing, Backing::Row(..));
+                Ok(())
+            }
+        }
     }
 
     fn reuse_backing(
@@ -416,18 +453,7 @@ impl PublishedValueArenaBuilder {
         let Some(prior) = self.retained_backings.seen.get_mut(&backing) else {
             return Ok(false);
         };
-        if prior.visits as usize != facts {
-            return Err(PublishedValueError::Invalid("shared backing visit proof"));
-        }
-        if prior.mapping_paid {
-            shared.mapping_bytes = shared
-                .mapping_bytes
-                .checked_add(mapping_bytes)
-                .ok_or(PublishedValueError::Limit("shared mapping bytes"))?;
-        } else {
-            prior.mapping_paid = mapping_bytes != 0;
-        }
-        shared.repeat(backing, facts, route)?;
+        prior.repeat(shared, backing, facts, mapping_bytes, route)?;
         Ok(true)
     }
 }

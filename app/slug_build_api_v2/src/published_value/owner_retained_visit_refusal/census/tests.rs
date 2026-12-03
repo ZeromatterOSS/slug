@@ -161,8 +161,8 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
         + imported_only.0.local_shape.visits;
     // Two intrinsic part records, seven explicit arena references and two
     // nested diamond edges. Each source header also admits its payment guard.
-    // Three arena-local source headers, six mapping lookups and two inserts.
-    let work = 11usize + 22 + 3 + 6 + 2;
+    // Three arena-local source headers, six mapping probes and one reservation.
+    let work = 11usize + 22 + 3 + 6 + 1;
     let shared_rows = 4 * authority.data().root.repository_mapping.len();
     let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 7 - source_local - (NODE_LIMIT - 1);
     let arena_weak = Arc::downgrade(&a.0);
