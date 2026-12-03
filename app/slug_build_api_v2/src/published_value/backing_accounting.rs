@@ -22,7 +22,7 @@ enum Backing {
     OwnerProviders(usize),
     OutputGroupNames(usize),
     DefaultInfoDetails(usize),
-    OwnerLabel(usize),
+    OwnerLabelHeader(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -102,7 +102,7 @@ impl SharedBackingReuse {
                 | Backing::OwnerProviders(_)
                 | Backing::OutputGroupNames(_)
                 | Backing::DefaultInfoDetails(_)
-                | Backing::OwnerLabel(_),
+                | Backing::OwnerLabelHeader(_),
             ) => {
                 return Err(PublishedValueError::Invalid("native owner backing route"));
             }
@@ -214,7 +214,7 @@ impl PublishedValueArenaBuilder {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
-            for (key, visits) in backings.native_bodies() {
+            for (key, mut visits) in backings.native_bodies() {
                 self.charge_visit()?;
                 let backing = match key {
                     OwnerBackingKey::Entries(key) => Backing::RunfilesEntries(key),
@@ -222,7 +222,20 @@ impl PublishedValueArenaBuilder {
                     OwnerBackingKey::Providers(key) => Backing::OwnerProviders(key),
                     OwnerBackingKey::OutputGroupNames(key) => Backing::OutputGroupNames(key),
                     OwnerBackingKey::DefaultInfoDetails(key) => Backing::DefaultInfoDetails(key),
-                    OwnerBackingKey::Label(key) => Backing::OwnerLabel(key),
+                    OwnerBackingKey::Label(key) => {
+                        // Configured keys audit the label header. Artifact
+                        // certificates independently audit the same text slots.
+                        self.charge_visit()?;
+                        self.admit_backing(
+                            &mut shared,
+                            Backing::OwnerLabelHeader(key),
+                            1,
+                            0,
+                            route,
+                        )?;
+                        visits -= 1;
+                        Backing::Row(RowBackingKind::CanonicalLabel, key)
+                    }
                 };
                 self.admit_backing(&mut shared, backing, visits, 0, route)?;
             }

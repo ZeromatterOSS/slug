@@ -89,6 +89,8 @@ fn configured_key_with_labels(
     key: &crate::AnalysisConfiguredTargetKey,
     audit_label: AuditLabel,
 ) -> Result<(), PublishedValueError> {
+    // The shared primary label adds one handle and two Arc counters.
+    b.charge_bytes(3 * std::mem::size_of::<usize>())?;
     audit_label(b, key.label())?;
     b.audit_configuration_backing(key.configuration_backing(), false)?;
     if let Some(platform) = key.toolchain_execution_platform() {
@@ -96,14 +98,6 @@ fn configured_key_with_labels(
     }
     Ok(())
 }
-/// Visits from the label records in the exact configured key allocation.
-pub(super) fn configured_key_label_visits(key: &crate::AnalysisConfiguredTargetKey) -> u32 {
-    label_visits(key.label())
-        + key
-            .toolchain_execution_platform()
-            .map_or(0, |label| label_visits(label))
-}
-
 pub(super) fn label_visits(label: &slug_identity_v2::CanonicalLabel) -> u32 {
     label_texts(label).count() as u32
 }

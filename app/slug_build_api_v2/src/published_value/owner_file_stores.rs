@@ -57,7 +57,7 @@ impl FileStore<'_> {
         };
         let artifacts = match leaf {
             Some(file) => RowBacking::artifact(file)?,
-            None => [None, None],
+            None => [None, None, None],
         };
         let leaf_visits = artifacts.iter().flatten().map(|row| row.body.visits).sum();
         let body = visits

@@ -280,17 +280,21 @@ pub struct AnalysisConfiguredTargetKey(Arc<AnalysisConfiguredTargetKeyData>);
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
 struct AnalysisConfiguredTargetKeyData {
-    label: CanonicalLabel,
+    label: Arc<CanonicalLabel>,
     configuration: Arc<[u8]>,
     toolchain_execution_platform: Option<Arc<CanonicalLabel>>,
 }
 
 impl AnalysisConfiguredTargetKey {
-    pub(crate) fn storage_identity(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
+    pub fn new(label: CanonicalLabel, configuration: impl Into<Arc<[u8]>>) -> Self {
+        Self::from_label_owner(Arc::new(label), configuration)
     }
 
-    pub fn new(label: CanonicalLabel, configuration: impl Into<Arc<[u8]>>) -> Self {
+    #[doc(hidden)]
+    pub fn from_label_owner(
+        label: Arc<CanonicalLabel>,
+        configuration: impl Into<Arc<[u8]>>,
+    ) -> Self {
         Self(Arc::new(AnalysisConfiguredTargetKeyData {
             label,
             configuration: configuration.into(),
@@ -315,17 +319,22 @@ impl AnalysisConfiguredTargetKey {
         admit: impl FnOnce(usize, [usize; 4]) -> Result<(), E>,
     ) -> Result<Self, E> {
         admit(
-            arc_allocation_bytes::<AnalysisConfiguredTargetKeyData>(),
+            arc_allocation_bytes::<AnalysisConfiguredTargetKeyData>()
+                + arc_allocation_bytes::<CanonicalLabel>(),
             label.cloned_text_lengths(),
         )?;
         Ok(Self(Arc::new(AnalysisConfiguredTargetKeyData {
-            label: label.clone(),
+            label: Arc::new(label.clone()),
             configuration,
             toolchain_execution_platform: platform.cloned(),
         })))
     }
 
     pub fn label(&self) -> &CanonicalLabel {
+        &self.0.label
+    }
+
+    pub(crate) fn label_owner(&self) -> &Arc<CanonicalLabel> {
         &self.0.label
     }
 

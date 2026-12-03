@@ -98,9 +98,11 @@ singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
 Dense edge lanes reach a later import in `cargo_util_schemas` at 131,469 facts.
 Provider headers, exact output-group names and `DefaultInfo` details remove
 462 facts. Configured inputs share the label allocation across key clones.
-The 26.281 s O3 replay advances to 152,510 prior raw import facts and stops
-at a later import at 131,374 against 131,072. All 703 standalone O3 checks,
-819 focused integration checks and three Core checks pass.
+The replay advances to 152,510 prior raw import facts. Sharing label text
+with derived artifacts removes 93 more facts. The 26.187 s O3 replay stops
+at 131,281 against 131,072 while auditing providers at dependency index 21
+of 43. All 703 standalone O3 checks, 819 focused integration checks and
+three Core checks pass.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

@@ -668,9 +668,25 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     install(&mut a, &first_owner, &first_output);
     install(&mut a, &first_owner, &separate_output);
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.entries.len(), 3);
+    assert_eq!(a.0.row_backings.entries.len(), 4);
     assert_eq!(a.0.row_backings.repeated_visits, 7);
     assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
+
+    // A configured owner's proof can guard the same label text as an artifact.
+    // An independently allocated equal label still has its own text storage.
+    let imported_facts = |label| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.audit_owner_shared_label(label).unwrap();
+        let backings = draft.finish_owner_backings().unwrap();
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.count_root_owner_backing_reuse(&backings).unwrap();
+        importer.import(a.clone()).unwrap();
+        importer.cached_import_visits().unwrap()
+    };
+    assert_eq!(
+        imported_facts(separate_owner.label_owner()) - imported_facts(first_owner.label_owner()),
+        3
+    );
 
     let mut b = PublishedValueArenaBuilder::new();
     install(&mut b, &separate_owner, &first_output);

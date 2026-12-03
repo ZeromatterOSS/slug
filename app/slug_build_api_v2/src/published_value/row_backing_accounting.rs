@@ -26,7 +26,7 @@ enum LocalBackingIndex {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, allocative::Allocative)]
 pub(super) enum RowBackingKind {
     FileStore,
-    ArtifactOwner,
+    CanonicalLabel,
     ArtifactOutput,
     SourceArtifact,
     HeaderDependencies,
@@ -79,16 +79,13 @@ impl RowBacking {
 
     pub(super) fn artifact(
         value: &AnalysisValue,
-    ) -> Result<[Option<Self>; 2], PublishedValueError> {
-        use super::super::native::configured_key_label_visits;
-
+    ) -> Result<[Option<Self>; 3], PublishedValueError> {
         match value.kind() {
             AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok([
-                Some(Self::new(
-                    owner.storage_identity(),
-                    RowBackingKind::ArtifactOwner,
-                    configured_key_label_visits(owner),
-                )),
+                Some(Self::canonical_label(owner.label_owner())),
+                owner
+                    .toolchain_execution_platform()
+                    .map(Self::canonical_label),
                 Some(Self::new(
                     output.storage_identity(),
                     RowBackingKind::ArtifactOutput,
@@ -101,9 +98,18 @@ impl RowBacking {
                         .ok_or(PublishedValueError::Invalid("source artifact backing"))?,
                 ),
                 None,
+                None,
             ]),
-            _ => Ok([None, None]),
+            _ => Ok([None, None, None]),
         }
+    }
+
+    pub(super) fn canonical_label(label: &Arc<slug_identity_v2::CanonicalLabel>) -> Self {
+        Self::new(
+            Arc::as_ptr(label) as usize,
+            RowBackingKind::CanonicalLabel,
+            super::super::native::label_visits(label),
+        )
     }
 }
 

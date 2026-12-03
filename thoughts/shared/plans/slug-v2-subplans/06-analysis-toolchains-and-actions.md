@@ -156,7 +156,8 @@ include the details header and its two runfiles prefixes. Every dependency
 pays its references, and native file-store bodies keep their own proofs.
 Configured key clones share their complete immutable label. The input audit
 charges each key record and each distinct label allocation before retaining
-the exact label guard.
+the exact label guard. Derived artifacts share the same label text proof.
+Owner headers and artifact references keep their own charges.
 Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
 identically ordered field lists reuse their source allocations. Published

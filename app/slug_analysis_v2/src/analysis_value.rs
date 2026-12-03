@@ -134,8 +134,8 @@ impl<'v> StarlarkValue<'v> for StarlarkConstraintValueInfo {
 }
 
 pub(crate) fn analysis_configured_key(key: &ConfiguredTargetKey) -> AnalysisConfiguredTargetKey {
-    let value = AnalysisConfiguredTargetKey::new(
-        key.label().clone(),
+    let value = AnalysisConfiguredTargetKey::from_label_owner(
+        key.label_owner().clone(),
         key.configuration().complete_identity_bytes(),
     );
     match key.toolchain_execution_platform() {
