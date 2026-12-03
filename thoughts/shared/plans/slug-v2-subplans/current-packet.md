@@ -67,11 +67,13 @@ reuse in depset members clears the `icu_properties` import refusal.
 Regional binding keeps checked names, edges, sources and source-artifact labels.
 Capture checks owner depth and the destination admits its closure. Exact frozen
 origins keep the `toml_datetime` draft to 26,115 visits. Reusing paid immutable
-bodies clears the regional byte refusal under the same 128 MiB cap. All 739
-focused O3 tests and three Core toolchain checks pass. The 26.92 s original-clock
-replay exhausts 65,536 work units during `icu_collections` import after 20,956
-visits in earlier import phases. It terminates at the outward projection byte
-limit. Attribute projection charges and reuse exact overlap proofs across regions.
+bodies clears the regional byte refusal under the 128 MiB cap. Outward projection
+charged 90.5 MB for five complete arena closures. Shared body admission clears
+that refusal. Target row certification reuses the checked provider walk and
+agrees with the raw counter. All 740 focused O3 tests and three Core toolchain
+checks pass. The original-clock replay reaches `toml_edit` region five with
+246 visits left after 11,795 earlier import visits. `icu_collections` also
+reaches the 65,536-visit cap. Share exact import proofs across regions.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
