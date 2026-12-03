@@ -79,6 +79,9 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     let build = |pack: bool| {
         let mut b = PublishedValueArenaBuilder::new();
         let first = PublishedEdge::Local(cell(&mut b));
+        while b.rows.len() < 128 {
+            cell(&mut b);
+        }
         let second = PublishedEdge::Local(cell(&mut b));
         b.append_edges(&[second; 3]).unwrap();
         let edges = [first, second, first, first, second, second, first];
@@ -105,12 +108,12 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
-    assert_eq!((words.len, words.words.len()), (10, 3));
+    assert_eq!((words.len, words.words.len()), (10, 2));
     assert_eq!(packed.shape().edges, stored.shape().edges);
-    assert_eq!(stored.shape().visits - packed.shape().visits, 7);
+    assert_eq!(stored.shape().visits - packed.shape().visits, 8);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
-        10 * std::mem::size_of::<PublishedEdge>() - 3 * std::mem::size_of::<u64>()
+        10 * std::mem::size_of::<PublishedEdge>() - 2 * std::mem::size_of::<u64>()
     );
     assert_eq!(
         packed.edges(packed_range).unwrap(),
@@ -165,13 +168,19 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
     let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
-    assert!(matches!(words.layout, EdgeWordLayout::MixedLanes));
-    assert_eq!((words.len, words.words.len()), (7, 4));
+    assert!(matches!(
+        words.layout,
+        crate::published_value::edge_backing::EdgeWordLayout::Interleaved {
+            node_bits: 1,
+            import_bits: 2,
+        }
+    ));
+    assert_eq!((words.len, words.words.len()), (7, 1));
     assert_eq!(packed.shape().edges, stored.shape().edges);
-    assert_eq!(stored.shape().visits - packed.shape().visits, 3);
+    assert_eq!(stored.shape().visits - packed.shape().visits, 6);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
-        7 * std::mem::size_of::<PublishedEdge>() - 4 * std::mem::size_of::<u64>()
+        7 * std::mem::size_of::<PublishedEdge>() - std::mem::size_of::<u64>()
     );
     assert!(
         packed

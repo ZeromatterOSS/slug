@@ -1,4 +1,4 @@
-use super::edge_backing::EdgeWordLayout;
+use super::edge_backing::EdgeOrdinals;
 use super::edge_backing::PackedEdgeWords;
 use super::rows::NativeCertificate;
 use super::*;
@@ -21,7 +21,7 @@ pub struct PublishedValueArenaBuilder {
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
-    imported_backing_edges: usize,
+    backing_ordinals: EdgeOrdinals,
     depset_inputs: Vec<u64>,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
@@ -385,10 +385,10 @@ impl PublishedValueArenaBuilder {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("edges"));
         }
-        let mut imported = 0;
-        for edge in edges {
-            self.check_edge(*edge)?;
-            imported += usize::from(matches!(edge, PublishedEdge::Imported { .. }));
+        let mut ordinals = self.backing_ordinals;
+        for &edge in edges {
+            self.check_edge(edge)?;
+            ordinals.observe(edge);
         }
         self.charge_bytes(
             edges
@@ -401,7 +401,7 @@ impl PublishedValueArenaBuilder {
             len: edges.len() as u32,
         };
         self.edges.extend_from_slice(edges);
-        self.imported_backing_edges += imported;
+        self.backing_ordinals = ordinals;
         Ok(range)
     }
 
@@ -410,8 +410,8 @@ impl PublishedValueArenaBuilder {
             return Ok(None);
         }
         let len = self.edges.len();
-        let layout = EdgeWordLayout::select(len, self.imported_backing_edges, self.imports.len());
-        let records = layout.record_count(len, self.imported_backing_edges);
+        let layout = self.backing_ordinals.layout(len);
+        let records = layout.record_count(len, self.backing_ordinals);
         let bytes = records * std::mem::size_of::<u64>();
         if records >= len
             || records > NODE_LIMIT - self.charged_visits()
@@ -427,7 +427,7 @@ impl PublishedValueArenaBuilder {
         self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
         Ok(Some(PackedEdgeWords::pack_checked(
             &self.edges,
-            self.imported_backing_edges,
+            self.backing_ordinals,
             layout,
         )))
     }
