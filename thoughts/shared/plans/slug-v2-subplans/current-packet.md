@@ -96,9 +96,11 @@ preserves each reference (`516cecede`). The pinned census finds 2,168 copied
 descriptor facts across 80 source authorities. Sharing the defining module's
 arrays (`209c72428`) passes 812 focused O3 tests and three Core checks and clears
 the `icu_normalizer` import refusal. The 25.402 s pinned O3 replay reaches final
-owner admission at 142,945 facts against 131,072. Trace retained artifact and
-Files providers before changing storage. Full `CrateInfo` and both artifact
-short paths remain open.
+owner admission at 142,945 facts against 131,072. The follow-up census counts
+106,472 adjusted import facts across 49,955 rows. Existing storage proofs reduce
+3,669 source artifact records to 974 allocations and 3,281 file-store records to
+891 allocations. Measure row and reference storage next. Full `CrateInfo` and
+both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
