@@ -86,9 +86,16 @@ exact prior closure across regions clears that refusal. All 815 focused O3
 tests and three Core checks pass. The 25.641 s replay reaches `idna_adapter`
 owner admission at 139,932 facts against 131,072. All 5,888 repeated empty
 runfiles rows repeat across arenas. Restored-provider leaf reuse leaves the
-25.366 s replay at the same total. Inspect native source-target publication
-for the repeated exact occurrences. Full `CrateInfo` and both artifact short
-paths remain open.
+25.366 s replay at the same total. Reusing exact frozen source targets saves
+568 facts in the 25.412 s replay. The census resolves all 3,197 target rows
+through omitted slots to 942 frozen targets. Source-target regions and
+smallest exact origin selection clear `idna_adapter`. The 25.588 s O3 replay
+reaches `cargo_util_schemas` at 133,324 import facts. A Bazel 9.2 source-file
+probe finds one shared empty runfiles value across both DefaultInfo fields
+and both targets. Sharing that value in Slug saves 2,128 facts. The 25.482 s
+O3 replay stops at 131,196 import facts against 131,072. The standalone
+singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
+Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

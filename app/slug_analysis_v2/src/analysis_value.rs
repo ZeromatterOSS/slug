@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -46,6 +47,7 @@ use slug_build_api_v2::RunfilesSymlinkDepset;
 use slug_build_api_v2::RunfilesValue;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::published_value::PublishedProviderIdentity;
+use slug_build_api_v2::published_value::SourceFileTarget;
 use slug_loading_v2::alloc_budgeted_starlark_label;
 use slug_loading_v2::provider::StarlarkDepset;
 use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
@@ -69,11 +71,13 @@ use starlark::eval::Evaluator;
 use starlark::eval::ExecutionBudget;
 use starlark::eval::ExecutionLimit;
 use starlark::starlark_module;
+use starlark::values::AllocFrozenValue;
 use starlark::values::FrozenHeap;
 use starlark::values::FrozenStringValue;
 use starlark::values::FrozenValue;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
+use starlark::values::OwnedFrozenValue;
 use starlark::values::StarlarkValue;
 use starlark::values::UnpackValue;
 use starlark::values::Value;
@@ -90,6 +94,7 @@ use starlark::values::structs::AllocStruct;
 use starlark::values::structs::StructRef;
 use starlark::values::tuple::AllocTuple;
 use starlark::values::tuple::TupleRef;
+use starlark::values::type_repr::StarlarkTypeRepr;
 use starlark_map::Hashed;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
@@ -441,6 +446,24 @@ pub(crate) struct StarlarkRunfiles {
     symlinks: FrozenValue,
     root_symlinks: FrozenValue,
     empty_filenames: FrozenValue,
+}
+
+struct AllocEmptySourceRunfiles;
+
+impl StarlarkTypeRepr for AllocEmptySourceRunfiles {
+    type Canonical = StarlarkRunfiles;
+
+    fn starlark_type_repr() -> starlark::typing::Ty {
+        StarlarkRunfiles::starlark_type_repr()
+    }
+}
+
+impl AllocFrozenValue for AllocEmptySourceRunfiles {
+    fn alloc_frozen_value(self, heap: &FrozenHeap) -> FrozenValue {
+        AnalysisValueMaterializer::new(heap)
+            .project_runfiles(&RetainedRunfiles::empty(), None)
+            .expect("canonical empty source runfiles")
+    }
 }
 
 impl fmt::Display for StarlarkRunfiles {
@@ -1175,6 +1198,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         &mut self,
         identity: &ProviderIdentity,
         value: &ProviderValue,
+        source_runfiles: Option<FrozenValue>,
     ) -> starlark::Result<FrozenValue> {
         let fields = match value {
             ProviderValue::ConstraintValueInfo(info) => {
@@ -1196,8 +1220,10 @@ impl<'a> AnalysisValueMaterializer<'a> {
             ProviderValue::DefaultInfo(info) => {
                 self.project_fixed_fields(&DEFAULT_INFO_FIELDS, |state, name| match name {
                     "files" => state.project_depset(info.files()),
-                    "default_runfiles" => state.project_runfiles(info.default_runfiles(), None),
-                    "data_runfiles" => state.project_runfiles(info.data_runfiles(), None),
+                    "default_runfiles" => source_runfiles
+                        .map_or_else(|| state.project_runfiles(info.default_runfiles(), None), Ok),
+                    "data_runfiles" => source_runfiles
+                        .map_or_else(|| state.project_runfiles(info.data_runfiles(), None), Ok),
                     "files_to_run" => state.files_to_run(info.files_to_run()),
                     _ => unreachable!("fixed DefaultInfo field table"),
                 })?
@@ -1271,11 +1297,24 @@ impl<'a> AnalysisValueMaterializer<'a> {
     }
 
     fn project_target(&mut self, target: &ConfiguredTargetValue) -> starlark::Result<FrozenValue> {
+        // Bazel's source-file targets do not supply a RunfilesProvider. Both
+        // fields of their delegating DefaultInfo return the same Runfiles.EMPTY.
+        static EMPTY_SOURCE_RUNFILES: LazyLock<OwnedFrozenValue> =
+            LazyLock::new(|| OwnedFrozenValue::alloc(AllocEmptySourceRunfiles));
+        let source_runfiles = if SourceFileTarget::from_target(target).is_some() {
+            let value = match self.budget {
+                Some(budget) => EMPTY_SOURCE_RUNFILES.owned_value_budgeted(self.heap, budget)?,
+                None => EMPTY_SOURCE_RUNFILES.owned_value(self.heap),
+            };
+            Some(value.unpack_frozen().expect("owned empty source runfiles"))
+        } else {
+            None
+        };
         if let Some(budget) = self.budget {
             let providers = target.providers();
             let rows = providers.iter_hashed().map(|(key, value)| {
                 let identity = self.project_provider_identity(key.key())?;
-                let value = self.project_provider_row(key.key(), value)?;
+                let value = self.project_provider_row(key.key(), value, source_runfiles)?;
                 Ok((Hashed::new_unchecked(key.hash(), identity), value))
             });
             let providers = SmallMap::try_from_unique_hashed_fallible_rows(
@@ -1291,7 +1330,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         }
         let mut providers = SmallMap::new();
         for (identity, provider) in target.providers().iter() {
-            let value = self.project_provider_row(identity, provider)?;
+            let value = self.project_provider_row(identity, provider, source_runfiles)?;
             providers.insert(identity.clone(), value);
         }
         Ok(self.heap.alloc(AnalysisConfiguredTargetValue {
@@ -1316,10 +1355,11 @@ impl<'a> AnalysisValueMaterializer<'a> {
         &mut self,
         identity: &ProviderIdentity,
         value: &ProviderValue,
+        source_runfiles: Option<FrozenValue>,
     ) -> starlark::Result<FrozenValue> {
         match value {
             ProviderValue::Occurrence(value) => self.project_provider(value),
-            value => self.project_builtin(identity, value),
+            value => self.project_builtin(identity, value, source_runfiles),
         }
     }
 
@@ -2054,6 +2094,47 @@ mod tests {
 
     fn field<'a>(view: &'a BuiltinProviderView, name: &str) -> &'a FrozenValue {
         view.fields.get(name).unwrap()
+    }
+
+    #[test]
+    fn native_source_targets_share_bazels_empty_runfiles() {
+        let project = |heap: &FrozenHeap, name| {
+            let label = CanonicalLabel::parse(name).unwrap();
+            let providers = ProviderCollection::new(vec![ProviderValue::DefaultInfo(
+                DefaultInfo::from_file_target(AnalysisArtifact::Source(label.clone())),
+            )])
+            .unwrap();
+            AnalysisValueMaterializer::new(heap)
+                .target(&ConfiguredTargetValue::new(
+                    AnalysisTargetIdentity::null(label),
+                    providers,
+                ))
+                .unwrap()
+        };
+        let first_heap = FrozenHeap::new();
+        let second_heap = FrozenHeap::new();
+        let first = project(&first_heap, "@@//pkg:first");
+        let second = project(&second_heap, "@@//pkg:second");
+        let first = builtin(
+            AnalysisConfiguredTargetValue::from_value(first.to_value()).unwrap(),
+            "DefaultInfo",
+        );
+        let second = builtin(
+            AnalysisConfiguredTargetValue::from_value(second.to_value()).unwrap(),
+            "DefaultInfo",
+        );
+        let expected = field(first, "default_runfiles").to_value();
+        for actual in [
+            field(first, "data_runfiles"),
+            field(second, "default_runfiles"),
+            field(second, "data_runfiles"),
+        ] {
+            assert!(actual.to_value().ptr_eq(expected));
+        }
+        let ordinary = AnalysisValueMaterializer::new(&first_heap)
+            .runfiles(&RetainedRunfiles::empty())
+            .unwrap();
+        assert!(!ordinary.to_value().ptr_eq(expected));
     }
 
     #[test]
