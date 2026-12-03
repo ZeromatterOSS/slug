@@ -21,7 +21,7 @@ fn data() -> CallableSourceAuthorityData {
         environment_bindings: Arc::from([]),
         reachable: Arc::from([CallableModuleSource {
             identity,
-            digest: [3; 32],
+            source_digest: [3; 32],
         }]),
         fingerprint: [4; 32],
     }
@@ -78,7 +78,7 @@ fn constructor_certifies_complete_count_and_full_data_equality() {
             3 => changed.direct_children = Arc::from([changed.root.clone()]),
             4 => {
                 let mut rows = changed.reachable.to_vec();
-                rows[0].digest[0] ^= 1;
+                rows[0].source_digest[0] ^= 1;
                 changed.reachable = rows.into();
             }
             5 => changed.fingerprint[0] ^= 1,
@@ -193,7 +193,7 @@ fn builtin_environment_bindings_preserve_full_facts_without_becoming_loads() {
     let mut sources = value.reachable.to_vec();
     sources.push(CallableModuleSource {
         identity: module,
-        digest: [9; 32],
+        source_digest: [9; 32],
     });
     value.reachable = sources.into();
     let original = CallableSourceAuthority::new(value.clone()).unwrap();

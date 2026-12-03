@@ -216,7 +216,7 @@ fn all_hit_conversions_admit_the_complete_fixed_plan_before_output_clones() {
         drop(result);
         assert_eq!(
             Arc::strong_count(&shared),
-            references + if succeeds { 3 } else { 0 }
+            references + usize::from(succeeds)
         );
         assert_eq!(audits.committed.len(), 1);
         if succeeds {
@@ -291,10 +291,8 @@ fn mapping_split_keeps_complete_output_and_paid_total_after_scratch_is_dropped()
     let mut reference_admission = PublishedValueArenaBuilder::new();
     reference_admission
         .begin_source_authority(
-            output
-                - output_transfer_bytes(value.direct_children.len(), value.reachable.len())
-                    .unwrap(),
-            output_transfer_bytes(value.direct_children.len(), value.reachable.len()).unwrap(),
+            output,
+            0,
             scratch,
             identity_bound(SourceManifest::Raw(&value)).unwrap(),
         )
@@ -306,7 +304,6 @@ fn mapping_split_keeps_complete_output_and_paid_total_after_scratch_is_dropped()
             &MappingAudits::default(),
             &mut forecast_builder,
             &mut 65536,
-            output_transfer_bytes(value.direct_children.len(), value.reachable.len()).unwrap(),
             identity_bound(SourceManifest::Raw(&value)).unwrap(),
         )
         .unwrap();
@@ -319,16 +316,14 @@ fn mapping_split_keeps_complete_output_and_paid_total_after_scratch_is_dropped()
     let (authority, _) = convert_cost(&value, &mut audits, &mut builder);
     drop(audits);
     let native = super::super::tests::native_cost(&authority);
-    let transfer = std::mem::size_of_val(authority.data().direct_children.as_ref())
-        + std::mem::size_of_val(authority.data().reachable.as_ref());
-    assert_eq!(output, native + transfer);
+    assert_eq!(output, native);
     let reference = PublishedValueArenaBuilder::new();
     let actual = seal_source(builder, authority.clone());
     let baseline = seal_source(reference, authority.clone());
     assert_eq!(
         actual.shape().bytes,
         baseline.shape().bytes,
-        "complete native Q stays retained; only duplicate Q and dead transfer backing are excluded"
+        "the prepared source retains the admitted native body"
     );
     assert_eq!(actual.sources(), baseline.sources());
     assert_eq!(actual.sources()[0], authority);
@@ -378,7 +373,6 @@ fn source_preparation_pending_work_is_native_first_and_abandonment_poisoned() {
             &audits,
             &mut builder,
             &mut remaining,
-            output_transfer_bytes(value.direct_children.len(), value.reachable.len()).unwrap(),
             identity_bound(SourceManifest::Raw(&value)).unwrap(),
         ) {
             Ok((_, preparation)) => {
@@ -404,17 +398,7 @@ fn source_preparation_pending_work_is_native_first_and_abandonment_poisoned() {
 }
 
 #[test]
-fn transfer_backing_is_checked_for_empty_arrays_and_cannot_cover_retained_underpayment() {
-    assert_eq!(output_transfer_bytes(0, 0).unwrap(), 0);
-    assert!(output_transfer_bytes(usize::MAX, 0).is_err());
-    assert!(output_transfer_bytes(0, usize::MAX).is_err());
-    assert!(
-        output_transfer_bytes(
-            usize::MAX / size_of::<CallableModuleIdentity>(),
-            usize::MAX / size_of::<CallableModuleSource>()
-        )
-        .is_err()
-    );
+fn empty_shared_arrays_still_require_complete_retained_output() {
     let mut manifest = super::super::super::tests::manifest("@@//pkg:source.bzl", [3; 32]);
     manifest.direct_children = Arc::from([]);
     manifest.reachable = Arc::from([]);
@@ -424,47 +408,30 @@ fn transfer_backing_is_checked_for_empty_arrays_and_cannot_cover_retained_underp
     let output = plan.output_bytes;
     drop(plan);
     let authority = convert(&manifest, &mut control_audits, &mut control, &mut 65536).unwrap();
-    assert_eq!(
-        output,
-        super::super::tests::native_cost(&authority),
-        "zero arrays leave all P in retained Q"
-    );
-    for beyond_peak in [false, true] {
-        let audits = MappingAudits::default();
-        let mut builder = PublishedValueArenaBuilder::new();
-        let plan = forecast(&manifest, &audits, &mut builder, &mut 65536).unwrap();
-        let transfer = if beyond_peak {
-            plan.output_bytes + 1
-        } else {
-            1
-        };
-        match plan.admit(
+    assert_eq!(output, super::super::tests::native_cost(&authority));
+    let audits = MappingAudits::default();
+    let mut builder = PublishedValueArenaBuilder::new();
+    let mut plan = forecast(&manifest, &audits, &mut builder, &mut 65536).unwrap();
+    plan.output_bytes -= 1;
+    let (_, preparation) = plan
+        .admit(
             &audits,
             &mut builder,
             &mut 65536,
-            transfer,
             identity_bound(SourceManifest::Raw(&manifest)).unwrap(),
-        ) {
-            Err(error) => {
-                assert!(beyond_peak);
-                assert_eq!(error, "Args source transfer byte underflow");
-            }
-            Ok((_, preparation)) => {
-                assert!(!beyond_peak);
-                let references = Arc::strong_count(&manifest.root.repository_mapping);
-                let error = preparation.finish(authority.data().clone()).unwrap_err();
-                assert!(
-                    error.to_string().contains("source authority underpayment"),
-                    "{error}"
-                );
-                assert_eq!(
-                    Arc::strong_count(&manifest.root.repository_mapping),
-                    references
-                );
-            }
-        }
-        assert!(audits.committed.is_empty());
-        assert_eq!(audits.credit, 0);
-        assert!(builder.charge_bytes(0).is_err());
-    }
+        )
+        .unwrap();
+    let references = Arc::strong_count(&manifest.root.repository_mapping);
+    let error = preparation.finish(authority.data().clone()).unwrap_err();
+    assert!(
+        error.to_string().contains("source authority underpayment"),
+        "{error}"
+    );
+    assert_eq!(
+        Arc::strong_count(&manifest.root.repository_mapping),
+        references
+    );
+    assert!(audits.committed.is_empty());
+    assert_eq!(audits.credit, 0);
+    assert!(builder.charge_bytes(0).is_err());
 }

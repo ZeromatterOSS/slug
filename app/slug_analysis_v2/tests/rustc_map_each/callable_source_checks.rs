@@ -470,7 +470,7 @@ impl Check {
         let mut changes = 0;
         for (l, r) in l.reachable.iter().zip(r.reachable.iter()) {
             assert_eq!(l.identity, r.identity);
-            if l.digest != r.digest {
+            if l.source_digest != r.source_digest {
                 assert!(
                     l.identity.label.to_string() == "@@rules_cc+//cc/private:cc_info.bzl",
                     "unexpected changed source: {}",
@@ -482,8 +482,8 @@ impl Check {
                         .map(|byte| format!("{byte:02x}"))
                         .collect::<String>()
                 };
-                assert_eq!(hex(&l.digest), self.expected_before);
-                assert_eq!(hex(&r.digest), self.expected_after);
+                assert_eq!(hex(&l.source_digest), self.expected_before);
+                assert_eq!(hex(&r.source_digest), self.expected_after);
                 changes += 1;
             }
         }

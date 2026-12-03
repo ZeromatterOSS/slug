@@ -74,8 +74,8 @@ impl Sources {
         if let Some(origin) = value.original_origin() {
             for authority in origin.arena().sources() {
                 for source in &*authority.data().reachable {
-                    // Bound this temporary native identity conversion before its
-                    // owned path is copied; insert separately budgets retention.
+                    // Admit the display path before its allocation. The source
+                    // row already carries the defining module's exact identity.
                     self.charge(
                         source
                             .identity
@@ -83,20 +83,13 @@ impl Sources {
                             .retained_text_bytes()
                             .ok_or("source authority origin byte overflow")?,
                     )?;
-                    let identity = BzlModuleIdentity {
-                        label: source.identity.label.clone(),
-                        source: source.identity.source.clone(),
-                        repository_mapping: source.identity.repository_mapping.clone(),
-                    };
-                    let display = identity
+                    let display = source
+                        .identity
                         .source
                         .diagnostic_path()
                         .to_string_lossy()
                         .into_owned();
-                    self.insert(
-                        &display,
-                        &BzlModuleSourceProvenance::new(identity, source.digest),
-                    )?;
+                    self.insert(&display, source)?;
                 }
             }
             return Ok(());

@@ -270,29 +270,10 @@ impl PrintHandler for LoadingPrintCapture {
 /// defining module's already-selected apparent-to-canonical mapping. The value
 /// intentionally carries no evaluator handle, so it can be used at semantic
 /// equality boundaries.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
-pub struct BzlModuleIdentity {
-    pub label: CanonicalLabel,
-    pub source: slug_build_api_v2::ModuleSourceOrigin,
-    pub repository_mapping: Arc<[(ApparentRepoName, CanonicalRepoName)]>,
-}
-
+pub use slug_build_api_v2::CallableModuleIdentity as BzlModuleIdentity;
 /// Observed bytes associated with a lexical module identity. This is produced
 /// from the same source used for evaluation, never from a later host read.
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
-pub struct BzlModuleSourceProvenance {
-    pub identity: BzlModuleIdentity,
-    pub source_digest: [u8; 32],
-}
-
-impl BzlModuleSourceProvenance {
-    pub fn new(identity: BzlModuleIdentity, source_digest: [u8; 32]) -> Self {
-        Self {
-            identity,
-            source_digest,
-        }
-    }
-}
+pub use slug_build_api_v2::CallableModuleSource as BzlModuleSourceProvenance;
 
 /// Flat, immutable loading provenance for one evaluated `.bzl` root.
 ///

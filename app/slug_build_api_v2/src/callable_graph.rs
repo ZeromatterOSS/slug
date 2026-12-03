@@ -50,7 +50,15 @@ pub struct CallableModuleIdentity {
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
 pub struct CallableModuleSource {
     pub identity: CallableModuleIdentity,
-    pub digest: [u8; 32],
+    pub source_digest: [u8; 32],
+}
+impl CallableModuleSource {
+    pub fn new(identity: CallableModuleIdentity, source_digest: [u8; 32]) -> Self {
+        Self {
+            identity,
+            source_digest,
+        }
+    }
 }
 /// An effective global is a separate dependency from a source `load()`.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]

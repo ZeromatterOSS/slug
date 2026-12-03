@@ -74,7 +74,7 @@ pub(in crate::published_value) fn source(entries: usize) -> CallableSourceAuthor
         environment_bindings: Arc::from([]),
         reachable: Arc::from([CallableModuleSource {
             identity,
-            digest: [0; 32],
+            source_digest: [0; 32],
         }]),
         fingerprint: [0; 32],
     })

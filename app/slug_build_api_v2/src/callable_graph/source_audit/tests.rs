@@ -21,7 +21,7 @@ fn data() -> CallableSourceAuthorityData {
         environment_bindings: Arc::from([]),
         reachable: Arc::from([CallableModuleSource {
             identity: module,
-            digest: [4; 32],
+            source_digest: [4; 32],
         }]),
         fingerprint: [5; 32],
     }

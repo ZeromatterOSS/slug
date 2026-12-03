@@ -11,6 +11,9 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Backing {
     Mapping(usize),
+    SourceChildren(usize),
+    SourceBindings(usize),
+    SourceReachable(usize),
     FeatureModel(usize),
     Row(RowBackingKind, usize),
     NameTable(usize),
@@ -79,6 +82,12 @@ impl SharedBackingReuse {
             (BackingRoute::Owner, _) => &mut self.owner_body_visits,
             (BackingRoute::RootOwner, _) => &mut self.root_owner_body_visits,
             (_, Backing::Mapping(_)) => &mut self.mapping_rows,
+            (
+                _,
+                Backing::SourceChildren(_)
+                | Backing::SourceBindings(_)
+                | Backing::SourceReachable(_),
+            ) => &mut self.source_body_facts,
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
@@ -91,6 +100,7 @@ impl SharedBackingReuse {
             .ok_or(PublishedValueError::Limit("shared backing visits"))?;
         Ok(())
     }
+
     fn repeat_mapping_authority(
         &mut self,
         rows: u32,
@@ -254,7 +264,7 @@ impl PublishedValueArenaBuilder {
                     self.source_seen.insert(identity, SourceUse::default());
                     self.sources.push(source.clone());
                 }
-                self.count_mapping_reuse(source, paid, &mut shared)?;
+                self.count_source_backing_reuse(source, paid, &mut shared)?;
             }
             self.count_imported_rows(&arena.0.row_backings, &mut shared)?;
             for id in &arena.0.name_rows {
@@ -300,7 +310,7 @@ impl PublishedValueArenaBuilder {
                 .get(&source.storage_identity())
                 .ok_or(PublishedValueError::Invalid("local source payment proof"))?
                 .paid_locally;
-            self.count_mapping_reuse(source, paid, &mut shared)?;
+            self.count_source_backing_reuse(source, paid, &mut shared)?;
             if !paid && source_body_paid.is_empty() {
                 self.charge_bytes(sources.len() * std::mem::size_of::<bool>())?;
                 source_body_paid.reserve_exact(sources.len());
@@ -343,7 +353,7 @@ impl PublishedValueArenaBuilder {
         result
     }
 
-    fn count_mapping_reuse(
+    fn count_source_backing_reuse(
         &mut self,
         source: &CallableSourceAuthority,
         paid: bool,
@@ -369,6 +379,27 @@ impl PublishedValueArenaBuilder {
                 // The caller paid this encounter. Every mapping occurrence
                 // now repeats, including aliases within this authority.
                 return shared.repeat_mapping_authority(previous.rows, paid);
+            }
+        } else {
+            let data = source.data();
+            for (backing, facts) in [
+                (
+                    Backing::SourceChildren(data.direct_children.as_ptr() as usize),
+                    data.direct_children.len(),
+                ),
+                (
+                    Backing::SourceBindings(data.environment_bindings.as_ptr() as usize),
+                    3 * data.environment_bindings.len(),
+                ),
+                (
+                    Backing::SourceReachable(data.reachable.as_ptr() as usize),
+                    data.reachable.len(),
+                ),
+            ] {
+                if facts != 0 {
+                    self.charge_visit()?;
+                    self.admit_backing(shared, backing, facts, 0, BackingRoute::Arena)?;
+                }
             }
         }
         let internal_repeats = source.repeated_mapping_rows();
@@ -542,7 +573,9 @@ mod tests {
                 let visits = draft.charged_visits();
                 let rows = shared.mapping_rows;
                 let bytes = shared.mapping_bytes;
-                draft.count_mapping_reuse(&source, paid, shared).unwrap();
+                draft
+                    .count_source_backing_reuse(&source, paid, shared)
+                    .unwrap();
                 (
                     draft.charged_visits() - visits,
                     shared.mapping_rows - rows,
@@ -564,8 +597,8 @@ mod tests {
         retained_facts::tests::code(&mut draft, distinct.clone());
         let visits = draft.charged_visits();
         draft
-            .count_mapping_reuse(&distinct, true, &mut shared)
+            .count_source_backing_reuse(&distinct, true, &mut shared)
             .unwrap();
-        assert_eq!(draft.charged_visits() - visits, 1);
+        assert_eq!(draft.charged_visits() - visits, 2);
     }
 }

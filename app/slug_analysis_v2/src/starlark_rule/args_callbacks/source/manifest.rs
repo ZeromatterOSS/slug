@@ -21,16 +21,16 @@ impl<'a> SourceManifest<'a> {
     pub(super) fn root(self) -> &'a BzlModuleIdentity {
         &self.raw().root
     }
-    pub(super) fn direct_children(self) -> &'a [BzlModuleIdentity] {
+    pub(super) fn direct_children(self) -> &'a Arc<[BzlModuleIdentity]> {
         &self.raw().direct_children
     }
-    pub(super) fn environment_bindings(self) -> &'a [BzlEnvironmentSourceBinding] {
+    pub(super) fn environment_bindings(self) -> Option<&'a Arc<[BzlEnvironmentSourceBinding]>> {
         match self {
-            Self::Raw(_) => &[],
-            Self::Effective(context) => context.environment_bindings(),
+            Self::Raw(_) => None,
+            Self::Effective(context) => Some(context.shared_environment_bindings()),
         }
     }
-    pub(super) fn reachable(self) -> &'a [BzlModuleSourceProvenance] {
+    pub(super) fn reachable(self) -> &'a Arc<[BzlModuleSourceProvenance]> {
         match self {
             Self::Raw(raw) => &raw.reachable,
             Self::Effective(context) => context.effective_reachable(),

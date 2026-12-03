@@ -15,28 +15,16 @@ fn add(total: &mut usize, bytes: usize) -> Result<(), String> {
 }
 
 fn array<T>(count: usize) -> Result<usize, String> {
-    // Explicit-capacity Vec and the new Arc slice coexist during transfer.
     count
         .checked_mul(size_of::<T>())
-        .and_then(|bytes| bytes.checked_mul(2))
         .and_then(|bytes| bytes.checked_add(2 * size_of::<usize>()))
         .ok_or_else(|| "Args source conversion array overflow".into())
-}
-
-// Only the old Vec backing ends during transfer. Final Arc elements/headers
-// and every dynamic identity payload remain in the complete retained bound.
-fn output_transfer_bytes(direct: usize, reachable: usize) -> Result<usize, String> {
-    direct
-        .checked_mul(size_of::<CallableModuleIdentity>())
-        .zip(reachable.checked_mul(size_of::<CallableModuleSource>()))
-        .and_then(|(direct, reachable)| direct.checked_add(reachable))
-        .ok_or_else(|| "Args source transfer byte overflow".into())
 }
 
 fn identity_bound(manifest: SourceManifest<'_>) -> Result<usize, String> {
     1usize
         .checked_add(manifest.direct_children().len())
-        .and_then(|n| n.checked_add(manifest.environment_bindings().len()))
+        .and_then(|n| n.checked_add(manifest.environment_bindings().map_or(0, |rows| rows.len())))
         .and_then(|n| n.checked_add(manifest.reachable().len()))
         .filter(|n| *n <= slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT)
         .ok_or_else(|| "Args source identity bound".to_owned())
@@ -85,7 +73,8 @@ fn forecast_manifest<'a>(
     {
         return Err("Args source closure fact limit".into());
     }
-    if manifest.environment_bindings().len() > CALLABLE_GRAPH_NODE_LIMIT {
+    let bindings = manifest.environment_bindings().map_or(&[][..], Arc::as_ref);
+    if bindings.len() > CALLABLE_GRAPH_NODE_LIMIT {
         return Err("Args environment source fact limit".into());
     }
     // The inline root and all three arrays/Arc controls are forecast in full.
@@ -105,19 +94,19 @@ fn forecast_manifest<'a>(
     )?;
     add(
         &mut bytes,
-        array::<CallableEnvironmentBinding>(manifest.environment_bindings().len())?,
+        array::<CallableEnvironmentBinding>(bindings.len())?,
     )?;
     add(
         &mut bytes,
         identity_bytes(manifest.root(), audits, &mut plan, builder, remaining)?,
     )?;
-    for child in manifest.direct_children() {
+    for child in manifest.direct_children().iter() {
         add(
             &mut bytes,
             identity_bytes(child, audits, &mut plan, builder, remaining)?,
         )?;
     }
-    for binding in manifest.environment_bindings() {
+    for binding in bindings {
         step(builder, remaining)?;
         step(builder, remaining)?;
         add(&mut bytes, binding.global.capacity())?;
@@ -127,7 +116,7 @@ fn forecast_manifest<'a>(
             identity_bytes(&binding.module, audits, &mut plan, builder, remaining)?,
         )?;
     }
-    for source in manifest.reachable() {
+    for source in manifest.reachable().iter() {
         add(
             &mut bytes,
             identity_bytes(&source.identity, audits, &mut plan, builder, remaining)?,
@@ -177,36 +166,15 @@ fn convert_inner(
 ) -> Result<CallableSourceAuthority, String> {
     audits.admit_header(builder)?;
     let plan = forecast_manifest(manifest, audits, builder, remaining)?;
-    let transfer =
-        output_transfer_bytes(manifest.direct_children().len(), manifest.reachable().len())?;
-    let bound = identity_bound(manifest)?;
-    let (credit, preparation) = plan.admit(audits, builder, remaining, transfer, bound)?;
+    let (credit, preparation) =
+        plan.admit(audits, builder, remaining, identity_bound(manifest)?)?;
     plan.commit(audits, credit);
-    let mut direct_children = Vec::with_capacity(manifest.direct_children().len());
-    let mut reachable = Vec::with_capacity(manifest.reachable().len());
-    let mut environment_bindings = Vec::with_capacity(manifest.environment_bindings().len());
-    for child in manifest.direct_children() {
-        direct_children.push(identity(child));
-    }
-    for binding in manifest.environment_bindings() {
-        environment_bindings.push(CallableEnvironmentBinding {
-            global: binding.global.clone(),
-            export: binding.export.clone(),
-            module: identity(&binding.module),
-        });
-    }
-    for source in manifest.reachable() {
-        reachable.push(CallableModuleSource {
-            identity: identity(&source.identity),
-            digest: source.source_digest,
-        });
-    }
     preparation
         .finish(CallableSourceAuthorityData {
-            root: identity(manifest.root()),
-            direct_children: direct_children.into(),
-            environment_bindings: environment_bindings.into(),
-            reachable: reachable.into(),
+            root: manifest.root().clone(),
+            direct_children: manifest.direct_children().clone(),
+            environment_bindings: manifest.environment_bindings().cloned().unwrap_or_default(),
+            reachable: manifest.reachable().clone(),
             fingerprint: *manifest.fingerprint(),
         })
         .map_err(|error| error.to_string())

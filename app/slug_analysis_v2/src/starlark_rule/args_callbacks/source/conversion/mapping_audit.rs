@@ -129,7 +129,6 @@ impl<'a> MappingPlan<'a> {
         audits: &MappingAudits,
         builder: &'b mut PublishedValueArenaBuilder,
         remaining: &mut usize,
-        output_transfer: usize,
         identity_bound: usize,
     ) -> Result<(usize, PublicationSourcePreparation<'b>), String> {
         audits.check()?;
@@ -144,22 +143,11 @@ impl<'a> MappingPlan<'a> {
                 .checked_mul(size_of::<OwnedProof>())
                 .ok_or("Args mapping commit byte overflow")?,
         )?;
-        // Preserve complete P before any owning clone. Only the checked old
-        // Vec backing credit joins scratch; full native Q remains retained.
         let scratch = bytes
             .checked_sub(self.output_bytes)
             .ok_or("Args mapping scratch byte underflow")?;
-        let retained_output = self
-            .output_bytes
-            .checked_sub(output_transfer)
-            .ok_or_else(|| {
-                // Match the enclosing conversion's permanent poison on admission
-                // failure, including direct private use before a token exists.
-                let _ = builder.charge_bytes(usize::MAX);
-                "Args source transfer byte underflow".to_owned()
-            })?;
         let mut preparation = builder
-            .begin_source_authority(retained_output, output_transfer, scratch, identity_bound)
+            .begin_source_authority(self.output_bytes, 0, scratch, identity_bound)
             .map_err(|e| e.to_string())?;
         for _ in 0..self.pending.len() {
             if let Err(error) = preparation_step(&mut preparation, remaining) {

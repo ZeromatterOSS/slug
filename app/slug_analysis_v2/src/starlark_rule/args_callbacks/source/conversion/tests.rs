@@ -90,12 +90,10 @@ fn mapping_ids_in_each_source_position_refuse_before_conversion_clones() {
             &mut 65536,
         )
         .unwrap();
-        let transfer = std::mem::size_of_val(authority.data().direct_children.as_ref())
-            + std::mem::size_of_val(authority.data().reachable.as_ref());
         assert_eq!(
             output,
-            native_cost(&authority) + transfer,
-            "complete P=Q+transfer with optional mappingID at source position {slot}"
+            native_cost(&authority),
+            "complete output with optional mappingID at source position {slot}"
         );
         for (manifest, succeeds) in [(&plain, true), (&changed, false)] {
             let mut builder = PublishedValueArenaBuilder::new();
@@ -113,12 +111,7 @@ fn mapping_ids_in_each_source_position_refuse_before_conversion_clones() {
             drop(result);
             assert_eq!(
                 Arc::strong_count(&manifest.root.repository_mapping),
-                references
-                    + if succeeds {
-                        1 + manifest.direct_children.len() + manifest.reachable.len()
-                    } else {
-                        0
-                    }
+                references + usize::from(succeeds)
             );
             if !succeeds {
                 assert!(builder.charge_bytes(0).is_err());
@@ -133,7 +126,7 @@ fn mapping_ids_in_each_source_position_refuse_before_conversion_clones() {
 }
 
 #[test]
-fn complete_authority_and_array_transfer_peak_is_admitted_before_allocation() {
+fn complete_authority_is_admitted_before_sharing_its_arrays() {
     let manifest = fixture();
     let bytes = cost(&manifest);
     let authority = convert(
@@ -143,14 +136,20 @@ fn complete_authority_and_array_transfer_peak_is_admitted_before_allocation() {
         &mut 65536,
     )
     .unwrap();
-    // Besides the retained payload, one full temporary array of each actual
-    // element type and all three Arc allocations coexist during conversion.
+    assert!(Arc::ptr_eq(
+        &authority.data().direct_children,
+        &manifest.direct_children
+    ));
+    assert!(Arc::ptr_eq(
+        &authority.data().reachable,
+        &manifest.reachable
+    ));
     let arrays = std::mem::size_of_val(authority.data().direct_children.as_ref())
         + std::mem::size_of_val(authority.data().reachable.as_ref());
     let allocation_floor = size_of::<CallableSourceAuthorityData>()
         + CallableSourceAuthority::storage_overhead_bytes()
         + 4 * size_of::<usize>()
-        + 2 * arrays;
+        + arrays;
     assert!(bytes >= allocation_floor);
     for (allowance, succeeds) in [(bytes - 1, false), (bytes, true)] {
         let mut builder = PublishedValueArenaBuilder::new();
@@ -168,12 +167,7 @@ fn complete_authority_and_array_transfer_peak_is_admitted_before_allocation() {
         drop(result);
         assert_eq!(
             Arc::strong_count(&manifest.root.repository_mapping),
-            references
-                + if succeeds {
-                    1 + manifest.direct_children.len() + manifest.reachable.len()
-                } else {
-                    0
-                }
+            references + usize::from(succeeds)
         );
         if !succeeds {
             assert!(builder.charge_bytes(0).is_err());

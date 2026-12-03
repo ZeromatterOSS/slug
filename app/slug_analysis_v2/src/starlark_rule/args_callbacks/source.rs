@@ -104,7 +104,7 @@ impl<'v> SourceAuthorities<'v> {
         }
         let digest = self.digest(code, builder, remaining)?;
         let mut verified = false;
-        for source in manifest.reachable() {
+        for source in manifest.reachable().iter() {
             step(builder, remaining)?;
             if source.identity == *manifest.root() && source.source_digest == digest {
                 verified = true;
@@ -156,7 +156,7 @@ impl<'v> SourceAuthorities<'v> {
         let digest = self.digest(code, builder, remaining)?;
         for source in &*authority.data().reachable {
             step(builder, remaining)?;
-            if source.digest == digest {
+            if source.source_digest == digest {
                 self.memo.preflight(1, builder, remaining)?;
                 self.memo.record_member(authority, code);
                 return Ok(());
@@ -212,13 +212,6 @@ fn step(builder: &mut PublishedValueArenaBuilder, remaining: &mut usize) -> Resu
         }
     };
     Ok(())
-}
-fn identity(source: &BzlModuleIdentity) -> CallableModuleIdentity {
-    CallableModuleIdentity {
-        label: source.label.clone(),
-        source: source.source.clone(),
-        repository_mapping: source.repository_mapping.clone(),
-    }
 }
 mod conversion;
 #[cfg(test)]

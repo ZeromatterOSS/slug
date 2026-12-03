@@ -5,12 +5,7 @@ use sha2::Sha256;
 use super::*;
 mod output;
 mod plan;
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
-pub struct BzlEnvironmentSourceBinding {
-    pub global: CompactString,
-    pub export: CompactString,
-    pub module: BzlModuleIdentity,
-}
+pub use slug_build_api_v2::CallableEnvironmentBinding as BzlEnvironmentSourceBinding;
 #[derive(Debug, Clone, Allocative)]
 pub struct BzlModuleSourceContext {
     retention: Budget,
@@ -60,6 +55,9 @@ impl BzlModuleSourceContext {
         &self.raw
     }
     pub fn environment_bindings(&self) -> &[BzlEnvironmentSourceBinding] {
+        &self.bindings
+    }
+    pub fn shared_environment_bindings(&self) -> &Arc<[BzlEnvironmentSourceBinding]> {
         &self.bindings
     }
     pub fn effective_reachable(&self) -> &Arc<[BzlModuleSourceProvenance]> {
