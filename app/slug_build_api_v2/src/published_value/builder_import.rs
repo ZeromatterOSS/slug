@@ -21,6 +21,8 @@ impl PublishedValueArenaBuilder {
         self.charge_visit()?;
         let identity = arena.identity();
         if let Some(id) = self.import_lookup.get(&identity) {
+            // The existing coordinate already accounts for the stored declaration.
+            self.closure_walk_visits += 1;
             return Ok(*id);
         }
         self.charge_bytes(
