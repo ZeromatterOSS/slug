@@ -103,7 +103,10 @@ owner admission at 142,945 facts against 131,072. The follow-up census counts
 all 135 arenas. Additional slot packing saves no facts. Mixed depset successor
 packing can save 271 facts. The returned-provider region selector reaches
 141,923 facts in 24.975 s at O3. Its 30,439 provider-name records already share
-360 physical records. Trace exact transitive depset origins across publications.
+360 physical records. The local scalar and File depset reuse trial passes 813
+focused O3 tests and three Core checks. It reaches 140,966 facts in 25.437 s.
+Preserve joint original coordinates for callable and provider leaves. Inspect
+source-artifact alias rows and packed edges for the remaining 9,894 facts.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
