@@ -165,7 +165,17 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
     // authorities, and one reservation. The repeated authority uses its memo.
     let work = 11usize + 22 + 3 + 2 + 1;
     let shared_rows = 4 * authority.data().root.repository_mapping.len();
-    let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 7 - source_local - (NODE_LIMIT - 1);
+    let shared_source_descriptors = source_facts
+        - authority.repeated_mapping_rows() as usize
+        - authority
+            .mapping_backings()
+            .map(|rows| rows.len())
+            .sum::<usize>();
+    let padding = RETAINED_FACT_LIMIT + 1 + shared_rows + shared_source_descriptors
+        - 2
+        - 7
+        - source_local
+        - (NODE_LIMIT - 1);
     let arena_weak = Arc::downgrade(&a.0);
     let key = part(6, 1, vec![], vec![]);
     let validity = part(
@@ -184,8 +194,11 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
     );
     let key_weak = Arc::downgrade(&key);
     let validity_weak = Arc::downgrade(&validity);
-    let error = FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, key, validity)
-        .unwrap_err();
+    let Err(error) =
+        FunctionEvaluationOwner::new(FunctionOwnerDomain::ConfiguredRule, key, validity)
+    else {
+        panic!("expected final owner refusal");
+    };
     let PublishedValueError::OwnerRetainedVisitBudget(report) = error else {
         panic!("expected final owner refusal, got {error:?}");
     };

@@ -54,6 +54,10 @@ fn canonical_local_sources_preserve_import_order_independence_and_prior_lifetime
     let c = build(false);
     assert_eq!(a.0.local_shape.visits, c.0.local_shape.visits);
     assert_eq!(a.shape().visits, c.shape().visits);
+    assert_eq!(
+        a.shape().visits - prior.shape().visits,
+        a.0.local_shape.visits - shared.fact_count()
+    );
     assert_eq!(a.sources().len(), 1);
     assert_eq!(a.sources()[0].storage_identity(), shared.storage_identity());
     drop(a);

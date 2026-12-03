@@ -208,6 +208,13 @@ fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
         code(&mut builder, source);
         seal(builder, 0)
     };
+    let repeated = arena(original.clone());
+    let authority_facts = original.fact_count()
+        - original.repeated_mapping_rows() as usize
+        - original
+            .mapping_backings()
+            .map(|mapping| mapping.len())
+            .sum::<usize>();
     let first = arena(original);
     let shared = arena(shared);
     let foreign = arena(foreign);
@@ -221,11 +228,17 @@ fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
     };
     let shared_seal = seal_with(&shared);
     let foreign_seal = seal_with(&foreign);
+    let repeated_seal = seal_with(&repeated);
     assert_eq!(shared_seal.imports().len(), 2);
     assert_eq!(
         foreign_seal.shape().visits - shared_seal.shape().visits,
         128
     );
+    assert_eq!(
+        shared_seal.shape().visits - repeated_seal.shape().visits,
+        authority_facts
+    );
+    assert_eq!(repeated_seal.imports().len(), 2);
     let body_bytes =
         std::mem::size_of_val(first.sources()[0].data().root.repository_mapping.as_ref());
     assert_eq!(
@@ -244,6 +257,10 @@ fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
             .visits
     };
     assert_eq!(owner_visits(&foreign) - owner_visits(&shared), 128);
+    assert_eq!(
+        owner_visits(&shared) - owner_visits(&repeated),
+        authority_facts
+    );
 }
 
 #[test]

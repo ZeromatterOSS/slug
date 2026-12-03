@@ -34,6 +34,7 @@ impl From<&RowBacking> for Backing {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct SharedBackingReuse {
     pub(super) mapping_rows: usize,
+    source_body_facts: usize,
     feature_visits: usize,
     row_backing_visits: usize,
     name_visits: usize,
@@ -45,6 +46,7 @@ pub(super) struct SharedBackingReuse {
 impl SharedBackingReuse {
     pub(super) fn remove_from(self, raw: usize) -> Option<usize> {
         raw.checked_sub(self.mapping_rows)?
+            .checked_sub(self.source_body_facts)?
             .checked_sub(self.feature_visits)?
             .checked_sub(self.row_backing_visits)?
             .checked_sub(self.name_visits)
@@ -287,8 +289,8 @@ impl PublishedValueArenaBuilder {
         row_backings: &RowBackings,
         name_rows: &[PublishedNodeId],
     ) -> Result<(SharedBackingReuse, Box<[bool]>), PublishedValueError> {
-        // The sealed source list is per arena, including a local authority
-        // also present in an import. Its own identity facts remain local.
+        // The sealed source list preserves each arena's owning references.
+        // Reuse below applies to the guarded bodies and their mapping rows.
         let mut shared = self.retained_backings.imported;
         let mut source_body_paid = Vec::new();
         for (index, source) in sources.iter().enumerate() {
@@ -355,12 +357,19 @@ impl PublishedValueArenaBuilder {
                 "source mapping authority guard",
             ))?
             .mappings();
-        if let Some(previous) = previous
-            && (!paid || previous.all_paid)
-        {
-            // The encounter was paid by the caller. All mapping occurrences in
-            // this exact authority are now repeats, including its own aliases.
-            return shared.repeat_mapping_authority(previous.rows, paid);
+        if let Some(previous) = previous {
+            // The exact authority guard owns these descriptors. Mapping rows
+            // have a separate ledger, including aliases between authorities.
+            shared.source_body_facts = source
+                .fact_count()
+                .checked_sub(previous.rows as usize)
+                .and_then(|facts| shared.source_body_facts.checked_add(facts))
+                .ok_or(PublishedValueError::Invalid("source body reuse proof"))?;
+            if !paid || previous.all_paid {
+                // The caller paid this encounter. Every mapping occurrence
+                // now repeats, including aliases within this authority.
+                return shared.repeat_mapping_authority(previous.rows, paid);
+            }
         }
         let internal_repeats = source.repeated_mapping_rows();
         let mut rows = internal_repeats as usize;
