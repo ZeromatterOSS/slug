@@ -73,10 +73,13 @@ descriptors while preserving exact frozen provenance and cross-arena aliases.
 Fused row moves and reference rewrites match independent checks on 14 pinned
 arenas. Rebasing `icu_normalizer` costs 5,943 of 8,870 available work units.
 The aggregate O3 comparison reaches `cargo_util_schemas` at 139,463 retained
-facts against 131,072. Independent binding passes 731 focused O3 tests,
+facts against 131,072. Independent binding passes 732 focused O3 tests,
 including exact frozen originals, release of unrelated regions, and a forward
-file-target view with shared File data. The original-clock replay clears the
-file-target refusals and reaches the visit cap in `toml_edit` and `icu_locid`.
+file-target view with shared File data. Moving row buffers and retaining function
+owners with their rows clears the repeated owner audit. The original-clock
+replay still reaches the 65,536-visit cap while certifying an artifact row in
+`toml_edit` and auditing an import in `icu_properties`. Transfer checked backing
+and closure facts into each region under the existing caps.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
