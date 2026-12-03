@@ -620,6 +620,10 @@ impl DefaultInfo {
         self.details.is_some()
     }
 
+    pub(crate) fn details_owner(&self) -> Option<&Arc<DefaultInfoDetails>> {
+        self.details.as_ref()
+    }
+
     pub fn with_runfiles_support(
         &self,
         support: Arc<RunfilesSupport>,

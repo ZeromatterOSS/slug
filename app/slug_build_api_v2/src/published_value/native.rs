@@ -577,7 +577,7 @@ pub(super) fn provider_value(
             strings(b, v.inherited_environment())
         }
         P::DefaultInfo(v) => {
-            if v.has_details() {
+            if let Some(details) = v.details_owner() {
                 b.charge_visit()?;
                 b.charge_bytes(
                     std::mem::size_of::<crate::providers::DefaultInfoDetails>()
@@ -586,6 +586,9 @@ pub(super) fn provider_value(
                 files(b, v.files(), depth + 1)?;
                 runfiles(b, v.default_runfiles(), depth + 1)?;
                 runfiles(b, v.data_runfiles(), depth + 1)?;
+                if b.owner_audit {
+                    b.retain_owner_default_info_details(details)?;
+                }
             } else {
                 // The canonical empty runfiles still project at this depth.
                 b.observe_depth(depth + 2)?;

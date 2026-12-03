@@ -16,12 +16,15 @@ use crate::RunfilesPackageDepset;
 use crate::RunfilesPackageMetadata;
 use crate::RunfilesRepositoryMapping;
 use crate::depset::AccountedStorageEvent;
+use crate::providers::DefaultInfoDetails;
 
 type Entries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
 // Each mapping row includes the row and both repository names.
 const VISITS_PER_ENTRY: usize = 3;
 // Package row, repository name, package path, and mapping header.
 const PACKAGE_VISITS: usize = 4;
+// Details header and its two runfiles repository-prefix fields.
+const DEFAULT_INFO_DETAILS_VISITS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum OwnerBackingKey {
@@ -29,6 +32,7 @@ pub(super) enum OwnerBackingKey {
     Package(usize),
     Providers(usize),
     OutputGroupNames(usize),
+    DefaultInfoDetails(usize),
 }
 
 #[derive(Debug, allocative::Allocative)]
@@ -37,6 +41,7 @@ enum OwnerBacking {
     Package(Arc<RunfilesPackageMetadata>),
     Providers(ProviderCollection, u32),
     OutputGroupNames(OutputGroupInfo),
+    DefaultInfoDetails(Arc<DefaultInfoDetails>),
 }
 
 impl OwnerBacking {
@@ -54,6 +59,10 @@ impl OwnerBacking {
             Self::OutputGroupNames(info) => (
                 OwnerBackingKey::OutputGroupNames(info.storage_identity()),
                 info.groups().len(),
+            ),
+            Self::DefaultInfoDetails(details) => (
+                default_info_details_key(details),
+                DEFAULT_INFO_DETAILS_VISITS,
             ),
         }
     }
@@ -92,6 +101,10 @@ fn entry_key(entries: &Entries) -> OwnerBackingKey {
 
 fn package_key(package: &Arc<RunfilesPackageMetadata>) -> OwnerBackingKey {
     OwnerBackingKey::Package(Arc::as_ptr(package) as usize)
+}
+
+fn default_info_details_key(details: &Arc<DefaultInfoDetails>) -> OwnerBackingKey {
+    OwnerBackingKey::DefaultInfoDetails(Arc::as_ptr(details) as usize)
 }
 
 impl PublishedValueArenaBuilder {
@@ -230,6 +243,19 @@ impl PublishedValueArenaBuilder {
         let backing = backing();
         self.owner_backing_draft.visits += backing.certificate().1;
         self.owner_backing_draft.backings.insert(key, backing);
+        Ok(())
+    }
+
+    /// Retain only the audited details allocation and its inline prefixes.
+    /// The File stores and all containment references keep their own charges.
+    pub(in crate::published_value) fn retain_owner_default_info_details(
+        &mut self,
+        details: &Arc<DefaultInfoDetails>,
+    ) -> Result<(), PublishedValueError> {
+        let key = default_info_details_key(details);
+        if !self.has_owner_backing(key)? {
+            self.remember_owner_backing(key, || OwnerBacking::DefaultInfoDetails(details.clone()))?;
+        }
         Ok(())
     }
 
@@ -399,6 +425,28 @@ mod tests {
         assert_eq!(
             separate.retained_shape().visits - names_only.retained_shape().visits,
             2
+        );
+
+        let detailed = || {
+            let mut runfiles = crate::RetainedRunfiles::empty();
+            runfiles.repository_prefix = "custom".into();
+            crate::DefaultInfo::from_effective(
+                file.files().clone(),
+                runfiles,
+                crate::RetainedRunfiles::empty(),
+                None,
+            )
+            .unwrap()
+        };
+        let with_details =
+            |default| ProviderCollection::new(vec![ProviderValue::DefaultInfo(default)]).unwrap();
+        let default = detailed();
+        let parent = owner(&with_details(default.clone()), Vec::new());
+        let shared_details = owner(&with_details(default), vec![parent.clone()]);
+        let separate_details = owner(&with_details(detailed()), vec![parent]);
+        assert_eq!(
+            separate_details.retained_shape().visits - shared_details.retained_shape().visits,
+            3
         );
     }
 
