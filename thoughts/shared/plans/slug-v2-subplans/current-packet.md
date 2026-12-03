@@ -59,27 +59,19 @@ from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
 and 238 identity descriptors summed across 44 imported arenas. Typed builtin
 layouts and shared immutable user identities reduce `cargo_util_schemas`
 owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing,
-compact containment validation and separate frozen-root binding pass 726
-focused O3 tests. A 25.33 s original-clock replay reaches the 65,536-visit refusal in
-`CrateInfo.deps`. One restored dependency costs 14,220 visits and 3,225 rows.
-A later dependency shares 1,238 exact File occurrences and 288 exact Targets
-with the draft. Whole-arena reuse in depset members with indexed imports
-clears the `icu_properties` refusal and reaches an earlier
-`icu_normalizer` import at 131,658 facts against 131,072. All 726 focused O3
-tests pass on the prototype. A sealed edge census finds early `CrateInfo`
-roots using 38–96 rows of 338–396, while four `cargo_util_schemas` donors
-use more than 97% of their arena rows. Split independently retained native
-descriptors while preserving exact frozen provenance and cross-arena aliases.
-Fused row moves and reference rewrites match independent checks on 14 pinned
-arenas. Rebasing `icu_normalizer` costs 5,943 of 8,870 available work units.
-The aggregate O3 comparison reaches `cargo_util_schemas` at 139,463 retained
-facts against 131,072. Independent binding passes 736 focused O3 tests.
-Regional binding preserves checked backing indexes, source payments, and
-source-artifact label storage. Capture checks function-owner depth and the
-destination admits its closure. The original-clock replay passes the
-`toml_edit` refusal and reaches `toml` and `icu_normalizer`. The failing `toml`
-sibling has 1,981 backing rows with 15 work units left. Share exact overlap
-proofs across sibling imports under the existing caps.
+compact containment validation and separate frozen-root binding preserve exact
+provenance. The edge census finds early `CrateInfo` roots using 38–96 rows of
+338–396. Four `cargo_util_schemas` donors use more than 97% of their arena rows.
+Fused row moves and reference rewrites agree on 14 pinned arenas. Whole-arena
+reuse in depset members clears the `icu_properties` import refusal.
+Regional binding keeps checked names, edges, sources and source-artifact labels.
+Capture checks owner depth and the destination admits its closure. Exact frozen
+origins keep the `toml_datetime` draft to 26,115 visits. Reusing paid immutable
+bodies clears the regional byte refusal under the same 128 MiB cap. All 739
+focused O3 tests and three Core toolchain checks pass. The 26.92 s original-clock
+replay exhausts 65,536 work units during `icu_collections` import after 20,956
+visits in earlier import phases. It terminates at the outward projection byte
+limit. Attribute projection charges and reuse exact overlap proofs across regions.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
