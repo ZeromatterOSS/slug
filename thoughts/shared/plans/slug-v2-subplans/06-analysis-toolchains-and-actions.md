@@ -184,9 +184,10 @@ source label and project the original target identity. A singleton source
 target reuses the visible provider's same-draft file-store proof when the
 node and canonical label match. It charges both native wrappers, the label,
 the store reference and full depth. Other targets use the complete native audit.
-Starlark and native runfiles wrappers keep their own occurrence. Published
-rows store canonical-empty occurrences, strings, booleans and None directly.
-The runfiles tag selects the canonical body and preserves its containment depth.
+Bazel's native source-file DefaultInfo uses the same empty runfiles value for
+both fields across targets. Slug shares that frozen value. Independently built
+runfiles keep their occurrences. Published rows store empty occurrences, strings,
+booleans and None directly and retain the runfiles containment depth.
 Typed depset publication borrows frozen and mutable successors. One frame per
 active row stages successors in shared scratch, retaining resolved transitive
 IDs through row assembly. It preserves physical edge order and original slots.
@@ -198,11 +199,11 @@ Ordinary ranges with up to four local destinations store the IDs in their
 eight-byte row descriptor when each ordinal fits. Larger or imported ranges
 use the backing array. Every use pays the logical edge count and checks its
 destinations. The retained certificate counts the actual backing records.
-The sealed edge backing packs four local or two mixed destinations per word.
-Mixed lanes retain the full node ordinal and encode the import ordinal with a
-local sentinel. Ranges keep their offsets and order. Seal pays for packing
-work and overlapping arrays, keeps the logical edge count, and uses checked
-unpacked storage when packing cannot fit.
+The sealed edge backing packs checked ordinal widths across word boundaries.
+Dense mixed lanes use a local sentinel. Sparse imports use a ranked mask and
+an import-only ordinal stream. Ranges keep their offsets and order. Seal pays
+for packing work and overlapping arrays and keeps the logical edge count.
+Checked unpacked storage remains available when packing cannot fit.
 Native projection admits a root's complete sealed closure. Traversal along
 checked edges uses that admission and still pays new projection storage.
 Analysis validates native descriptor storage after the Starlark module freezes.
