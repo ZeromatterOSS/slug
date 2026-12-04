@@ -122,7 +122,7 @@ pub(super) fn package_groups(
             .chain(g.subtree_negative())
         {
             text(b, p.repo().as_str())?;
-            text(b, p.package().as_str())?;
+            package_path(b, p.package())?;
         }
         Ok(())
     })

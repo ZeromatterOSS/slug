@@ -61,15 +61,26 @@ fn label(
     b: &mut PublishedValueArenaBuilder,
     l: &slug_identity_v2::CanonicalLabel,
 ) -> Result<(), PublishedValueError> {
-    for part in label_texts(l) {
-        text(b, part)?;
-    }
-    if l.package().package().as_str().is_empty() {
-        // The root path is implicit. Keep its logical edge and inspection paid.
-        b.producer_scratch().charge_visit()?;
-        b.charge_owner_edge()?;
+    text(b, l.package().repo().as_str())?;
+    package_path(b, l.package().package())?;
+    text(b, l.target().as_str())?;
+    if let Some(mapping) = l.mapping_id() {
+        text(b, mapping.as_str())?;
     }
     Ok(())
+}
+
+fn package_path(
+    b: &mut PublishedValueArenaBuilder,
+    path: &slug_identity_v2::PackagePath,
+) -> Result<(), PublishedValueError> {
+    if path.as_str().is_empty() {
+        // The implicit path still has a logical edge and must be inspected.
+        b.producer_scratch().charge_visit()?;
+        b.charge_owner_edge()
+    } else {
+        text(b, path.as_str())
+    }
 }
 fn root_artifact_label(
     b: &mut PublishedValueArenaBuilder,

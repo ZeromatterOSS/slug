@@ -81,6 +81,10 @@ Only 451 of 16,996 observed label references have a nonempty package path.
 Implicit root paths preserve logical edge and work charges and bring the
 offered region to 126,308 arena facts. All 1,890 focused O3 checks pass. The
 24.895 s replay advances to an import requiring 131,192 aggregate facts.
+Runfiles and package groups now apply the same root-path accounting. All
+622 focused O3 checks pass. The 24.993 s replay stops at 131,181. The complete
+offered closure reaches 126,308 arena facts and 41,430 owner facts after exact
+reuse, so the remaining work needs a reduction in the closure itself.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

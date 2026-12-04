@@ -23,6 +23,30 @@ fn shape(value: &PackageSpecificationInfo, depth: usize) -> PublicationShape {
 }
 
 #[test]
+fn package_group_root_path_keeps_its_logical_edge_without_retaining_text() {
+    let audit = |path| {
+        let files = info(PackageGroupContentsInput {
+            exact_positive: [package(path)].into_iter().collect(),
+            ..Default::default()
+        });
+        let mut builder = PublishedValueArenaBuilder::new();
+        let atom = builder
+            .native_atom(AnalysisValue::package_specification_info(files))
+            .unwrap();
+        (
+            atom.retained_visits(),
+            builder.charged_visits(),
+            builder.local_shape(),
+        )
+    };
+    let (root_facts, root_work, root) = audit("");
+    let (nested_facts, nested_work, nested) = audit("pkg");
+    assert_eq!(root_facts + 1, nested_facts);
+    assert_eq!(root_work, nested_work);
+    assert_eq!(root.edges, nested.edges);
+}
+
+#[test]
 fn package_storage_forecast_overflow_poisons_the_shared_strict_path() {
     assert_eq!(
         owner::package_subtree_storage_bytes(0),

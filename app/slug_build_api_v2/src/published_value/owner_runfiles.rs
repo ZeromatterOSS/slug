@@ -22,8 +22,9 @@ use crate::providers::DefaultInfoDetails;
 type Entries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
 // Each mapping row includes the row and both repository names.
 const VISITS_PER_ENTRY: usize = 3;
-// Package row, repository name, package path, and mapping header.
-const PACKAGE_VISITS: usize = 4;
+// Package row, repository name, and mapping header. The optional path and
+// mapping group each contribute their own record when present.
+const PACKAGE_VISITS: usize = 3;
 // Details header and its two runfiles repository-prefix fields.
 const DEFAULT_INFO_DETAILS_VISITS: usize = 3;
 
@@ -53,7 +54,9 @@ impl OwnerBacking {
             Self::Entries(entries) => (entry_key(entries), entries.len() * VISITS_PER_ENTRY),
             Self::Package(package) => (
                 package_key(package),
-                PACKAGE_VISITS + usize::from(package.mapping().compact_group().is_some()),
+                PACKAGE_VISITS
+                    + usize::from(!package.package().package().as_str().is_empty())
+                    + usize::from(package.mapping().compact_group().is_some()),
             ),
             Self::Providers(providers, visits) => (
                 OwnerBackingKey::Providers(providers.storage_identity()),
@@ -167,7 +170,12 @@ impl PublishedValueArenaBuilder {
         self.charge_visit()?;
         self.charge_bytes(size_of::<RunfilesPackageMetadata>())?;
         self.charge_owner_runfiles_text(package.package().repo().as_str())?;
-        self.charge_owner_runfiles_text(package.package().package().as_str())?;
+        let path = package.package().package().as_str();
+        if path.is_empty() {
+            self.charge_closure_visit()?;
+        } else {
+            self.charge_owner_runfiles_text(path)?;
+        }
         self.audit_owner_runfiles_mapping_view(package.mapping())?;
         self.remember_owner_backing(key, || OwnerBacking::Package(package.clone()))
     }
@@ -712,9 +720,9 @@ mod tests {
 
     #[test]
     fn configured_owners_share_package_bodies_by_allocation() {
-        let make_package = |mapping| {
+        let make_package = |path, mapping| {
             Arc::new(RunfilesPackageMetadata::new(
-                slug_identity_v2::PackageIdentifier::parse_bazel_package_identifier("//pkg")
+                slug_identity_v2::PackageIdentifier::parse_bazel_package_identifier(path)
                     .unwrap(),
                 mapping,
             ))
@@ -723,7 +731,6 @@ mod tests {
             entries(),
             Some("group".into()),
         ));
-        let package = make_package(mapping.clone());
         let make_owner = |leaf| {
             let packages =
                 RunfilesPackageDepset::from_direct(crate::DepsetOrder::Default, vec![leaf])
@@ -744,19 +751,22 @@ mod tests {
             )
             .unwrap()
         };
-        let first = make_owner(package.clone());
-        let aliased = make_owner(package);
-        let distinct = make_owner(make_package(mapping));
-        let combined = |second| {
-            let mut b = PublishedValueArenaBuilder::new();
-            b.audit_owner_shape(&first).unwrap();
-            b.audit_owner_shape(second).unwrap();
-            b.cached_owner_visits().unwrap()
-        };
-        assert_eq!(
-            aliased.intrinsic_shape().visits,
-            distinct.intrinsic_shape().visits
-        );
-        assert_eq!(combined(&distinct) - combined(&aliased), PACKAGE_VISITS + 1);
+        for (path, facts) in [("//", PACKAGE_VISITS + 1), ("//pkg", PACKAGE_VISITS + 2)] {
+            let package = make_package(path, mapping.clone());
+            let first = make_owner(package.clone());
+            let aliased = make_owner(package);
+            let distinct = make_owner(make_package(path, mapping.clone()));
+            let combined = |second| {
+                let mut b = PublishedValueArenaBuilder::new();
+                b.audit_owner_shape(&first).unwrap();
+                b.audit_owner_shape(second).unwrap();
+                b.cached_owner_visits().unwrap()
+            };
+            assert_eq!(
+                aliased.intrinsic_shape().visits,
+                distinct.intrinsic_shape().visits
+            );
+            assert_eq!(combined(&distinct) - combined(&aliased), facts);
+        }
     }
 }
