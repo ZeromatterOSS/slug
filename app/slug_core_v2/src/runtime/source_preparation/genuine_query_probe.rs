@@ -52,8 +52,13 @@ fn pinned_first_checkpoint(attach_native: bool) {
     let normalized = runtime.repository_materializer.workspace().dupe();
     let mut request = NativeDemandRequestInputBundle::normalized_initial();
     request.registry_urls = RegistryUrls::from_request(&workspace, &[registry]).unwrap();
-    request.archive_distdirs =
-        crate::runtime::ArchiveDistdirPolicy::from_request(&workspace, &distdirs).unwrap();
+    let repository_cache = std::env::var("SLUG_GENUINE_QUERY_CACHE").ok();
+    request.archive_distdirs = crate::runtime::ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace,
+        &distdirs,
+        repository_cache.as_deref(),
+    )
+    .unwrap();
     request.lockfile_mode = LockfileMode::Off;
     request.repository_environment = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
         RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),

@@ -53,6 +53,11 @@ in 24.734 s with normal O3 rule publication. It checks both artifact
 `short_path` values within the original budget. Single-allocation depsets,
 implicit root paths and bounded provider regions reduce offered rows. See the
 [row census][seal-row-counts] and [reused import proofs][canonical-import-visits].
+The opt-in full CLI probe on `fb7ee35d3` accepts an explicit repository cache.
+With the pinned Slug and rules_rust Cargo archives, locked Generate completes
+in 10.581 s with 903 entries. Configuration reaches the unchanged 64-source
+attempt limit in 20.608 s. The O3 trace records 59 cache opens across 50
+digests without a miss. All 20 selected archive and Source checks pass.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.
