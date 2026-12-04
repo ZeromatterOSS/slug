@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -138,6 +140,58 @@ class WorkflowHelpersTest(unittest.TestCase):
             self.assertEqual(b"", result.stdout)
             self.assertIn(diagnostic, result.stderr)
             self.assertEqual([], list(self.root.iterdir()))
+
+    def test_oracle_run_retires_bazel_and_disposes_of_default_artifacts(self) -> None:
+        binary = self.root / "bazel"
+        events = self.root / "events"
+        binary.write_text(
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "base = Path(sys.argv[1].split('=', 1)[1])\n"
+            "marker = base / 'server' / 'server.pid.txt'\n"
+            "command = sys.argv[-1]\n"
+            "if command == 'shutdown':\n"
+            "    assert marker.is_file()\n"
+            "    marker.unlink()\n"
+            "else:\n"
+            "    marker.parent.mkdir()\n"
+            "    marker.touch()\n"
+            "    print('Build label: ' + os.environ['MOCK_BAZEL_VERSION'])\n"
+            f"with Path({str(events)!r}).open('a') as log:\n"
+            "    print(command, file=log)\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o700)
+        parent = self.root / "scratch"
+        parent.mkdir()
+        env = {**os.environ, "TMPDIR": str(parent)}
+        env.pop("SLUG_V2_ORACLE_ROOT", None)
+        command = [
+            sys.executable, "-B", "-m", "tools.v2_oracle", "run",
+            "--fixture", "version-bazel9", "--tool", "bazel", "--bazel", str(binary),
+        ]
+        for version, code, status in (("9.2.0", 0, "ok"), ("8.0.0", 1, "failed")):
+            result = subprocess.run(
+                command, cwd=ROOT, env={**env, "MOCK_BAZEL_VERSION": version},
+                capture_output=True, timeout=5,
+            )
+            self.assertEqual(code, result.returncode, result.stderr)
+            self.assertEqual(
+                [{"tool": "bazel", "status": status}], json.loads(result.stdout)["results"]
+            )
+            self.assertEqual([], list(parent.iterdir()))
+        retained = self.root / "retained"
+        result = subprocess.run(
+            [*command, "--run-root", str(retained)], cwd=ROOT,
+            env={**env, "MOCK_BAZEL_VERSION": "8.0.0"}, capture_output=True, timeout=5,
+        )
+        self.assertEqual(1, result.returncode, result.stderr)
+        artifact = Path(json.loads(result.stdout)["results"][0]["artifact"])
+        self.assertTrue(artifact.is_relative_to(retained))
+        self.assertTrue((artifact / "failures.txt").is_file())
+        self.assertEqual(["version", "shutdown"] * 3, events.read_text().splitlines())
 
     def test_startup_lanes_share_a_scope_and_retire_before_the_next_pair(self) -> None:
         from tools.v2_oracle import startup_compare

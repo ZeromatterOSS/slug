@@ -23,12 +23,13 @@ python3 tools/v2_oracle run --fixture empty-module-build --bazel /path/to/bazel 
 SLUG_V2_BIN=target/debug/slug python3 tools/v2_oracle run --fixture version-bazel9
 ```
 
-Runs write compact artifacts under `${SLUG_V2_ORACLE_ROOT:-target/v2o}`.
+Runs remove temporary output after comparison. Use `--run-root` or
+`SLUG_V2_ORACLE_ROOT` to retain run artifacts.
 A payload-backed fixture verifies its complete per-workspace projection hash
 before creating any output. Directory-backed fixtures retain the existing copy,
 template-expansion, and mutation lifecycle.
-A failed comparison writes `comparison/failures.txt`, `actual.json`, and, when
-available, `expected_vs_actual.diff` inside that fixture run directory.
+When retaining artifacts, a failed comparison writes `comparison/failures.txt`,
+`actual.json`, and, when available, `expected_vs_actual.diff` inside the run directory.
 
 The checked-in placeholders are intentional until a local Bazel 9 source build
 is available. Regenerate them only with an upstream Bazel 9 binary or a local

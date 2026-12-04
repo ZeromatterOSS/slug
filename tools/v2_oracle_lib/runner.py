@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ class ToolConfig:
 class RunOptions:
     run_root: Path
     timeout_seconds: int = 120
+    retain_artifacts: bool = True
 
 
 @dataclass(frozen=True)
@@ -78,13 +80,6 @@ class ServerEpochs:
     @property
     def identities(self) -> tuple[BazelServerIdentity, ...]:
         return tuple(value[1] for value in self._epochs.values())
-
-
-def default_run_root() -> Path:
-    configured = os.environ.get("SLUG_V2_ORACLE_ROOT")
-    if configured:
-        return Path(configured)
-    return REPO_ROOT / "target" / "v2o"
 
 
 def _copy_workspace(fixture: Fixture, run_dir: Path) -> Path:
@@ -1169,9 +1164,20 @@ def run_fixture(fixture: Fixture, tool: ToolConfig, options: RunOptions) -> dict
         raise
     finally:
         try:
-            try:
-                if fixture.observe_server_epochs:
-                    _shutdown_bazel_daemon(
+            with ExitStack() as cleanup:
+                startup_bep_dir = run_dir / "startup-bep"
+                if startup_bep_dir.exists():
+                    cleanup.callback(shutil.rmtree, startup_bep_dir)
+                if registry_service is not None:
+                    cleanup.callback(_stop_process, registry_service)
+                if nativelink_service is not None:
+                    cleanup.callback(stop_nativelink, nativelink_service)
+                if tool.name == "bazel" and (
+                    fixture.observe_server_epochs
+                    or (output_base / "server" / "server.pid.txt").exists()
+                ):
+                    cleanup.callback(
+                        _shutdown_bazel_daemon,
                         tool,
                         output_base,
                         workspace,
@@ -1181,15 +1187,7 @@ def run_fixture(fixture: Fixture, tool: ToolConfig, options: RunOptions) -> dict
                         DAEMON_SHUTDOWN_TIMEOUT_SECONDS,
                     )
                 elif fixture.daemon and tool.name == "slug":
-                    _shutdown_slug_daemon(output_base)
-                if nativelink_service is not None:
-                    stop_nativelink(nativelink_service)
-                if registry_service is not None:
-                    _stop_process(registry_service)
-            finally:
-                startup_bep_dir = run_dir / "startup-bep"
-                if startup_bep_dir.exists():
-                    shutil.rmtree(startup_bep_dir)
+                    cleanup.callback(_shutdown_slug_daemon, output_base)
         except BaseException as cleanup_error:
             if primary_error is not None:
                 raise primary_error from cleanup_error
@@ -1206,5 +1204,8 @@ def run_fixture(fixture: Fixture, tool: ToolConfig, options: RunOptions) -> dict
         "commands": records,
         **({"concurrent_command_groups": coordination} if coordination else {}),
     }
-    (run_dir / f"{tool.name}.json").write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+    if options.retain_artifacts:
+        (run_dir / f"{tool.name}.json").write_text(
+            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        )
     return result

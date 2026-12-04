@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 import sys
+import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +16,8 @@ if str(REPO_ROOT) not in sys.path:
 from tools.v2_oracle_lib.compare import compare_result, load_expected, write_expected, write_failure_artifacts
 from tools.v2_oracle_lib.evidence import validate_evidence
 from tools.v2_oracle_lib.fixture import discover_fixtures, find_fixture
-from tools.v2_oracle_lib.runner import RunOptions, ToolConfig, default_run_root, run_fixture
+from tools.v2_oracle.scoped_run import scratch_directory, terminating_signals
+from tools.v2_oracle_lib.runner import RunOptions, ToolConfig, run_fixture
 
 DEFAULT_FIXTURES_ROOT = REPO_ROOT / "tests" / "v2_oracle" / "fixtures"
 
@@ -56,25 +59,40 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     fixture = find_fixture(Path(args.fixtures_root), args.fixture)
-    run_root = Path(args.run_root) if args.run_root else default_run_root()
-    options = RunOptions(run_root=run_root, timeout_seconds=args.timeout)
     tools = _selected_tools(args)
     expected = load_expected(fixture.expected_oracle)
     failures: list[str] = []
     summaries: list[dict[str, object]] = []
+    configured_root = args.run_root or os.environ.get("SLUG_V2_ORACLE_ROOT")
+    retain = bool(configured_root)
+    scope = (
+        nullcontext(Path(configured_root).resolve()) if configured_root
+        else scratch_directory(Path(tempfile.gettempdir()))
+    )
 
-    for tool in tools:
-        result = run_fixture(fixture, tool, options)
-        if args.update_expected and tool.name == "bazel":
-            write_expected(fixture.expected_oracle, result)
-            expected = load_expected(fixture.expected_oracle)
-        tool_failures = compare_result(fixture, result, expected)
-        if tool_failures:
-            artifact = write_failure_artifacts(Path(result["run_dir"]), fixture, tool_failures, result, expected)
-            failures.extend(f"{tool.name}: {failure}" for failure in tool_failures)
-            summaries.append({"tool": tool.name, "status": "failed", "artifact": str(artifact)})
-        else:
-            summaries.append({"tool": tool.name, "status": "ok", "run_dir": result["run_dir"]})
+    with terminating_signals(), scope as run_root:
+        options = RunOptions(
+            run_root=run_root, timeout_seconds=args.timeout, retain_artifacts=retain
+        )
+        for tool in tools:
+            result = run_fixture(fixture, tool, options)
+            if args.update_expected and tool.name == "bazel":
+                write_expected(fixture.expected_oracle, result)
+                expected = load_expected(fixture.expected_oracle)
+            tool_failures = compare_result(fixture, result, expected)
+            summary: dict[str, object] = {
+                "tool": tool.name, "status": "failed" if tool_failures else "ok"
+            }
+            if tool_failures:
+                failures.extend(f"{tool.name}: {failure}" for failure in tool_failures)
+                if retain:
+                    artifact = write_failure_artifacts(
+                        Path(result["run_dir"]), fixture, tool_failures, result, expected
+                    )
+                    summary["artifact"] = str(artifact)
+            elif retain:
+                summary["run_dir"] = result["run_dir"]
+            summaries.append(summary)
 
     print(json.dumps({"fixture": fixture.name, "results": summaries}, indent=2, sort_keys=True))
     if failures:
@@ -109,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--slug", help="path to Slug V2 binary; defaults to SLUG_V2_BIN")
     run_parser.add_argument("--tool", choices=("auto", "bazel", "slug", "both"), default="auto")
     run_parser.add_argument("--update-expected", action="store_true")
-    run_parser.add_argument("--run-root", help="artifact root; defaults to target/v2o")
+    run_parser.add_argument("--run-root", help="retain run artifacts under this directory")
     run_parser.add_argument("--timeout", type=int, default=120)
     run_parser.set_defaults(func=cmd_run)
 
