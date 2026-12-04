@@ -1,4 +1,5 @@
 //! Adopt the native source payload in its first row and reference it thereafter.
+use std::collections::hash_map::Entry;
 use std::mem::size_of;
 
 use super::row_backing_accounting::source_artifact_visits;
@@ -104,34 +105,44 @@ impl PublishedValueArenaBuilder {
         let (key, label) = value
             .source_artifact_backing()
             .ok_or(PublishedValueError::Invalid("source artifact leaf"))?;
-        if let Some(&anchor) = self.source_artifact_rows.get(&key) {
-            return self.set_node(
-                id,
-                PublishedNode::SourceArtifact(PublishedSourceArtifact(
-                    SourceArtifactStorage::Local(anchor),
-                )),
-            );
-        }
-        // This backing is a closed, origin-free source leaf. Its row holds the
-        // body count directly, and the typed label specifies every text edge.
-        let facts = source_artifact_visits(label);
-        self.charge_visit()?;
-        let index = &self.source_artifact_rows;
-        if index.len() == index.capacity() {
-            let buckets = ((index.len() + 1) * 4).next_power_of_two();
-            self.producer_scratch()
-                .charge_bytes(buckets * (size_of::<(usize, PublishedNodeId)>() + 1) + 32)?;
-            self.source_artifact_rows.reserve(1);
-        }
-        self.set_node(
-            id,
-            PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
-                value: value.clone(),
-                body_facts: facts as u8,
-                packed_alias: 0,
-            })),
-        )?;
-        self.source_artifact_rows.insert(key, id);
-        Ok(())
+        let mut index = std::mem::take(&mut self.source_artifact_rows);
+        let alias = |anchor| {
+            PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Local(
+                anchor,
+            )))
+        };
+        let result = (|| {
+            // HashMap::entry can grow before returning a vacant entry. A
+            // full table needs a separate probe and admission before growth.
+            if index.len() == index.capacity() {
+                if let Some(&anchor) = index.get(&key) {
+                    return self.set_node(id, alias(anchor));
+                }
+                let buckets = ((index.len() + 1) * 4).next_power_of_two();
+                self.charge_visit()?;
+                self.producer_scratch()
+                    .charge_bytes(buckets * (size_of::<(usize, PublishedNodeId)>() + 1) + 32)?;
+                index.reserve(1);
+            }
+            match index.entry(key) {
+                Entry::Occupied(entry) => self.set_node(id, alias(*entry.get())),
+                Entry::Vacant(entry) => {
+                    self.set_node(
+                        id,
+                        PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                            SourceArtifactStorage::Anchor {
+                                value: value.clone(),
+                                body_facts: source_artifact_visits(label) as u8,
+                                packed_alias: 0,
+                            },
+                        )),
+                    )?;
+                    entry.insert(id);
+                    Ok(())
+                }
+            }
+        })();
+        self.source_artifact_rows = index;
+        result
     }
 }
