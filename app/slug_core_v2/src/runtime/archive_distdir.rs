@@ -137,8 +137,12 @@ impl ArchiveDistdirPolicy {
             let capture_candidate = |candidate: &Path| -> Result<Option<T>, E> {
                 live()?;
                 if let Some(scope) = scope {
-                    super::repository_archive_http::charge_distdir_capture(scope)
-                        .map_err(ArchiveMaterializationError::transport)?;
+                    super::repository_archive_http::charge_distdir_capture(
+                        scope,
+                        #[cfg(test)]
+                        destination.checksum,
+                    )
+                    .map_err(ArchiveMaterializationError::transport)?;
                 }
                 let capture = (destination.open)().map_err(|error| {
                     ArchiveMaterializationError::transport(format!(

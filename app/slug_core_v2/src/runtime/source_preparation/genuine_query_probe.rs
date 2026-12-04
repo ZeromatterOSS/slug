@@ -101,7 +101,7 @@ fn pinned_first_checkpoint(attach_native: bool) {
     }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(27);
-    let scope = source_service::SourceServiceScope::new_command(
+    let mut scope = source_service::SourceServiceScope::new_command(
         normalized.dupe(),
         deadline,
         deadline + Duration::from_secs(3),
@@ -112,6 +112,8 @@ fn pinned_first_checkpoint(attach_native: bool) {
         resources,
     )
     .unwrap();
+    let _source_charge_census = std::env::var_os("SLUG_GENUINE_QUERY_SOURCE_CHARGE_CENSUS")
+        .map(|_| source_service::SourceServiceScope::source_charge_census_for_test(&mut scope));
     let owner_key = SelectedPreparationOwnerKey::new(
         normalized.dupe(),
         &ApparentRepoName::new("slug_crates").unwrap(),

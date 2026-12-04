@@ -266,6 +266,17 @@ pub(in crate::runtime) struct SourceServiceScope {
     ))]
     command: Option<command_scope::CommandScope>,
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::runtime) struct SourceChargeCensusReport(Arc<SourceServiceScope>);
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for SourceChargeCensusReport {
+    fn drop(&mut self) {
+        self.0.report_source_charge_summary_for_test();
+    }
+}
+
 impl std::fmt::Debug for SourceServiceScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SourceServiceScope")
@@ -435,13 +446,24 @@ impl SourceServiceScope {
         owned.known_shas_root = known_shas_root;
         owned.offline_archives = offline_archives;
         if source_charge_census {
-            owned
-                .state
-                .get_mut()
-                .unwrap_or_else(|e| e.into_inner())
-                .census = Some(Default::default());
+            owned.enable_source_charge_census_for_test();
         }
         Ok(scope)
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    fn enable_source_charge_census_for_test(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        assert!(state.census.is_none());
+        state.census = Some(Default::default());
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::runtime) fn source_charge_census_for_test(
+        scope: &mut Arc<Self>,
+    ) -> SourceChargeCensusReport {
+        Arc::get_mut(scope)
+            .expect("enable the source charge census before sharing the scope")
+            .enable_source_charge_census_for_test();
+        SourceChargeCensusReport(scope.clone())
     }
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::runtime) fn offline_archive_path_for_test(

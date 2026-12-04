@@ -1154,6 +1154,13 @@ fn finish(
 #[path = "tests/repository_archive_http_tests.rs"]
 mod tests;
 
-pub(super) fn charge_distdir_capture(scope: &SourceServiceScope) -> Result<(), String> {
-    scoped::charge_distdir_capture(scope).map_err(|error| error.to_string())
+pub(super) fn charge_distdir_capture(
+    scope: &SourceServiceScope,
+    #[cfg(all(test, target_os = "linux"))] checksum: ArchiveChecksum,
+) -> Result<(), String> {
+    scoped::charge_distdir_capture(
+        scope,
+        #[cfg(all(test, target_os = "linux"))]
+        checksum,
+    )
 }

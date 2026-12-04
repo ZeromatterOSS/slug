@@ -89,6 +89,10 @@ pub(in crate::runtime) struct SourceChargeRecord {
 pub(in crate::runtime) enum SourceChargeIdentity<'a> {
     Demand(&'a PathObservationDemand),
     HostPath(&'a Path),
+    PinnedArchive {
+        digest: &'a [u8; 32],
+        verification: bool,
+    },
     Anonymous,
 }
 
@@ -181,7 +185,7 @@ impl CensusState {
         if !row.identity_complete {
             Self::add(&mut self.identity_unavailable, 1, &mut self.invalid);
         }
-        let raw = row.path.map_or(0, |p| p.len() as u64);
+        let raw = row.raw_len();
         let raw_next = self
             .raw_bytes
             .checked_add(self.reserved_raw)
@@ -209,7 +213,7 @@ impl CensusState {
         }
     }
     pub(super) fn finish(&mut self, row: &Row<'_>, bytes: u64, success: bool) {
-        let raw = row.path.map_or(0, |p| p.len() as u64);
+        let raw = row.raw_len();
         match (
             self.reserved_raw.checked_sub(raw),
             self.reserved_encoded.checked_sub(bytes),
@@ -270,6 +274,7 @@ pub(super) struct Row<'a> {
     instance: Option<u64>,
     operation: &'static str,
     path: Option<&'a [u8]>,
+    archive_digest: Option<&'a [u8; 32]>,
     identity_complete: bool,
 }
 impl<'a> Row<'a> {
@@ -286,10 +291,30 @@ impl<'a> Row<'a> {
             instance: None,
             operation: "none",
             path: None,
+            archive_digest: None,
             identity_complete: false,
         };
         if record.domain != SourceChargeDomain::Host {
             row.phase = SourceChargePhase::Unassociated;
+            if matches!(
+                record.domain,
+                SourceChargeDomain::ArchiveFile
+                    | SourceChargeDomain::ArchiveHttps
+                    | SourceChargeDomain::ArchiveRedirect
+            ) && let SourceChargeIdentity::PinnedArchive {
+                digest,
+                verification,
+            } = identity
+            {
+                row.capture = "captured";
+                row.operation = if verification {
+                    "archive_verify"
+                } else {
+                    "archive_acquire"
+                };
+                row.archive_digest = Some(digest);
+                row.identity_complete = true;
+            }
             return row;
         }
         match identity {
@@ -328,6 +353,11 @@ impl<'a> Row<'a> {
         }
         row
     }
+
+    fn raw_len(&self) -> u64 {
+        (self.path.map_or(0, <[u8]>::len) + self.archive_digest.map_or(0, |digest| digest.len()))
+            as u64
+    }
 }
 struct Optional(u64, bool);
 impl fmt::Display for Optional {
@@ -362,7 +392,7 @@ impl fmt::Display for Row<'_> {
         let r = self.record;
         write!(
             f,
-            "WP1033_SOURCE_CHARGE event={} amount={} before={} after={} next={} outcome={} first_created={} domain={} phase={} capture={} namespace={} instance={} operation={} path_len={} path_hex={}\n",
+            "WP1033_SOURCE_CHARGE event={} amount={} before={} after={} next={} outcome={} first_created={} domain={} phase={} capture={} namespace={} instance={} operation={} path_len={} path_hex={}",
             r.event,
             r.amount,
             r.before,
@@ -378,7 +408,11 @@ impl fmt::Display for Row<'_> {
             self.operation,
             optional(self.path.map(|p| p.len() as u64)),
             Hex(self.path)
-        )
+        )?;
+        if let Some(digest) = self.archive_digest {
+            write!(f, " archive_sha256={}", Hex(Some(digest)))?;
+        }
+        writeln!(f)
     }
 }
 #[derive(Clone, Copy)]
@@ -560,6 +594,28 @@ mod tests {
                 (row.capture, row.phase, row.path),
                 ("unassociated", SourceChargePhase::Unassociated, None)
             );
+        }
+        let digest = [0x5c; 32];
+        for (verification, operation) in [(false, "archive_acquire"), (true, "archive_verify")] {
+            let row = Row::new(
+                SourceChargeRecord {
+                    domain: SourceChargeDomain::ArchiveFile,
+                    ..first
+                },
+                SourceChargePhase::Unassociated,
+                SourceChargeIdentity::PinnedArchive {
+                    digest: &digest,
+                    verification,
+                },
+            );
+            assert_eq!(row.operation, operation);
+            assert!(row.identity_complete);
+            assert_eq!(row.raw_len(), digest.len() as u64);
+            assert!(row.path.is_none());
+            assert!(format!("{row}").ends_with(&format!(
+                "path_hex=none archive_sha256={}\n",
+                "5c".repeat(32)
+            )));
         }
         for phase in [
             SourceChargePhase::CommandPreflight,

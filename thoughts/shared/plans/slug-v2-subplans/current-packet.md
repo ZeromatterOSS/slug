@@ -54,10 +54,15 @@ in 24.734 s with normal O3 rule publication. It checks both artifact
 implicit root paths and bounded provider regions reduce offered rows. See the
 [row census][seal-row-counts] and [reused import proofs][canonical-import-visits].
 The opt-in full CLI probe on `fb7ee35d3` accepts an explicit repository cache.
-With the pinned Slug and rules_rust Cargo archives, locked Generate completes
-in 10.581 s with 903 entries. Configuration reaches the unchanged 64-source
-attempt limit in 20.608 s. The O3 trace records 59 cache opens across 50
-digests without a miss. All 20 selected archive and Source checks pass.
+With the pinned Slug and rules_rust Cargo archives, locked Generate returns
+903 entries in 10.637 s. Configuration reaches 64 Source attempts in 20.718 s.
+The bounded `SLUG_GENUINE_QUERY_SOURCE_CHARGE_CENSUS` records 47 distinct archive
+acquisitions, five verifications and 12 other debits before refusing
+`dashmap` 5.5.3. All 45 selected O3 checks pass.
+Pinned Bazel 9.2 reports 1,270 labels in the configured-rule closure for
+`deps(//app/slug_cli_v2:slug)`. The selected Slug crate repositories map to 314
+distinct HTTP archive pins in the lockfile. Cold self-query admission needs
+to account for that input frontier under the existing custody and resource rules.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

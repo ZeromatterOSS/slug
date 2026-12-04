@@ -14,15 +14,24 @@ use crate::runtime::dice::source_service::request_scoped;
 fn charge_archive(
     scope: &SourceServiceScope,
     #[cfg(all(test, target_os = "linux"))] domain: SourceChargeDomain,
+    #[cfg(all(test, target_os = "linux"))] checksum: ArchiveChecksum,
 ) -> Result<(), source_service::SourceServiceError> {
     #[cfg(all(test, target_os = "linux"))]
     {
         let (result, record) = scope.charge_source_with_record_for_test(1, domain);
         if let Some(record) = record {
+            let expected = checksum.expected();
             scope.report_source_charge_for_test(
                 record,
                 SourceChargePhase::Unassociated,
-                SourceChargeIdentity::Anonymous,
+                expected
+                    .as_ref()
+                    .map_or(SourceChargeIdentity::Anonymous, |digest| {
+                        SourceChargeIdentity::PinnedArchive {
+                            digest,
+                            verification: !checksum.stores_bytes(),
+                        }
+                    }),
             );
         }
         result
@@ -34,11 +43,16 @@ fn charge_archive(
 }
 
 // The physical distdir attempt uses the same local-source census as file capture.
-pub(super) fn charge_distdir_capture(scope: &SourceServiceScope) -> Result<(), String> {
+pub(super) fn charge_distdir_capture(
+    scope: &SourceServiceScope,
+    #[cfg(all(test, target_os = "linux"))] checksum: ArchiveChecksum,
+) -> Result<(), String> {
     charge_archive(
         scope,
         #[cfg(all(test, target_os = "linux"))]
         SourceChargeDomain::ArchiveFile,
+        #[cfg(all(test, target_os = "linux"))]
+        checksum,
     )
     .map_err(|error| error.to_string())
 }
@@ -194,6 +208,8 @@ fn capture_one_with_checksum<C: Write>(
             scope,
             #[cfg(all(test, target_os = "linux"))]
             SourceChargeDomain::ArchiveFile,
+            #[cfg(all(test, target_os = "linux"))]
+            policy,
         )
         .map_err(|e| e.to_string())?;
         let capture = create().map_err(|_| "creating source capture failed")?;
@@ -216,7 +232,8 @@ fn capture_one_with_checksum<C: Write>(
         .expected()
         .and_then(|integrity| scope.offline_archive_path_for_test(original, &integrity))
     {
-        charge_archive(scope, SourceChargeDomain::ArchiveFile).map_err(|e| e.to_string())?;
+        charge_archive(scope, SourceChargeDomain::ArchiveFile, policy)
+            .map_err(|e| e.to_string())?;
         let capture = create().map_err(|_| "creating source capture failed")?;
         let capture = super::super::repository_archive_file::capture_path_with_checksum(
             path.as_path(),
@@ -235,6 +252,8 @@ fn capture_one_with_checksum<C: Write>(
         scope,
         #[cfg(all(test, target_os = "linux"))]
         SourceChargeDomain::ArchiveHttps,
+        #[cfg(all(test, target_os = "linux"))]
+        policy,
     )
     .map_err(|e| e.to_string())?;
     let mut capture = create().map_err(|_| "creating source capture failed")?;
@@ -246,6 +265,8 @@ fn capture_one_with_checksum<C: Write>(
                 scope,
                 #[cfg(all(test, target_os = "linux"))]
                 SourceChargeDomain::ArchiveRedirect,
+                #[cfg(all(test, target_os = "linux"))]
+                policy,
             )
             .map_err(|e| e.to_string())?;
         }
