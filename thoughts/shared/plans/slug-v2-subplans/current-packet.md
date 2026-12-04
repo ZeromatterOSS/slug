@@ -118,6 +118,8 @@ owner facts. Its incoming `serde_core` build-script owner contributes
 reuse, with 38 additional owners. Sharing exact action and toolchain contexts
 within each owner saves 922 facts at the same boundary. All 229 Analysis
 checks and three Core checks pass at O3. The 26.062 s replay stops at 132,059.
+Reusing the exact certified definition mapping removes 688 more facts.
+All 742 focused O3 checks pass. The 25.845 s replay stops at 131,371.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

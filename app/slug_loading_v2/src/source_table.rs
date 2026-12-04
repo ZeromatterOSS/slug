@@ -153,6 +153,23 @@ impl CertifiedSourceTable {
     pub(crate) fn mapping_inputs(&self) -> &[SharedPublicationInput] {
         self.table.publication.children()
     }
+    /// Match the allocation guarded by an already declared mapping body.
+    pub(crate) fn covers_mapping(
+        &self,
+        mapping: &mapping::Raw,
+        mut visit: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        for input in self.mapping_inputs() {
+            visit()?;
+            let body = input
+                .downcast_ref::<mapping::Body>()
+                .ok_or_else(|| "invalid source table mapping proof".to_owned())?;
+            if body.guards(mapping) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub(crate) fn declarations(&self) -> &[SharedPublicationInput] {
         &self.declarations
     }

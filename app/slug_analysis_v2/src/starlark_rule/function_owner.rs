@@ -264,12 +264,7 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
     let stable_shape = audit.intrinsic_shape();
     audit.row::<InputValidity>()?;
     audit.row::<AnalysisValue>()?; // enclosing joint tuple
-    implementation.visit_owner_intrinsic_metadata(&mut |charge| {
-        audit
-            .native
-            .charge_storage(charge)
-            .map_err(|e| e.to_string())
-    })?;
+    implementation.visit_owner_intrinsic_metadata(&mut audit.native)?;
     for input in implementation.owner_shared_inputs() {
         audit
             .native

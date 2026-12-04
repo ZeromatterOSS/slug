@@ -1,7 +1,7 @@
-//! Trusted classification of already-paid producer-only storage, never a refund.
+//! Admission for producer work and storage dropped before publication.
 use super::*;
 
-/// Byte-only admission for storage that drops before a publication is sealed.
+/// Admission for temporary work and storage before a publication is sealed.
 ///
 /// Trusted native producers may classify only reviewed temporary allocations.
 /// Original roots and native/source/owner/import payloads stay retained. The
@@ -20,6 +20,11 @@ impl PublishedValueArenaBuilder {
 }
 
 impl PublicationScratch<'_> {
+    /// Pay for an inspection of temporary construction state.
+    pub fn charge_visit(&mut self) -> Result<(), PublishedValueError> {
+        self.builder.charge_closure_visit()
+    }
+
     /// Pay and classify a wholly temporary construction allocation forecast.
     pub fn charge_bytes(&mut self, scratch: usize) -> Result<(), PublishedValueError> {
         self.charge_parts(0, scratch)

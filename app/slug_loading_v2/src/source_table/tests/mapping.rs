@@ -13,6 +13,33 @@ fn two_rows(foreign: bool) -> Rows {
     }
     Arc::from([first[0].clone(), second])
 }
+
+#[test]
+fn declared_mapping_cover_uses_exact_backing_and_pays_each_lookup() {
+    let raw = two_rows(true);
+    let table = certify(raw.clone(), &mut Budget::default());
+    let second = &raw[1].1.identity.repository_mapping;
+    let same_entries: mapping::Raw = second.to_vec().into();
+    assert_eq!(second, &same_entries);
+    let mut lookups = 0;
+    assert!(
+        table
+            .covers_mapping(second, || {
+                lookups += 1;
+                Ok(())
+            })
+            .unwrap()
+    );
+    assert_eq!(lookups, 2);
+    assert!(!table.covers_mapping(&same_entries, || Ok(())).unwrap());
+    assert_eq!(
+        table
+            .covers_mapping(second, || Err("lookup refused".to_owned()))
+            .unwrap_err(),
+        "lookup refused"
+    );
+}
+
 #[test]
 fn repeated_mapping_backing_is_one_leaf_but_each_ordered_row_keeps_its_declaration() {
     let alias = two_rows(false);

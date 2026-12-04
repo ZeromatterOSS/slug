@@ -22,7 +22,6 @@ pub(super) struct Audit {
 
 struct ContextBodies<T> {
     seen: SmallMap<usize, Arc<T>>,
-    work: usize,
     scratch: usize,
 }
 
@@ -30,7 +29,6 @@ impl<T> Default for ContextBodies<T> {
     fn default() -> Self {
         Self {
             seen: SmallMap::new(),
-            work: 0,
             scratch: 0,
         }
     }
@@ -50,16 +48,15 @@ impl<T> ContextBodies<T> {
         audit.charge_visit().map_err(|error| error.to_string())?;
         let key = Hashed::new(Arc::as_ptr(value) as usize);
         let mut charge = |work, bytes| -> Result<(), String> {
+            let mut scratch = audit.producer_scratch();
             for _ in 0..work {
-                audit.charge_visit().map_err(|error| error.to_string())?;
+                scratch.charge_visit().map_err(|error| error.to_string())?;
             }
             if bytes != 0 {
-                audit
-                    .producer_scratch()
+                scratch
                     .charge_bytes(bytes)
                     .map_err(|error| error.to_string())?;
             }
-            self.work += work;
             self.scratch += bytes;
             Ok(())
         };
@@ -85,7 +82,6 @@ impl<T> ContextBodies<T> {
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
         let mut shape = self.native.owner_draft_shape();
-        shape.visits -= self.actions.work + self.toolchains.work;
         shape.bytes -= self.actions.scratch + self.toolchains.scratch;
         shape
     }

@@ -1,8 +1,16 @@
 //! Borrow complete rule metadata before retaining its native equality snapshot.
+use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+
 use super::*;
 use crate::attrs::owner_metadata::*;
 use crate::subrule::SubruleAttributeDefault;
 use crate::subrule::SubruleIdentity;
+
+enum SourceAccounting {
+    Full,
+    Declared { covers_definition_mapping: bool },
+}
+
 fn subrule_identity(value: &SubruleIdentity, visit: &mut Visitor<'_>) -> Result<(), String> {
     row::<SubruleIdentity>(visit)?;
     label(&value.defining_label, visit)?;
@@ -27,16 +35,38 @@ impl StarlarkRuleImplementation {
         &self,
         visit: &mut dyn FnMut(slug_build_api_v2::DepsetStorageCharge) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.visit_metadata(visit, true)
+        self.visit_metadata(visit, SourceAccounting::Full)
     }
     #[doc(hidden)]
     pub fn visit_owner_intrinsic_metadata(
         &self,
-        visit: &mut dyn FnMut(slug_build_api_v2::DepsetStorageCharge) -> Result<(), String>,
+        audit: &mut PublishedValueArenaBuilder,
     ) -> Result<(), String> {
-        self.visit_metadata(visit, false)
+        let covers_definition_mapping = self.source_identities_by_filename.covers_mapping(
+            &self.definition_source.repository_mapping,
+            || {
+                audit
+                    .producer_scratch()
+                    .charge_visit()
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        self.visit_metadata(
+            &mut |charge| {
+                audit
+                    .charge_storage(charge)
+                    .map_err(|error| error.to_string())
+            },
+            SourceAccounting::Declared {
+                covers_definition_mapping,
+            },
+        )
     }
-    fn visit_metadata(&self, visit: &mut Visitor<'_>, full_table: bool) -> Result<(), String> {
+    fn visit_metadata(
+        &self,
+        visit: &mut Visitor<'_>,
+        accounting: SourceAccounting,
+    ) -> Result<(), String> {
         let Self {
             implementation: _,
             definition_source,
@@ -59,11 +89,23 @@ impl StarlarkRuleImplementation {
             output_to_genfiles: _,
         } = self;
         row::<Self>(visit)?;
-        source(definition_source, visit)?;
+        if matches!(
+            accounting,
+            SourceAccounting::Declared {
+                covers_definition_mapping: true
+            }
+        ) {
+            // The local prefix includes the definition's mapping handle. Its
+            // exact ordered entries are owned by the declared table body.
+            charge::source_prefix(definition_source, visit)?;
+        } else {
+            source(definition_source, visit)?;
+        }
         // Intrinsic owner metadata uses the same primary descriptor that
         // owner_shared_inputs declares. Transition aliases keep their own
         // local references and share that descriptor's audited body.
-        let declared = (!full_table).then_some(source_identities_by_filename);
+        let declared = matches!(accounting, SourceAccounting::Declared { .. })
+            .then_some(source_identities_by_filename);
         source_table(source_identities_by_filename, declared, visit)?;
         for value in &**dependencies {
             label(value, visit)?;

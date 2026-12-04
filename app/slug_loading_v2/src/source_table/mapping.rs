@@ -17,6 +17,10 @@ impl Body {
     pub(super) fn pointer(&self) -> usize {
         Arc::as_ptr(&self.raw) as *const () as usize
     }
+
+    pub(super) fn guards(&self, mapping: &Raw) -> bool {
+        Arc::ptr_eq(&self.raw, mapping)
+    }
 }
 impl ImmutablePublicationInput for Body {
     fn as_any(&self) -> &dyn std::any::Any {
