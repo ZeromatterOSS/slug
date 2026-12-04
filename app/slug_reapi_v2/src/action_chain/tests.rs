@@ -435,6 +435,25 @@ enum CasMutation {
     Corrupt,
 }
 
+fn mutate_completed_blob(digest: &ReapiDigest, mutation: CasMutation) {
+    // Require the exact completed payload in both stores before changing either.
+    for path in cas_fixture::completed_blob_paths(digest) {
+        match mutation {
+            CasMutation::Remove => std::fs::remove_file(path).unwrap(),
+            CasMutation::Corrupt => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut permissions = path.metadata().unwrap().permissions();
+                    permissions.set_mode(permissions.mode() | 0o200);
+                    std::fs::set_permissions(&path, permissions).unwrap();
+                }
+                std::fs::write(path, vec![b'!'; digest.size_bytes() as usize]).unwrap();
+            }
+        }
+    }
+}
+
 struct CheckedTransport {
     inner: ActionChainReapiTransport,
     mutation: Option<CasMutation>,
@@ -523,7 +542,10 @@ impl ActionChainTransport for CheckedTransport {
         staged: Self::Staged,
     ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
         self.assert_resource_zero();
-        let probe = self.inner.probe_action_cache(session, index, staged).await?;
+        let probe = self
+            .inner
+            .probe_action_cache(session, index, staged)
+            .await?;
         self.assert_resource_zero();
         if matches!(&probe, ActionChainCacheProbe::Miss(_))
             && let Some(path) = &self.change_source_after_cache_miss
@@ -546,23 +568,7 @@ impl ActionChainTransport for CheckedTransport {
         if index == 1 {
             if let Some(mutation) = self.mutation {
                 let digest = session.results[1].remote().unwrap().result.output_files()[0].digest();
-                // Check exact completed bodies in BOTH supervised stores before
-                // changing either. Filename generations are not content authority.
-                for path in cas_fixture::completed_blob_paths(digest) {
-                    match mutation {
-                        CasMutation::Remove => std::fs::remove_file(path).unwrap(),
-                        CasMutation::Corrupt => {
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let mut permissions = path.metadata().unwrap().permissions();
-                                permissions.set_mode(permissions.mode() | 0o200);
-                                std::fs::set_permissions(&path, permissions).unwrap();
-                            }
-                            std::fs::write(path, vec![b'!'; digest.size_bytes() as usize]).unwrap()
-                        }
-                    }
-                }
+                mutate_completed_blob(digest, mutation);
                 let requested = [digest.clone()].into_iter().collect();
                 match mutation {
                     CasMutation::Remove => {
@@ -627,7 +633,10 @@ fn nativelink_chain_refuses_readback_while_a_source_reader_is_held() {
     let mut transport = transport(None);
     transport.hold_source_reader = true;
     let error = workspace.run(&transport).unwrap_err().to_string();
-    assert!(error.contains("native source readers are not drained"), "{error}");
+    assert!(
+        error.contains("native source readers are not drained"),
+        "{error}"
+    );
     assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
     workspace.assert_no_outputs();
 }
@@ -718,6 +727,81 @@ fn nativelink_chain_cache_hit_does_not_restore_missing_execution_input() {
         let required = BTreeSet::from([action]);
         assert_eq!(cache.find_missing(&required).await.unwrap(), required);
     });
+    workspace.assert_no_outputs();
+}
+
+#[test]
+#[ignore = "requires supervised fresh verifying NativeLink and fixture CAS paths"]
+fn nativelink_chain_reexecutes_only_for_missing_cached_output_bytes() {
+    let endpoint = std::env::var("SLUG_V2_NATIVELINK_ENDPOINT").unwrap();
+    let config = RemoteConfig::from_args(&[&format!("--remote_executor={endpoint}")]).unwrap();
+    let native = ActionChainReapiTransport::new(config).unwrap();
+    let workspace = Workspace::new();
+    let output = ReapiDigest::of_bytes(b"aaaaaaaaa");
+    let run = |hits: [u64; 3]| {
+        let mut action = None;
+        drop(workspace.run(&native).unwrap().project(|accepted| {
+            let result = accepted.output();
+            assert_eq!(result.results().len(), hits.len());
+            for (step, hits) in result.results().iter().zip(hits) {
+                let evidence = &step.remote().unwrap().evidence;
+                assert_eq!(evidence.ac_hits, hits);
+                assert_eq!(evidence.ac_misses, 1 - hits);
+                assert_eq!(evidence.direct_local_actions, 0);
+            }
+            let selected = result.selected().unwrap().remote().unwrap();
+            assert_eq!(selected.result.output_files()[0].digest(), &output);
+            action = Some(selected.action_digest.clone());
+            TerminalOutput::new(0, String::new(), String::new())
+        }));
+        action.unwrap()
+    };
+    let action = run([0, 0, 0]);
+    mutate_completed_blob(&output, CasMutation::Remove);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let channel = tonic::transport::Endpoint::from_shared(tonic_endpoint(&endpoint).unwrap())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let cache = CacheClient::new(channel, String::new(), TransferPolicy::default()).unwrap();
+        // Retire both stale fixture-store indices. The exact AC record must
+        // still reference the missing bytes before the Build is attempted.
+        for _ in 0..2 {
+            assert!(cache.read_blob_verified(&output, |_| Ok(())).await.is_err());
+        }
+        let missing = BTreeSet::from([output.clone()]);
+        assert_eq!(cache.find_missing(&missing).await.unwrap(), missing);
+        let cached = cache
+            .get_action_result(&action, Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cached.output_files[0].digest.as_ref().unwrap(),
+            &crate::command::digest_to_proto(&output),
+        );
+    });
+
+    let source = workspace.root.join("input");
+    let before = std::fs::read(&source).unwrap();
+    let mut drift = transport(None);
+    drift.change_source_after_cache_miss = Some(source.clone());
+    let error = workspace.run(&drift).unwrap_err().to_string();
+    assert!(error.contains("changed before execution"), "{error}");
+    assert_eq!(drift.executions.load(Ordering::SeqCst), 2);
+    std::fs::write(source, before).unwrap();
+
+    assert_eq!(run([1, 1, 0]), action);
+    assert_eq!(run([1, 1, 1]), action);
+    mutate_completed_blob(&output, CasMutation::Corrupt);
+    let error = workspace.run(&native).unwrap_err().to_string();
+    assert!(error.contains("download digest mismatch:"), "{error}");
     workspace.assert_no_outputs();
 }
 

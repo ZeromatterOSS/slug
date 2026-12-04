@@ -49,6 +49,10 @@ impl Default for TransferPolicy {
 #[derive(Debug)]
 pub enum CacheError {
     Transport(tonic::Status),
+    MissingBlob {
+        digest: ReapiDigest,
+        message: String,
+    },
     Protocol(String),
     Sink(String),
     Source(String),
@@ -58,6 +62,7 @@ impl std::fmt::Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(error) => write!(f, "{error}"),
+            Self::MissingBlob { message, .. } => write!(f, "CAS status 5: {message}"),
             Self::Protocol(error) | Self::Sink(error) | Self::Source(error) => f.write_str(error),
         }
     }
@@ -287,9 +292,13 @@ impl CacheClient {
                     read_limit: 0,
                 })
                 .await
-                .map_err(CacheError::Transport)?
+                .map_err(|status| read_stream_error(digest, 0, status))?
                 .into_inner();
-            while let Some(response) = responses.message().await.map_err(CacheError::Transport)? {
+            while let Some(response) = responses
+                .message()
+                .await
+                .map_err(|status| read_stream_error(digest, size, status))?
+            {
                 check()?;
                 for chunk in response.data.chunks(self.policy.chunk_bytes) {
                     consume_chunk(chunk, digest, &mut size, &mut hasher, &mut sink)?;
@@ -314,6 +323,17 @@ impl CacheClient {
         } else {
             format!("{prefix}blobs/{digest}")
         }
+    }
+}
+
+fn read_stream_error(digest: &ReapiDigest, size: u64, status: tonic::Status) -> CacheError {
+    if size == 0 && status.code() == Code::NotFound {
+        CacheError::MissingBlob {
+            digest: digest.clone(),
+            message: status.message().to_owned(),
+        }
+    } else {
+        CacheError::Transport(status)
     }
 }
 
@@ -444,16 +464,26 @@ fn validate_read_response<'a>(
             "BatchReadBlobs returned a different digest or compressor".to_owned(),
         ));
     }
-    read_response_data(response)
+    read_response_data(expected, response)
 }
 
-fn read_response_data(
-    response: &proto::batch_read_blobs_response::Response,
-) -> Result<&[u8], CacheError> {
+fn read_response_data<'a>(
+    digest: &ReapiDigest,
+    response: &'a proto::batch_read_blobs_response::Response,
+) -> Result<&'a [u8], CacheError> {
     if response.compressor != 0 {
         return Err(CacheError::Protocol(
             "BatchReadBlobs returned a different digest or compressor".to_owned(),
         ));
+    }
+    if let Some(status) = &response.status
+        && status.code == Code::NotFound as i32
+        && response.data.is_empty()
+    {
+        return Err(CacheError::MissingBlob {
+            digest: digest.clone(),
+            message: status.message.clone(),
+        });
     }
     check_status(response.status.as_ref())?;
     Ok(&response.data)
@@ -668,7 +698,7 @@ mod tests {
             ..valid.clone()
         };
         assert!(validate_read_response(&expected, &batch(vec![wrong])).is_err());
-        let failed = proto::batch_read_blobs_response::Response {
+        let mut failed = proto::batch_read_blobs_response::Response {
             status: Some(proto::google::rpc::Status {
                 code: 5,
                 message: "missing".into(),
@@ -676,7 +706,32 @@ mod tests {
             }),
             ..valid
         };
-        assert!(validate_read_response(&expected, &batch(vec![failed])).is_err());
+        assert!(matches!(
+            validate_read_response(&expected, &batch(vec![failed.clone()])),
+            Err(CacheError::Protocol(_))
+        ));
+        failed.data.clear();
+        assert!(matches!(
+            validate_read_response(&expected, &batch(vec![failed])),
+            Err(CacheError::MissingBlob { digest, .. }) if digest == expected
+        ));
+    }
+
+    #[test]
+    fn bytestream_distinguishes_missing_blobs_from_interrupted_reads() {
+        let digest = ReapiDigest::of_bytes(b"data");
+        assert!(matches!(
+            read_stream_error(&digest, 0, tonic::Status::not_found("gone")),
+            CacheError::MissingBlob { digest: missing, .. } if missing == digest
+        ));
+        assert!(matches!(
+            read_stream_error(&digest, 1, tonic::Status::not_found("gone")),
+            CacheError::Transport(_)
+        ));
+        assert!(matches!(
+            read_stream_error(&digest, 0, tonic::Status::unavailable("offline")),
+            CacheError::Transport(_)
+        ));
     }
 
     #[tokio::test]

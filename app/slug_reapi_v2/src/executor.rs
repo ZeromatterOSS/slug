@@ -167,6 +167,10 @@ pub enum RemoteExecutionError {
     MissingBlobData {
         digest: ReapiDigest,
     },
+    MissingCasBlob {
+        digest: ReapiDigest,
+        message: String,
+    },
     OutputPath {
         path: String,
     },
@@ -194,6 +198,9 @@ impl std::fmt::Display for RemoteExecutionError {
                     f,
                     "REAPI CAS is missing input {digest}, but Slug has no bytes to upload"
                 )
+            }
+            Self::MissingCasBlob { digest, message } => {
+                write!(f, "REAPI CAS status 5: missing blob {digest}: {message}")
             }
             Self::OutputPath { path } => write!(f, "unsafe REAPI output path: {path}"),
             Self::OutputDigest {
@@ -344,7 +351,8 @@ pub(crate) async fn execute_staged(
     inline_output_files: Vec<String>,
     uploads: Vec<ReapiDigest>,
 ) -> Result<RemoteExecutionResult, RemoteExecutionError> {
-    let StagedExecution::Succeeded(result) = execute_staged_outputs(
+    // Keep the verification state out of the caller's source execution future.
+    let StagedExecution::Succeeded(result) = Box::pin(execute_staged_outputs(
         config,
         command,
         identity,
@@ -353,7 +361,7 @@ pub(crate) async fn execute_staged(
         inline_output_files,
         uploads,
         StagedOutputMode::RetainBytes,
-    )
+    ))
     .await?
     else {
         unreachable!("only requested builds accept completed action failures")
@@ -366,17 +374,17 @@ pub(crate) enum StagedExecution {
     Failed(CompletedActionFailure),
 }
 
-/// An explicitly probed result stays in the attempt's opaque staged action.
-/// Direct callers leave the lookup to the shared executor.
-pub(crate) enum InlineActionCache {
-    Deferred,
-    Hit(Box<proto::ActionResult>),
+/// A hit owns verified outputs. Orphaned output references require a fresh
+/// execution even when the executor has access to the same Action Cache.
+pub(crate) enum ActionCacheLookup {
+    Hit(Box<RemoteExecutionResult>),
     Miss,
+    Orphaned,
 }
 
 pub(crate) struct MetadataExecution {
     pub(crate) requested: bool,
-    pub(crate) action_cache: InlineActionCache,
+    pub(crate) action_cache: Option<ActionCacheLookup>,
 }
 
 enum StagedOutputMode {
@@ -418,28 +426,47 @@ async fn execute_staged_outputs(
     output_mode: StagedOutputMode,
 ) -> Result<StagedExecution, RemoteExecutionError> {
     let (retain_bytes, requested, action_cache) = match output_mode {
-        StagedOutputMode::RetainBytes => (true, false, InlineActionCache::Deferred),
+        StagedOutputMode::RetainBytes => (true, false, None),
         StagedOutputMode::Metadata(metadata) => (false, metadata.requested, metadata.action_cache),
     };
-    let ac_result = match action_cache {
-        InlineActionCache::Deferred => cache
-            .get_action_result(&identity.action_digest, inline_output_files.clone())
-            .await
-            .map_err(cache_error)?,
-        InlineActionCache::Hit(result) => Some(*result),
-        InlineActionCache::Miss => None,
-    };
-    let (result, cached_result) = match ac_result {
-        Some(cached) => (cached, true),
+    let lookup = match action_cache {
+        Some(lookup) => lookup,
         None => {
-            // AC miss: proceed to Execute.
-            let mut execution = proto::execution_client::ExecutionClient::new(channel);
-            let result =
-                execute_through_server(&mut execution, config, &identity, inline_output_files)
-                    .await?;
-            (result.0, result.1)
+            lookup_action_cache(
+                cache,
+                command,
+                identity,
+                inline_output_files.clone(),
+                retain_bytes,
+            )
+            .await?
         }
     };
+    let skip_cache_lookup = match lookup {
+        ActionCacheLookup::Hit(result) => {
+            let mut result = *result;
+            for blob in uploads {
+                result.evidence = result.evidence.record_upload(blob);
+            }
+            return Ok(StagedExecution::Succeeded(result));
+        }
+        ActionCacheLookup::Miss => false,
+        ActionCacheLookup::Orphaned => true,
+    };
+    let mut execution = proto::execution_client::ExecutionClient::new(channel);
+    let (result, cached_result) = execute_through_server(
+        &mut execution,
+        config,
+        identity,
+        inline_output_files,
+        skip_cache_lookup,
+    )
+    .await?;
+    if skip_cache_lookup && cached_result {
+        return Err(RemoteExecutionError::Protocol(
+            "Execute returned a cached result after a cache bypass".to_owned(),
+        ));
+    }
     if let Some(exit_code) = NonZeroI32::new(result.exit_code) {
         if requested {
             return requested_action_failure(result, exit_code, cached_result, cache)
@@ -452,9 +479,85 @@ async fn execute_staged_outputs(
             String::from_utf8_lossy(&result.stderr_raw)
         )));
     }
+    let verified = verify_action_outputs(cache, command, &result, retain_bytes).await?;
+    Ok(StagedExecution::Succeeded(verified.finish(
+        identity,
+        command,
+        cached_result,
+        uploads,
+    )))
+}
 
-    validate_result_shape(&result, &command)?;
-    let output_blobs = fetch_outputs(cache, &result, retain_bytes).await?;
+pub(crate) async fn lookup_action_cache(
+    cache: &CacheClient,
+    command: &ReapiCommand,
+    identity: &ReapiActionIdentity,
+    inline_output_files: Vec<String>,
+    retain_bytes: bool,
+) -> Result<ActionCacheLookup, RemoteExecutionError> {
+    let Some(result) = cache
+        .get_action_result(&identity.action_digest, inline_output_files)
+        .await
+        .map_err(cache_error)?
+    else {
+        return Ok(ActionCacheLookup::Miss);
+    };
+    if result.exit_code != 0 {
+        return Err(RemoteExecutionError::Protocol(
+            "cached REAPI ActionResult has a nonzero exit code".to_owned(),
+        ));
+    }
+    match verify_action_outputs(cache, command, &result, retain_bytes).await {
+        Ok(verified) => Ok(ActionCacheLookup::Hit(Box::new(verified.finish(
+            identity,
+            command,
+            true,
+            Vec::new(),
+        )))),
+        Err(RemoteExecutionError::MissingCasBlob { .. }) => Ok(ActionCacheLookup::Orphaned),
+        Err(error) => Err(error),
+    }
+}
+
+struct VerifiedActionOutputs {
+    result: ActionResult,
+    blobs: BTreeMap<String, Vec<u8>>,
+}
+
+impl VerifiedActionOutputs {
+    fn finish(
+        self,
+        identity: &ReapiActionIdentity,
+        command: &ReapiCommand,
+        cached_result: bool,
+        uploads: Vec<ReapiDigest>,
+    ) -> RemoteExecutionResult {
+        let mut evidence = ExecutionEvidence::reapi("nativelink").record_action();
+        evidence = if cached_result {
+            evidence.record_ac_hit()
+        } else {
+            evidence.record_ac_miss()
+        };
+        for blob in uploads {
+            evidence = evidence.record_upload(blob);
+        }
+        RemoteExecutionResult {
+            action_digest: identity.action_digest.clone(),
+            result: self.result,
+            output_blobs: self.blobs,
+            platform_properties: command.platform_properties.clone(),
+            evidence,
+        }
+    }
+}
+
+async fn verify_action_outputs(
+    cache: &CacheClient,
+    command: &ReapiCommand,
+    result: &proto::ActionResult,
+    retain_bytes: bool,
+) -> Result<VerifiedActionOutputs, RemoteExecutionError> {
+    validate_result_shape(result, command)?;
     let outputs = result
         .output_files
         .iter()
@@ -473,6 +576,7 @@ async fn execute_staged_outputs(
             ))
         })
         .collect::<Result<Vec<_>, RemoteExecutionError>>()?;
+    let blobs = fetch_outputs(cache, result, &outputs, retain_bytes).await?;
     let directories =
         crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
     let mut action_result = ActionResult::new(outputs).with_output_directories(directories);
@@ -482,22 +586,10 @@ async fn execute_staged_outputs(
     if let Some(digest) = result.stderr_digest.as_ref() {
         action_result = action_result.with_stderr_digest(digest_from_proto(digest)?);
     }
-    let mut evidence = ExecutionEvidence::reapi("nativelink").record_action();
-    evidence = if cached_result {
-        evidence.record_ac_hit()
-    } else {
-        evidence.record_ac_miss()
-    };
-    for blob in uploads {
-        evidence = evidence.record_upload(blob);
-    }
-    Ok(StagedExecution::Succeeded(RemoteExecutionResult {
-        action_digest: identity.action_digest.clone(),
+    Ok(VerifiedActionOutputs {
         result: action_result,
-        output_blobs,
-        platform_properties: command.platform_properties.clone(),
-        evidence,
-    }))
+        blobs,
+    })
 }
 
 async fn requested_action_failure(
@@ -598,11 +690,12 @@ async fn execute_through_server(
     config: &RemoteConfig,
     identity: &ReapiActionIdentity,
     inline_output_files: Vec<String>,
+    skip_cache_lookup: bool,
 ) -> Result<(proto::ActionResult, bool), RemoteExecutionError> {
     let mut operations = execution
         .execute(proto::ExecuteRequest {
             instance_name: config.instance_name.clone().unwrap_or_default(),
-            skip_cache_lookup: false,
+            skip_cache_lookup,
             action_digest: Some(digest_to_proto(&identity.action_digest)),
             inline_stdout: true,
             inline_stderr: true,
@@ -902,6 +995,9 @@ fn decode_execute_response(
 pub(crate) fn cache_error(error: CacheError) -> RemoteExecutionError {
     match error {
         CacheError::Transport(status) => RemoteExecutionError::Transport(status.to_string()),
+        CacheError::MissingBlob { digest, message } => {
+            RemoteExecutionError::MissingCasBlob { digest, message }
+        }
         other => RemoteExecutionError::Protocol(other.to_string()),
     }
 }
@@ -959,14 +1055,12 @@ pub(crate) fn validate_result_shape(
 async fn fetch_outputs(
     cache: &CacheClient,
     result: &proto::ActionResult,
+    outputs: &[GeneratedOutput],
     retain_bytes: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, RemoteExecutionError> {
     let mut output_blobs = BTreeMap::new();
-    for output in &result.output_files {
-        let wire_digest = output.digest.as_ref().ok_or_else(|| {
-            RemoteExecutionError::Protocol(format!("output {} has no digest", output.path))
-        })?;
-        let digest = digest_from_proto(wire_digest)?;
+    for (output, verified) in result.output_files.iter().zip(outputs) {
+        let digest = verified.digest();
         if !output.contents.is_empty() {
             digest.verify_bytes(&output.contents).map_err(|actual| {
                 RemoteExecutionError::OutputDigest {
@@ -979,14 +1073,14 @@ async fn fetch_outputs(
                 output_blobs.insert(output.path.clone(), output.contents.clone());
             } else {
                 cache
-                    .read_blob_verified(&digest, |_| Ok(()))
+                    .read_blob_verified(digest, |_| Ok(()))
                     .await
                     .map_err(cache_error)?;
             }
         } else {
             let mut scratch = Vec::new();
             cache
-                .read_blob_verified(&digest, |chunk| {
+                .read_blob_verified(digest, |chunk| {
                     if retain_bytes {
                         scratch.extend_from_slice(chunk);
                     }

@@ -226,7 +226,9 @@ lookup owns the exact bound identity and input descriptions for the current
 step. A hit verifies the declared result and its output CAS bytes. A miss
 stages missing inputs and verifies the complete input set after draining
 native readers on the original deadline. Core checks the source certificate
-again before Execute.
+again before Execute. A typed missing output blob, including a Tree descendant,
+uses the same miss path and sets `ExecuteRequest.skip_cache_lookup`. Digest
+mismatches fail verification. A recovered result counts as a miss.
 Final source certification gates publication. The shared Linux
 connector requests a prompt ACK when it must wait after receiving data. Tonic
 continues to own the connection, TLS and HTTP/2. See the

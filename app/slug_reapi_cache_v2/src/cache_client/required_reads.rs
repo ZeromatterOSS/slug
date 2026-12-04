@@ -503,7 +503,7 @@ fn verify_read_response(
     digest: &ReapiDigest,
     response: &proto::batch_read_blobs_response::Response,
 ) -> Result<(), CacheError> {
-    let bytes = read_response_data(response)?;
+    let bytes = read_response_data(digest, response)?;
     let mut size = 0;
     let mut hasher = Sha256::new();
     consume_chunk(bytes, digest, &mut size, &mut hasher, &mut |_| Ok(()))?;

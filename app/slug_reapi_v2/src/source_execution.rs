@@ -72,8 +72,10 @@ impl SourceActionTransport for SourceReapiTransport {
         args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     ) -> Result<Self::Staged, Self::Error> {
         let native_scope = inputs.clone();
+        // The transfer futures belong to this stage. Keep their state off the
+        // guarded command's stack while preserving cancellation by drop.
         native_scope
-            .run_while_active(async move {
+            .run_while_active(Box::pin(async move {
                 let plan = SourceSpawnReapiPlan::from_native(
                     inputs,
                     &self.config.default_exec_properties,
@@ -160,7 +162,7 @@ impl SourceActionTransport for SourceReapiTransport {
                     channel,
                     uploaded,
                 })
-            })
+            }))
             .await
             .map_err(|e| RemoteExecutionError::Protocol(e.to_string()))?
     }

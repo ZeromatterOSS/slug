@@ -80,12 +80,13 @@ producer's validated map. Mixed batches keep sorted conflict detection and
 first-owner retention. All 70 selected default-feature O3 Core checks pass.
 The installed O3 retained Build publishes the pinned Rust executable. Four
 remote misses become four hits on repeat with identical action cache records.
-Slug now probes the Action Cache before staging execution inputs. The Stage 7
-source checks and cached-output verification still gate publication. A native
-test observes a valid hit with its execution Action blob absent from CAS.
-The original readback deadline and recovery pass. The same-host retained
-repeat falls from 4.01–4.04 s to 3.06–3.11 s. First Build takes 6.02–6.18 s.
-Bazel 9.2 takes 2.84–3.04 s first and 45–49 ms on repeat. Each lane verifies
+Slug verifies cached outputs before staging execution inputs. A valid hit
+needs no execution Action blob in CAS. Missing cached output bytes trigger
+remote execution after source recertification. NativeLink proves scalar and
+Tree descendant recovery, corruption refusal, and the original readback
+deadline. The same-host retained repeat falls from 4.01–4.04 s to
+3.09–3.17 s. First Build takes 6.00–6.01 s in the current packet.
+Bazel 9.2 takes 2.90–2.91 s first and 46–47 ms on repeat. Each lane verifies
 the pinned executable and four cache records. The wall gate remains open.
 Current O3 first Build has 871 SHA-256 samples of 1,752 daemon CPU samples.
 CAS readback accounts for 471, rooted full-file reads 176, and the verified

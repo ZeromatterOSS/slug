@@ -19,11 +19,12 @@ use slug_reapi_cache_v2::CacheClient;
 use slug_reapi_cache_v2::CacheError;
 use slug_reapi_cache_v2::TransferPolicy;
 
-use crate::executor::InlineActionCache;
+use crate::executor::ActionCacheLookup;
 use crate::executor::MetadataExecution;
 use crate::executor::StagedExecution;
 use crate::executor::cache_error;
 use crate::executor::execute_staged_metadata;
+use crate::executor::lookup_action_cache;
 use crate::executor::tonic_endpoint;
 use crate::source_spawn::expand_spawn_command_line;
 use crate::source_spawn::spawn_command;
@@ -192,7 +193,7 @@ enum StagedPayload {
         command: ReapiCommand,
         identity: ReapiActionIdentity,
         uploaded: Vec<ReapiDigest>,
-        action_cache: InlineActionCache,
+        action_cache: Option<ActionCacheLookup>,
     },
     Local(ActionChainStepResult),
 }
@@ -222,7 +223,11 @@ struct LookupAction {
 }
 
 impl LookupAction {
-    fn finish(self, uploaded: Vec<ReapiDigest>, action_cache: InlineActionCache) -> StagedPayload {
+    fn finish(
+        self,
+        uploaded: Vec<ReapiDigest>,
+        action_cache: Option<ActionCacheLookup>,
+    ) -> StagedPayload {
         StagedPayload::Remote {
             command: self.bound.command,
             identity: self.identity,
@@ -490,7 +495,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 let mut staged = Self::prepare_step(session, index).await?;
                 if let StagedPayload::CacheLookup(action) = staged.payload {
                     let uploaded = Box::pin(Self::stage_input_cas(session, &action)).await?;
-                    staged.payload = action.finish(uploaded, InlineActionCache::Deferred);
+                    staged.payload = action.finish(uploaded, None);
                 }
                 Ok(staged)
             })
@@ -528,28 +533,28 @@ impl ActionChainTransport for ActionChainReapiTransport {
         native_scope
             .run_while_active(async move {
                 staged.validate(session, index)?;
-                let identity = match &staged.payload {
-                    StagedPayload::CacheLookup(action) => &action.identity,
+                let (command, identity) = match &staged.payload {
+                    StagedPayload::CacheLookup(action) => (&action.bound.command, &action.identity),
                     StagedPayload::Remote {
+                        command,
                         identity,
-                        action_cache: InlineActionCache::Deferred,
+                        action_cache: None,
                         ..
-                    } => identity,
+                    } => (command, identity),
                     StagedPayload::Remote { .. } => {
                         return Err(protocol("staged action cache was already probed"));
                     }
                     StagedPayload::Local(_) => return Ok(ActionChainCacheProbe::Deferred(staged)),
                 };
-                let result = session
-                    .cache
-                    .get_action_result(&identity.action_digest, Vec::new())
-                    .await
-                    .map_err(cache_error)?;
-                let hit = result.is_some();
-                let action_cache = match result {
-                    Some(result) => InlineActionCache::Hit(Box::new(result)),
-                    None => InlineActionCache::Miss,
-                };
+                let action_cache = Box::pin(lookup_action_cache(
+                    &session.cache,
+                    command,
+                    identity,
+                    Vec::new(),
+                    false,
+                ))
+                .await?;
+                let hit = matches!(&action_cache, ActionCacheLookup::Hit(_));
                 staged.payload = match staged.payload {
                     StagedPayload::CacheLookup(action) => {
                         let uploaded = if hit {
@@ -562,7 +567,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                             // of the upload or readback state.
                             Box::pin(Self::stage_input_cas(session, &action)).await?
                         };
-                        action.finish(uploaded, action_cache)
+                        action.finish(uploaded, Some(action_cache))
                     }
                     StagedPayload::Remote {
                         command,
@@ -573,7 +578,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         command,
                         identity,
                         uploaded,
-                        action_cache,
+                        action_cache: Some(action_cache),
                     },
                     StagedPayload::Local(_) => unreachable!("local stages have no cache probe"),
                 };

@@ -559,6 +559,11 @@ impl SourceActionTransport for PartialAndCorruptCas {
             let original_error =
                 original_result.expect_err("original incomplete-source read must actually fail");
             match original_error {
+                slug_reapi_cache_v2::CacheError::MissingBlob {
+                    digest: missing, ..
+                } => {
+                    assert_eq!(missing, digest);
+                }
                 slug_reapi_cache_v2::CacheError::Protocol(message) => {
                     let actual_cas_error = message
                         .strip_prefix("CAS status ")
@@ -603,15 +608,11 @@ impl SourceActionTransport for PartialAndCorruptCas {
                 .read_blob_verified(&digest, |_| Ok(()))
                 .await
                 .expect_err("retired incomplete source must actually be missing");
-            match missing {
-                slug_reapi_cache_v2::CacheError::Protocol(message) => {
-                    assert!(message.starts_with("CAS status 5:"), "{message}");
-                }
-                slug_reapi_cache_v2::CacheError::Transport(status) => {
-                    assert_eq!(status.code(), tonic::Code::NotFound, "{status}");
-                }
-                error => panic!("fresh read did not establish actual CAS missing: {error}"),
-            }
+            assert!(matches!(
+                missing,
+                slug_reapi_cache_v2::CacheError::MissingBlob { digest: returned, .. }
+                    if returned == digest
+            ));
             eprintln!("resource CAS fixture: after fresh typed missing read");
         })
         .await
@@ -853,11 +854,19 @@ fn nativelink_source_output_tree_cold_cache_restore_and_missing_descendant() {
             .await
             .unwrap();
     });
-    let error = workspace.run(&transport).unwrap_err().to_string();
-    assert!(
-        error.contains("NOT_FOUND") || error.contains("NotFound") || error.contains("not found"),
-        "{error}"
-    );
+    drop(workspace.run(&transport).unwrap().project(|accepted| {
+        let output = accepted.output();
+        assert_eq!(output.action_digest, last.action_digest);
+        assert_eq!(
+            output.result.output_directories(),
+            last.result.output_directories()
+        );
+        assert_eq!(output.output_blobs, last.output_blobs);
+        assert_eq!(output.evidence.ac_hits, 0);
+        assert_eq!(output.evidence.ac_misses, 1);
+        assert_eq!(output.evidence.direct_local_actions, 0);
+        TerminalOutput::new(0, String::new(), String::new())
+    }));
     assert!(!workspace.root.join("tree").exists());
     assert!(!workspace.root.join("a.out").exists());
 }
