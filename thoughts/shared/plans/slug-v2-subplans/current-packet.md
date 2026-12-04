@@ -90,15 +90,17 @@ again during its first rooted digest observation. The full read, history
 charge and receipt publication checks stay. O3 pairs save 302–330 ms on first
 Build. All 42 focused Core checks and eight protected native checks pass.
 
-The current O3 profile puts 2.889–2.902 s of repeat Build before REAPI and
-80–81 ms after. Across the two lanes, scope checks account for 47/821 and
-48/859 pre-REAPI user-mode cycle samples. LZ4 accounts for 112 and 100 samples.
+After seal digest reuse, two stock O3 lanes spent 2.749–2.753 s before REAPI
+and 2.808–2.811 s after for first Build. Repeat spent 2.815–2.825 s before
+REAPI and 79–81 ms after. Daemon `rchar` rose by about 9.1 GB before REAPI
+on both builds, with zero physical reads. Before digest reuse, scope checks
+accounted for 47/821 and 48/859 pre-REAPI samples. LZ4 took 112 and 100 samples.
 Decoder entry counts attribute 1.082–1.088 GB of repeat decoding to packed
 body comparisons and 4.4 KB to publication validation.
-Direct packed-block comparison passed exact checks. Retire the trial after
-paired repeat Build times increased by 3 and 57 ms.
-The live-scope fast path passed correctness checks. Retire it after paired
-repeat Build times shifted by +7 and −13 ms.
+The sealed digest drain passed 42 focused O3 Core and eight native checks.
+Retire it after first Builds slowed by 13 and 19 ms. Repeats saved 46 and 34 ms
+with the pinned output and four cache hits. Retired packed-block and scope
+trials shifted repeat Build by +3/+57 ms and +7/−13 ms respectively.
 Discarded framed payloads accounted for 58% of sampled read bytes before the
 Linux drain. The drain keeps the complete rooted stream, scope and EOF checks.
 Packed bodies share one payload allocation per four blocks under the 2 MiB
