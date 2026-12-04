@@ -37,6 +37,47 @@ pub(super) const ABORTED_INTERVAL: u64 = 1 << 7;
 pub(super) const SUPPRESSED_INTERVAL: u64 = 1 << 8;
 
 #[cfg(test)]
+pub(crate) fn decode_phase_profile(words: &[u64; WORDS]) -> serde_json::Value {
+    use serde_json::json;
+
+    // Existing scalar ABI V2: never decode phase/activity frames (words14..50).
+    if words[0] != MAGIC || words[1] != VERSION {
+        return json!({"valid_abi":false});
+    }
+    let names = [
+        "injection_revision",
+        "root_compute",
+        "legacy_need",
+        "idle_drain",
+    ];
+    let intervals = names
+        .iter()
+        .enumerate()
+        .map(|(category, name)| {
+            let base = INTERVAL_TOTALS + category * 3;
+            let status = (words[INTERVAL_STATUS] >> (category * INTERVAL_STATUS_STRIDE)) & 0xfff;
+            json!({
+                "kind":name,"closed_count":words[base],"wall_ns":words[base+1],
+                "process_cpu_ns":words[base+2],"status":status,
+                "missing_wall":status&1!=0,"missing_cpu":status&2!=0,
+                "reversed_wall":status&4!=0,"reversed_cpu":status&8!=0,
+                "count_overflow":status&16!=0,"wall_overflow":status&32!=0,
+                "cpu_overflow":status&64!=0,"aborted":status&128!=0,
+                "suppressed":status&256!=0,"unknown_status_bits":status&!0x1ff,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "valid_abi":true,"version":VERSION,"disabled":words[DISABLED],
+        "event_overflow":words[OVERFLOW],"sampled_event_dropped":words[DROPPED],
+        "unknown_interval_status_bits":words[INTERVAL_STATUS]>>(4 * INTERVAL_STATUS_STRIDE),"intervals":intervals,
+        "runtime_construction_measured":false,"cpu_includes_helpers":false,
+        "closed_count_includes_aborted":true,
+        "categories_are_exclusive":false,
+    })
+}
+
+#[cfg(test)]
 pub(crate) static CALLBACK_GATE: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(test)]

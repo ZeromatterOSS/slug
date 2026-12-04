@@ -154,23 +154,24 @@ fn fixed_mapping_counts_events_commits_frames_and_releases_last_arc() {
         25 * 7 * std::mem::size_of::<std::sync::atomic::AtomicU64>()
     );
     assert_eq!(family_bytes, 1400);
-    // The fixed collector exists only in this test artifact. Keep the original
-    // base/control layout checks separate from its explicit retained storage.
-    assert_eq!(std::mem::size_of_val(&*observer) - family_bytes, 8);
-    let arc_allocation = std::mem::size_of::<Observer>() + 2 * std::mem::size_of::<usize>();
-    assert_eq!(arc_allocation - family_bytes, 24);
+    let test_counter_bytes = observer.test_counter_bytes();
+    assert!(test_counter_bytes > family_bytes && test_counter_bytes <= 4096);
+    assert_eq!(std::mem::size_of_val(&*observer) - test_counter_bytes, 8);
+    let runtime_arc_bytes =
+        std::mem::size_of::<Observer>() + 2 * std::mem::size_of::<usize>() - test_counter_bytes;
+    assert_eq!(runtime_arc_bytes, 24);
     assert_eq!(std::mem::size_of::<Arc<Observer>>(), 8);
     assert_eq!(std::mem::size_of::<ProbeGuard>(), 8);
     assert_eq!(std::mem::size_of::<Option<Arc<Observer>>>(), 8);
     assert_eq!(std::mem::size_of::<PhaseGuard>(), 48);
     assert_eq!(std::mem::size_of::<DeferredPhase>(), 16);
-    let control = arc_allocation
+    let control = runtime_arc_bytes
         + std::mem::size_of::<ProbeGuard>()
         + 4 * std::mem::size_of::<Option<Arc<Observer>>>()
         + std::mem::size_of::<PhaseGuard>()
         + 3 * std::mem::size_of::<DeferredPhase>()
         + 64;
-    assert!(control - family_bytes <= 512);
+    assert!(control <= 512);
     assert!(BYTES + control <= 4096);
     #[allow(dead_code)]
     struct BeforePhaseGuard {

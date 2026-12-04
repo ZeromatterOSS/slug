@@ -46,6 +46,21 @@ impl Drop for StagedProbeReport<'_> {
     }
 }
 
+#[cfg(feature = "native-probe-observer")]
+struct GenuineWorkspaceProfile(crate::runtime::probe_observer::ProbeGuard);
+
+#[cfg(feature = "native-probe-observer")]
+impl Drop for GenuineWorkspaceProfile {
+    fn drop(&mut self) {
+        let observer = self.0.observer();
+        println!("PINNED_PHASE_PROFILE {}", observer.phase_profile());
+        println!(
+            "PINNED_WORKSPACE_PROFILE {}",
+            observer.workspace_progress_report()
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
 fn actual_slug_crates_executes_locked_query() {
@@ -60,7 +75,17 @@ fn actual_slug_selected_tool_views_renew_without_copying_the_tree() {
 
 fn pinned_first_checkpoint(attach_native: bool) {
     let workspace = std::env::current_dir().unwrap();
+    #[cfg(feature = "native-probe-observer")]
+    let profile = std::env::var_os("SLUG_GENUINE_QUERY_WORKSPACE_PROFILE").map(|_| {
+        GenuineWorkspaceProfile(
+            crate::runtime::probe_observer::ProbeGuard::install_for_test().unwrap(),
+        )
+    });
     let mut runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
+    #[cfg(feature = "native-probe-observer")]
+    if let Some(profile) = &profile {
+        runtime.attach_probe_observer(profile.0.observer());
+    }
     let policy = execute_probe::cargo_policy(
         &runtime,
         true,

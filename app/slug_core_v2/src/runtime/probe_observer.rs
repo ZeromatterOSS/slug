@@ -85,6 +85,35 @@ pub struct ProbeGuard {
 }
 
 impl ProbeGuard {
+    #[cfg(test)]
+    pub(crate) fn install_for_test() -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        use std::os::fd::FromRawFd;
+
+        let raw = unsafe {
+            libc::memfd_create(
+                c"slug-phase-profile".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), BYTES as libc::off_t) } != 0
+            || unsafe {
+                libc::fcntl(
+                    fd.as_raw_fd(),
+                    libc::F_ADD_SEALS,
+                    libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
+                )
+            } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Self::install_from_fd(fd)
+    }
+
     pub fn install_from_fd(fd: OwnedFd) -> io::Result<Self> {
         if ACTIVE.with(|active| active.borrow().is_some()) {
             return Err(io::Error::new(
@@ -96,9 +125,7 @@ impl ProbeGuard {
         let observer = Arc::new(Observer {
             mapping,
             #[cfg(test)]
-            family_counts: family_counts::FamilyCounts::default(),
-            #[cfg(test)]
-            workspace_progress: Default::default(),
+            test_counters: TestCounters::default(),
         });
         observer.words()[0].store(MAGIC, Ordering::Relaxed);
         observer.words()[1].store(VERSION, Ordering::Relaxed);
@@ -147,8 +174,13 @@ pub fn capture() -> Option<Arc<Observer>> {
 pub struct Observer {
     mapping: Mapping,
     #[cfg(test)]
+    test_counters: TestCounters,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestCounters {
     family_counts: family_counts::FamilyCounts,
-    #[cfg(test)]
     workspace_progress: std::sync::Mutex<workspace_progress::Totals>,
 }
 
@@ -331,7 +363,7 @@ impl Observer {
         #[cfg(test)]
         mapping::callback_test_hook(tag);
         #[cfg(test)]
-        self.family_counts.record(kind, tag);
+        self.test_counters.family_counts.record(kind, tag);
         let old = self.words()[COUNTERS + kind].fetch_add(1, Ordering::Relaxed);
         if old == u64::MAX {
             self.words()[OVERFLOW].fetch_or(1 << kind, Ordering::Relaxed);
@@ -361,10 +393,21 @@ impl Observer {
         self.words()
     }
 
+    #[cfg(test)]
+    pub(crate) fn phase_profile(&self) -> serde_json::Value {
+        let words = std::array::from_fn(|i| self.words()[i].load(Ordering::Acquire));
+        decode_phase_profile(&words)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_counter_bytes(&self) -> usize {
+        std::mem::size_of_val(&self.test_counters)
+    }
+
     /// Per-cell observations, not an atomic snapshot or callback-drain barrier.
     #[cfg(test)]
     pub(crate) fn family_counts_for_test(&self) -> family_counts::Snapshot {
-        self.family_counts.snapshot()
+        self.test_counters.family_counts.snapshot()
     }
 
     #[cfg(test)]
@@ -373,7 +416,7 @@ impl Observer {
         stage: workspace_progress::Stage,
     ) -> Option<workspace_progress::Span<'_>> {
         (self.words()[DISABLED].load(Ordering::Acquire) == 0)
-            .then(|| workspace_progress::Span::start(&self.workspace_progress, stage))
+            .then(|| workspace_progress::Span::start(&self.test_counters.workspace_progress, stage))
     }
 
     #[cfg(test)]
@@ -381,13 +424,15 @@ impl Observer {
         &self,
         stage: workspace_progress::Stage,
     ) -> Option<workspace_progress::Interval<'_>> {
-        (self.words()[DISABLED].load(Ordering::Acquire) == 0)
-            .then(|| workspace_progress::Interval::start(&self.workspace_progress, stage))
+        (self.words()[DISABLED].load(Ordering::Acquire) == 0).then(|| {
+            workspace_progress::Interval::start(&self.test_counters.workspace_progress, stage)
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn workspace_progress_report(&self) -> serde_json::Value {
-        self.workspace_progress
+        self.test_counters
+            .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
             .report()
@@ -395,7 +440,8 @@ impl Observer {
 
     #[cfg(test)]
     pub(crate) fn record_backing_refusal(&self, live: u64, requested: u64, limit: u64) {
-        self.workspace_progress
+        self.test_counters
+            .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
             .record_backing_refusal(live, requested, limit);
@@ -408,7 +454,8 @@ impl Observer {
         requested: usize,
         limit: usize,
     ) {
-        self.workspace_progress
+        self.test_counters
+            .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
             .record_retained_refusal(sampled_live, requested, limit);
@@ -416,7 +463,8 @@ impl Observer {
 
     #[cfg(test)]
     pub(crate) fn record_backing_inventory(&self, inventory: workspace_progress::BackingInventory) {
-        self.workspace_progress
+        self.test_counters
+            .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
             .record_backing_inventory(inventory);
@@ -424,7 +472,8 @@ impl Observer {
 
     #[cfg(test)]
     pub(crate) fn record_closed_archive_quota(&self, quota: (u64, u64), source: bool) {
-        self.workspace_progress
+        self.test_counters
+            .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
             .record_closed_archive_quota(quota, source);

@@ -1,9 +1,5 @@
 //! Fixed scalar diagnostics over the existing observer ABI, never graph facts.
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::fd::FromRawFd;
-use std::os::fd::OwnedFd;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -21,11 +17,15 @@ use crate::runtime::probe_observer::ProbeGuard;
 use crate::runtime::probe_observer::family_counts::EVENT_LABELS;
 use crate::runtime::probe_observer::family_counts::FAMILY_LABELS;
 use crate::runtime::probe_observer::family_counts::Snapshot;
+#[cfg(test)]
+use crate::runtime::probe_observer::mapping::decode_phase_profile;
 
 // The parent subtracts this reservation from its event trace allowance. The
 // combined frontier and cleanup report still has the same 512 KiB ceiling.
 pub(super) const REPORT_BYTES: usize = 16 * 1024;
+#[cfg(test)]
 const WORDS: usize = 64;
+#[cfg(test)]
 const MAGIC: u64 = u64::from_le_bytes(*b"SLGOBS01");
 
 pub(super) struct InstalledProfile {
@@ -44,28 +44,7 @@ impl InstalledProfile {
         let package_children_before = slug_loading_v2::repository_package_child_probe_snapshot();
         let module_toolchain_prefix_before =
             slug_loading_v2::module_toolchain_need_prefix_snapshot();
-        let raw = unsafe {
-            libc::memfd_create(
-                c"slug-rust-phase-profile".as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            )
-        };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), 512) } != 0
-            || unsafe {
-                libc::fcntl(
-                    fd.as_raw_fd(),
-                    libc::F_ADD_SEALS,
-                    libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
-                )
-            } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let guard = ProbeGuard::install_from_fd(fd)?;
+        let guard = ProbeGuard::install_for_test()?;
         runtime.attach_probe_observer(guard.observer());
         Ok(Self {
             guard,
@@ -81,9 +60,8 @@ impl InstalledProfile {
     pub(super) fn finish(self) -> (Value, Value) {
         let observer = self.guard.observer();
         drop(self.guard);
-        let words = std::array::from_fn(|i| observer.words_for_test()[i].load(Ordering::Acquire));
         let counts = observer.family_counts_for_test();
-        let mut profile = decode(&words);
+        let mut profile = observer.phase_profile();
         profile["scalar_counter_scope"] = scalar_counter_scope();
         profile["dice_family_counts"] = family_counts(counts);
         profile["observation_union_helpers"] =
@@ -307,44 +285,6 @@ fn family_counts(snapshot: Snapshot) -> Value {
     })
 }
 
-fn decode(words: &[u64; WORDS]) -> Value {
-    // Existing scalar ABI V2: never decode phase/activity frames (words14..50).
-    if words[0] != MAGIC || words[1] != 2 {
-        return json!({"valid_abi":false});
-    }
-    let names = [
-        "injection_revision",
-        "root_compute",
-        "legacy_need",
-        "idle_drain",
-    ];
-    let intervals = names
-        .iter()
-        .enumerate()
-        .map(|(category, name)| {
-            let base = 51 + category * 3;
-            let status = (words[63] >> (category * 12)) & 0xfff;
-            json!({
-                "kind":name,"closed_count":words[base],"wall_ns":words[base+1],
-                "process_cpu_ns":words[base+2],"status":status,
-                "missing_wall":status&1!=0,"missing_cpu":status&2!=0,
-                "reversed_wall":status&4!=0,"reversed_cpu":status&8!=0,
-                "count_overflow":status&16!=0,"wall_overflow":status&32!=0,
-                "cpu_overflow":status&64!=0,"aborted":status&128!=0,
-                "suppressed":status&256!=0,"unknown_status_bits":status&!0x1ff,
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({
-        "valid_abi":true,"version":2,"disabled":words[3],
-        "event_overflow":words[4],"sampled_event_dropped":words[5],
-        "unknown_interval_status_bits":words[63]>>48,"intervals":intervals,
-        "runtime_construction_measured":false,"cpu_includes_helpers":false,
-        "closed_count_includes_aborted":true,
-        "categories_are_exclusive":false,
-    })
-}
-
 #[derive(Default, Clone, Copy)]
 struct Bucket {
     count: u64,
@@ -433,7 +373,7 @@ fn phase_profile_scalar_v2_qualifiers_and_progress_pairing_are_bounded() {
     words[56] = 7;
     words[63] = (128 | 32 | 2) << 12;
     words[14..51].fill(u64::MAX);
-    let decoded = decode(&words);
+    let decoded = decode_phase_profile(&words);
     assert_eq!(decoded["intervals"][1]["closed_count"], 2);
     assert_eq!(decoded["intervals"][1]["wall_ns"], 23);
     assert_eq!(decoded["intervals"][1]["aborted"], true);
@@ -443,7 +383,7 @@ fn phase_profile_scalar_v2_qualifiers_and_progress_pairing_are_bounded() {
     assert_eq!(decoded["sampled_event_dropped"], 3);
     assert!(!decoded.to_string().contains(&u64::MAX.to_string()));
     words[1] = 3;
-    assert_eq!(decode(&words), json!({"valid_abi":false}));
+    assert_eq!(decode_phase_profile(&words), json!({"valid_abi":false}));
     let start = Instant::now();
     let mut timing = ProgressTiming::default();
     timing.begin_at(1, start);
@@ -505,7 +445,7 @@ fn phase_profile_family_report_is_static_and_bounded_at_maximum_counts() {
     let mut words = [u64::MAX; WORDS];
     words[0] = MAGIC;
     words[1] = 2;
-    let mut profile = decode(&words);
+    let mut profile = decode_phase_profile(&words);
     profile["scalar_counter_scope"] = scalar_counter_scope();
     profile["dice_family_counts"] = counts;
     profile["observation_union_helpers"] = union_counts(
