@@ -79,6 +79,13 @@ a frontier of four Archive operations. Those live slots prevent retirement.
 The local full-query harness reports under 7 KiB per run.
 All 27 O3 observer and staged-budget checks pass. Full configured closure
 remains open.
+A rejected O3 trial limited new reservations to the stage target with a
+one-reservation fallback for stalled roots. At 16 roots the stage still
+exhausted its Source attempts with 60 finalized roots, one bound root and
+one pending reservation. At one root, 64 handoffs reached the deadline
+after 77 Archive operations. All 29 focused checks and four protected
+replay tests passed. Trace the bound root's unresolved dependency before
+changing admission order.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.
