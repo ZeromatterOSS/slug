@@ -445,6 +445,26 @@ impl NormalizedAbsolutePath {
             return Err(PathNormalizationError { path });
         }
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+
+            let bytes = path.as_os_str().as_bytes();
+            // Components skips redundant separators and dots. Check the raw
+            // spelling before retaining the caller's buffer as canonical.
+            if bytes == b"/"
+                || bytes[1..]
+                    .split(|&byte| byte == b'/')
+                    .all(|part| !matches!(part, b"" | b"." | b".."))
+            {
+                // A boxed path discards any spare capacity from the caller.
+                let path = path.into_boxed_path().into_path_buf();
+                return Ok(Self {
+                    path: Arc::new(path),
+                });
+            }
+        }
+
         let mut normalized = PathBuf::new();
         let mut normal_component_count = 0usize;
         for component in path.components() {
@@ -510,7 +530,9 @@ mod repository_workspace_storage_tests {
 
     #[test]
     fn normalized_path_storage_counts_owner_and_actual_spare_capacity() {
-        let path = NormalizedAbsolutePath::new("/a/b/c").unwrap();
+        let mut owned = PathBuf::with_capacity(64);
+        owned.push(if cfg!(windows) { r"C:\a\b\c" } else { "/a/b/c" });
+        let path = NormalizedAbsolutePath::from_normalized_owned(owned);
         assert_eq!(
             path.retained_storage_bytes(),
             Some(
@@ -520,6 +542,45 @@ mod repository_workspace_storage_tests {
             )
         );
         assert!(path.path.capacity() > path.as_path().as_os_str().len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_unix_paths_keep_their_compact_input_buffers() {
+        use std::os::unix::ffi::OsStringExt;
+
+        for spelling in [b"/".as_slice(), b"/repo/.git/..leaf", b"/repo/\xff\\file"] {
+            let input = PathBuf::from(OsString::from_vec(spelling.to_vec()));
+            let buffer = input.as_os_str().as_encoded_bytes().as_ptr();
+            let path = NormalizedAbsolutePath::new(input).unwrap();
+            let retained = path.as_path().as_os_str().as_encoded_bytes();
+            assert_eq!(retained, spelling);
+            assert_eq!(retained.as_ptr(), buffer);
+            assert_eq!(path.retained_capacity_bytes(), spelling.len());
+        }
+
+        let mut oversized = PathBuf::with_capacity(4096);
+        oversized.push("/repo/file");
+        let path = NormalizedAbsolutePath::new(oversized).unwrap();
+        assert_eq!(path.as_path().as_os_str(), "/repo/file");
+        assert_eq!(path.retained_capacity_bytes(), "/repo/file".len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_path_aliases_still_publish_canonical_bytes() {
+        for (input, expected) in [
+            ("///", "/"),
+            ("//repo///file/", "/repo/file"),
+            ("/repo/./work/../file", "/repo/file"),
+            ("/../../repo/file", "/repo/file"),
+        ] {
+            let path = NormalizedAbsolutePath::new(input).unwrap();
+            assert_eq!(
+                path.as_path().as_os_str().as_encoded_bytes(),
+                expected.as_bytes()
+            );
+        }
     }
 }
 

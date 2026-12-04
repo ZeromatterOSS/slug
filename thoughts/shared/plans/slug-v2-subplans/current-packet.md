@@ -89,6 +89,10 @@ scratch file. A 199 Hz profile filters to 317 intervals totaling 7.65 s. Allocat
 leaves account for at least 15.3% of mixed samples, and `memcmp` and `memmove`
 account for 12.0%. XZ decode leads the whole command at 15.9%. All 33 focused
 O3 observer and scheduling checks pass.
+A recovered mixed-retry stack shows growth while rebuilding an absolute
+path. Canonical Unix paths now transfer compact input storage. O3 passes
+107 Workspace, 35 Core and five protected native checks. The pinned replay
+again reaches the deadline after 55 Archives, with 7.77 s of mixed retries.
 Covered path Needs reuse the leading sorted slice and file-read route. Growth
 keeps sorted order and first-row ownership. O3 passes 100 Workspace, 35 Core
 and five protected native checks. The 16-root replay again stops after 55

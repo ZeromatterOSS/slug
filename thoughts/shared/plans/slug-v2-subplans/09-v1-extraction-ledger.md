@@ -127,6 +127,9 @@ narrow work discriminator, separately from IP self samples and command/RSS gates
 The [shared-path receipt](wp1225-shared-path-order-acceptance-2026-11-09.json)
 records actual producer-returned path ownership, exact independent-owner/OS/
 Image controls, no layout or Hash/SHA change and protected native proof.
+Buck2 `AbsNormPath` raw-component validation guides Unix path construction.
+Canonical inputs transfer compact storage. Prepaid Image path transfers retain
+the owned buffer and account for its actual capacity.
 
 Homogeneous FileBytes discovery reuses the existing full-demand Arc union and
 Buck2-derived compact maps for a bounded attempt-local frontier. Sequential
