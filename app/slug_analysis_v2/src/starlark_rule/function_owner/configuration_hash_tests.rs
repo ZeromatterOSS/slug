@@ -155,10 +155,11 @@ fn configuration_bucket_flows_through_structural_and_native_function_owners() {
     let first_session = slug_loading_v2::function_owner::function_symbol_session(first.clone());
     let equal_session = slug_loading_v2::function_owner::function_symbol_session(equal.clone());
     let changed_session = slug_loading_v2::function_owner::function_symbol_session(changed.clone());
-    assert!(first_session.owner().equals(&**equal_session.owner()));
-    assert!(!first_session.owner().equals(&**changed_session.owner()));
+    let first_owner = first_session.owner().unwrap();
+    assert!(first_owner.equals(&**equal_session.owner().unwrap()));
+    assert!(!first_owner.equals(&**changed_session.owner().unwrap()));
     let mut adapter = Stream::default();
-    first_session.owner().hash_owner(&mut adapter);
+    first_owner.hash_owner(&mut adapter);
     assert_eq!(adapter.0, expected.0);
 
     let mut map =

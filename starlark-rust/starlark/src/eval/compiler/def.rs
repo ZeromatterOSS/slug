@@ -710,6 +710,9 @@ impl<'v> Freeze for Def<'v> {
     type Frozen = FrozenDef;
 
     fn freeze(self, freezer: &Freezer) -> FreezeResult<Self::Frozen> {
+        self.symbol
+            .admit_owner()
+            .map_err(|error| crate::values::FreezeError::new(error.to_string()))?;
         let parameters = self.parameters.freeze(freezer)?;
         let parameter_types = self.parameter_types.freeze(freezer)?;
         let return_type = self.return_type.freeze(freezer)?;
@@ -755,7 +758,7 @@ where
             .downcast_ref::<Def>()
             .map(|v| &v.symbol)
             .or_else(|| other.downcast_ref::<FrozenDef>().map(|v| &v.symbol));
-        Ok(other.is_some_and(|other| self.symbol.equals(other)))
+        other.map_or(Ok(false), |symbol| self.symbol.equals(symbol))
     }
 
     fn name_for_call_stack(&self, _me: Value<'v>) -> String {
@@ -806,8 +809,7 @@ where
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> crate::Result<()> {
-        self.symbol.write_hash(hasher);
-        Ok(())
+        self.symbol.write_hash(hasher)
     }
 }
 

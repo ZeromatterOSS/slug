@@ -51,6 +51,7 @@ use dupe::Dupe;
 pub use function_symbol::FunctionExportMode;
 pub use function_symbol::FunctionSymbolInspection;
 pub use function_symbol::FunctionSymbolOwner;
+pub use function_symbol::FunctionSymbolOwnerAdmission;
 pub use function_symbol::FunctionSymbolSession;
 pub use function_symbol::FunctionSymbolStateRef;
 pub use function_symbol::inspect_function_symbol;

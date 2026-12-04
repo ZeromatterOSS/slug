@@ -516,7 +516,7 @@ pub(crate) struct PreparedDependency {
     pub(crate) executable: Option<slug_build_api_v2::FilesToRunProvider>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Allocative)]
 pub(crate) struct PreparedConfiguredAttribute {
     pub(crate) owner: Option<Arc<SubruleIdentity>>,
     pub(crate) user_name: Option<CompactString>,
@@ -2220,19 +2220,8 @@ pub(crate) fn evaluate_loaded_rule(
             .action_context()
             .clone(),
     )?;
-    let (function_symbols, dependencies) = function_owner::prepare(
-        package,
-        implementation,
-        &key,
-        &workspace_status,
-        dependencies,
-        &resolved_attributes,
-        &configured_attributes,
-        &exec_groups,
-        &platform_cpu,
-        &runfiles_packages,
-        &cc_context,
-    )?;
+    function_owner::validate_callables(implementation)?;
+    let dependencies: Arc<[_]> = dependencies.into();
     let output_root = DerivedArtifactRoot::bin(
         key.configuration()
             .slug_configuration()
@@ -2372,7 +2361,7 @@ pub(crate) fn evaluate_loaded_rule(
         exec_groups: exec_groups.clone(),
     });
     let (
-        dependencies,
+        runtime_dependencies,
         executables,
         attribute_file,
         attribute_files,
@@ -2459,6 +2448,23 @@ pub(crate) fn evaluate_loaded_rule(
             })
             .collect::<Result<Vec<_>, String>>()?
     };
+    let original_heaps = starlark::values::FrozenHeap::new();
+    package.retain_bzl_heaps(&original_heaps);
+    let function_symbols = starlark::eval::FunctionSymbolSession::with_deferred_owner(Box::new(
+        function_owner::OwnerInputs {
+            implementation: implementation.clone(),
+            key: key.clone(),
+            workspace_status: workspace_status.clone(),
+            dependencies,
+            resolved_attributes: resolved_attributes.clone(),
+            configured_attributes,
+            exec_groups: exec_groups.clone(),
+            platform_cpu: platform_cpu.clone(),
+            runfiles_packages: runfiles_packages.clone(),
+            cc_context: cc_context.clone(),
+            original_heaps: original_heaps.into_ref(),
+        },
+    ));
     let returned = {
         let analysis_context = AnalysisEvaluationContext::new_with_coverage(
             implementation.direct_subrule_identities(),
@@ -2510,7 +2516,7 @@ pub(crate) fn evaluate_loaded_rule(
             output_root: output_root.clone(),
             target_label: key.label().clone(),
             package_path: package_path.to_owned(),
-            dependencies,
+            dependencies: runtime_dependencies,
             executables,
             attribute_file,
             attribute_files,

@@ -37,6 +37,20 @@ impl FunctionSymbolOwner for Owner {
 fn session(name: &'static str) -> FunctionSymbolSession {
     FunctionSymbolSession::new(Arc::new(Owner(name)))
 }
+
+#[derive(Debug, Allocative)]
+struct Admission {
+    name: Option<&'static str>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FunctionSymbolOwnerAdmission for Admission {
+    fn admit(self: Box<Self>) -> anyhow::Result<Arc<dyn FunctionSymbolOwner>> {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+        let name = self.name.ok_or_else(|| anyhow::anyhow!("owner quota"))?;
+        Ok(Arc::new(Owner(name)))
+    }
+}
 fn ast(source: &str) -> AstModule {
     AstModule::parse(
         "same_physical_path.bzl",
@@ -76,6 +90,76 @@ fn global_name(value: Value<'_>) -> String {
 }
 
 #[test]
+fn calling_a_local_function_retires_its_unused_owner_recipe() {
+    let source = "def invoke():\n    return (lambda: 7)()\n";
+    let original = run(source, "module", false, false);
+    let invoke = original.get("invoke").unwrap();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let module = Module::new();
+    let mut eval = Evaluator::new(&module);
+    eval.set_function_symbol_session(FunctionSymbolSession::with_deferred_owner(Box::new(
+        Admission {
+            name: None,
+            attempts: attempts.clone(),
+        },
+    )))
+    .unwrap();
+    let result = eval.eval_function(invoke.value(), &[], &[]).unwrap();
+    assert_eq!(result.unpack_i32(), Some(7));
+    drop(eval);
+    let _frozen = module.freeze().unwrap();
+    assert_eq!(attempts.load(Ordering::Relaxed), 0);
+    assert_eq!(Arc::strong_count(&attempts), 1);
+}
+
+#[test]
+fn matching_foreign_symbol_admits_the_same_identity_once() {
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let deferred = FunctionSymbolSession::with_deferred_owner(Box::new(Admission {
+        name: Some("configured"),
+        attempts: attempts.clone(),
+    }));
+    let local = deferred.next().unwrap();
+    assert!(!local.equals(&deferred.next().unwrap()).unwrap());
+    assert_eq!(attempts.load(Ordering::Relaxed), 0);
+    let eager = session("configured").next().unwrap();
+    assert!(local.equals(&eager).unwrap());
+    let mut local_hash = StarlarkHasher::new();
+    let mut eager_hash = StarlarkHasher::new();
+    local.write_hash(&mut local_hash).unwrap();
+    eager.write_hash(&mut eager_hash).unwrap();
+    assert_eq!(local_hash.finish(), eager_hash.finish());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn owner_refusal_stops_freezing_a_retained_local_function() {
+    let original = run(
+        "def invoke():\n    return lambda: 1\n",
+        "module",
+        false,
+        false,
+    );
+    let invoke = original.get("invoke").unwrap();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let module = Module::new();
+    let mut eval = Evaluator::new(&module);
+    eval.set_function_symbol_session(FunctionSymbolSession::with_deferred_owner(Box::new(
+        Admission {
+            name: None,
+            attempts: attempts.clone(),
+        },
+    )))
+    .unwrap();
+    let callback = eval.eval_function(invoke.value(), &[], &[]).unwrap();
+    module.set("callback", callback);
+    drop(eval);
+    let error = module.freeze().unwrap_err();
+    assert!(error.err_msg.contains("owner quota"));
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn actual_tokens_use_complete_owner_and_function_only_local_ordinals() {
     let source = "def factory():\n    def local():\n        return 7\n    return local\na = factory()\nb = factory()\n";
     let a = run(source, "owner-a", false, false);
@@ -102,11 +186,11 @@ fn actual_tokens_use_complete_owner_and_function_only_local_ordinals() {
     let y = second.next().unwrap();
     x.export(&first, "name").unwrap();
     y.export(&second, "name").unwrap();
-    assert!(x.equals(&y));
+    assert!(x.equals(&y).unwrap());
     let mut hx = StarlarkHasher::new();
     let mut hy = StarlarkHasher::new();
-    x.write_hash(&mut hx);
-    y.write_hash(&mut hy);
+    x.write_hash(&mut hx).unwrap();
+    y.write_hash(&mut hy).unwrap();
     assert_eq!(hx.finish(), hy.finish());
 
     // Two actual factory products exported successively to the same global
@@ -154,13 +238,15 @@ fn default_transient_sessions_are_distinct_and_explicit_continuation_keeps_count
         inspect_function_symbol(a)
             .unwrap()
             .owner()
-            .equals(&**eval_one.function_symbol_session().owner())
+            .unwrap()
+            .equals(&**eval_one.function_symbol_session().owner().unwrap())
     );
     assert!(
         !inspect_function_symbol(a)
             .unwrap()
             .owner()
-            .equals(&**eval_two.function_symbol_session().owner())
+            .unwrap()
+            .equals(&**eval_two.function_symbol_session().owner().unwrap())
     );
     let continuation = eval_one.function_symbol_session().dupe();
     eval_two.set_function_symbol_session(continuation).unwrap();

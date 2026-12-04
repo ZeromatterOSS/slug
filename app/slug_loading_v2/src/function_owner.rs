@@ -47,7 +47,14 @@ impl FunctionSymbolOwner for NativeFunctionOwner {
     }
 }
 pub fn function_symbol_session(owner: FunctionEvaluationOwner) -> FunctionSymbolSession {
-    FunctionSymbolSession::new(Arc::new(NativeFunctionOwner(owner)))
+    FunctionSymbolSession::new(admitted_function_symbol_owner(owner))
+}
+
+/// Adapt the certified native owner of a deferred function symbol.
+pub fn admitted_function_symbol_owner(
+    owner: FunctionEvaluationOwner,
+) -> Arc<dyn FunctionSymbolOwner> {
+    Arc::new(NativeFunctionOwner(owner))
 }
 /// Borrow the trusted host owner for quota forecasting before retaining a symbol.
 pub fn function_symbol_owner_ref(
@@ -58,6 +65,7 @@ pub fn function_symbol_owner_ref(
     };
     let owner = symbol
         .owner()
+        .map_err(starlark::Error::into_anyhow)?
         .as_any()
         .downcast_ref::<NativeFunctionOwner>()
         .ok_or_else(|| {

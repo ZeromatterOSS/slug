@@ -109,9 +109,11 @@ facts. Compound reuse selected larger arena closures. Static scalar packing
 left the same refusal. First-function admission reached the same limit when
 `rules_cc` created its private `temps` callback. The 26.056 s O3 trace
 finds three local functions with zero comparisons, hashes and survivors
-after freeze. The trace reaches provider sealing at 132,981 retained facts.
-Admit an owner when its identity is required by comparison, hashing or
-publication. Keep the complete owner audit at that boundary.
+after freeze. Configured rules admit the full owner when comparison, hashing
+or publication needs its identity. All 359 focused O3 checks pass. The
+25.949 s O3 replay clears the input audit. Provider region one reaches
+132,981 retained facts against 131,072, with 120,256 import facts and 12,725
+owner facts.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all

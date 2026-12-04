@@ -16,10 +16,10 @@ use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 use slug_build_api_v2::published_value::StructuralFunctionOwnerPart;
 use slug_loading_v2::package::StarlarkRuleImplementation;
-use starlark::eval::FunctionSymbolSession;
+use starlark::eval::FunctionSymbolOwner;
+use starlark::eval::FunctionSymbolOwnerAdmission;
 use starlark::eval::FunctionSymbolStateRef;
 use starlark::eval::inspect_function_symbol;
-use starlark::values::FrozenHeap;
 use starlark::values::FrozenHeapRef;
 
 use super::cc_context::CcContextProjection;
@@ -195,23 +195,72 @@ fn append_toolchain_values(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn prepare(
-    package: &LoadedPackage,
+fn implementation_callables(
     implementation: &StarlarkRuleImplementation,
-    key: &ConfiguredTargetKey,
-    workspace_status: &Arc<WorkspaceStatusArtifacts>,
-    dependencies: Vec<PreparedDependency>,
-    resolved_attributes: &[ResolvedRuleAttribute],
-    configured_attributes: &[PreparedConfiguredAttribute],
-    exec_groups: &ConfiguredExecGroupCollection,
-    platform_cpu: &str,
-    runfiles_packages: &RunfilesPackageDepset,
-    cc_context: &CcContextProjection,
-) -> Result<(FunctionSymbolSession, Arc<[PreparedDependency]>), String> {
+) -> impl Iterator<Item = Result<FrozenValue, String>> + '_ {
+    std::iter::once_with(|| {
+        implementation
+            .owner_rule_function()
+            .ok_or_else(|| "configured implementation requires an actual Starlark Def".to_owned())
+    })
+    .chain(implementation.owner_subrule_functions().map(|function| {
+        function.ok_or_else(|| "configured subrule requires an actual Starlark Def".to_owned())
+    }))
+}
+
+pub(super) fn validate_callables(
+    implementation: &StarlarkRuleImplementation,
+) -> Result<(), String> {
+    for callable in implementation_callables(implementation) {
+        slug_loading_v2::function_owner::function_symbol_owner_ref(callable?.to_value())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Temporary input guards for a local function creation sequence. The
+/// admitted owner is built only if a function needs a stable identity.
+#[derive(Debug, Allocative)]
+pub(super) struct OwnerInputs {
+    pub(super) implementation: StarlarkRuleImplementation,
+    pub(super) key: ConfiguredTargetKey,
+    pub(super) workspace_status: Arc<WorkspaceStatusArtifacts>,
+    pub(super) dependencies: Arc<[PreparedDependency]>,
+    pub(super) resolved_attributes: Arc<[ResolvedRuleAttribute]>,
+    pub(super) configured_attributes: Vec<PreparedConfiguredAttribute>,
+    pub(super) exec_groups: ConfiguredExecGroupCollection,
+    pub(super) platform_cpu: CompactString,
+    pub(super) runfiles_packages: RunfilesPackageDepset,
+    pub(super) cc_context: CcContextProjection,
+    #[allocative(skip)]
+    pub(super) original_heaps: FrozenHeapRef,
+}
+
+impl FunctionSymbolOwnerAdmission for OwnerInputs {
+    fn admit(self: Box<Self>) -> anyhow::Result<Arc<dyn FunctionSymbolOwner>> {
+        certify(*self)
+            .map(slug_loading_v2::function_owner::admitted_function_symbol_owner)
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
+    let OwnerInputs {
+        implementation,
+        key,
+        workspace_status,
+        dependencies,
+        resolved_attributes,
+        configured_attributes,
+        exec_groups,
+        platform_cpu,
+        runfiles_packages,
+        cc_context,
+        original_heaps,
+    } = inputs;
     let mut audit = Audit::default();
     audit.row::<StableKey>()?;
-    audit.key(key)?;
+    audit.key(&key)?;
     let stable_shape = audit.intrinsic_shape();
     audit.row::<InputValidity>()?;
     audit.row::<AnalysisValue>()?; // enclosing joint tuple
@@ -227,20 +276,16 @@ pub(super) fn prepare(
             .audit_shared_input_at_depth(input, 1)
             .map_err(|e| e.to_string())?;
     }
-    let rule_function = implementation
-        .owner_rule_function()
-        .ok_or("configured implementation requires an actual Starlark Def")?;
-    audit.callable(rule_function)?;
-    for value in implementation.owner_subrule_functions() {
-        audit.callable(value.ok_or("configured subrule requires an actual Starlark Def")?)?;
+    for callable in implementation_callables(&implementation) {
+        audit.callable(callable?)?;
     }
-    audit.dependency_inputs(&dependencies, configured_attributes, resolved_attributes)?;
-    audit.execution_inputs(exec_groups)?;
+    audit.dependency_inputs(&dependencies, &configured_attributes, &resolved_attributes)?;
+    audit.execution_inputs(&exec_groups)?;
     audit.configuration_inputs(
-        platform_cpu,
-        workspace_status,
-        runfiles_packages,
-        cc_context,
+        &platform_cpu,
+        &workspace_status,
+        &runfiles_packages,
+        &cc_context,
     )?;
 
     // The snapshots below own separate handle arrays. The declared prior
@@ -264,7 +309,6 @@ pub(super) fn prepare(
 
     // Everything below retains immutable data only after the complete borrowed
     // audit, including all imported publication closures, has succeeded.
-    let dependencies: Arc<[PreparedDependency]> = dependencies.into();
     let mut values = Vec::new();
     values.extend(
         configured_attributes
@@ -283,18 +327,13 @@ pub(super) fn prepare(
     if let Some(toolchain) = cc_context.owner_default_execution().toolchain() {
         append_toolchain_values(&mut values, toolchain);
     }
-    let mut callables = vec![witness(rule_function)?];
-    for value in implementation.owner_subrule_functions() {
-        callables.push(witness(
-            value.ok_or("configured subrule requires an actual Starlark Def")?,
-        )?);
-    }
-    let heaps = FrozenHeap::new();
-    package.retain_bzl_heaps(&heaps);
+    let callables = implementation_callables(&implementation)
+        .map(|function| witness(function?))
+        .collect::<Result<_, _>>()?;
     let validity = InputValidity {
-        implementation: implementation.clone(),
+        implementation,
         callables,
-        dependencies: dependencies.clone(),
+        dependencies,
         configured_attributes: configured_attributes
             .iter()
             .map(|attribute| ConfiguredAttributeMetadata {
@@ -312,11 +351,11 @@ pub(super) fn prepare(
                 value: attribute.value.clone(),
             })
             .collect(),
-        exec_groups: exec_groups.clone(),
-        platform_cpu: CompactString::from(platform_cpu),
-        workspace_status: workspace_status.clone(),
-        runfiles_packages: runfiles_packages.clone(),
-        cc_context: cc_context.clone(),
+        exec_groups,
+        platform_cpu,
+        workspace_status,
+        runfiles_packages,
+        cc_context,
         native_values: AnalysisValue::tuple(values),
         imports: audit.native.imports().to_vec(),
         retained_owners: audit.native.owners().to_vec(),
@@ -330,10 +369,10 @@ pub(super) fn prepare(
                 depth: full.depth,
             }
         },
-        _original_heaps: heaps.into_ref(),
+        _original_heaps: original_heaps,
     };
     drop(audit);
-    let owner = FunctionEvaluationOwner::new_configured_rule(
+    FunctionEvaluationOwner::new_configured_rule(
         Arc::new(StableKey {
             key: key.clone(),
             shape: stable_shape,
@@ -341,11 +380,7 @@ pub(super) fn prepare(
         Arc::new(validity),
         backings,
     )
-    .map_err(|e| format!("{e} (configured rule {})", key.label()))?;
-    Ok((
-        slug_loading_v2::function_owner::function_symbol_session(owner),
-        dependencies,
-    ))
+    .map_err(|e| format!("{e} (configured rule {})", key.label()))
 }
 
 #[cfg(test)]

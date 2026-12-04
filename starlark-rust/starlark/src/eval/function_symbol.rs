@@ -4,6 +4,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -33,6 +34,49 @@ pub trait FunctionSymbolOwner: Any + Debug + Send + Sync + Allocative {
     fn hash_owner(&self, state: &mut dyn Hasher);
 }
 
+/// Host recipe that admits the immutable owner of local functions on demand.
+/// Recipes own the data needed to audit the evaluation before a symbol is
+/// hashed, compared to a matching symbol from another session, or published.
+pub trait FunctionSymbolOwnerAdmission: Debug + Send + Sync + Allocative {
+    /// Admit and return the complete structural identity for the session.
+    fn admit(self: Box<Self>) -> anyhow::Result<Arc<dyn FunctionSymbolOwner>>;
+}
+
+#[derive(Debug, Allocative)]
+struct DeferredOwner {
+    recipe: Mutex<Option<Box<dyn FunctionSymbolOwnerAdmission>>>,
+    admitted: OnceLock<Result<Arc<dyn FunctionSymbolOwner>, String>>,
+}
+
+impl DeferredOwner {
+    fn owner(&self) -> crate::Result<&Arc<dyn FunctionSymbolOwner>> {
+        if self.admitted.get().is_none() {
+            let recipe = self.recipe.lock().expect("function admission lock").take();
+            if let Some(recipe) = recipe {
+                // Only taking the recipe requires the mutex. Owner auditing
+                // can traverse previously admitted functions.
+                let result = recipe.admit().map_err(|error| error.to_string());
+                self.admitted
+                    .set(result)
+                    .expect("only one invocation owns the function admission recipe");
+            }
+        }
+        match self.admitted.get() {
+            Some(Ok(owner)) => Ok(owner),
+            Some(Err(error)) => Err(crate::Error::new_other(anyhow::Error::msg(error.clone()))),
+            None => Err(crate::Error::new_other(anyhow::anyhow!(
+                "function symbol owner admission is already in progress"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Allocative)]
+enum SessionOwner {
+    Admitted(Arc<dyn FunctionSymbolOwner>),
+    Deferred(DeferredOwner),
+}
+
 #[derive(Debug, Allocative)]
 struct TransientOwner(Arc<()>);
 impl FunctionSymbolOwner for TransientOwner {
@@ -52,7 +96,7 @@ impl FunctionSymbolOwner for TransientOwner {
 
 #[derive(Debug, Allocative)]
 struct SessionData {
-    owner: Arc<dyn FunctionSymbolOwner>,
+    owner: SessionOwner,
     next: AtomicU64,
 }
 
@@ -63,6 +107,17 @@ pub struct FunctionSymbolSession(Arc<SessionData>);
 impl FunctionSymbolSession {
     /// Start a fresh function-only creation sequence for a certified owner.
     pub fn new(owner: Arc<dyn FunctionSymbolOwner>) -> Self {
+        Self::with_owner(SessionOwner::Admitted(owner))
+    }
+    /// Start a local sequence whose identity is admitted if it becomes
+    /// observable outside that sequence.
+    pub fn with_deferred_owner(owner: Box<dyn FunctionSymbolOwnerAdmission>) -> Self {
+        Self::with_owner(SessionOwner::Deferred(DeferredOwner {
+            recipe: Mutex::new(Some(owner)),
+            admitted: OnceLock::new(),
+        }))
+    }
+    fn with_owner(owner: SessionOwner) -> Self {
         Self(Arc::new(SessionData {
             owner,
             next: AtomicU64::new(0),
@@ -72,9 +127,18 @@ impl FunctionSymbolSession {
     pub fn transient() -> Self {
         Self::new(Arc::new(TransientOwner(Arc::new(()))))
     }
-    /// Borrow the shared evaluation owner.
-    pub fn owner(&self) -> &Arc<dyn FunctionSymbolOwner> {
-        &self.0.owner
+    /// Admit and borrow the shared evaluation owner.
+    pub fn owner(&self) -> crate::Result<&Arc<dyn FunctionSymbolOwner>> {
+        match &self.0.owner {
+            SessionOwner::Admitted(owner) => Ok(owner),
+            SessionOwner::Deferred(owner) => owner.owner(),
+        }
+    }
+    fn same_owner(&self, other: &Self) -> crate::Result<bool> {
+        if self.same_session(other) {
+            return Ok(true);
+        }
+        Ok(self.owner()?.equals(&**other.owner()?))
     }
     pub(crate) fn started(&self) -> bool {
         self.0.next.load(Ordering::Relaxed) != 0
@@ -91,7 +155,7 @@ impl FunctionSymbolSession {
                 crate::Error::new_other(anyhow::anyhow!("function symbol ordinal exhausted"))
             })?;
         Ok(FunctionSymbol(SymbolData {
-            owner: self.0.owner.dupe(),
+            session: self.dupe(),
             ordinal,
             exported: OnceLock::new(),
             local_hash_observed: AtomicBool::new(false),
@@ -144,7 +208,7 @@ impl crate::eval::Evaluator<'_, '_, '_> {
 
 #[derive(Debug, Allocative)]
 struct SymbolData {
-    owner: Arc<dyn FunctionSymbolOwner>,
+    session: FunctionSymbolSession,
     ordinal: u64,
     exported: OnceLock<Arc<str>>,
     local_hash_observed: AtomicBool,
@@ -153,16 +217,19 @@ struct SymbolData {
 #[derive(Debug, Allocative)]
 pub(crate) struct FunctionSymbol(SymbolData);
 impl FunctionSymbol {
-    pub(crate) fn equals(&self, other: &Self) -> bool {
-        self.0.owner.equals(&*other.0.owner)
-            && match (self.0.exported.get(), other.0.exported.get()) {
-                (Some(a), Some(b)) => a == b,
-                (None, None) => self.0.ordinal == other.0.ordinal,
-                _ => false,
-            }
+    pub(crate) fn equals(&self, other: &Self) -> crate::Result<bool> {
+        let same_name = match (self.0.exported.get(), other.0.exported.get()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.0.ordinal == other.0.ordinal,
+            _ => false,
+        };
+        if !same_name {
+            return Ok(false);
+        }
+        self.0.session.same_owner(&other.0.session)
     }
-    pub(crate) fn write_hash(&self, state: &mut StarlarkHasher) {
-        self.0.owner.hash_owner(state);
+    pub(crate) fn write_hash(&self, state: &mut StarlarkHasher) -> crate::Result<()> {
+        self.0.session.owner()?.hash_owner(state);
         match self.0.exported.get() {
             Some(name) => {
                 1u8.hash(state);
@@ -174,9 +241,13 @@ impl FunctionSymbol {
                 self.0.ordinal.hash(state);
             }
         }
+        Ok(())
+    }
+    pub(crate) fn admit_owner(&self) -> crate::Result<&dyn FunctionSymbolOwner> {
+        Ok(&**self.0.session.owner()?)
     }
     fn export(&self, session: &FunctionSymbolSession, name: &str) -> crate::Result<()> {
-        if !self.0.owner.equals(&**session.owner()) || self.0.exported.get().is_some() {
+        if self.0.exported.get().is_some() || !self.0.session.same_owner(session)? {
             return Ok(());
         }
         if self.0.local_hash_observed.load(Ordering::Relaxed) {
@@ -208,9 +279,9 @@ pub enum FunctionSymbolStateRef<'a> {
 #[derive(Clone, Copy)]
 pub struct FunctionSymbolInspection<'a>(&'a FunctionSymbol);
 impl<'a> FunctionSymbolInspection<'a> {
-    /// Borrow the actual creation owner.
-    pub fn owner(&self) -> &'a dyn FunctionSymbolOwner {
-        &*self.0.0.owner
+    /// Admit and borrow the actual creation owner.
+    pub fn owner(&self) -> crate::Result<&'a dyn FunctionSymbolOwner> {
+        self.0.admit_owner()
     }
     /// Borrow the current local ordinal or first export name.
     pub fn state(&self) -> FunctionSymbolStateRef<'a> {
@@ -228,7 +299,7 @@ impl<'a> FunctionSymbolInspection<'a> {
     }
     /// Whether this is the Engine-private, nonpublishable temporary owner domain.
     pub fn is_transient(&self) -> bool {
-        self.owner().as_any().is::<TransientOwner>()
+        matches!(&self.0.0.session.0.owner, SessionOwner::Admitted(owner) if owner.as_any().is::<TransientOwner>())
     }
     /// Whether hashing observed this function while its token was still local.
     pub fn local_hash_observed(&self) -> bool {
