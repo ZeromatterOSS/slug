@@ -8,6 +8,7 @@
  * licenses.
  */
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -408,9 +409,27 @@ pub(crate) struct StarlarkRunfilesSymlink {
     target_file: FrozenValue,
 }
 
+fn starlark_runfiles_symlink_path<'a>(
+    path: &'a str,
+    budget: Option<&ExecutionBudget>,
+) -> Result<Cow<'a, str>, ExecutionLimit> {
+    if path.is_ascii() {
+        return Ok(Cow::Borrowed(path));
+    }
+    let capacity = path.len() * 2;
+    if let Some(budget) = budget {
+        budget.charge_text_work(path.len())?;
+        budget.charge(1, capacity)?;
+    }
+    let mut widened = String::with_capacity(capacity);
+    widened.extend(path.bytes().map(char::from));
+    Ok(Cow::Owned(widened))
+}
+
 impl fmt::Display for StarlarkRunfilesSymlink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SymlinkEntry(path = {:?})", self.retained.path)
+        let path = self.path.to_value().unpack_str().unwrap();
+        write!(f, "SymlinkEntry(path = {path:?})")
     }
 }
 
@@ -1076,9 +1095,11 @@ impl<'a> AnalysisValueMaterializer<'a> {
             "SymlinkEntry",
             false,
             |leaf| {
+                let path = starlark_runfiles_symlink_path(&leaf.path, None)
+                    .expect("unbudgeted Starlark path projection");
                 heap.alloc(StarlarkRunfilesSymlink {
                     retained: leaf.clone(),
-                    path: heap.alloc_str(&leaf.path).to_frozen_value(),
+                    path: heap.alloc_str(&path).to_frozen_value(),
                     target_file: heap.alloc(AnalysisArtifactValue::new(leaf.artifact.clone())),
                 })
             },
@@ -1111,9 +1132,8 @@ impl<'a> AnalysisValueMaterializer<'a> {
                 )?,
             };
             let symlink = |leaf: &RunfilesSymlink| -> Result<FrozenValue, ExecutionLimit> {
-                let path = heap
-                    .alloc_budgeted_str(budget, &leaf.path)?
-                    .to_frozen_value();
+                let path = starlark_runfiles_symlink_path(&leaf.path, Some(budget))?;
+                let path = heap.alloc_budgeted_str(budget, &path)?.to_frozen_value();
                 let target_file =
                     AnalysisArtifactValue::alloc_frozen_budgeted(heap, budget, &leaf.artifact)?;
                 if let AnalysisArtifact::Source(label) = &leaf.artifact {

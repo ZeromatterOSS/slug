@@ -117,6 +117,7 @@ fn render_support(owner: &slug_analysis_v2::ConfiguredNodeResult) -> String {
             &mut text,
             ConfiguredRunfilesSupportActionView::from_configured_action(action).unwrap(),
             false,
+            None,
         )
         .unwrap();
     }
@@ -150,14 +151,17 @@ async fn runfiles_aquery_real_support_fields_and_scopes() {
     crate::runtime::file_write_aquery_text::append_file_write_contents(&mut expected, &bytes);
     expected.push_str("\n\n");
     let mut text = String::new();
-    crate::runtime::runfiles_support_aquery_text::append_runfiles_support(&mut text, mapping, true)
-        .unwrap();
+    crate::runtime::runfiles_support_aquery_text::append_runfiles_support(
+        &mut text, mapping, true, None,
+    )
+    .unwrap();
     assert!(text.ends_with(&expected), "{text}");
     assert_eq!(
         crate::runtime::runfiles_support_aquery_text::append_runfiles_support(
             &mut String::new(),
             support_action("SourceSymlinkManifest"),
             true,
+            None,
         ),
         Err("SourceSymlinkManifest aquery contents require prepared artifact paths".into())
     );

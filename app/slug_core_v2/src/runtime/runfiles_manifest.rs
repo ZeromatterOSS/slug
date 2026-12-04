@@ -11,8 +11,11 @@ use crate::runtime::ObservedSourceArtifactInput;
 use crate::runtime::SourceArtifactInput;
 use crate::runtime::repository_io::NativeSourceGenerations;
 
+#[path = "runfiles_manifest/aquery.rs"]
+mod aquery;
 #[path = "runfiles_manifest/paths.rs"]
 pub(super) mod paths;
+pub use aquery::PreparedAqueryText;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 struct RunfilesManifestPreparationKey {
@@ -24,7 +27,6 @@ struct RunfilesManifestPreparationKey {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 struct RunfilesManifestInputs {
     evaluation: Arc<Result<BuildCommandEvaluation, BuildCommandError>>,
-    workspace: NormalizedAbsolutePath,
     owner: usize,
     mapping_action: usize,
     sources: Arc<[Arc<ObservedSourceArtifactInput>]>,
@@ -54,29 +56,8 @@ impl RunfilesManifestInputs {
     }
 
     fn source_manifest_bytes(&self) -> Result<Vec<u8>, Arc<str>> {
-        let declared = paths::declared_outputs(self.evaluation().analyses())?;
-        let sources = self
-            .sources()
-            .map(|source| (source.label(), source))
-            .collect::<SmallMap<_, _>>();
-        self.support()
-            .layout()
-            .map_err(error)?
-            .source_manifest_bytes(|artifact| match artifact {
-                AnalysisArtifact::WorkspaceStatus(_) => {
-                    Err(error("workspace-status materialization is unsupported"))
-                }
-                AnalysisArtifact::Source(label) => {
-                    let source = sources.get(label).ok_or_else(|| {
-                        error("runfiles source is absent from prepared observations")
-                    })?;
-                    paths::absolute_string(source.requested_path().as_path())
-                }
-                AnalysisArtifact::Derived { .. } => {
-                    paths::generated_target(&self.workspace, &declared, artifact)
-                }
-            })
-            .map_err(error)
+        RunfilesManifestPaths::new(self.evaluation(), self.sources())?
+            .source_manifest_bytes(self.support())
     }
 
     fn repo_mapping_manifest_bytes(&self) -> Result<Vec<u8>, Arc<str>> {
@@ -84,6 +65,80 @@ impl RunfilesManifestInputs {
             .repo_mapping_manifest_bytes()
             .map_err(error)
     }
+}
+
+pub(in crate::runtime) struct RunfilesManifestPaths<'a> {
+    workspace: &'a NormalizedAbsolutePath,
+    declared: paths::DeclaredOutputs<'a>,
+    sources: SmallMap<&'a CanonicalLabel, &'a SourceArtifactInput>,
+}
+
+impl<'a> RunfilesManifestPaths<'a> {
+    fn new(
+        evaluation: &'a BuildCommandEvaluation,
+        sources: impl Iterator<Item = &'a SourceArtifactInput>,
+    ) -> Result<Self, Arc<str>> {
+        Ok(Self {
+            workspace: evaluation.workspace(),
+            declared: paths::declared_outputs(evaluation.analyses())?,
+            sources: sources.map(|source| (source.label(), source)).collect(),
+        })
+    }
+
+    pub(in crate::runtime) fn source_manifest_bytes(
+        &self,
+        support: &RunfilesSupport,
+    ) -> Result<Vec<u8>, Arc<str>> {
+        support
+            .layout()
+            .map_err(error)?
+            .source_manifest_bytes(|artifact| match artifact {
+                AnalysisArtifact::WorkspaceStatus(_) => {
+                    Err(error("workspace-status materialization is unsupported"))
+                }
+                AnalysisArtifact::Source(label) => {
+                    let source = self.sources.get(label).ok_or_else(|| {
+                        error("runfiles source is absent from prepared observations")
+                    })?;
+                    paths::absolute_string(source.requested_path().as_path())
+                }
+                AnalysisArtifact::Derived { .. } => {
+                    paths::generated_target(self.workspace, &self.declared, artifact)
+                }
+            })
+            .map_err(error)
+    }
+}
+
+fn runfiles_manifest_sources<'a>(
+    evaluation: &BuildCommandEvaluation,
+    supports: impl IntoIterator<Item = &'a RunfilesSupport>,
+) -> Result<SmallSet<AnalysisArtifact>, Arc<str>> {
+    let declared = paths::declared_outputs(evaluation.analyses())?;
+    let mut sources = SmallSet::new();
+    for support in supports {
+        let layout = support.layout().map_err(error)?;
+        // Check obscured targets and support manifests as well as printed
+        // artifacts. The tree is excluded by layout and checked separately.
+        for artifact in layout
+            .constituents()
+            .iter()
+            .chain(std::iter::once(&support.tree))
+        {
+            match artifact {
+                AnalysisArtifact::WorkspaceStatus(_) => {
+                    return Err(error("workspace-status materialization is unsupported"));
+                }
+                AnalysisArtifact::Source(_) => {
+                    sources.insert(artifact.clone());
+                }
+                AnalysisArtifact::Derived { .. } => {
+                    paths::generated_target(evaluation.workspace(), &declared, artifact)?;
+                }
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// Accepted manifest inputs with command-owned native repository lifetimes.
@@ -188,30 +243,7 @@ impl RunfilesManifestPreparationKey {
                 "selected owner has no matching runfiles source manifest action",
             ));
         }
-        let layout = support.layout().map_err(error)?;
-        let declared = paths::declared_outputs(build.analyses())?;
-        let mut artifacts = SmallSet::new();
-        // Constituents include obscured/overridden targets and support manifests.
-        // The tree itself is excluded by layout, but also needs exact ownership.
-        for artifact in layout
-            .constituents()
-            .iter()
-            .chain(std::iter::once(&support.tree))
-        {
-            match artifact {
-                AnalysisArtifact::WorkspaceStatus(_) => {
-                    return Err(error("workspace-status materialization is unsupported"));
-                }
-                AnalysisArtifact::Source(_) => {
-                    artifacts.insert(artifact.clone());
-                }
-                AnalysisArtifact::Derived { .. } => {
-                    paths::generated_target(&self.build.workspace, &declared, artifact)?;
-                }
-            }
-        }
-        drop(layout);
-        drop(declared);
+        let artifacts = runfiles_manifest_sources(build, [support.as_ref()])?;
         let sources = match observe_declared_sources(
             &self.build.workspace,
             &artifacts,
@@ -226,7 +258,6 @@ impl RunfilesManifestPreparationKey {
         let certificate = SourceCertificate::from_epoch(observations.dupe()).map_err(error)?;
         let prepared = Arc::new(RunfilesManifestInputs {
             evaluation,
-            workspace: self.build.workspace.dupe(),
             owner,
             mapping_action,
             sources: sources.into(),

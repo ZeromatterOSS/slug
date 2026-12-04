@@ -354,6 +354,23 @@ fn normalized_runfiles_path(path: &str) -> bool {
             .all(|component| !matches!(component, "" | "." | ".."))
 }
 
+fn native_runfiles_symlink_path(path: &str, name: &str) -> Result<CompactString, String> {
+    if path.is_ascii() {
+        return Ok(path.into());
+    }
+    // Bazel Starlark strings store UTF-8 bytes as ISO-8859-1 characters.
+    // Native runfiles paths use the filesystem's UTF-8 spelling.
+    let error = || format!("ctx.runfiles {name} path must be valid UTF-8");
+    let bytes = path
+        .chars()
+        .map(u8::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| error())?;
+    String::from_utf8(bytes)
+        .map(CompactString::from)
+        .map_err(|_| error())
+}
+
 fn runfiles_symlinks(
     value: Option<Value<'_>>,
     name: &str,
@@ -375,7 +392,10 @@ fn runfiles_symlinks(
                 }
                 let artifact = AnalysisArtifactValue::from_starlark(artifact)
                     .ok_or_else(|| format!("ctx.runfiles {name} values must be Files"))?;
-                Ok(RunfilesSymlink::new(path, artifact.artifact().clone()))
+                Ok(RunfilesSymlink::new(
+                    native_runfiles_symlink_path(path, name)?,
+                    artifact.artifact().clone(),
+                ))
             })
             .collect::<Result<Vec<_>, String>>()?;
         return Ok((direct, Vec::new()));

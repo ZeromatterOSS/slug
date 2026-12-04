@@ -11,6 +11,7 @@ use super::aquery_text::append_environment;
 use super::aquery_text::append_execution_info;
 use super::aquery_text::append_list;
 use super::aquery_text::escaped_unicode;
+use super::dice::RunfilesManifestPaths;
 use super::file_write_aquery_text::append_file_write_contents;
 use super::file_write_aquery_text::aquery_label;
 use super::symlink_aquery_text::progress_message;
@@ -19,16 +20,9 @@ pub(super) fn append_runfiles_support(
     output: &mut String,
     view: ConfiguredRunfilesSupportActionView<'_>,
     include_file_write_contents: bool,
+    manifest_paths: Option<&RunfilesManifestPaths<'_>>,
 ) -> Result<(), String> {
     let spec = view.spec();
-    if include_file_write_contents
-        && matches!(
-            spec,
-            RunfilesSupportActionSpec::SourceSymlinkManifest { .. }
-        )
-    {
-        return Err("SourceSymlinkManifest aquery contents require prepared artifact paths".into());
-    }
     let owner = view.owner();
     let configuration = owner
         .configuration()
@@ -136,10 +130,18 @@ pub(super) fn append_runfiles_support(
         | RunfilesSupportActionSpec::SourceSymlinkManifest { .. } => {
             output.push_str("  IsExecutable: false\n");
             if include_file_write_contents {
-                let contents = spec
-                    .repo_mapping_manifest_bytes()
-                    .map_err(|error| error.to_string())?;
-                append_file_write_contents(output, &contents);
+                let contents = match spec {
+                    RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
+                        manifest_paths
+                            .ok_or("SourceSymlinkManifest aquery contents require prepared artifact paths")?
+                            .source_manifest_bytes(support)
+                            .map_err(|error| error.to_string())?
+                    }
+                    _ => spec
+                        .repo_mapping_manifest_bytes()
+                        .map_err(|error| error.to_string())?,
+                };
+                append_manifest_contents(output, &contents);
                 output.push('\n');
             }
         }
@@ -147,4 +149,15 @@ pub(super) fn append_runfiles_support(
     }
     output.push('\n');
     Ok(())
+}
+
+fn append_manifest_contents(output: &mut String, contents: &[u8]) {
+    if contents.is_ascii() {
+        append_file_write_contents(output, contents);
+    } else {
+        // Bazel decodes the manifest stream as ISO-8859-1, then encodes
+        // the resulting internal string as UTF-8 before taking Base64.
+        let widened: String = contents.iter().copied().map(char::from).collect();
+        append_file_write_contents(output, widened.as_bytes());
+    }
 }

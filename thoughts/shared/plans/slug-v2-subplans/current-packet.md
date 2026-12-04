@@ -66,9 +66,12 @@ projections on both Slug CLI routes. Each retained action replay keeps its
 daemon, with byte-identical repeat and restoration within each tool. The
 default CLI refuses General execution at `local_config_cc`. Text aquery with
 `--include_file_write_contents` matches Bazel 9.2 for the three checksummed
-recursive writes, a Unicode executable write and a repo mapping manifest on
-both O3 Slug routes. All 90 selected O3 checks pass. SourceSymlinkManifest
-contents still require prepared artifact paths.
+recursive writes, a Unicode executable write, a repo mapping manifest and
+literal and deps source manifests on both O3 Slug routes. The source rows
+cover escaped Unicode aliases, rooted source paths and exact configured
+outputs. Retained source edits and restoration preserve the query text.
+All 111 selected O3 checks pass. Unresolved symlink targets still require
+artifact metadata.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

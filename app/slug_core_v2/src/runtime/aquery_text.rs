@@ -20,6 +20,8 @@ use slug_analysis_v2::ConfiguredSpawnActionView;
 use slug_analysis_v2::ConfiguredSymlinkActionView;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::RunfilesSupport;
+use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_query_v2::AqueryMnemonicFilter;
 use slug_query_v2::AqueryScope;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -29,6 +31,7 @@ use super::build_info_aquery_text::append_build_info;
 use super::cpp_compile_aquery_text::append_cpp_compile;
 use super::dice::BuildCommandEvaluation;
 use super::dice::ResolvedFileWriteSemanticView;
+use super::dice::RunfilesManifestPaths;
 use super::file_write_aquery_text::append_file_write;
 use super::file_write_aquery_text::aquery_label;
 use super::file_write_aquery_text::validate_file_write_query_context;
@@ -37,10 +40,40 @@ use super::solib_aquery_text::append_solib;
 use super::spawn_query_inputs::visit_declared_artifacts;
 use super::symlink_aquery_text::append_symlink;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct AqueryTextOptions<'a> {
     pub mnemonic_filter: Option<&'a AqueryMnemonicFilter>,
     pub include_file_write_contents: bool,
+}
+
+impl AqueryTextOptions<'_> {
+    fn selects_mnemonic(self, mnemonic: &str) -> bool {
+        self.mnemonic_filter
+            .is_none_or(|filter| filter.is_match(mnemonic))
+    }
+
+    pub(super) fn may_include_source_manifest(self) -> bool {
+        self.include_file_write_contents && self.selects_mnemonic("SourceSymlinkManifest")
+    }
+}
+
+pub(super) fn selected_source_manifests(
+    evaluation: &BuildCommandEvaluation,
+    scope: AqueryScope,
+) -> Result<Vec<&RunfilesSupport>, String> {
+    let mut selected = Vec::new();
+    visit_owners(evaluation, scope, |owner| {
+        selected.extend(owner.actions().iter().filter_map(|action| {
+            match action.runfiles_support_spec() {
+                Some(RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. }) => {
+                    Some(support.as_ref())
+                }
+                _ => None,
+            }
+        }));
+        Ok(())
+    })?;
+    Ok(selected)
 }
 
 /// Only final command text is owned beyond one action's projection scratch.
@@ -67,6 +100,7 @@ pub fn format_aquery_text_output_for_scope_with_context(
         scope,
         AqueryTextOptions::default(),
         args_context,
+        None,
     )
 }
 
@@ -96,20 +130,18 @@ pub fn format_aquery_text_output_for_scope_with_options(
         scope,
         options,
         &slug_build_api_v2::NoopArgsDirectoryContext,
+        None,
     )
 }
 
-fn render_aquery_text(
+pub(super) fn render_aquery_text(
     evaluation: &BuildCommandEvaluation,
     scope: AqueryScope,
     options: AqueryTextOptions<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
+    manifest_paths: Option<&RunfilesManifestPaths<'_>>,
 ) -> Result<String, String> {
-    let selected = |action: &&ConfiguredAction| {
-        options
-            .mnemonic_filter
-            .is_none_or(|filter| filter.is_match(text_mnemonic(action)))
-    };
+    let selected = |action: &&ConfiguredAction| options.selects_mnemonic(text_mnemonic(action));
     // Preserve the old FileWrite guard-before-render error priority across all
     // selected owners. This pass only constructs borrowed views.
     visit_owners(evaluation, scope, |owner| {
@@ -127,6 +159,7 @@ fn render_aquery_text(
             evaluation.workspace(),
             args_context,
             options.include_file_write_contents,
+            manifest_paths,
         )
     })?;
     if output.is_empty() && options.mnemonic_filter.is_none() {
@@ -145,10 +178,10 @@ fn text_mnemonic(action: &ConfiguredAction) -> &str {
     }
 }
 
-fn visit_owners(
-    evaluation: &BuildCommandEvaluation,
+fn visit_owners<'a>(
+    evaluation: &'a BuildCommandEvaluation,
     scope: AqueryScope,
-    mut visitor: impl FnMut(&ConfiguredNodeResult) -> Result<(), String>,
+    mut visitor: impl FnMut(&'a ConfiguredNodeResult) -> Result<(), String>,
 ) -> Result<(), String> {
     match scope {
         AqueryScope::Literal => visitor(evaluation.sole_requested_analysis()?),
@@ -193,6 +226,7 @@ fn append_actions<'a>(
     workspace: &NormalizedAbsolutePath,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     include_file_write_contents: bool,
+    manifest_paths: Option<&RunfilesManifestPaths<'_>>,
 ) -> Result<(), String> {
     for action in actions {
         if matches!(action.kind(), ActionKind::Write { .. }) {
@@ -211,6 +245,7 @@ fn append_actions<'a>(
                 output,
                 ConfiguredRunfilesSupportActionView::from_configured_action(action)?,
                 include_file_write_contents,
+                manifest_paths,
             )?;
         } else if action.solib_symlink_spec().is_some() {
             append_solib(

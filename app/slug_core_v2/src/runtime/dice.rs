@@ -3489,7 +3489,9 @@ pub use requested_artifacts::RequestedTargetArtifacts;
 
 #[path = "runfiles_manifest.rs"]
 mod runfiles_manifest;
+pub use runfiles_manifest::PreparedAqueryText;
 pub use runfiles_manifest::PreparedRunfilesManifests;
+pub(super) use runfiles_manifest::RunfilesManifestPaths;
 
 // Private native preparation bridge; execution consumers remain deferred.
 #[allow(dead_code)]
@@ -7686,23 +7688,31 @@ impl WorkspaceRuntime {
                 .accepted
         };
         if let Ok(evaluation) = accepted.terminal().as_ref().as_ref() {
-            for analysis in evaluation.analyses() {
-                let configuration = analysis
-                    .configured_target_key()
-                    .expect("production analysis only contains configured nodes")
-                    .configuration()
-                    .slug_configuration()
-                    .ok_or_else(|| {
-                        BuildCommandError::infrastructure(
-                            "production analysis returned an opaque configuration",
-                        )
-                    })?;
-                self.configured_output
-                    .claim(configuration)
-                    .map_err(BuildCommandError::infrastructure)?;
-            }
+            self.claim_configured_output_roots(evaluation)?;
         }
         Ok(accepted)
+    }
+
+    fn claim_configured_output_roots(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+    ) -> Result<(), BuildCommandError> {
+        for analysis in evaluation.analyses() {
+            let configuration = analysis
+                .configured_target_key()
+                .expect("production analysis only contains configured nodes")
+                .configuration()
+                .slug_configuration()
+                .ok_or_else(|| {
+                    BuildCommandError::infrastructure(
+                        "production analysis returned an opaque configuration",
+                    )
+                })?;
+            self.configured_output
+                .claim(configuration)
+                .map_err(BuildCommandError::infrastructure)?;
+        }
+        Ok(())
     }
 
     pub fn cquery_command_with_bzlmod_inputs(

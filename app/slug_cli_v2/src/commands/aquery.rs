@@ -15,7 +15,6 @@ use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::AqueryTextOptions;
 use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::TerminalOutput;
-use slug_core_v2::runtime::format_aquery_text_output_for_scope_with_options;
 use slug_server_v2::AqueryRequest as DaemonAqueryRequest;
 
 use super::RuntimeStartup;
@@ -83,8 +82,13 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             Ok(runtime) => runtime,
             Err(error) => return emit_error(2, &error, "one-shot"),
         };
-        runtime.build_command_with_repository_environment_and_distdirs(
-            std::slice::from_ref(&request.target),
+        runtime.prepare_aquery_text_with_repository_environment_and_distdirs(
+            &request.target,
+            request.scope,
+            AqueryTextOptions {
+                mnemonic_filter: request.mnemonic_filter.as_ref(),
+                include_file_write_contents: request.include_file_write_contents,
+            },
             request.bzlmod_policy,
             environment_policy,
             request.lockfile_mode,
@@ -102,22 +106,8 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         }
     };
     let published = accepted
-        .project(|terminal| match terminal.as_ref() {
-            Ok(evaluation) => {
-                match format_aquery_text_output_for_scope_with_options(
-                    evaluation,
-                    request.scope,
-                    AqueryTextOptions {
-                        mnemonic_filter: request.mnemonic_filter.as_ref(),
-                        include_file_write_contents: request.include_file_write_contents,
-                    },
-                ) {
-                    Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
-                    Err(error) => {
-                        TerminalOutput::new(2, String::new(), error_json(&error, "one-shot"))
-                    }
-                }
-            }
+        .project(|terminal| match terminal.render() {
+            Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
             Err(error) => {
                 let (_, exit_code) = error.terminal_error();
                 TerminalOutput::new(

@@ -1,11 +1,14 @@
 //! Native manifest preparation uses retained owners and observed source paths.
+use base64::Engine;
 use slug_analysis_v2::ConfiguredTargetKey;
 use slug_configuration_v2::CommandConfigurationOccurrence;
 use slug_configuration_v2::CommandConfigurationOverlay;
 use slug_configuration_v2::NativeCommandOption;
+use slug_query_v2::AqueryScope;
 use slug_workspace_v2::PathObservationOperation;
 
 use super::*;
+use crate::runtime::AqueryTextOptions;
 use crate::runtime::PreparedRunfilesManifests;
 
 type Prepared = AcceptedCommand<Arc<PreparedRunfilesManifests>>;
@@ -183,8 +186,56 @@ fn native_manifest_bytes_and_source_content_restore_without_effects() {
         bytes,
         expected_manifest(&workspace, &key, "data_a", "input")
     );
-    assert_eq!(a.sources().len(), 1);
     check_frontier(&workspace, a);
+    let defs = workspace.root.path().join("defs.bzl");
+    let source = fs::read_to_string(&defs).unwrap();
+    let original = "    return [DefaultInfo(files = depset([out]), executable = out, runfiles = ctx.runfiles(files = [backing] + ctx.attr.source[DefaultInfo].files.to_list()))]";
+    let with_alias = r#"    inputs = ctx.attr.source[DefaultInfo].files.to_list()
+    runfiles = ctx.runfiles(files = [backing] + inputs, root_symlinks = {"é with space": inputs[0]})
+    if runfiles.root_symlinks.to_list()[0].path != "é with space":
+        fail("runfiles symlink path changed at the Starlark boundary")
+    return [DefaultInfo(files = depset([out]), executable = out, runfiles = runfiles)]"#;
+    assert!(source.contains(original));
+    fs::write(&defs, source.replace(original, with_alias)).unwrap();
+    let aquery = workspace
+        .runtime
+        .prepare_aquery_text_with_repository_environment_and_distdirs(
+            &TargetPattern::parse("//:binary").unwrap(),
+            AqueryScope::Literal,
+            AqueryTextOptions {
+                include_file_write_contents: true,
+                ..Default::default()
+            },
+            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Update,
+            &[format!(
+                "file://{}/empty-registry",
+                workspace.root.path().display()
+            )],
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    let text = aquery.terminal_for_test().render().unwrap();
+    let alias = format!(
+        " é\\swith\\sspace {}/input\n",
+        workspace.root.path().display()
+    );
+    let bazel_contents: String = bytes
+        .iter()
+        .copied()
+        .chain(alias.bytes())
+        .map(char::from)
+        .collect();
+    let contents = base64::engine::general_purpose::STANDARD.encode(bazel_contents);
+    assert!(text.split("\n\n").any(|action| {
+        action.contains("  Mnemonic: SourceSymlinkManifest\n")
+            && action.ends_with(&format!("  FileWriteContents: [{contents}]"))
+    }));
+    fs::write(&defs, &source).unwrap();
+    assert_eq!(a.sources().len(), 1);
     check_no_effects(&workspace, a);
     let digest_a = a.sources().next().unwrap().digest();
     fs::write(workspace.root.path().join("input"), "bbb").unwrap();

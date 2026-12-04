@@ -895,8 +895,10 @@ impl Daemon {
             .push(repository_environment.clone());
         let accepted = match self
             .runtime
-            .build_command_with_repository_environment_and_distdirs(
-                &[target.clone()],
+            .prepare_aquery_text_with_repository_environment_and_distdirs(
+                target,
+                scope,
+                text_options,
                 command_policy,
                 environment_policy,
                 lockfile_mode,
@@ -912,21 +914,8 @@ impl Daemon {
             }
         };
         let published = accepted
-            .project(|terminal| match terminal.as_ref() {
-                Ok(evaluation) => {
-                    match slug_core_v2::runtime::format_aquery_text_output_for_scope_with_options(
-                        evaluation,
-                        scope,
-                        text_options,
-                    ) {
-                        Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
-                        Err(error) => TerminalOutput::new(
-                            2,
-                            String::new(),
-                            aquery_error_json(&error, invalidated),
-                        ),
-                    }
-                }
+            .project(|terminal| match terminal.render() {
+                Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
                 Err(error) => {
                     let (_, exit_code) = error.terminal_error();
                     TerminalOutput::new(

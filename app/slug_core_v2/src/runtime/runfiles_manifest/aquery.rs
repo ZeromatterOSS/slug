@@ -1,0 +1,251 @@
+use slug_query_v2::AqueryScope;
+
+use super::*;
+use crate::runtime::AqueryTextOptions;
+use crate::runtime::aquery_text::render_aquery_text;
+use crate::runtime::aquery_text::selected_source_manifests;
+
+#[derive(Clone)]
+struct AqueryManifestInputs {
+    sources: Arc<[Arc<ObservedSourceArtifactInput>]>,
+    observations: PathObservationEpoch,
+    certificate: SourceCertificate,
+    generations: NativeSourceGenerations,
+}
+
+impl AqueryManifestInputs {
+    fn sources(&self) -> impl Iterator<Item = &SourceArtifactInput> {
+        self.sources
+            .iter()
+            .map(|source| source.result().as_ref().unwrap())
+    }
+}
+
+/// The accepted action graph and the source paths observed for its selection.
+pub struct PreparedAqueryText<'a> {
+    evaluation: Arc<Result<BuildCommandEvaluation, BuildCommandError>>,
+    manifests: Option<AqueryManifestInputs>,
+    scope: AqueryScope,
+    options: AqueryTextOptions<'a>,
+}
+
+impl PreparedAqueryText<'_> {
+    pub fn render(&self) -> Result<String, BuildCommandError> {
+        let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
+        let paths = self
+            .manifests
+            .as_ref()
+            .map(|inputs| RunfilesManifestPaths::new(evaluation, inputs.sources()))
+            .transpose()
+            .map_err(BuildCommandError::infrastructure)?;
+        render_aquery_text(
+            evaluation,
+            self.scope,
+            self.options,
+            &slug_build_api_v2::NoopArgsDirectoryContext,
+            paths.as_ref(),
+        )
+        .map_err(BuildCommandError::infrastructure)
+    }
+}
+
+#[derive(Clone)]
+struct AqueryManifestRoot {
+    build: BuildCommandRootObservationKey,
+    scope: AqueryScope,
+}
+
+#[derive(Clone)]
+struct AqueryManifestTerminal {
+    build: ObservedBuildCommandRoot,
+    manifests: Option<AqueryManifestInputs>,
+}
+
+fn computation_error(error: impl fmt::Display) -> NativeDemandSessionError {
+    NativeDemandSessionError::Computation(anyhow::anyhow!("{error}"))
+}
+
+#[async_trait]
+impl NativeCommandRoot for AqueryManifestRoot {
+    type Terminal = AqueryManifestTerminal;
+
+    fn initializes_request_revision(&self) -> bool {
+        true
+    }
+
+    fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
+        terminal.manifests.as_ref().map_or_else(
+            || self.build.observations(&terminal.build),
+            |inputs| Some(&inputs.observations),
+        )
+    }
+
+    fn source_certificate<'a>(
+        &self,
+        terminal: &'a Self::Terminal,
+    ) -> Option<&'a SourceCertificate> {
+        terminal.manifests.as_ref().map_or_else(
+            || self.build.source_certificate(&terminal.build),
+            |inputs| Some(&inputs.certificate),
+        )
+    }
+
+    fn observed_selection_association(&self) -> ObservedSelectionAssociation {
+        // Observed analysis can select registered repositories even without
+        // source manifests. Check its observations against the full selection.
+        ObservedSelectionAssociation::SelectedDependencySuperset
+    }
+
+    fn terminal_demand_association(&self, terminal: &Self::Terminal) -> TerminalDemandAssociation {
+        self.build.terminal_demand_association(&terminal.build)
+    }
+
+    fn event_reconciliation_policy(&self, terminal: &Self::Terminal) -> EventReconciliationPolicy {
+        if terminal.manifests.is_some() {
+            EventReconciliationPolicy::SourceCertifiedCurrentClosure
+        } else {
+            self.build.event_reconciliation_policy(&terminal.build)
+        }
+    }
+
+    fn allows_unavailable_terminal_roots(&self, terminal: &Self::Terminal) -> bool {
+        self.build
+            .allows_unavailable_terminal_roots(&terminal.build)
+            || self.build.0.initializes_request_revision()
+                && matches!(terminal.build.result.as_ref(), Err(error) if error.is_analysis_error())
+    }
+
+    fn complete<'a>(
+        &'a self,
+        terminal: &'a mut Self::Terminal,
+        context: NativeCommandCompletionContext<'a, '_>,
+    ) -> impl std::future::Future<Output = Result<(), NativeDemandSessionError>> + 'a {
+        async move {
+            if let Some(inputs) = &mut terminal.manifests {
+                inputs.generations = context.retain_source_generations(inputs.sources())?;
+            }
+            Ok(())
+        }
+    }
+
+    async fn compute(
+        &self,
+        tx: &mut dice::DiceTransaction,
+    ) -> Result<PreparationOutcome<Self::Terminal>, NativeDemandSessionError> {
+        let build = match NativeCommandRoot::compute(&self.build, tx).await? {
+            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
+            PreparationOutcome::Complete(build) => build,
+        };
+        let mut terminal = AqueryManifestTerminal {
+            build,
+            manifests: None,
+        };
+        let Ok(evaluation) = terminal.build.result.as_ref() else {
+            return Ok(PreparationOutcome::Complete(terminal));
+        };
+        let supports =
+            selected_source_manifests(evaluation, self.scope).map_err(computation_error)?;
+        if supports.is_empty() {
+            return Ok(PreparationOutcome::Complete(terminal));
+        }
+        let artifacts =
+            runfiles_manifest_sources(evaluation, supports).map_err(computation_error)?;
+        let mut observations = checked_build_frontier(
+            Some(terminal.build.observations()),
+            terminal.build.source_certificate(),
+        )
+        .map_err(computation_error)?;
+        let sources = match observe_declared_sources(
+            evaluation.workspace(),
+            &artifacts,
+            &mut observations,
+            tx,
+        )
+        .await
+        .map_err(computation_error)?
+        {
+            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
+            PreparationOutcome::Complete(sources) => sources,
+        };
+        let certificate =
+            SourceCertificate::from_epoch(observations.dupe()).map_err(computation_error)?;
+        terminal.manifests = Some(AqueryManifestInputs {
+            sources: sources.into(),
+            observations,
+            certificate,
+            generations: NativeSourceGenerations::default(),
+        });
+        Ok(PreparationOutcome::Complete(terminal))
+    }
+}
+
+impl WorkspaceRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_aquery_text_with_repository_environment_and_distdirs<'a>(
+        &self,
+        target: &TargetPattern,
+        scope: AqueryScope,
+        options: AqueryTextOptions<'a>,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+    ) -> Result<AcceptedCommand<PreparedAqueryText<'a>>, BuildCommandError> {
+        let targets = std::slice::from_ref(target);
+        if !options.may_include_source_manifest() {
+            return self
+                .build_command_with_repository_environment_and_distdirs(
+                    targets,
+                    command_policy,
+                    environment_policy,
+                    lockfile_mode,
+                    registry_urls,
+                    repository_environment,
+                    configuration_overlay,
+                    archive_distdirs,
+                )
+                .map(|accepted| {
+                    accepted.map_terminal(|evaluation| PreparedAqueryText {
+                        evaluation,
+                        manifests: None,
+                        scope,
+                        options,
+                    })
+                });
+        }
+        let (build, request) = self.prepare_build_request(
+            targets,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+        )?;
+        let request = NativeDemandRequestInputBundle {
+            archive_distdirs,
+            ..request
+        };
+        let build = BuildCommandRootObservationKey::for_source_staging(build).ok_or_else(|| {
+            BuildCommandError::infrastructure(
+                "aquery manifest preparation requires an observed build root",
+            )
+        })?;
+        let accepted = self
+            .drive_command(request, AqueryManifestRoot { build, scope })
+            .map_err(BuildCommandError::infrastructure)?
+            .accepted;
+        if let Ok(evaluation) = accepted.terminal().build.result.as_ref() {
+            self.claim_configured_output_roots(evaluation)?;
+        }
+        Ok(accepted.map_terminal(|terminal| PreparedAqueryText {
+            evaluation: terminal.build.result,
+            manifests: terminal.manifests,
+            scope,
+            options,
+        }))
+    }
+}
