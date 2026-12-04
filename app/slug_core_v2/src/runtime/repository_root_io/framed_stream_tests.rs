@@ -97,6 +97,73 @@ fn contents_and_required_digest_streams_preserve_all_facts_before_zero_sha_gate(
 }
 
 #[test]
+fn kernel_drain_checks_full_length_cancellation_and_the_current_named_frame() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("data");
+    let relative = Path::new("data");
+    let body = vec![0x6b; 2 * FILE_READ_BUFFER_BYTES + 13];
+    fs::write(&path, &body).unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let before = io.lstat(relative).unwrap();
+    assert_eq!(
+        io.try_drain_framed_file(relative, &before, &|| true)
+            .unwrap(),
+        None
+    );
+    let sink = RootedReadDrain::open().unwrap();
+    let io = io.with_read_drain(&sink);
+    let work = read_work_for_test::begin();
+    assert_eq!(
+        io.try_drain_framed_file(relative, &before, &|| true)
+            .unwrap(),
+        Some(())
+    );
+    let counts = work.snapshot();
+    assert_eq!(counts.contents_payload, body.len() as u64);
+    assert_eq!(counts.contents_sha, 0);
+    drop(work);
+
+    for change in ["replace", "truncate", "grow", "cancel"] {
+        fs::write(&path, &body).unwrap();
+        let before = io.lstat(relative).unwrap();
+        let checks = Cell::new(0);
+        let active = || {
+            checks.set(checks.get() + 1);
+            if checks.get() != 3 {
+                return true;
+            }
+            match change {
+                "replace" => {
+                    fs::rename(&path, fixture.path().join("old")).unwrap();
+                    fs::write(&path, &body).unwrap();
+                }
+                "truncate" => OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(1)
+                    .unwrap(),
+                "grow" => OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(body.len() as u64 + 1)
+                    .unwrap(),
+                "cancel" => return false,
+                _ => unreachable!(),
+            }
+            true
+        };
+        assert!(
+            io.try_drain_framed_file(relative, &before, &active)
+                .is_err(),
+            "{change}"
+        );
+    }
+}
+
+#[test]
 fn contents_stream_refuses_name_replacement_truncation_and_growth() {
     for change in ["replace", "truncate", "grow"] {
         let fixture = tempfile::tempdir().unwrap();

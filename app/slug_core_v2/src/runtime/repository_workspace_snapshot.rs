@@ -19,6 +19,7 @@ use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::progress::command::ArchiveWriteOrigin;
 use super::*;
+use crate::runtime::repository_root_io::RootedReadDrain;
 
 #[path = "repository_workspace_snapshot/body_recovery.rs"]
 pub(super) mod body_recovery;
@@ -377,7 +378,20 @@ fn capture_builder<'prior>(
         0,
     )?;
     builder.check_writable_backing()?;
+    let drain = if write_proof.is_some() || accepted.is_some() {
+        builder
+            .resources
+            .reserve_optional(0, 1, 0)
+            .ok()
+            .and_then(|credit| RootedReadDrain::open().ok().map(|sink| (sink, credit)))
+    } else {
+        None
+    };
     let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
+    let io = match &drain {
+        Some((sink, _)) => io.with_read_drain(sink),
+        None => io,
+    };
     let captured = capture_at_with_sources(
         &io,
         &builder.reservation,

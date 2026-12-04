@@ -189,6 +189,10 @@ Without trusted write receipts the configured probe reached Archive record 5
 of the second Rust toolchain at the deadline. A verified replay trial hit four
 inputs and still timed out. [Layered write receipts][layered-write-receipts] use
 the paired mount authority and keep the full framed read of untouched bodies.
+When a trusted Archive receipt or write footprint permits discarding the
+payload, the reader can send the full rooted stream to an admitted Linux null
+device. It keeps the 64 KiB cancellation checks, EOF and current frame checks.
+The buffered read remains available when the optional drain is unavailable.
 All twelve toolchain Archives now complete. [Command-owned replay][command-owned-replay]
 uses the existing verified capture cache and retires its registration with the
 command. The pinned O3 self-query reaches the first Archive of

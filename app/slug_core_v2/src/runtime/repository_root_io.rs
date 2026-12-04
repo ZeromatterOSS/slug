@@ -11,10 +11,13 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::io::Read;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -115,6 +118,27 @@ pub(super) struct RootIo<'root> {
     root: &'root File,
     initial_root: libc::stat,
     limits: RootIoLimits,
+    read_drain: Option<&'root RootedReadDrain>,
+}
+
+/// A caller-funded sink for rooted reads whose bytes have no consumer.
+pub(super) struct RootedReadDrain(File);
+
+impl RootedReadDrain {
+    pub(super) fn open() -> io::Result<Self> {
+        let sink = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open("/dev/null")?;
+        let frame = linux::stat(&sink)?;
+        if frame.st_mode & libc::S_IFMT != libc::S_IFCHR
+            || libc::major(frame.st_rdev) != 1
+            || libc::minor(frame.st_rdev) != 3
+        {
+            return Err(invalid("rooted read drain is not the null device"));
+        }
+        Ok(Self(sink))
+    }
 }
 
 /// An opened directory used only to start a digest on this root. The full
@@ -147,7 +171,13 @@ impl<'root> RootIo<'root> {
             root,
             initial_root,
             limits,
+            read_drain: None,
         })
+    }
+
+    pub(super) fn with_read_drain(mut self, drain: &'root RootedReadDrain) -> Self {
+        self.read_drain = Some(drain);
+        self
     }
 
     pub fn root_stat(&self) -> io::Result<libc::stat> {
@@ -466,6 +496,68 @@ impl<'root> RootIo<'root> {
         .map(|(metadata, _)| metadata)
     }
 
+    /// Drain a current framed file through EOF without a userspace copy.
+    /// The caller has independently proved the bytes may be discarded.
+    /// Return no result when the optional kernel route cannot be used.
+    pub(super) fn try_drain_framed_file(
+        &self,
+        relative: &Path,
+        expected: &libc::stat,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<Option<()>> {
+        let Some(drain) = self.read_drain else {
+            return Ok(None);
+        };
+        if expected.st_size < FILE_READ_BUFFER_BYTES as libc::off_t {
+            return Ok(None);
+        }
+        check_active(active)?;
+        let mut file = self.open_read_regular(relative)?;
+        let before = self.check_regular(&file)?;
+        let size = u64::try_from(before.st_size).map_err(|_| limit())?;
+        self.admit_file_size(size)?;
+        if !unchanged(expected, &before) {
+            return Ok(None);
+        }
+
+        let mut remaining = size;
+        while remaining != 0 {
+            check_active(active)?;
+            let length = remaining.min(FILE_READ_BUFFER_BYTES as u64) as usize;
+            // SAFETY: both descriptors are live, with a private rooted read
+            // position and a validated null sink. A null offset advances the
+            // input descriptor just as a successful buffered read does.
+            let count = unsafe {
+                libc::sendfile(
+                    drain.0.as_raw_fd(),
+                    file.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    length,
+                )
+            };
+            if count == -1 {
+                let error = io::Error::last_os_error();
+                if remaining == size
+                    && matches!(
+                        error.raw_os_error(),
+                        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+                    )
+                {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            if count == 0 {
+                return Err(stale());
+            }
+            #[cfg(test)]
+            read_work_for_test::record_chunk(false, count as usize, false);
+            remaining -= count as u64;
+        }
+        self.finish_regular_read(relative, &mut file, &before, active)?;
+        Ok(Some(()))
+    }
+
     fn read_file_kernel<const DERIVE_DIGEST: bool>(
         &self,
         relative: &Path,
@@ -502,15 +594,25 @@ impl<'root> RootIo<'root> {
             capture(&buffer[..count])?;
             remaining -= count as u64;
         }
+        self.finish_regular_read(relative, &mut file, &before, active)?;
+        Ok((before, digest.map(|digest| digest.finalize().into())))
+    }
+
+    fn finish_regular_read(
+        &self,
+        relative: &Path,
+        file: &mut File,
+        before: &libc::stat,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
         check_active(active)?;
         if file.read(&mut [0u8; 1])? != 0
-            || !unchanged(&before, &self.check_regular(&file)?)
-            || !unchanged(&before, &self.lstat(relative)?)
+            || !unchanged(before, &self.check_regular(file)?)
+            || !unchanged(before, &self.lstat(relative)?)
         {
             return Err(stale());
         }
-        check_active(active)?;
-        Ok((before, digest.map(|digest| digest.finalize().into())))
+        check_active(active)
     }
 
     pub fn digest_file(

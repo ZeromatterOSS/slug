@@ -94,6 +94,16 @@ pub(in crate::runtime::repository_physical_root) fn verify_framed_contents(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), PhysicalRootError> {
+    if usize::try_from(framed.st_size) == Ok(length) {
+        let running = || active() && scope.check().is_ok();
+        match io.try_drain_framed_file(path, framed, &running) {
+            Ok(None) => {}
+            result => {
+                check(scope, active)?;
+                return result.map(|_| ()).map_err(Into::into);
+            }
+        }
+    }
     read_framed_contents(io, path, framed, length, scope, active, |_, _| {})
 }
 

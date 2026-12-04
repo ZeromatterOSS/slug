@@ -103,7 +103,11 @@ in 3.14–3.18 s, with 2.81–2.83 s left. Repeat reaches it in 3.01–3.02 s,
 with 76–79 ms left. A 10 ms socket poll samples the boundary. Both repeats
 show 9.10 GB of daemon read accounting and zero storage-read bytes before
 connecting. The pinned output and four misses followed by four hits pass.
-Attribute the repeated Archive and Source reads before changing transport.
+An O3 diagnostic captured over 99% of that read accounting. Framed snapshot
+checks that discard the payload account for 58% of sampled repeat-read bytes
+across two lanes. The proof-backed Linux drain keeps the complete rooted read,
+scope and EOF checks. Two O3 pairs save 112–150 ms on first Build and 202–205 ms
+on repeat, with the pinned executable and cache results verified in every lane.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
