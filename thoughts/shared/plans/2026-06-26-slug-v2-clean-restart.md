@@ -42,8 +42,9 @@ have retired. The inactive Native Rust cquery matched the pinned CrateInfo and
 action projection across cold, warm, edition change and restoration on one
 runtime within the fixed bank. Same-URL HTTPS freshness with an omitted
 checksum, repeated Workspace publication and the native Archive envelope passed.
-The installed candidate matched pinned Rust cquery and same-host Rust aquery
-through both routes and completed the pinned four-action Rust REAPI Build.
+The current O3 installed candidate matches the pinned Rust cquery on both
+routes. Earlier installed evidence covers Rust aquery and the four-action
+Rust REAPI Build.
 Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 

@@ -14,8 +14,8 @@ and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
 [source scratch][source-archive-phases] receipts.
 
 [CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-The [O3 public Rust recheck][public-rust-correctness] matches all four
-`CrateInfo` cases on both one-shot and retained-daemon routes.
+The [earlier installed Rust recheck][public-rust-correctness] passes `CrateInfo`
+and action projection on both CLI routes.
 [Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
 [downloads][selected-distdir] and [payload retention][download-owner] passed.
 [Locked generation][selected-trace], [replay publication][scratch-replay] and
@@ -109,9 +109,10 @@ scoped O3 replay matches Bazel 9.2 `CrateInfo`, including both artifact
 `short_path` values in 24.652 s. Normal rule publication repeats that
 comparison in 24.734 s. All 1,863 selected O3 Build API, Loading, Analysis
 and Core checks pass. The fresh release CLI passes seven provider cqueries.
-The recursive action oracle stops at the FileWrite contents flag. The
-checksummed public Rust command reaches `local_config_cc`, where repository
-execution requires General activation and independent review.
+The recursive action oracle stops at the FileWrite contents flag. The O3
+installed qualification image matches all four checksummed Rust `CrateInfo`
+cases on both CLI routes, with one authenticated daemon. The default CLI
+refuses General execution at `local_config_cc`.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
