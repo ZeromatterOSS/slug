@@ -101,6 +101,7 @@ ext = module_extension(implementation=impl)
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(2).unwrap(),
         SourceServiceLimits::default().into(),
+        false,
     );
     let runtime = &fixture.runtime;
     let mut request = NativeDemandRequestInputBundle::normalized_initial();
@@ -120,6 +121,7 @@ ext = module_extension(implementation=impl)
     );
     let source_scope = guard.command().command_scope.clone().unwrap();
     assert!(guard.command().owns_command_scope);
+    assert!(!source_scope.limits().allow_network);
     let writer = guard.command().current_workspace_epoch().lease().unwrap();
     let command = RepositoryWorkspaceCommand::new(
         source_scope.workspace().dupe(),
@@ -183,6 +185,12 @@ ext = module_extension(implementation=impl)
     let result = active
         .finish(root, &completed)
         .unwrap_or_else(|error| panic!("configured replay after selected Generate: {error:#?}"));
+    assert!(
+        runtime
+            .native_demand_sessions
+            .take_trace()
+            .contains(&NativeDemandTestTrace::WorkspaceWriterStageAdvanced)
+    );
     let labels = result
         .accepted
         .terminal_for_test()

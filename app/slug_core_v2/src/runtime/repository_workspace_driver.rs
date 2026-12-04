@@ -93,6 +93,7 @@ impl WorkspaceRuntime {
         target: std::num::NonZeroUsize,
         publications: std::num::NonZeroUsize,
         work: source_service::SourceWorkBudget,
+        allow_network: bool,
     ) {
         self.general_workspaces
             .as_mut()
@@ -101,6 +102,7 @@ impl WorkspaceRuntime {
             target,
             publications,
             work,
+            allow_network,
         });
     }
 
@@ -129,7 +131,10 @@ impl WorkspaceRuntime {
                     workspace,
                     work,
                     cleanup,
-                    limits,
+                    source_service::SourceServiceLimits {
+                        allow_network: staging.allow_network,
+                        ..limits
+                    },
                     staging.work,
                     config.resources.clone(),
                 ),
@@ -570,6 +575,10 @@ impl NativeDemandCommand<'_> {
             archive_replay,
             Some(staged_sources),
         )?;
+        #[cfg(test)]
+        runtime
+            .native_demand_sessions
+            .record_trace(NativeDemandTestTrace::WorkspaceWriterStageAdvanced);
         Ok(true)
     }
 
@@ -718,6 +727,7 @@ mod native {
         pub(super) target: NonZeroUsize,
         pub(super) publications: NonZeroUsize,
         pub(super) work: source_service::SourceWorkBudget,
+        pub(super) allow_network: bool,
     }
 
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {

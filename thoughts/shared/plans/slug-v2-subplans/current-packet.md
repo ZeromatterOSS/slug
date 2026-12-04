@@ -63,6 +63,12 @@ Pinned Bazel 9.2 reports 1,270 labels in the configured-rule closure for
 `deps(//app/slug_cli_v2:slug)`. The selected Slug crate repositories map to 314
 distinct HTTP archive pins in the lockfile. Cold self-query admission needs
 to account for that input frontier under the existing custody and resource rules.
+`SLUG_GENUINE_QUERY_STAGE_ROOTS` runs selected replay on the command-owned
+writer with the existing staged qualification budget and network disabled.
+At 16 and one roots per stage, the pinned runs complete four and 57 handoffs
+and both reach the 27-second work deadline. Peak native FDs are 467 and 465,
+with 7.41 GiB peak backing in each run. All 27 selected O3 checks and four
+protected writer-handoff checks pass. Full configured closure remains open.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

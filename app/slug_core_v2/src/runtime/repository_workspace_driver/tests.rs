@@ -898,6 +898,7 @@ ext = module_extension(implementation=_extension)
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(2).unwrap(),
         source_service::SourceServiceLimits::default().into(),
+        true,
     );
     let cquery = || {
         runtime.cquery_command_with_bzlmod_inputs(

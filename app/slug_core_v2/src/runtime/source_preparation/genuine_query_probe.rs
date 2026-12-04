@@ -1,4 +1,6 @@
 //! Supervised private checkpoint on the unchanged Slug crate-universe source.
+use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -21,6 +23,28 @@ use crate::runtime::dice::guest_namespace::tests::execute_probe;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+
+struct StagedProbeReport<'a> {
+    runtime: &'a WorkspaceRuntime,
+    resources: Arc<RepositoryRootResources>,
+}
+
+impl Drop for StagedProbeReport<'_> {
+    fn drop(&mut self) {
+        let handoffs = self
+            .runtime
+            .native_demand_sessions
+            .take_trace()
+            .iter()
+            .filter(|event| **event == NativeDemandTestTrace::WorkspaceWriterStageAdvanced)
+            .count();
+        let peak = self.resources.snapshot();
+        println!(
+            "PINNED_STAGES handoffs={handoffs} peak_retained_bytes={} peak_native_fds={} peak_backing_bytes={}",
+            peak.peak_retained_bytes, peak.peak_native_fds, peak.peak_backing_bytes,
+        );
+    }
+}
 
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
@@ -91,7 +115,15 @@ fn pinned_first_checkpoint(attach_native: bool) {
         RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
     )
     .unwrap();
-    if attach_native {
+    let writer_stage = std::env::var("SLUG_GENUINE_QUERY_STAGE_ROOTS")
+        .ok()
+        .map(|value| value.parse::<NonZeroUsize>().unwrap());
+    let count_charges = std::env::var_os("SLUG_GENUINE_QUERY_SOURCE_CHARGE_CENSUS").is_some();
+    assert!(
+        writer_stage.is_none() || !count_charges,
+        "the source-charge census requires the single-scope probe",
+    );
+    if attach_native || writer_stage.is_some() {
         runtime
             .enable_general_repository_workspaces_for_test(
                 resources.clone(),
@@ -99,36 +131,72 @@ fn pinned_first_checkpoint(attach_native: bool) {
             )
             .unwrap();
     }
+    if let Some(target) = writer_stage {
+        use source_service::SourceCounter::{DecodedBytes, SourceAttempts, WrittenBytes};
+
+        assert!(target.get() <= 128, "writer stage exceeds the root limit");
+        // Qualification budgets for this request. The writer's stage limits
+        // and original work/cleanup deadlines carry through every handoff.
+        let limits = source_service::SourceServiceLimits::default();
+        let work = source_service::SourceWorkBudget::from(limits)
+            .with_limit(SourceAttempts, NonZeroU64::new(512).unwrap())
+            .with_limit(DecodedBytes, NonZeroU64::new(6 << 30).unwrap())
+            .with_limit(WrittenBytes, NonZeroU64::new(6 << 30).unwrap());
+        runtime.enable_repository_writer_stages_for_test(
+            target,
+            NonZeroUsize::new(512).unwrap(),
+            work,
+            false,
+        );
+    }
+    let _stage_report = writer_stage.map(|_| StagedProbeReport {
+        runtime: &runtime,
+        resources: resources.clone(),
+    });
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(27);
-    let mut scope = source_service::SourceServiceScope::new_command(
-        normalized.dupe(),
-        deadline,
-        deadline + Duration::from_secs(3),
-        source_service::SourceServiceLimits {
-            allow_network: false,
-            ..source_service::SourceServiceLimits::default()
-        },
-        resources,
-    )
-    .unwrap();
-    let _source_charge_census = std::env::var_os("SLUG_GENUINE_QUERY_SOURCE_CHARGE_CENSUS")
-        .map(|_| source_service::SourceServiceScope::source_charge_census_for_test(&mut scope));
+    let (scope, mut guard, _source_charge_census) = if writer_stage.is_some() {
+        let command = runtime
+            .begin_native_demand_command_with_inputs(request.clone())
+            .unwrap()
+            .into_command();
+        assert!(command.owns_command_scope);
+        let scope = command.command_scope.clone().unwrap();
+        (scope, NativeDemandAbortGuard::new(command), None)
+    } else {
+        let deadline = started + Duration::from_secs(27);
+        let mut scope = source_service::SourceServiceScope::new_command(
+            normalized.dupe(),
+            deadline,
+            deadline + Duration::from_secs(3),
+            source_service::SourceServiceLimits {
+                allow_network: false,
+                ..source_service::SourceServiceLimits::default()
+            },
+            resources,
+        )
+        .unwrap();
+        let census = count_charges
+            .then(|| source_service::SourceServiceScope::source_charge_census_for_test(&mut scope));
+        let command = runtime
+            .begin_native_demand_command_with_scope(request.clone(), Some(&scope))
+            .unwrap()
+            .into_command();
+        (scope, NativeDemandAbortGuard::new(command), census)
+    };
+    let deadline = scope.work_deadline();
     let owner_key = SelectedPreparationOwnerKey::new(
         normalized.dupe(),
         &ApparentRepoName::new("slug_crates").unwrap(),
         runtime.image_resources.descriptor_budget(),
     )
     .unwrap();
-    let mut guard = NativeDemandAbortGuard::new(
-        runtime
-            .begin_native_demand_command_with_scope(request.clone(), Some(&scope))
-            .unwrap()
-            .into_command(),
-    );
     let found = runtime.resolve_preparation_owner(&mut guard, &owner_key, 128, deadline, None);
-    let owner = selected_tool_source::prepare::finalize(&runtime, &mut guard, found, deadline)
-        .expect("normal root route selects the pinned extension owner");
+    let owner = if writer_stage.is_some() {
+        found
+    } else {
+        selected_tool_source::prepare::finalize(&runtime, &mut guard, found, deadline)
+    }
+    .expect("normal root route selects the pinned extension owner");
     assert_eq!(owner.requested().as_str(), "rules_rust++crate+slug_crates");
     println!("PINNED_QUERY owner=rules_rust++crate+slug_crates");
     let checkpoint = slug_loading_v2::HostSelectedExtensionScratchPrefixKey::new(
@@ -150,9 +218,12 @@ fn pinned_first_checkpoint(attach_native: bool) {
             genuine_root::inputs_tool_policy().unwrap(),
         ),
     ));
-    let mut active = runtime
-        .prepare_selected_extension_first_active(request, query, key, &scope)
-        .expect("prepare the unchanged pinned extension's first process");
+    let mut active = if writer_stage.is_some() {
+        WorkspaceRuntime::prepare_selected_extension_in_command(guard, query.clone(), key)
+    } else {
+        runtime.prepare_selected_extension_first_active(request, query.clone(), key, &scope)
+    }
+    .expect("prepare the unchanged pinned extension's first process");
     if attach_native {
         let facts = active.view().facts();
         let tools = facts.profile().tool_sources();

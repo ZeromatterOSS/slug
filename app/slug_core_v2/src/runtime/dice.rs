@@ -1607,6 +1607,7 @@ trait NativeCommandRoot: Clone {
 enum NativeDemandTestTrace {
     FirstArchiveProjectionSelected,
     OrderedFileWriteAdvanced,
+    WorkspaceWriterStageAdvanced,
     SelectedInjectionCommitted,
     TerminalTransactionDropped,
     MaterializerAccepted,
