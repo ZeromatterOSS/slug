@@ -323,12 +323,7 @@ fn observe_batch(
                 let sealed_frame = digests
                     .as_ref()
                     .filter(|(_, certificate)| certificate.is_none())
-                    .and_then(|(pending, _)| pending.sealed_frame(entry))
-                    .map(|frame| owned::SealedBodyEvidence {
-                        frame,
-                        prior_digest: owner
-                            .and_then(|owner| owner.earned_archive_digest(path, body)),
-                    });
+                    .and_then(|(pending, _)| pending.sealed_frame(entry));
                 let (result, receipt) = owned::verify_with_frame(
                     root,
                     path,

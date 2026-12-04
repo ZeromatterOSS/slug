@@ -43,11 +43,6 @@ fn framed(error: io::Error) -> RootedObservationError {
     }
 }
 
-pub(super) struct SealedBodyEvidence {
-    pub(super) frame: ArchiveFileFrame,
-    pub(super) prior_digest: Option<FileContentDigest>,
-}
-
 pub(super) fn verify_with_frame(
     root: &RootIo<'_>,
     path: &Path,
@@ -56,13 +51,10 @@ pub(super) fn verify_with_frame(
     operation: PathObservationOperation,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    sealed: Option<SealedBodyEvidence>,
+    sealed: Option<ArchiveFileFrame>,
 ) -> Result<(PathObservationResult, Option<ArchiveDigestReceipt>), RootedObservationError> {
     check(scope, active)?;
-    let earned_digest = sealed
-        .as_ref()
-        .and_then(|evidence| evidence.prior_digest)
-        .filter(|digest| digest.size_bytes() == body.len() as u64);
+    let sealed_digest = sealed.as_ref().map(ArchiveFileFrame::digest);
     if operation == PathObservationOperation::FileBytes
         && body.len() > crate::runtime::dice::source_service::HOST_FILE_OBJECT_BYTES
     {
@@ -100,9 +92,9 @@ pub(super) fn verify_with_frame(
         || before.st_size < 0
         || before.st_size as u64 != body.len() as u64
         || (before.st_mode & 0o7777) as u16 != mode
-        || sealed
-            .as_ref()
-            .is_some_and(|evidence| !evidence.frame.matches(&before))
+        || sealed.as_ref().is_some_and(|frame| {
+            !frame.matches(&before) || frame.digest().size_bytes() != body.len() as u64
+        })
     {
         return Err(RootedObservationError::Unstable);
     }
@@ -144,9 +136,9 @@ pub(super) fn verify_with_frame(
             }
             Ok(())
         };
-        // Even with an earned digest, perform the complete fresh read and
+        // With a seal digest, perform the complete fresh read and
         // charge decoded history in order, including through the final EOF.
-        if operation == PathObservationOperation::FileDigest && earned_digest.is_none() {
+        if operation == PathObservationOperation::FileDigest && sealed_digest.is_none() {
             root.read_file(path, &running, capture)
                 .map(|capture| (capture.metadata, Some(capture.digest)))
         } else {
@@ -185,7 +177,7 @@ pub(super) fn verify_with_frame(
             )
         }
         PathObservationOperation::FileDigest => {
-            let digest = match earned_digest {
+            let digest = match sealed_digest {
                 Some(digest) => digest,
                 None => FileContentDigest::new(
                     digest.expect("digest capture yields SHA-256"),

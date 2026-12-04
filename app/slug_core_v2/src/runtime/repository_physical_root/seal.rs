@@ -25,7 +25,7 @@ impl ArchiveFileFrame {
         self.frame.matches(actual)
     }
 
-    pub(super) fn digest(&self) -> FileContentDigest {
+    pub(in crate::runtime) fn digest(&self) -> FileContentDigest {
         self.digest
     }
 }

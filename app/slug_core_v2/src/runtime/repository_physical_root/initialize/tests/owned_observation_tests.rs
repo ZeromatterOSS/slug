@@ -22,8 +22,8 @@ fn native_only_frozen_archive_certification_reuses_the_actual_digest() {
 }
 
 #[test]
-#[ignore = "actual compiled CLI Archive finalization and accepted native body reuse"]
-fn native_earned_digest_requires_the_exact_predecessor_body() {
+#[ignore = "actual compiled CLI Archive finalization and current rooted digest verification"]
+fn native_archive_seal_digest_covers_fresh_and_shared_bodies() {
     const BODY: &[u8] = &[73; 70_000];
     let temporary = tempfile::tempdir().unwrap();
     let mut tar = tar::Builder::new(Vec::new());

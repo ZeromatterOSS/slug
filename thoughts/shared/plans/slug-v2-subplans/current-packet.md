@@ -80,11 +80,15 @@ producer's validated map. Mixed batches keep sorted conflict detection and
 first-owner retention. All 70 selected default-feature O3 Core checks pass.
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons and checks pinned CrateInfo, executable and cache records. The last
-Bazel comparison measures O3 Slug at 5.89–5.90 s first and 2.90 s repeat, and
-Bazel 9.2 at 2.82–3.07 s and 41–42 ms. The wall gate remains open. Slug verifies
+daemons and checks pinned CrateInfo, executable and cache records. O3 Slug takes
+5.57–5.59 s first and 2.93–2.94 s on repeat. Bazel 9.2 takes 2.84–2.87 s and
+41–43 ms. The first-Build ratio is 1.94–1.97× against the 1.25× gate. Slug verifies
 cached outputs before staging inputs. Missing bytes trigger remote execution
 after source recertification. Keep full CAS readback before Execute.
+Using the current frozen Archive seal digest avoids hashing the same file
+again during its first rooted digest observation. The full read, history
+charge and receipt publication checks stay. O3 pairs save 302–330 ms on first
+Build. All 42 focused Core checks and eight protected native checks pass.
 
 The current O3 profile puts 2.889–2.902 s of repeat Build before REAPI and
 80–81 ms after. Across the two lanes, scope checks account for 47/821 and

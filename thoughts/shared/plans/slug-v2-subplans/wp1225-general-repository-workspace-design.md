@@ -1768,7 +1768,8 @@ For eligible FileBytes or FileDigest, verify current terminal mode and exact
 length, open nofollow, stream the actual FD and compare every chunk against the
 owned body, check exact EOF and stable FD/name metadata, and revalidate the
 original scope/activity and backing. FileBytes returns the same body Arc only
-after success; FileDigest uses SHA-256 computed from those actual chunks.
+after success. FileDigest uses the current frozen seal's SHA-256 when its frame
+matches and computes SHA-256 from the actual chunks otherwise.
 Retain the FileBytes1MiB object ceiling and its sticky DecodedBytes refusal,
 existing digest/RootIo bounds, the fixed scratch/descriptor credits and full
 path/cancellation checks. Do not copy owned `ctx.read`'s separate decoded-byte
@@ -1797,9 +1798,10 @@ first verified raw digest and full file frame for the exact sealed owner and
 scope. Each repeat checks the current selection, rooted descriptor and name.
 The complete post-reap frozen Archive seal can retain a credited frame for a
 packed direct member. Its first digest observation verifies the fresh named
-frame, then hashes the complete rooted byte stream with the existing history
-charge. Association rechecks precede digest receipt publication. Missing frames
-and mismatched certificates use the complete comparison. A sealed Source
+frame and reads the complete rooted byte stream with the existing history
+charge. The seal supplies SHA-256 for that exact frame on the current backing.
+Association rechecks precede digest receipt publication. Missing frames and
+mismatched certificates use the complete comparison and SHA-256. A sealed Source
 snapshot can also reuse a selected FileDigest
 or FileBytes result after matching its raw SHA and size to the post-reap
 manifest and checking a freshly rooted descriptor and name against the credited

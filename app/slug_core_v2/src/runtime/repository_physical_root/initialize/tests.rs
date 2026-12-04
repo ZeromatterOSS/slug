@@ -269,12 +269,6 @@ fn generation_with_adoption_spec(
             current.ptr_eq(previous),
             "snapshot must retain the accepted allocation"
         );
-        let owner =
-            SealedGeneralObservation::new(root, scope, &|| true, Some(prior), None).unwrap();
-        assert_eq!(
-            owner.earned_archive_digest(Path::new("input"), current),
-            Some(digest(body))
-        );
     }
     let adopted = materializer.adopt_workspace(
         token,
@@ -370,7 +364,7 @@ fn generation_with_adoption_spec(
                         .unwrap();
                     if digest_demanded {
                         let length = body.len() as u64;
-                        let reused = prior.is_some();
+                        let reused = packed && finalize_archive;
                         assert_eq!(
                             reads.snapshot().digest_payload,
                             if reused { 0 } else { length }
@@ -594,7 +588,7 @@ fn native_command_scope_origin_survives_acceptance_without_renewal_by_next_comma
     assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
     let lease_b = b.roots.lease_for(&b.source).unwrap().unwrap();
     let rooted_b =
-        SealedGeneralObservation::new(lease_b.physical().unwrap(), &scope_b, &|| true, None, None)
+        SealedGeneralObservation::new(lease_b.physical().unwrap(), &scope_b, &|| true, None)
             .unwrap();
     let mut receipts_a = PendingArchiveDigestReceipts::new(&root_a);
     let digest_b = PathObservationDemand::new(

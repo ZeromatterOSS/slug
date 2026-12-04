@@ -628,7 +628,7 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.observe_inner(demands, scope, active, None, None, None)
+        self.observe_inner(demands, scope, active, None, None)
     }
 
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
@@ -637,7 +637,6 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
-        prior: Option<&RepositoryPhysicalRoot>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
     {
@@ -647,7 +646,6 @@ impl RepositoryPhysicalRoot {
             scope,
             active,
             Some((&mut pending, certificate)),
-            prior,
             stage,
         )?;
         Ok((observations, pending))
@@ -669,7 +667,6 @@ impl RepositoryPhysicalRoot {
             &mut PendingArchiveDigestReceipts<'_>,
             Option<&PathObservationEpoch>,
         )>,
-        prior: Option<&RepositoryPhysicalRoot>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_scope(scope, active, stage)?;
@@ -683,8 +680,7 @@ impl RepositoryPhysicalRoot {
                 && mount_lease::readonly::check_readonly(&self.file).is_ok()
         });
         let tracked = tracking.is_some();
-        let owner =
-            SealedGeneralObservation::new(self, scope, active, prior.filter(|_| tracked), stage)?;
+        let owner = SealedGeneralObservation::new(self, scope, active, stage)?;
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;
