@@ -456,8 +456,7 @@ impl SourceObservationBatch {
             return Ok(previous);
         }
         let scope = self.scope.as_ref().ok_or_else(refusal)?;
-        let mut epochs = Vec::with_capacity(self.rows.len() + 1);
-        epochs.push(previous);
+        let mut epochs = Vec::with_capacity(self.rows.len());
         for (row, batch) in &self.rows {
             let stage = actor.source_row_current(token, row, scope)?;
             epochs.push(
@@ -472,12 +471,9 @@ impl SourceObservationBatch {
                     .map_err(|error| native_root_observation_error(error, refusal))?,
             );
         }
-        let result = PathObservationEpoch::from_shared(epochs.iter().flat_map(|epoch| {
-            epoch
-                .observations()
-                .iter()
-                .map(|(d, r)| (d.clone(), r.clone()))
-        }))
+        let result = crate::runtime::path_observation::merge_native_batches(
+            std::iter::once(&previous).chain(&epochs),
+        )
         .map_err(|_| refusal())?;
         for (row, _) in &self.rows {
             let _ = actor.source_row_current(token, row, scope)?;

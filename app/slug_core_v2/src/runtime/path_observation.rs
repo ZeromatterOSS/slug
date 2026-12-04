@@ -279,6 +279,31 @@ trait ObservationOperations {
     fn windows_option_path_long_name(&mut self, input: &[u16]) -> WindowsOptionPathLongNameOutcome;
 }
 
+/// Keep a single producer's validated table. Mixed batches retain the sorted
+/// conflict check and the first producer's row owners.
+#[cfg(target_os = "linux")]
+pub(super) fn merge_native_batches<'a>(
+    batches: impl IntoIterator<Item = &'a PathObservationEpoch>,
+) -> Result<PathObservationEpoch, PathObservationEpochError> {
+    let mut batches = batches
+        .into_iter()
+        .filter(|epoch| !epoch.observations().is_empty());
+    let Some(first) = batches.next() else {
+        return Ok(PathObservationEpoch::empty());
+    };
+    let Some(second) = batches.next() else {
+        return Ok(first.clone());
+    };
+    PathObservationEpoch::from_shared([first, second].into_iter().chain(batches).flat_map(
+        |epoch| {
+            epoch
+                .observations()
+                .iter()
+                .map(|(demand, result)| (demand.clone(), result.clone()))
+        },
+    ))
+}
+
 fn observe_with(
     retained: &RetainedMaterializationRoots<'_>,
     demands: impl IntoIterator<Item = PathObservationDemand>,
@@ -3456,6 +3481,39 @@ mod tests {
     }
 
     fn assert_allocative<T: Allocative>() {}
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_batch_merge_keeps_single_owner_and_checks_overlaps() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = demand(
+            PathObservationNamespace::Host,
+            path(temp.path(), "entry"),
+            PathObservationOperation::Lstat,
+        );
+        let make = |result| {
+            PathObservationEpoch::new([(key.clone(), PathObservationResult::Lstat(result))])
+                .unwrap()
+        };
+        let empty = PathObservationEpoch::empty();
+        let first = make(PathOperationResult::Missing);
+        let equal = make(PathOperationResult::Missing);
+        let conflicting = make(PathOperationResult::Present(lstat(
+            PathNodeKind::RegularFile,
+        )));
+
+        let retained = merge_native_batches([&empty, &first, &empty]).unwrap();
+        assert!(retained.shares_observations(&first));
+        let merged = merge_native_batches([&first, &equal]).unwrap();
+        assert!(Arc::ptr_eq(
+            merged.get(&key).unwrap(),
+            first.get(&key).unwrap()
+        ));
+        assert_eq!(
+            merge_native_batches([&first, &conflicting]),
+            Err(PathObservationEpochError::ConflictingDemand(key))
+        );
+    }
 
     #[test]
     fn retained_roots_are_one_sorted_arc_slice_with_borrowed_lifetime() {

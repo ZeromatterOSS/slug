@@ -75,7 +75,11 @@ share SHA-256 on the same immutable allocation and keep full native verification
 [Native sealing][native-workspace-digest] derives the existing v2 workspace
 digest from its verified file reads using the [matched stream][distinct-workspace-digest].
 [Path observation merges][presorted-path-union] carry stored hashes and publish
-their already ordered rows directly.
+their already ordered rows directly. Native batch handoffs retain a single
+producer's validated map. Mixed batches keep sorted conflict detection and
+first-owner retention. All 70 selected default-feature O3 Core checks pass.
+The installed O3 retained Build publishes the pinned Rust executable. Four
+remote misses become four hits on repeat with identical action cache records.
 Complete parity before timing cold startup and retained-daemon commands.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.

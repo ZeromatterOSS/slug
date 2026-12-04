@@ -833,8 +833,7 @@ impl PhysicalObservationBatch {
         after_io: impl FnOnce(),
     ) -> Result<(PathObservationEpoch, Vec<PendingArchiveDigestReceipts<'_>>), RepositorySessionError>
     {
-        let mut epochs = Vec::with_capacity(self.physical.len() + 1);
-        epochs.push(legacy);
+        let mut epochs = Vec::with_capacity(self.physical.len());
         let mut pending = Vec::with_capacity(self.physical.len());
         for physical in &self.physical {
             let RetainedRootOwner::Physical(root) = &physical.row.root else {
@@ -886,12 +885,9 @@ impl PhysicalObservationBatch {
             actor.check_command_scope(token, scope)?;
         }
         actor.check_source_scope(actor.source_scope.as_ref())?;
-        let merged = PathObservationEpoch::from_shared(epochs.iter().flat_map(|epoch| {
-            epoch
-                .observations()
-                .iter()
-                .map(|(d, r)| (d.clone(), r.clone()))
-        }))
+        let merged = crate::runtime::path_observation::merge_native_batches(
+            std::iter::once(&legacy).chain(&epochs),
+        )
         .map_err(|_| {
             RepositorySessionError::NativeWorkspace("mixed native observation epoch refused".into())
         })?;

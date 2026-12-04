@@ -393,7 +393,7 @@ pub(in crate::runtime::dice) fn observe_image_rows(
         &PathObservationDemand,
     ) -> Result<PathObservationResult, NativeDemandSessionError>,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    let mut observations = Vec::with_capacity(demands.len());
+    let mut observations = Vec::new();
     let mut legacy = Vec::new();
     for demand in demands {
         if !active() {
@@ -406,7 +406,9 @@ pub(in crate::runtime::dice) fn observe_image_rows(
             legacy.push(demand);
         }
     }
-    if !legacy.is_empty() {
+    let native = if legacy.is_empty() {
+        None
+    } else {
         #[cfg(all(test, target_os = "linux"))]
         let observed = {
             let materializer = &command.runtime.repository_materializer;
@@ -429,15 +431,23 @@ pub(in crate::runtime::dice) fn observe_image_rows(
             .repository_materializer
             .observe_native(command.repository_session, legacy)
             .map_err(NativeDemandSessionError::Repository)?;
-        observations.extend(
-            observed
-                .observations()
-                .iter()
-                .map(|(demand, result)| (demand.clone(), result.dupe())),
-        );
-    }
+        if observations.is_empty() {
+            Some(observed)
+        } else {
+            observations.extend(
+                observed
+                    .observations()
+                    .iter()
+                    .map(|(demand, result)| (demand.clone(), result.dupe())),
+            );
+            None
+        }
+    };
     if !active() {
         return Err(image_error("image preparation cancelled"));
+    }
+    if let Some(native) = native {
+        return Ok(native);
     }
     PathObservationEpoch::from_shared(observations).map_err(NativeDemandSessionError::PathEpoch)
 }
