@@ -92,6 +92,10 @@ exhausts 65,536 producer visits during relocated row certification.
 Sharing the exact common import proof and budgeting optional edge packing
 across siblings passes 623 focused O3 checks. The 24.985 s replay projects
 `cargo_util_schemas` and reaches the node cap at `cargo_toml_variable_extractor`.
+That region offers 61,147 imported rows and reaches 56,107. One 4,385-row
+arena accounts for 4,371 excess rows. Demand within it reaches four
+`depset[File]` fields and ten files. Per-field regions exhausted producer
+visits earlier at `idna`. Grouping shallow fields left the arena intact.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
