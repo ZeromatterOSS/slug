@@ -187,6 +187,7 @@ impl StagedChainAction {
 }
 
 enum StagedPayload {
+    CacheLookup(Box<LookupAction>),
     Remote {
         command: ReapiCommand,
         identity: ReapiActionIdentity,
@@ -213,6 +214,24 @@ struct BoundAction {
     generated: BTreeSet<ReapiDigest>,
     local: BTreeMap<ReapiDigest, Arc<[u8]>>,
 }
+/// Bound identity and input descriptions for one probe. Native reader handles
+/// and CAS upload buffers are acquired only when execution needs them.
+struct LookupAction {
+    bound: BoundAction,
+    identity: ReapiActionIdentity,
+}
+
+impl LookupAction {
+    fn finish(self, uploaded: Vec<ReapiDigest>, action_cache: InlineActionCache) -> StagedPayload {
+        StagedPayload::Remote {
+            command: self.bound.command,
+            identity: self.identity,
+            uploaded,
+            action_cache,
+        }
+    }
+}
+
 fn command_error(value: impl ToString) -> RemoteExecutionError {
     RemoteExecutionError::Command(value.to_string())
 }
@@ -468,178 +487,12 @@ impl ActionChainTransport for ActionChainReapiTransport {
         let native_scope = session.inputs.clone();
         native_scope
             .run_while_active(async move {
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                if index != session.results.len() {
-                    return Err(protocol("chain staging is out of order"));
+                let mut staged = Self::prepare_step(session, index).await?;
+                if let StagedPayload::CacheLookup(action) = staged.payload {
+                    let uploaded = Box::pin(Self::stage_input_cas(session, &action)).await?;
+                    staged.payload = action.finish(uploaded, InlineActionCache::Deferred);
                 }
-                let template = session
-                    .templates
-                    .get(index)
-                    .ok_or_else(|| protocol("unknown chain step"))?;
-                if let Template::Runfiles(result) = template {
-                    return Ok(StagedChainAction {
-                        session: session.identity.clone(),
-                        index,
-                        payload: StagedPayload::Local(result.clone()),
-                    });
-                }
-                if let Template::ArtifactSymlink(alias) = template {
-                    return Ok(StagedChainAction {
-                        session: session.identity.clone(),
-                        index,
-                        payload: StagedPayload::Local(
-                            artifact_symlink::stage(alias, session).await?,
-                        ),
-                    });
-                }
-                let bound = template.bind(&session.results)?;
-                let identity = ReapiActionIdentity::new(
-                    &bound.command,
-                    bound.tree.root_digest().clone(),
-                    None,
-                );
-                let blobs = bound
-                    .tree
-                    .directory_blobs()
-                    .iter()
-                    .chain(bound.tree.inline_blobs())
-                    .cloned()
-                    .chain([
-                        ReapiBlob::from_bytes(bound.command.serialized()),
-                        ReapiBlob::from_bytes(identity.action_bytes().to_vec()),
-                    ])
-                    .map(|blob| (blob.digest().clone(), blob))
-                    .collect::<BTreeMap<_, _>>();
-                let required = bound
-                    .tree
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.digest().clone())
-                    .chain(blobs.keys().cloned())
-                    .collect();
-                let missing = session
-                    .cache
-                    .find_missing(&required)
-                    .await
-                    .map_err(cache_error)?;
-                // Check CAS-only provenance first, even when the digest also has local bytes.
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                for digest in &missing {
-                    session
-                        .inputs
-                        .check_active()
-                        .map_err(|e| protocol(e.to_string()))?;
-                    if bound.generated.contains(digest) {
-                        return Err(RemoteExecutionError::MissingBlobData {
-                            digest: digest.clone(),
-                        });
-                    }
-                }
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                let mut remaining = missing.iter().peekable();
-                while let Some(digest) = remaining.next() {
-                    session
-                        .inputs
-                        .check_active()
-                        .map_err(|e| protocol(e.to_string()))?;
-                    if let Some(blob) = blobs.get(digest) {
-                        let mut inline = [blob; CacheClient::MAX_INLINE_UPLOAD_BLOBS];
-                        let mut count = 1;
-                        while count < inline.len() {
-                            let Some(blob) = remaining.peek().and_then(|digest| blobs.get(*digest))
-                            else {
-                                break;
-                            };
-                            inline[count] = blob;
-                            count += 1;
-                            let _ = remaining.next();
-                        }
-                        session
-                            .cache
-                            .upload_missing_checked(&inline[..count], || {
-                                session
-                                    .inputs
-                                    .check_active()
-                                    .map_err(|error| CacheError::Source(error.to_string()))
-                            })
-                            .await
-                            .map_err(cache_error)?;
-                    } else if let Some(bytes) = bound.local.get(digest) {
-                        session
-                            .cache
-                            .upload_reader_verified(digest, std::io::Cursor::new(bytes.clone()))
-                            .await
-                            .map_err(cache_error)?;
-                    } else if let Some(index) = bound.sources.get(digest) {
-                        let file = session
-                            .inputs
-                            .open_source(*index)
-                            .map_err(|error| protocol(error.to_string()))?;
-                        session
-                            .cache
-                            .upload_reader_verified(digest, file.into_async())
-                            .await
-                            .map_err(cache_error)?;
-                        #[cfg(test)]
-                        if let Some(probe) = session
-                            .readback_probe
-                            .as_ref()
-                            .filter(|probe| &probe.digest == digest)
-                        {
-                            probe
-                                .source_uploads
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    } else {
-                        return Err(RemoteExecutionError::MissingBlobData {
-                            digest: digest.clone(),
-                        });
-                    }
-                }
-                session
-                    .inputs
-                    .with_drained_source_readers(async {
-                        #[cfg(test)]
-                        if let Some(probe) = &session.readback_probe {
-                            return probe
-                                .verify_required(&session.cache, &session.inputs, &required)
-                                .await;
-                        }
-                        session
-                            .cache
-                            .verify_required_blobs_with_worker(
-                                &required,
-                                session.inputs.readback_activity(),
-                                |bytes| session.inputs.try_reserve_readback_worker(bytes),
-                            )
-                            .await
-                            .map_err(cache_error)
-                    })
-                    .await
-                    .map_err(|e| protocol(e.to_string()))??;
-                session
-                    .inputs
-                    .check_active()
-                    .map_err(|e| protocol(e.to_string()))?;
-                Ok(StagedChainAction {
-                    session: session.identity.clone(),
-                    index,
-                    payload: StagedPayload::Remote {
-                        command: bound.command,
-                        identity,
-                        uploaded: missing.into_iter().collect(),
-                        action_cache: InlineActionCache::Deferred,
-                    },
-                })
+                Ok(staged)
             })
             .await
             .map_err(|e| protocol(e.to_string()))?
@@ -650,7 +503,11 @@ impl ActionChainTransport for ActionChainReapiTransport {
         session: &mut Self::Session,
         index: usize,
     ) -> Result<ActionChainStage<Self::Staged>, Self::Error> {
-        let staged = self.stage(session, index).await?;
+        let native_scope = session.inputs.clone();
+        let staged = native_scope
+            .run_while_active(Self::prepare_step(session, index))
+            .await
+            .map_err(|e| protocol(e.to_string()))??;
         if matches!(&staged.payload, StagedPayload::Local(_)) {
             // Stage has already verified any CAS-backed alias input. Commit
             // the local result through the existing ordinal/custody fence.
@@ -671,27 +528,58 @@ impl ActionChainTransport for ActionChainReapiTransport {
         native_scope
             .run_while_active(async move {
                 staged.validate(session, index)?;
-                let StagedPayload::Remote {
-                    identity,
-                    action_cache,
-                    ..
-                } = &mut staged.payload
-                else {
-                    return Ok(ActionChainCacheProbe::Deferred(staged));
+                let identity = match &staged.payload {
+                    StagedPayload::CacheLookup(action) => &action.identity,
+                    StagedPayload::Remote {
+                        identity,
+                        action_cache: InlineActionCache::Deferred,
+                        ..
+                    } => identity,
+                    StagedPayload::Remote { .. } => {
+                        return Err(protocol("staged action cache was already probed"));
+                    }
+                    StagedPayload::Local(_) => return Ok(ActionChainCacheProbe::Deferred(staged)),
                 };
-                if !matches!(action_cache, InlineActionCache::Deferred) {
-                    return Err(protocol("staged action cache was already probed"));
-                }
                 let result = session
                     .cache
                     .get_action_result(&identity.action_digest, Vec::new())
                     .await
                     .map_err(cache_error)?;
-                if let Some(result) = result {
-                    *action_cache = InlineActionCache::Hit(Box::new(result));
+                let hit = result.is_some();
+                let action_cache = match result {
+                    Some(result) => InlineActionCache::Hit(Box::new(result)),
+                    None => InlineActionCache::Miss,
+                };
+                staged.payload = match staged.payload {
+                    StagedPayload::CacheLookup(action) => {
+                        let uploaded = if hit {
+                            Vec::new()
+                        } else {
+                            // Core rechecks the source certificate after this
+                            // input transfer and before the miss can execute.
+                            // Keep the transfer state separate from the
+                            // enclosing command future. Hits allocate none
+                            // of the upload or readback state.
+                            Box::pin(Self::stage_input_cas(session, &action)).await?
+                        };
+                        action.finish(uploaded, action_cache)
+                    }
+                    StagedPayload::Remote {
+                        command,
+                        identity,
+                        uploaded,
+                        ..
+                    } => StagedPayload::Remote {
+                        command,
+                        identity,
+                        uploaded,
+                        action_cache,
+                    },
+                    StagedPayload::Local(_) => unreachable!("local stages have no cache probe"),
+                };
+                if hit {
                     Ok(ActionChainCacheProbe::Hit(staged))
                 } else {
-                    *action_cache = InlineActionCache::Miss;
                     Ok(ActionChainCacheProbe::Miss(staged))
                 }
             })
@@ -750,6 +638,183 @@ impl ActionChainTransport for ActionChainReapiTransport {
 }
 
 impl ActionChainReapiTransport {
+    async fn prepare_step(
+        session: &ActionChainReapiSession,
+        index: usize,
+    ) -> Result<StagedChainAction, RemoteExecutionError> {
+        session
+            .inputs
+            .check_active()
+            .map_err(|e| protocol(e.to_string()))?;
+        if index != session.results.len() {
+            return Err(protocol("chain staging is out of order"));
+        }
+        let template = session
+            .templates
+            .get(index)
+            .ok_or_else(|| protocol("unknown chain step"))?;
+        let payload = match template {
+            Template::Runfiles(result) => StagedPayload::Local(result.clone()),
+            Template::ArtifactSymlink(alias) => {
+                StagedPayload::Local(artifact_symlink::stage(alias, session).await?)
+            }
+            Template::Write(_) | Template::Spawn { .. } => {
+                let bound = template.bind(&session.results)?;
+                let identity = ReapiActionIdentity::new(
+                    &bound.command,
+                    bound.tree.root_digest().clone(),
+                    None,
+                );
+                StagedPayload::CacheLookup(Box::new(LookupAction { bound, identity }))
+            }
+        };
+        Ok(StagedChainAction {
+            session: session.identity.clone(),
+            index,
+            payload,
+        })
+    }
+
+    async fn stage_input_cas(
+        session: &ActionChainReapiSession,
+        action: &LookupAction,
+    ) -> Result<Vec<ReapiDigest>, RemoteExecutionError> {
+        session
+            .inputs
+            .check_active()
+            .map_err(|e| protocol(e.to_string()))?;
+        let LookupAction { bound, identity } = action;
+        let blobs = bound
+            .tree
+            .directory_blobs()
+            .iter()
+            .chain(bound.tree.inline_blobs())
+            .cloned()
+            .chain([
+                ReapiBlob::from_bytes(bound.command.serialized()),
+                ReapiBlob::from_bytes(identity.action_bytes().to_vec()),
+            ])
+            .map(|blob| (blob.digest().clone(), blob))
+            .collect::<BTreeMap<_, _>>();
+        let required = bound
+            .tree
+            .entries()
+            .iter()
+            .map(|entry| entry.digest().clone())
+            .chain(blobs.keys().cloned())
+            .collect();
+        let missing = session
+            .cache
+            .find_missing(&required)
+            .await
+            .map_err(cache_error)?;
+        // Check CAS-only provenance first, even when the digest also has local bytes.
+        session
+            .inputs
+            .check_active()
+            .map_err(|e| protocol(e.to_string()))?;
+        for digest in &missing {
+            session
+                .inputs
+                .check_active()
+                .map_err(|e| protocol(e.to_string()))?;
+            if bound.generated.contains(digest) {
+                return Err(RemoteExecutionError::MissingBlobData {
+                    digest: digest.clone(),
+                });
+            }
+        }
+        session
+            .inputs
+            .check_active()
+            .map_err(|e| protocol(e.to_string()))?;
+        let mut remaining = missing.iter().peekable();
+        while let Some(digest) = remaining.next() {
+            session
+                .inputs
+                .check_active()
+                .map_err(|e| protocol(e.to_string()))?;
+            if let Some(blob) = blobs.get(digest) {
+                let mut inline = [blob; CacheClient::MAX_INLINE_UPLOAD_BLOBS];
+                let mut count = 1;
+                while count < inline.len() {
+                    let Some(blob) = remaining.peek().and_then(|digest| blobs.get(*digest)) else {
+                        break;
+                    };
+                    inline[count] = blob;
+                    count += 1;
+                    let _ = remaining.next();
+                }
+                session
+                    .cache
+                    .upload_missing_checked(&inline[..count], || {
+                        session
+                            .inputs
+                            .check_active()
+                            .map_err(|error| CacheError::Source(error.to_string()))
+                    })
+                    .await
+                    .map_err(cache_error)?;
+            } else if let Some(bytes) = bound.local.get(digest) {
+                session
+                    .cache
+                    .upload_reader_verified(digest, std::io::Cursor::new(bytes.clone()))
+                    .await
+                    .map_err(cache_error)?;
+            } else if let Some(index) = bound.sources.get(digest) {
+                let file = session
+                    .inputs
+                    .open_source(*index)
+                    .map_err(|error| protocol(error.to_string()))?;
+                session
+                    .cache
+                    .upload_reader_verified(digest, file.into_async())
+                    .await
+                    .map_err(cache_error)?;
+                #[cfg(test)]
+                if let Some(probe) = session
+                    .readback_probe
+                    .as_ref()
+                    .filter(|probe| &probe.digest == digest)
+                {
+                    probe
+                        .source_uploads
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else {
+                return Err(RemoteExecutionError::MissingBlobData {
+                    digest: digest.clone(),
+                });
+            }
+        }
+        session
+            .inputs
+            .with_drained_source_readers(async {
+                #[cfg(test)]
+                if let Some(probe) = &session.readback_probe {
+                    return probe
+                        .verify_required(&session.cache, &session.inputs, &required)
+                        .await;
+                }
+                session
+                    .cache
+                    .verify_required_blobs_with_worker(
+                        &required,
+                        session.inputs.readback_activity(),
+                        |bytes| session.inputs.try_reserve_readback_worker(bytes),
+                    )
+                    .await
+                    .map_err(cache_error)
+            })
+            .await
+            .map_err(|e| protocol(e.to_string()))??;
+        session
+            .inputs
+            .check_active()
+            .map_err(|e| protocol(e.to_string()))?;
+        Ok(missing.into_iter().collect())
+    }
+
     async fn execute_step(
         session: &mut ActionChainReapiSession,
         index: usize,
@@ -766,6 +831,9 @@ impl ActionChainReapiTransport {
                 staged.validate(session, index)?;
                 let result = match staged.payload {
                     StagedPayload::Local(result) => result,
+                    StagedPayload::CacheLookup(_) => {
+                        return Err(protocol("remote cache lookup stage was not probed"));
+                    }
                     StagedPayload::Remote {
                         command,
                         identity,

@@ -221,9 +221,13 @@ After input uploads, verified CAS readback requires no live native source
 reader or open in progress. The gate closes reader admission for readback.
 An async reader retains its permit through queued or running blocking work
 and releases it after its descriptor and chunk credits retire.
-The explicit Action Cache lookup follows full source certification. A miss
-returns the same staged action for a fresh certificate check before Execute
-submission. A hit follows the existing verified output path. The shared Linux
+The explicit Action Cache lookup follows full source certification. The
+lookup owns the exact bound identity and input descriptions for the current
+step. A hit verifies the declared result and its output CAS bytes. A miss
+stages missing inputs and verifies the complete input set after draining
+native readers on the original deadline. Core checks the source certificate
+again before Execute.
+Final source certification gates publication. The shared Linux
 connector requests a prompt ACK when it must wait after receiving data. Tonic
 continues to own the connection, TLS and HTTP/2. See the
 [connector receipt](wp1225-reapi-ack-connector-acceptance-2026-11-29.json).

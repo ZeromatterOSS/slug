@@ -91,8 +91,10 @@ impl ProbedTransport {
         );
         assert_eq!(retired.verified, completed);
         assert_eq!(self.calls.stage.load(Ordering::Relaxed), 1);
+        // The lookup missed before input readback began, including the attempt
+        // that timed out before Execute.
+        assert_eq!(self.calls.cache.load(Ordering::Relaxed), 1);
         for count in [
-            &self.calls.cache,
             &self.calls.execute,
             &self.calls.stage_outputs,
             &self.calls.finish,

@@ -78,12 +78,12 @@ impl Drop for Workspace {
 impl Workspace {
     pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../target/wp737/wire-{}-{}",
+        let root = std::env::temp_dir().join(format!(
+            "slug-action-chain-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
         fixture::write(&root);
         std::fs::write(root.join("defs.bzl"), DEFS).unwrap();
@@ -646,6 +646,78 @@ fn nativelink_chain_rechecks_producer_sources_after_a_cache_miss() {
         b"changed after Action Cache miss"
     );
     assert_eq!(transport.executions.load(Ordering::SeqCst), 0);
+    workspace.assert_no_outputs();
+}
+
+#[test]
+#[ignore = "requires supervised fresh verifying NativeLink and fixture CAS paths"]
+fn nativelink_chain_cache_hit_does_not_restore_missing_execution_input() {
+    let endpoint = std::env::var("SLUG_V2_NATIVELINK_ENDPOINT").unwrap();
+    let config = RemoteConfig::from_args(&[&format!("--remote_executor={endpoint}")]).unwrap();
+    let transport = ActionChainReapiTransport::new(config).unwrap();
+    let workspace = Workspace::new();
+    let mut action = None;
+    drop(workspace.run(&transport).unwrap().project(|accepted| {
+        assert_eq!(accepted.output().results().len(), 3);
+        for step in accepted.output().results() {
+            assert_eq!(step.remote().unwrap().evidence.ac_misses, 1);
+        }
+        action = Some(
+            accepted
+                .output()
+                .selected()
+                .unwrap()
+                .remote()
+                .unwrap()
+                .action_digest
+                .clone(),
+        );
+        TerminalOutput::new(0, String::new(), String::new())
+    }));
+    let action = action.unwrap();
+    for path in cas_fixture::completed_blob_paths(&action) {
+        std::fs::remove_file(path).unwrap();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cache = runtime.block_on(async {
+        let channel = tonic::transport::Endpoint::from_shared(tonic_endpoint(&endpoint).unwrap())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        CacheClient::new(channel, String::new(), TransferPolicy::default()).unwrap()
+    });
+    // Clear the two fixture-store indices and require the absence to be
+    // visible independently of the action cache.
+    runtime.block_on(async {
+        for _ in 0..2 {
+            assert!(cache.read_blob_verified(&action, |_| Ok(())).await.is_err());
+        }
+        let required = BTreeSet::from([action.clone()]);
+        assert_eq!(cache.find_missing(&required).await.unwrap(), required);
+    });
+
+    drop(workspace.run(&transport).unwrap().project(|accepted| {
+        let result = accepted.output().selected().unwrap().remote().unwrap();
+        assert_eq!(result.action_digest, action);
+        assert_eq!(
+            result.result.output_files()[0].digest(),
+            &ReapiDigest::of_bytes(b"aaaaaaaaa")
+        );
+        for step in accepted.output().results() {
+            let evidence = &step.remote().unwrap().evidence;
+            assert_eq!(evidence.ac_hits, 1);
+            assert!(evidence.uploaded_digests.is_empty());
+        }
+        TerminalOutput::new(0, String::new(), String::new())
+    }));
+    runtime.block_on(async {
+        let required = BTreeSet::from([action]);
+        assert_eq!(cache.find_missing(&required).await.unwrap(), required);
+    });
     workspace.assert_no_outputs();
 }
 

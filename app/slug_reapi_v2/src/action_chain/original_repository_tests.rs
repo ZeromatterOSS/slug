@@ -72,12 +72,12 @@ type PublishedCommand = Result<
 impl Fixture {
     pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../target/wp425/original-reapi-{}-{}",
+        let root = std::env::temp_dir().join(format!(
+            "slug-original-reapi-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
         let module = authored::write(&root);
         fs::write(root.join("repo.bzl"), REPOSITORY).unwrap();

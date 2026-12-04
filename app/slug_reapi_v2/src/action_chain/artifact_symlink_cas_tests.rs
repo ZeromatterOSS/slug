@@ -50,6 +50,14 @@ impl ActionChainTransport for FaultTransport {
         }
         Ok(staged)
     }
+    async fn probe_action_cache(
+        &self,
+        session: &mut Self::Session,
+        index: usize,
+        staged: Self::Staged,
+    ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
+        self.inner.probe_action_cache(session, index, staged).await
+    }
     async fn execute(
         &self,
         session: &mut Self::Session,

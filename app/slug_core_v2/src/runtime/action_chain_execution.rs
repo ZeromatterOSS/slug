@@ -99,7 +99,9 @@ pub trait ActionChainTransport: Sync {
     }
     /// Probe after Core has validated the complete source frontier. A hit
     /// must not submit Execute when consumed, even if output verification fails.
-    /// A miss must be consumed without a second inline Action Cache lookup.
+    /// Finish any miss-specific input staging before returning a miss. Core
+    /// revalidates the sources again before Execute. A miss must be consumed
+    /// without a second inline Action Cache lookup.
     fn probe_action_cache(
         &self,
         _session: &mut Self::Session,
