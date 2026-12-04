@@ -91,6 +91,8 @@ The current O3 profile puts 2.889–2.902 s of repeat Build before REAPI and
 48/859 pre-REAPI user-mode cycle samples. LZ4 accounts for 112 and 100 samples.
 Decoder entry counts attribute 1.082–1.088 GB of repeat decoding to packed
 body comparisons and 4.4 KB to publication validation.
+Direct packed-block comparison passed exact checks. Retire the trial after
+paired repeat Build times increased by 3 and 57 ms.
 The live-scope fast path passed correctness checks. Retire it after paired
 repeat Build times shifted by +7 and −13 ms.
 Discarded framed payloads accounted for 58% of sampled read bytes before the
