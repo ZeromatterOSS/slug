@@ -717,19 +717,34 @@ impl<'root> RootIo<'root> {
     /// Finish a whole-file write before publishing a private overlay
     /// replacement. Opening the old overlay inode writable would copy up
     /// its entire body before the writer could truncate it.
+    /// A parent mode creates missing directories and reuses the prepared
+    /// parent for the initial leaf operation.
     pub(super) fn write_complete_regular<E>(
         &self,
         relative: &Path,
         replacement: RegularReplacement,
+        parent_mode: Option<u32>,
         active: &dyn Fn() -> bool,
         io_error: impl Fn(io::Error) -> E,
         write: impl FnOnce(&mut File) -> Result<(), E>,
     ) -> Result<File, E> {
         check_active(active).map_err(&io_error)?;
-        if matches!(replacement, RegularReplacement::Staged) {
-            match self.lstat(relative) {
+        let (parent, name) = self.split_parent(relative).map_err(&io_error)?;
+        let parent = match parent_mode {
+            Some(mode) => {
+                let parent = self
+                    .ensure_directory_open(parent, mode)
+                    .map_err(&io_error)?;
+                check_active(active).map_err(&io_error)?;
+                parent
+            }
+            None => self.directory(parent).map_err(&io_error)?,
+        };
+        let mode = if matches!(replacement, RegularReplacement::Staged) {
+            match linux::lstat(&parent, name) {
                 Ok(before) => {
                     self.check_regular_metadata(&before).map_err(&io_error)?;
+                    drop(parent);
                     let (name, mut file) = self
                         .stage_regular_replacement(
                             relative,
@@ -748,19 +763,16 @@ impl<'root> RootIo<'root> {
                     }
                     return Ok(file);
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    let mut file = self
-                        .open_write_regular(relative, WriteMode::CreateNew)
-                        .map_err(&io_error)?;
-                    write(&mut file)?;
-                    return Ok(file);
-                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => WriteMode::CreateNew,
                 Err(error) => return Err(io_error(error)),
             }
-        }
+        } else {
+            WriteMode::ReplaceRegular
+        };
         let mut file = self
-            .open_write_regular(relative, WriteMode::ReplaceRegular)
+            .open_write_regular_at(&parent, name, mode)
             .map_err(&io_error)?;
+        drop(parent);
         write(&mut file)?;
         Ok(file)
     }
@@ -845,6 +857,7 @@ impl<'root> RootIo<'root> {
             WriteMode::ReplaceRegular => self.write_complete_regular(
                 relative,
                 self.regular_replacement()?,
+                None,
                 active,
                 io::Error::from,
                 write,

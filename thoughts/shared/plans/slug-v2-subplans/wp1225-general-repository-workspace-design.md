@@ -154,6 +154,8 @@ A raw upper writer causes EBUSY. Reap and last-owner release retire credits.
 
 [Rooted replacement][rooted-replacement] unifies Source and patch staging.
 Generated Archive and File use [the same staging on overlays][layered-writes].
+Archive leaf opens reuse the prepared parent descriptor after a cancellation
+check. The descriptor retires before payload processing.
 The target frame is checked under the rename FD. Native proof covers exact
 decode and write charges, permissions, mtime and peer isolation.
 

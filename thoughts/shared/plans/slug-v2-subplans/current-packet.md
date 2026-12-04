@@ -99,10 +99,12 @@ Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
 full-query harness and fewer than 7 KiB of output per run.
 Archive profiles attribute 4.56 of 6.85 s to extraction (`946b16085`).
 The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`).
-Matching the discovered file frame in the rooted read cuts filesystem
-snapshot time from 1.303–1.308 s to 1.158–1.165 s. All O3 replays compare the
-same 77,488,055 prior-body bytes. Both candidates reach 60 Archive dispatches
-at the deadline, up from 59 in both controls. All 129 selected O3 checks pass.
+Rooted snapshot frame checks cut filesystem snapshot time from 1.30 s to
+1.16 s and advance the cutoff from 59 to 60 Archives (`22dd729a3`).
+Reusing the prepared Archive parent reduces extraction outside liblzma from
+441–451 ms to 434 ms. Full extraction takes 4.52 s in both controls and
+4.54–4.57 s in the O3 candidates. All four reach 60 Archives at the deadline
+with the same XZ byte counts. All 143 selected O3 checks pass.
 Mixed Cquery profiles identify allocation, byte copying and label hashing
 (`ce38594ce`). Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed

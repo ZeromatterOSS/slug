@@ -136,20 +136,10 @@ impl ArchiveDestination for RootedDestination<'_, '_> {
         active: &dyn Fn() -> bool,
         write: &mut dyn FnMut(&mut File) -> Result<(), ArchiveMaterializationError>,
     ) -> Result<(), ArchiveMaterializationError> {
-        let path = Path::new(relative);
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            self.root.ensure_directory(parent, 0o777).map_err(|error| {
-                materialization(format!(
-                    "creating rooted archive parent {relative}: {error}"
-                ))
-            })?;
-        }
         let file = self.root.write_complete_regular(
-            path,
+            Path::new(relative),
             self.replacement,
+            Some(0o777),
             active,
             |error| materialization(format!("placing rooted archive file {relative}: {error}")),
             |file| {

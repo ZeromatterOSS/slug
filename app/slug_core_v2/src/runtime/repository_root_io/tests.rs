@@ -129,6 +129,64 @@ fn ensure_directory_preserves_mkdir_umask_and_existing_modes() {
 }
 
 #[test]
+fn whole_file_write_checks_cancellation_after_preparing_the_parent() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let parent = fixture.path().join("nested");
+    let error = io
+        .write_complete_regular(
+            Path::new("nested/data"),
+            RegularReplacement::InPlace,
+            Some(0o755),
+            &|| !parent.exists(),
+            |error| error,
+            |_| panic!("expired parent preparation reached the writer"),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(parent.is_dir());
+    assert!(!parent.join("data").exists());
+}
+
+#[test]
+fn staged_whole_file_write_rechecks_a_prepared_nested_parent_at_publication() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let relative = Path::new("nested/path/data");
+    io.write_complete_regular(
+        relative,
+        RegularReplacement::Staged,
+        Some(0o755),
+        &|| true,
+        |error| error,
+        |file| file.write_all(b"old"),
+    )
+    .unwrap();
+    let named = fixture.path().join("nested/path");
+    let moved = fixture.path().join("moved");
+    let error = io
+        .write_complete_regular(
+            relative,
+            RegularReplacement::Staged,
+            Some(0o755),
+            &|| true,
+            |error| error,
+            |file| {
+                file.write_all(b"replacement")?;
+                fs::rename(&named, &moved)?;
+                fs::create_dir(&named)?;
+                fs::write(named.join("data"), b"old")
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ESTALE));
+    assert_eq!(fs::read(named.join("data")).unwrap(), b"old");
+    assert_eq!(fs::read(moved.join("data")).unwrap(), b"old");
+}
+
+#[test]
 fn rooted_create_prepares_parents_and_refuses_unadmitted_leaves() {
     let fixture = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
