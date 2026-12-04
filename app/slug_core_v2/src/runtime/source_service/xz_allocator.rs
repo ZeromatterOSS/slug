@@ -184,9 +184,14 @@ extern "C" fn release(opaque: *mut c_void, address: *mut c_void) {
     }
 }
 
+const INPUT_BYTES: usize = 64 * 1024;
+
 struct Context {
     allocator: lzma_sys::lzma_allocator,
     state: CallbackState,
+    // The decoder reuses this window for every compressed refill. Callbacks
+    // access only `state`, even when liblzma holds a pointer to this field.
+    input: [u8; INPUT_BYTES],
 }
 
 pub(super) struct AllocatorOwner {
@@ -216,17 +221,18 @@ impl AllocatorOwner {
         // SAFETY: fixed nonzero layout; null refuses without constructing state.
         let pointer =
             NonNull::new(unsafe { alloc(layout) }.cast::<Context>()).ok_or(Failure::Allocation)?;
+        // SAFETY: initialize each field in place, so the input buffer lives on
+        // the heap from the start. The field addresses are stable and disjoint.
         unsafe {
-            pointer.as_ptr().write(Context {
-                allocator: lzma_sys::lzma_allocator {
-                    alloc: Some(allocate),
-                    free: Some(release),
-                    opaque: std::ptr::null_mut(),
-                },
-                state: CallbackState::new(resources, limit),
+            let context = pointer.as_ptr();
+            let state = &raw mut (*context).state;
+            state.write(CallbackState::new(resources, limit));
+            (&raw mut (*context).allocator).write(lzma_sys::lzma_allocator {
+                alloc: Some(allocate),
+                free: Some(release),
+                opaque: state.cast(),
             });
-            (*pointer.as_ptr()).allocator.opaque =
-                std::ptr::addr_of_mut!((*pointer.as_ptr()).state).cast();
+            (&raw mut (*context).input).write_bytes(0, 1);
         }
         Ok(Self {
             context: pointer,
@@ -240,6 +246,11 @@ impl AllocatorOwner {
     }
     pub(super) fn failure(&self) -> Option<Failure> {
         unsafe { &(*self.context.as_ptr()).state }.failure()
+    }
+    pub(super) fn compressed_input(&mut self) -> &mut [u8] {
+        // SAFETY: only the decoder accesses this field and holds no input
+        // pointer across calls to Read.
+        unsafe { &mut (*self.context.as_ptr()).input }
     }
 }
 impl Drop for AllocatorOwner {

@@ -3741,11 +3741,11 @@ no new platform allocator ABI or unsupported-target capability is claimed.
 Use a private Rust Read owner over the already locked lzma-sys0.1.20, adding only
 an explicit dependency edge. Pinned xz2::Stream.raw is private and has no allocator
 setter: never transmute it or fork a codec. Keep the existing xz2 encoder/test
-uses. A stable, fallibly allocated callback context owns a fixed lzma_allocator,
-disjoint callback state and positive control/input-buffer credits. The raw stream
-stays separate from callback state, with no mutable Rust context borrow spanning
-lzma_stream_decoder/code/end. Establish allocator/opaque addresses after allocation
-and preserve them until lzma_end completes, including partial initialization.
+uses. A prepaid, fallibly allocated context holds the fixed lzma_allocator,
+callback state and a 64 KiB compressed-input window at disjoint addresses. The
+window is initialized in place and reused across refills. The raw stream stays
+separate, with no mutable Rust context borrow spanning lzma_stream_decoder/code/end.
+Allocator and opaque addresses stay stable through partial initialization and lzma_end.
 The stream is single-threaded; no unsafe Send/Sync or multithreaded decoder.
 
 Keep the full136MiB logical Source decoder allowance and liblzma memory ceiling.

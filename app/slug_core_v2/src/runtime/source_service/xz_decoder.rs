@@ -18,7 +18,6 @@ pub(in crate::runtime) struct SourceXzDecoder<R: Read> {
     stream: lzma_sys::lzma_stream,
     allocator: AllocatorOwner,
     scope: Option<Arc<SourceServiceScope>>,
-    input: [u8; 8192],
     start: usize,
     end: usize,
     eof: bool,
@@ -51,7 +50,6 @@ impl<R: Read> SourceXzDecoder<R> {
             stream,
             allocator,
             scope: scope.cloned(),
-            input: [0; 8192],
             start: 0,
             end: 0,
             eof: false,
@@ -96,14 +94,14 @@ impl<R: Read> Read for SourceXzDecoder<R> {
             if self.start == self.end && !self.eof {
                 self.start = 0;
                 self.end = 0;
-                self.end = self.reader.read(&mut self.input)?;
+                self.end = self.reader.read(self.allocator.compressed_input())?;
                 self.eof = self.end == 0;
             }
             self.check()?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             let sample = xz_calls::start();
             let available = self.end - self.start;
-            self.stream.next_in = self.input[self.start..self.end].as_ptr();
+            self.stream.next_in = self.allocator.compressed_input()[self.start..self.end].as_ptr();
             self.stream.avail_in = available;
             self.stream.next_out = output.as_mut_ptr();
             self.stream.avail_out = output.len();
