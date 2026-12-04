@@ -160,7 +160,8 @@ decode and write charges, permissions, mtime and peer isolation.
 Logical reservations publish empty histories and paths without mounts. Validate
 the full frontier before work. Bound effects and ready terminals retain
 priority over one pending writable root per frontier. Staged graph retries
-can serve fresh path observations while bound roots wait. Staged reservation
+can serve fresh paths while bound roots wait or read a complete batch from
+published workspace generations after writer progress. Staged reservation
 grants fill the writer's target, with one additional slot available when
 existing work stalls on a repository dependency. A drained writer can carry
 a wholly fresh reservation frontier into its successor's normal admission.

@@ -512,6 +512,15 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn record_staged_path_pair(&self, paired: bool) {
+        self.test_counters
+            .root_frontiers
+            .lock()
+            .expect("root frontier sampler poisoned")
+            .record_staged_path_pair(paired);
+    }
+
+    #[cfg(test)]
     pub(crate) fn source_attempt_refusal(
         &self,
     ) -> Option<workspace_progress::SourceAttemptRefusal> {

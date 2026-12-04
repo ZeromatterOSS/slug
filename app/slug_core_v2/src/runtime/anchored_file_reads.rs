@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::PathNodeKind;
@@ -32,6 +33,66 @@ type Fact = (PathObservationDemand, Arc<PathObservationResult>);
 enum RouteStop {
     Boundary,
     Refused(NativeDemandSessionError),
+}
+
+/// Only complete fresh batches from already published General workspaces can
+/// share a writer turn. The rooted observer still authenticates every read.
+pub(super) fn is_published_workspace_batch(
+    command: &NativeDemandCommand<'_>,
+    needs: &SourcePreparationNeeds,
+    max_publications: usize,
+) -> bool {
+    let Some(paths) = needs.path_observations() else {
+        return false;
+    };
+    if paths.demands().len() > MAX_FACTS {
+        return false;
+    }
+
+    let workspace = command.runtime.repository_materializer.workspace();
+    let mut selected_root = None;
+    for demand in paths.demands() {
+        if command.path_observations.get(demand).is_some() {
+            continue;
+        }
+        let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
+            return false;
+        };
+        if !matches!(
+            demand.operation(),
+            PathObservationOperation::Lstat
+                | PathObservationOperation::ReadLink
+                | PathObservationOperation::DirectoryEntries
+                | PathObservationOperation::FileBytes
+                | PathObservationOperation::FileDigest
+        ) {
+            return false;
+        }
+        // Demand order groups namespaces, so each selected root needs one lookup.
+        if selected_root.is_none_or(|(selected, _)| selected != instance) {
+            let Ok(Some(view)) = command.repository_results.borrowed_instance_for_namespace(
+                workspace,
+                instance,
+                max_publications,
+            ) else {
+                return false;
+            };
+            if !matches!(
+                view.request().kind,
+                RepositoryMaterializationKind::GeneralWorkspace(_)
+            ) {
+                return false;
+            }
+            selected_root = Some((instance, view.generation_root()));
+        }
+        let path = demand.path().as_path();
+        if path.as_os_str().len() > MAX_PATH
+            || !selected_root.is_some_and(|(_, root)| path.starts_with(root))
+        {
+            return false;
+        }
+    }
+    selected_root.is_some()
 }
 
 pub(super) fn extend(

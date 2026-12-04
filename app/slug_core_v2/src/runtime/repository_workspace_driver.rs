@@ -442,12 +442,11 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        let stage_target = if _allow_workspace_stage_handoff && self.owns_command_scope {
+        let staging = if _allow_workspace_stage_handoff && self.owns_command_scope {
             self.runtime
                 .general_workspaces
                 .as_ref()
                 .and_then(|config| config.workspace_staging)
-                .map(|staging| staging.target)
         } else {
             None
         };
@@ -456,7 +455,7 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        let paths_can_advance = stage_target.is_some()
+        let paths_can_advance = staging.is_some()
             && needs.repository_materializations().is_empty()
             && needs.source_snapshots().is_empty()
             && needs.repository_environment().is_none()
@@ -492,8 +491,8 @@ impl NativeDemandCommand<'_> {
                     .is_some_and(|writer| writer.bound_roots_waiting(needs))
             {
                 native::WorkspaceDispatch::Paths
-            } else if let Some(target) = stage_target {
-                native::WorkspaceDispatch::Staged(target)
+            } else if let Some(staging) = staging {
+                native::WorkspaceDispatch::Staged(staging.target)
             } else {
                 native::WorkspaceDispatch::Standard
             };
@@ -555,6 +554,28 @@ impl NativeDemandCommand<'_> {
                     needs,
                     PathObservationRound::ValidatedWorkspaceFrontier,
                 );
+            }
+            if advanced
+                && paths_can_advance
+                && let Some(staging) = staging
+            {
+                // Published roots have their own immutable namespaces. Their
+                // reads can share this retry with the completed writer work.
+                let paired = super::anchored_file_reads::is_published_workspace_batch(
+                    self,
+                    needs,
+                    staging.publications.get(),
+                );
+                if paired {
+                    self.progress_path_observations(
+                        needs,
+                        PathObservationRound::ValidatedWorkspaceFrontier,
+                    )?;
+                }
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(observer) = &self.runtime.probe_observer {
+                    observer.record_staged_path_pair(paired);
+                }
             }
             return Ok(advanced.then_some(NativeDemandProgress::Workspaces));
         }

@@ -1371,6 +1371,7 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
 fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     use std::num::NonZeroUsize;
 
+    use sha2::Digest;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
     use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryWorkspaceBody;
@@ -1565,7 +1566,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     let paths = key.prepare_file_read(initial);
     let missing = paths.file_read().unwrap().first_missing().clone();
     let file_bytes =
-        PathObservationDemand::new(namespace, file, PathObservationOperation::FileBytes);
+        PathObservationDemand::new(namespace, file.clone(), PathObservationOperation::FileBytes);
     let paths = SourcePreparationNeeds::path(paths);
     let foreign = NormalizedAbsolutePath::new(normalized.as_path().join("foreign")).unwrap();
     let malformed = paths.try_union(&reserve(&foreign, "foreign", 3)).unwrap();
@@ -1583,6 +1584,50 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes)))
         if bytes.as_ref() == b"ready"));
 
+    let digest = PathObservationDemand::new(namespace, file, PathObservationOperation::FileDigest);
+    let digests = SourcePreparationNeeds::path(slug_workspace_v2::NeedPathObservations::singleton(
+        digest.clone(),
+    ));
+    let host = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        normalized.clone(),
+        PathObservationOperation::Lstat,
+    );
+    let host_paths = SourcePreparationNeeds::path(
+        slug_workspace_v2::NeedPathObservations::singleton(host.clone()),
+    );
+    for (paths, paired) in [
+        (digests.try_union(&host_paths).unwrap(), false),
+        (digests, true),
+    ] {
+        let transcripts = guard
+            .command()
+            .current_workspace_epoch()
+            .transcripts()
+            .unwrap();
+        let ready = operation(
+            transcripts[1]
+                .request(RepositoryWorkspaceOperation::Exists("out".into()))
+                .unwrap(),
+        );
+        assert!(matches!(
+            guard
+                .progress_graph_retry(&ready.try_union(&paths).unwrap())
+                .unwrap(),
+            NativeDemandProgress::Workspaces
+        ));
+        let published = &guard.command().path_observations;
+        assert!(published.get(&host).is_none());
+        if paired {
+            let expected: [u8; 32] = sha2::Sha256::digest(b"ready").into();
+            assert!(matches!(published.get(&digest).map(Arc::as_ref),
+                Some(PathObservationResult::FileDigest(PathOperationResult::Present(actual)))
+                    if actual.sha256() == &expected && actual.size_bytes() == 5));
+        } else {
+            assert!(published.get(&digest).is_none());
+        }
+    }
+
     let transcripts = guard
         .command()
         .current_workspace_epoch()
@@ -1590,7 +1635,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         .unwrap();
     assert_eq!(transcripts.len(), 2);
     assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
-    let second_terminal = terminal(transcripts[1].realize(1).unwrap());
+    let second_terminal = terminal(transcripts[1].realize(3).unwrap());
     assert!(matches!(
         guard.progress(&second_terminal).unwrap(),
         NativeDemandProgress::Repositories
