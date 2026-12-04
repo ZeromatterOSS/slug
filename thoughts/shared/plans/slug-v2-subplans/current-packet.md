@@ -106,8 +106,12 @@ integration checks and three Core checks pass. The remaining provider roots
 reach 260 additional arenas. The 26.432 s O3 census counts 279,197 raw arena
 facts across the offered roots, or 148,368 after exact reuse, before owner
 facts. Compound reuse selected larger arena closures. Static scalar packing
-left the same refusal. Evaluate admission when a rule creates its first local
-function, with the full input audit before allocating that function.
+left the same refusal. First-function admission reached the same limit when
+`rules_cc` created its private `temps` callback. The 26.056 s O3 trace
+finds three local functions with zero comparisons, hashes and survivors
+after freeze. The trace reaches provider sealing at 132,981 retained facts.
+Admit an owner when its identity is required by comparison, hashing or
+publication. Keep the complete owner audit at that boundary.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
