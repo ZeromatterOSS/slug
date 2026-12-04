@@ -365,8 +365,15 @@ where
     Active: FnMut() -> io::Result<()>,
     Read: Future<Output = Result<(), CacheError>>,
 {
-    // Both read futures stay in this scope and keep their own frame caps.
-    // Completed reads keep only their outcome until the sorted cursor arrives.
+    enum ReadState {
+        Pending,
+        Reading,
+        Complete(Result<(), CacheError>),
+    }
+
+    // Keep at most two live responses and eight ordered positions. The
+    // oldest pending read can always advance delivery. While it is running,
+    // start the largest eligible read in the bounded window on the free slot.
     let mut checked = initial[0];
     let mut initial = initial.into_iter();
     let mut check_position = |digest, check_active: &mut Active| -> Result<(), CacheError> {
@@ -377,40 +384,66 @@ where
         Ok(())
     };
     let mut in_flight = FuturesUnordered::new();
-    let mut ordered = VecDeque::<(_, Option<Result<(), CacheError>>)>::with_capacity(STREAM_WINDOW);
+    let mut ordered = VecDeque::<(_, ReadState)>::with_capacity(STREAM_WINDOW);
     let mut accepted = 0;
-    let mut dispatch = true;
+    let mut end_of_window = false;
+    let mut first_failure = usize::MAX;
     loop {
-        while let Some((digest, result)) = ordered.front_mut() {
+        while let Some((digest, state)) = ordered.front() {
             check_position(*digest, check_active)?;
-            let Some(result) = result.take() else { break };
+            if !matches!(state, ReadState::Complete(_)) {
+                break;
+            }
+            let Some((_, ReadState::Complete(result))) = ordered.pop_front() else {
+                unreachable!("front result was complete")
+            };
             result?;
-            ordered.pop_front();
             accepted += 1;
         }
-        while dispatch && in_flight.len() < STREAM_READERS && ordered.len() < STREAM_WINDOW {
+        while !end_of_window && ordered.len() < STREAM_WINDOW {
             let next = match initial.next() {
                 Some(digest) => Some(digest),
                 None => lookahead(check_active)?,
             };
             let Some(digest) = next else {
-                dispatch = false;
+                end_of_window = true;
                 break;
             };
-            if ordered.is_empty() {
-                check_position(digest, check_active)?;
-            }
-            let index = accepted + ordered.len();
-            ordered.push_back((digest, None));
+            ordered.push_back((digest, ReadState::Pending));
+        }
+        while in_flight.len() < STREAM_READERS {
+            let head_waiting = matches!(ordered.front(), Some((_, ReadState::Pending)));
+            let mut pending = ordered
+                .iter_mut()
+                .take(first_failure - accepted)
+                .enumerate()
+                .filter(|(_, (_, state))| matches!(state, ReadState::Pending));
+            let next = if head_waiting || in_flight.is_empty() {
+                pending.next()
+            } else {
+                pending
+                    .rev()
+                    .max_by_key(|(_, (digest, _))| digest.size_bytes())
+            };
+            let Some((slot, (digest, state))) = next else {
+                break;
+            };
+            active(check_active)?;
+            *state = ReadState::Reading;
+            let index = accepted + slot;
             in_flight.push(
-                read_stream(digest, !in_flight.is_empty()).map(move |result| (index, result)),
+                read_stream(*digest, !in_flight.is_empty()).map(move |result| (index, result)),
             );
         }
         let Some((index, result)) = in_flight.next().await else {
+            debug_assert!(ordered.is_empty());
             return Ok(());
         };
-        dispatch &= result.is_ok();
-        ordered[index - accepted].1 = Some(result);
+        if result.is_err() {
+            end_of_window = true;
+            first_failure = first_failure.min(index);
+        }
+        ordered[index - accepted].1 = ReadState::Complete(result);
     }
 }
 

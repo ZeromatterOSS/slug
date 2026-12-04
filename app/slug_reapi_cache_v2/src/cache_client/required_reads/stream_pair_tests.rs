@@ -332,6 +332,40 @@ fn releases_a_reader_before_ordered_delivery_and_stops_at_window_bound() {
 }
 
 #[test]
+fn largest_read_can_finish_first_and_older_pending_failures_still_win() {
+    let required = super::tests::sized_digests([4096, 2048, 32768, 8192]);
+    let gates = [
+        StreamGate::new(false, None),
+        StreamGate::new(true, Some("older pending stream")),
+        StreamGate::new(true, Some("largest stream")),
+        StreamGate::new(false, None),
+    ];
+    let mut dispatch = [0, 2, 1].into_iter();
+    let mut task = Box::pin(verify_required_in_order(
+        &required,
+        BatchLimits::new(1024, 0),
+        || Ok(()),
+        |_, _| -> std::future::Ready<Result<proto::BatchReadBlobsResponse, CacheError>> {
+            panic!("stream-only fixture")
+        },
+        |digest, _| {
+            let index = required.iter().position(|known| known == digest).unwrap();
+            assert_eq!(Some(index), dispatch.next());
+            ControlledRead(&gates[index])
+        },
+    ));
+    let mut context = Context::from_waker(futures::task::noop_waker_ref());
+    assert!(task.as_mut().poll(&mut context).is_pending());
+    assert!(gates[1..=2].iter().all(|gate| gate.returned.load(SeqCst)));
+    assert!(!gates[3].polled.load(SeqCst));
+    gates[0].release();
+    let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
+        panic!("the earlier stream failure must be reported first");
+    };
+    assert_eq!(error.to_string(), "older pending stream");
+}
+
+#[test]
 fn paired_batches_defer_newer_transport_and_member_failures_past_older_stream() {
     let fixture = Fixture::new();
     for transport_failure in [false, true] {
