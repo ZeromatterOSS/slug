@@ -98,6 +98,12 @@ Packed bodies share one payload allocation per four blocks. The O3 before/
 after/after/before runs verify the same pinned output and cache behavior.
 Repeat improves 14–43 ms in the two pairs. Paired peak daemon RSS shifts by
 at most 1.42 MiB. The 2 MiB construction allowance and full decode checks stay.
+In two stock O3 lanes, first Build reaches the first daemon REAPI connection
+in 3.14–3.18 s, with 2.81–2.83 s left. Repeat reaches it in 3.01–3.02 s,
+with 76–79 ms left. A 10 ms socket poll samples the boundary. Both repeats
+show 9.10 GB of daemon read accounting and zero storage-read bytes before
+connecting. The pinned output and four misses followed by four hits pass.
+Attribute the repeated Archive and Source reads before changing transport.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
