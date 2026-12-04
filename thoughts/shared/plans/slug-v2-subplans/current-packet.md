@@ -89,6 +89,9 @@ The affected provider reaches 55,963 of 56,335 rows in its touched arenas
 without reaching a function row. Regional separation for single-provider
 rules moves the 24.847 s replay past the import refusal. Region seven then
 exhausts 65,536 producer visits during relocated row certification.
+Sharing the exact common import proof and budgeting optional edge packing
+across siblings passes 623 focused O3 checks. The 24.985 s replay projects
+`cargo_util_schemas` and reaches the node cap at `cargo_toml_variable_extractor`.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
