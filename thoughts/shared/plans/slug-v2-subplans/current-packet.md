@@ -96,6 +96,11 @@ That region offers 61,147 imported rows and reaches 56,107. One 4,385-row
 arena accounts for 4,371 excess rows. Demand within it reaches four
 `depset[File]` fields and ten files. Per-field regions exhausted producer
 visits earlier at `idna`. Grouping shallow fields left the arena intact.
+Under node pressure, grouping file depsets moves those 14 rows out of the
+metadata arena. Reusing deferred import payments and counting paid rows
+on admission saves 2,274 visits before regional binding. All 625 focused
+O3 checks pass. The pinned replay certifies the 4,371-row arena and stops
+at `CcHeaderInfo` in a later 193-row region.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
