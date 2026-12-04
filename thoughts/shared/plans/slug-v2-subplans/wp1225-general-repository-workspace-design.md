@@ -158,7 +158,8 @@ The target frame is checked under the rename FD. Native proof covers exact
 decode and write charges, permissions, mtime and peer isolation.
 
 Logical reservations publish empty histories and paths without mounts. Validate
-the full frontier before work. Bound effects and ready terminals retain
+the full frontier before work. Source declaration preflight preserves the
+checked scope's recorded failure. Bound effects and ready terminals retain
 priority over one pending writable root per frontier. Staged graph retries
 can serve fresh paths while bound roots wait or read a complete batch from
 published workspace generations after writer progress. Staged reservation
@@ -522,9 +523,10 @@ between DICE activation and the typed terminal. The four baseline cases pass
 in the default-feature O3 sweep. Build prints the failure prefix once.
 
 [Shared package lookups][declared-package-sharing] dispatch one DICE inventory
-request per package per dependency batch. Target rows preserve configuration,
-source admission and terminal order. The 16-worker pinned lane adopts all 76
-crates and reaches terminal selection at the original deadline.
+request per package per dependency batch. Each slot contributes its frontier
+once. Once the package frontier resolves, targets borrow the inventories and
+preserve dependency order, configuration and source admission. The 16-worker
+pinned lane adopts all 76 crates and reaches terminal selection at the deadline.
 
 [Core observation unions][core-observation-unions] share validated command,
 certificate and selected-source backings. O3 tests preserve the first owner

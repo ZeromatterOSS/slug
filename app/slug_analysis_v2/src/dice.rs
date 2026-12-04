@@ -818,6 +818,21 @@ const CONFIGURED_TARGET_PACKAGE_CONTEXT: &str = "loading configured target packa
 const STRUCTURAL_NODE_CONFIGURATION_REQUIRED: &str =
     "production configured-node analysis requires a structural Slug configuration";
 
+macro_rules! semantic_value {
+    ($outcome:expr) => {
+        match $outcome {
+            LoadingPreparationOutcome::Need(need) => return LoadingPreparationOutcome::Need(need),
+            LoadingPreparationOutcome::Complete(Err(error)) => {
+                return LoadingPreparationOutcome::Complete(Err(error))
+            }
+            LoadingPreparationOutcome::Complete(Ok(Err(error))) => {
+                return analysis_semantic_complete(Err(error))
+            }
+            LoadingPreparationOutcome::Complete(Ok(Ok(value))) => value,
+        }
+    };
+}
+
 async fn prepare_configured_node_analysis_driver_with_source_admission(
     ctx: &mut DiceComputations<'_>,
     mode: ConfiguredAnalysisMode,
@@ -839,42 +854,24 @@ async fn prepare_configured_node_analysis_driver_with_source_admission(
         CONFIGURED_TARGET_PACKAGE_CONTEXT,
     )
     .await;
-    prepare_configured_node_in_package(
+    let inventory = semantic_value!(package);
+    analysis_semantic_complete(prepare_configured_node_in_inventory(
         workspace,
         requested,
         configuration,
         source_admitted,
-        package,
-    )
+        &inventory,
+    ))
 }
 
-macro_rules! semantic_value {
-    ($outcome:expr) => {
-        match $outcome {
-            LoadingPreparationOutcome::Need(need) => return LoadingPreparationOutcome::Need(need),
-            LoadingPreparationOutcome::Complete(Err(error)) => {
-                return LoadingPreparationOutcome::Complete(Err(error))
-            }
-            LoadingPreparationOutcome::Complete(Ok(Err(error))) => {
-                return analysis_semantic_complete(Err(error))
-            }
-            LoadingPreparationOutcome::Complete(Ok(Ok(value))) => value,
-        }
-    };
-}
-
-fn prepare_configured_node_in_package(
+fn prepare_configured_node_in_inventory(
     workspace: NormalizedAbsolutePath,
     requested: CanonicalLabel,
     configuration: ConfigurationKey,
     source_admitted: bool,
-    package: AnalysisSemanticOutcome<ConfiguredPackageValue>,
-) -> AnalysisSemanticOutcome<ConfiguredNodeAnalysisKey> {
-    let inventory = semantic_value!(package);
-    let package = match inventory.loaded() {
-        Ok(package) => package,
-        Err(error) => return analysis_semantic_complete(Err(package_inventory_error(error))),
-    };
+    inventory: &HostPackageInventory,
+) -> Result<ConfiguredNodeAnalysisKey, AnalysisError> {
+    let package = inventory.loaded().map_err(package_inventory_error)?;
     let target = package
         .targets
         .iter()
@@ -888,14 +885,14 @@ fn prepare_configured_node_in_package(
         }) {
         ConfiguredNodeKey::null(requested)
     } else if target.is_none() {
-        return analysis_semantic_complete(Err(AnalysisError::target_not_found(
+        return Err(AnalysisError::target_not_found(
             requested,
             package.build_file.clone(),
-        )));
+        ));
     } else {
         ConfiguredNodeKey::configured(ConfiguredTargetKey::new(requested, configuration))
     };
-    analysis_semantic_complete(ConfiguredNodeAnalysisKey::new(workspace, node))
+    ConfiguredNodeAnalysisKey::new(workspace, node)
 }
 
 async fn build_setting_declaration(
@@ -2108,69 +2105,72 @@ async fn prepare_declared_dependency_keys(
         .await;
     let mut all_need: Option<LoadingPreparationNeeds> = None;
     let mut first_outer = None;
-    let mut first_error = None;
-    let mut normalizations = SmallMap::new();
-    let mut prepared = SmallMap::with_capacity(unique.len());
-    // Package loads are shared, but every outcome keeps the original target
-    // order for normalization and terminal precedence.
-    for (requested, (source_admitted, package_slot)) in unique {
-        let outcome = match (requested, package_slot) {
-            (ConfiguredNodeKey::Configured(target), Some(slot)) => {
-                prepare_configured_node_in_package(
-                    workspace.dupe(),
-                    target.label().clone(),
-                    target.configuration().clone(),
-                    source_admitted,
-                    package_outcomes[slot].clone(),
-                )
-            }
-            (ConfiguredNodeKey::Configured(_), None) => analysis_semantic_complete(Err(
-                AnalysisError::message(STRUCTURAL_NODE_CONFIGURATION_REQUIRED),
-            )),
-            (ConfiguredNodeKey::Null(_), _) => analysis_semantic_complete(
-                ConfiguredNodeAnalysisKey::new(workspace.dupe(), requested.clone()),
-            ),
-        };
+    // Package slots follow the first occurrence of each package in the target
+    // order. Each slot contributes its outer outcome once before target work.
+    for outcome in &package_outcomes {
         match outcome {
             LoadingPreparationOutcome::Need(need) => {
                 all_need = Some(match all_need {
-                    Some(current) => current.try_union(&need).unwrap_or_else(|error| {
+                    Some(current) => current.try_union(need).unwrap_or_else(|error| {
                         panic!(
                             "root analysis dependency preparation Needs must be structurally compatible: \
                              {error:?}"
                         )
                     }),
-                    None => need,
+                    None => need.dupe(),
                 });
             }
             LoadingPreparationOutcome::Complete(Err(error)) => {
-                if first_outer.is_none() {
-                    first_outer = Some(error);
-                }
+                first_outer.get_or_insert(error);
             }
-            LoadingPreparationOutcome::Complete(Ok(value)) => match value {
-                Ok(key) => {
-                    if requested != &key.node {
-                        normalizations.insert(requested.clone(), key.node.clone());
-                    }
-                    prepared.insert(key.node.clone(), key);
-                }
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                }
-            },
+            LoadingPreparationOutcome::Complete(Ok(_)) => {}
         }
     }
     if let Some(error) = first_outer {
-        return LoadingPreparationOutcome::Complete(Err(error));
+        return LoadingPreparationOutcome::Complete(Err(error.clone()));
     }
     if let Some(need) = all_need {
         return LoadingPreparationOutcome::Need(need);
     }
-    if let Some(error) = first_error {
-        return analysis_semantic_complete(Err(error));
+    let mut normalizations = SmallMap::new();
+    let mut prepared = SmallMap::with_capacity(unique.len());
+    // Resolve semantic outcomes in dependency order, including errors in a
+    // shared inventory whose first target may have been valid.
+    for (requested, (source_admitted, package_slot)) in unique {
+        let result = match (requested, package_slot) {
+            (ConfiguredNodeKey::Configured(target), Some(slot)) => {
+                let LoadingPreparationOutcome::Complete(Ok(inventory)) = &package_outcomes[slot]
+                else {
+                    unreachable!("package frontier was already resolved");
+                };
+                inventory
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|inventory| {
+                        prepare_configured_node_in_inventory(
+                            workspace.dupe(),
+                            target.label().clone(),
+                            target.configuration().clone(),
+                            source_admitted,
+                            inventory,
+                        )
+                    })
+            }
+            (ConfiguredNodeKey::Configured(_), None) => Err(AnalysisError::message(
+                STRUCTURAL_NODE_CONFIGURATION_REQUIRED,
+            )),
+            (ConfiguredNodeKey::Null(_), _) => {
+                ConfiguredNodeAnalysisKey::new(workspace.dupe(), requested.clone())
+            }
+        };
+        let key = match result {
+            Ok(key) => key,
+            Err(error) => return analysis_semantic_complete(Err(error)),
+        };
+        if requested != &key.node {
+            normalizations.insert(requested.clone(), key.node.clone());
+        }
+        prepared.insert(key.node.clone(), key);
     }
     if !normalizations.is_empty() {
         for dependency in dependencies {
