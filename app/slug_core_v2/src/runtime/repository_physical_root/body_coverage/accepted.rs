@@ -8,6 +8,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
 use super::*;
+use crate::runtime::repository_root_io::RootedFrame;
 
 const COMPARISON_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -216,7 +217,7 @@ impl AcceptedBodyComparison<'_> {
         candidates: &mut NativeBodyCandidates,
         io: &RootIo<'_>,
         path: &Path,
-        framed: &libc::stat,
+        framed: &RootedFrame,
         length: usize,
         local: Option<&RepositoryWorkspaceBody>,
         emissions: Option<&archive_emission::ArchiveEmissions>,

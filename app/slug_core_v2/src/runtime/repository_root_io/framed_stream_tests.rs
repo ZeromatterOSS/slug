@@ -105,7 +105,7 @@ fn kernel_drain_checks_full_length_cancellation_and_the_current_named_frame() {
     fs::write(&path, &body).unwrap();
     let root = File::open(fixture.path()).unwrap();
     let io = RootIo::new(&root, limits()).unwrap();
-    let before = io.lstat(relative).unwrap();
+    let before = RootedFrame::from(&io.lstat(relative).unwrap());
     assert_eq!(
         io.try_drain_framed_file(relative, &before, &|| true)
             .unwrap(),
@@ -126,7 +126,7 @@ fn kernel_drain_checks_full_length_cancellation_and_the_current_named_frame() {
 
     for change in ["replace", "truncate", "grow", "cancel"] {
         fs::write(&path, &body).unwrap();
-        let before = io.lstat(relative).unwrap();
+        let before = RootedFrame::from(&io.lstat(relative).unwrap());
         let checks = Cell::new(0);
         let active = || {
             checks.set(checks.get() + 1);

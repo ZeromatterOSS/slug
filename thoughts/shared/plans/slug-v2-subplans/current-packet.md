@@ -90,7 +90,10 @@ Profiles locate most repeat Build time before REAPI. Discarded framed payloads
 account for 58% of sampled read bytes before the Linux drain. The drain keeps
 the complete rooted stream, scope and EOF checks. Packed bodies share one payload
 allocation per four blocks under the 2 MiB construction allowance and full
-decode checks. Pinned Archive receipts share compact frames and prior row indices.
+decode checks. Snapshot rows and pinned Archive receipts use compact frames.
+All 33 focused O3 and five native Archive tests pass. Both retained pairs verify
+the pinned output and cache behavior, with wall shifts under 0.8% and paired
+peak daemon RSS shifts under 0.8 MiB.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse

@@ -72,12 +72,12 @@ fn assemble_blocks<E>(
 pub(super) fn capture(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     candidates: &mut NativeBodyCandidates,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
-    let length = usize::try_from(framed.st_size).map_err(|_| PhysicalRootError::Snapshot)?;
+    let length = usize::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
     let pending = candidates.reserve_packed(length, active)?;
     let scratch = candidates.ledger().resources().reserve(
         RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(),
@@ -127,7 +127,7 @@ pub(super) fn capture(
             return Err(error);
         }
         let captured = captured?;
-        if offset != length || !seal::unchanged(framed, &captured) {
+        if offset != length || !framed.matches(&captured) {
             return Err(PhysicalRootError::Snapshot);
         }
         if !buffer.is_empty() {

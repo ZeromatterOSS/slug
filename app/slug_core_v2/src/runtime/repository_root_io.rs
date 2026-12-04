@@ -502,13 +502,13 @@ impl<'root> RootIo<'root> {
     pub(super) fn try_drain_framed_file(
         &self,
         relative: &Path,
-        expected: &libc::stat,
+        expected: &RootedFrame,
         active: &dyn Fn() -> bool,
     ) -> io::Result<Option<()>> {
         let Some(drain) = self.read_drain else {
             return Ok(None);
         };
-        if expected.st_size < FILE_READ_BUFFER_BYTES as libc::off_t {
+        if expected.size < FILE_READ_BUFFER_BYTES as libc::off_t {
             return Ok(None);
         }
         check_active(active)?;
@@ -516,7 +516,7 @@ impl<'root> RootIo<'root> {
         let before = self.check_regular(&file)?;
         let size = u64::try_from(before.st_size).map_err(|_| limit())?;
         self.admit_file_size(size)?;
-        if !unchanged(expected, &before) {
+        if !expected.matches(&before) {
             return Ok(None);
         }
 

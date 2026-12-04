@@ -4,6 +4,11 @@ use crate::runtime::repository_root_io::read_work_for_test;
 
 #[test]
 fn fresh_raw_and_packed_contents_streams_preserve_identity_frames_and_retirement() {
+    use std::mem::size_of;
+
+    assert!(
+        size_of::<Row>() < size_of::<libc::stat>() + size_of::<Node>() + size_of::<CompactString>()
+    );
     let payload = vec![b'K'; 2 * 64 * 1024 + 37];
     let mut observations = Vec::new();
     for covered in [false, true] {
@@ -140,7 +145,7 @@ fn fresh_raw_and_packed_contents_streams_preserve_identity_frames_and_retirement
 
         // A stale pre-capture frame cannot publish a shortened file, including
         // the covered builder's partial block; every temporary debit retires.
-        let framed = io.lstat(Path::new("file")).unwrap();
+        let framed = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
         File::options()
             .write(true)
             .open(&path)

@@ -229,14 +229,14 @@ impl ArchiveEmissions {
         &self,
         prior: &Arc<RepositoryPhysicalRoot>,
         index: usize,
-        framed: &libc::stat,
+        framed: &RootedFrame,
     ) -> bool {
         Arc::ptr_eq(prior, &self.prior)
             && self
                 .frames
                 .get(index)
                 .and_then(Cell::get)
-                .is_some_and(|written| written.matches(framed))
+                .is_some_and(|written| written == *framed)
     }
 }
 

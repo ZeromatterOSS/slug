@@ -2157,9 +2157,10 @@ Template and Symlink exclude their exact destination. A successful Delete
 excludes its component-bounded subtree. Read, Exists and a missing Delete
 affect no body. The footprint borrows the request through capture. Routed reads,
 the full framed reread, history protection and final sealing keep their checks.
-Pinned emission receipts store the compact rooted freshness frame alongside the
-prior state's ordered entries. Capture uses one index for the prior body and
-its receipt and checks the receipt's owner and frame before reading to EOF.
+Snapshot rows and pinned emission receipts store the compact rooted freshness
+frame. Capture uses one index for the prior body and its receipt and checks the
+receipt's owner and frame before reading to EOF. Every discovered name still
+passes the final rooted frame check before publication.
 
 RED leaves the old hashed caller in place. New real-helper Raw/Packed equal and
 first-byte mismatch cases must finish bool/full reads/frames/old-body lifetime/

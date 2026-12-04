@@ -37,7 +37,7 @@ fn covered_new_path_reuses_pending_bytes_but_mismatch_and_sticky_scope_stay_clos
             io_limits(RepositoryWorkspaceMode::Archive, &selected),
         )
         .unwrap();
-        let framed = io.lstat(Path::new("new")).unwrap();
+        let framed = RootedFrame::from(&io.lstat(Path::new("new")).unwrap());
         let mut scratch = bank.reserve(IO_SCRATCH, 3, 0).unwrap();
         if case == 2 {
             scope.cancel();
@@ -109,7 +109,7 @@ fn observed_recovery_bytes_require_current_fd_name_and_snapshot_frames() {
             io_limits(RepositoryWorkspaceMode::Archive, &selected),
         )
         .unwrap();
-        let framed = io.lstat(Path::new("new")).unwrap();
+        let framed = RootedFrame::from(&io.lstat(Path::new("new")).unwrap());
         let calls = Cell::new(0);
         let changed = Cell::new(false);
         let active = || {
@@ -169,7 +169,7 @@ fn observed_equal_body_still_rejects_changed_snapshot_frame() {
         io_limits(RepositoryWorkspaceMode::Archive, &selected),
     )
     .unwrap();
-    let framed = io.lstat(Path::new("new")).unwrap();
+    let framed = RootedFrame::from(&io.lstat(Path::new("new")).unwrap());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let old: RepositoryWorkspaceBody = RepositoryWorkspaceBody::from_arc(Arc::from(&b"aaa"[..]));
     assert!(matches!(

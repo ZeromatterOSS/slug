@@ -29,7 +29,7 @@ fn admitted_lookahead_keeps_late_cancellation_after_mismatch_and_refunds_stack()
         io_limits(RepositoryWorkspaceMode::Archive, &selected),
     )
     .unwrap();
-    let before = io.lstat(Path::new("file")).unwrap();
+    let before = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
     let bank = resources();
     let scope = scope();
     let baseline = bank.snapshot().retained_bytes;
@@ -152,7 +152,7 @@ fn observed_raw_and_packed_equal_and_early_mismatch_compare_every_chunk_before_z
             fs::write(&path, &actual).unwrap();
             let held_file = File::open(&path).unwrap();
             let before_fds = descriptors(&root, &held_file);
-            let framed = io.lstat(Path::new("file")).unwrap();
+            let framed = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
             let before_credit = bank.snapshot().retained_bytes;
             let read = read_work_for_test::begin();
             let compare = comparison_work::begin();
@@ -170,10 +170,7 @@ fn observed_raw_and_packed_equal_and_early_mismatch_compare_every_chunk_before_z
             drop(compare);
             drop(read);
             assert_eq!(same, !mismatch);
-            assert!(seal::unchanged(
-                &framed,
-                &io.lstat(Path::new("file")).unwrap()
-            ));
+            assert!(framed.matches(&io.lstat(Path::new("file")).unwrap()));
             assert_eq!(fs::read(&path).unwrap(), actual);
             assert!(old.equals_slice(&authored));
             assert!(weak.upgrade().unwrap().ptr_eq(&old));
@@ -193,7 +190,7 @@ fn observed_raw_and_packed_equal_and_early_mismatch_compare_every_chunk_before_z
                 required.digest,
                 <[u8; 32]>::from(sha2::Sha256::digest(&actual))
             );
-            assert!(seal::unchanged(&framed, &required.metadata));
+            assert!(framed.matches(&required.metadata));
             assert_eq!(
                 (digest.digest_payload, digest.digest_sha),
                 (LENGTH as u64, LENGTH as u64)
@@ -254,7 +251,7 @@ fn early_mismatch_never_hides_late_eof_name_frame_or_cancel_refusal() {
             io_limits(RepositoryWorkspaceMode::Archive, &selected),
         )
         .unwrap();
-        let framed = io.lstat(Path::new("file")).unwrap();
+        let framed = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
         let bank = resources();
         let baseline = bank.snapshot().retained_bytes;
         let scratch = bank

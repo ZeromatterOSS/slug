@@ -19,6 +19,7 @@ use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::progress::command::ArchiveWriteOrigin;
 use super::*;
+use crate::runtime::repository_root_io::RootedFrame;
 use crate::runtime::repository_root_io::RootedReadDrain;
 
 #[path = "repository_workspace_snapshot/body_recovery.rs"]
@@ -304,7 +305,7 @@ enum Node {
 }
 struct Row {
     path: CompactString,
-    stat: libc::stat,
+    frame: RootedFrame,
     node: Node,
 }
 
@@ -479,7 +480,7 @@ fn capture_at_with_sources<'prior>(
     grow::<Row>(&mut capture.credit, &mut rows, limits.entries)?;
     rows.push(Row {
         path: "".into(),
-        stat: root,
+        frame: RootedFrame::from(&root),
         node: node(&root)?,
     });
     let mut names = 0usize;
@@ -496,8 +497,8 @@ fn capture_at_with_sources<'prior>(
         let text = std::str::from_utf8(&path_scratch[..length])
             .expect("only validated Unicode paths retained");
         let path = Path::new(text);
-        let framed = rows[index].stat;
-        if !seal::unchanged(&framed, &io.lstat(path)?) {
+        let framed = rows[index].frame;
+        if !framed.matches(&io.lstat(path)?) {
             return Err(PhysicalRootError::Snapshot);
         }
         match &rows[index].node {
@@ -552,7 +553,7 @@ fn capture_at_with_sources<'prior>(
                         }
                         rows.push(Row {
                             path,
-                            stat: *stat,
+                            frame: RootedFrame::from(stat),
                             node,
                         });
                         Ok(())
@@ -572,8 +573,7 @@ fn capture_at_with_sources<'prior>(
                 listed?;
             }
             Node::File(_) => {
-                let size =
-                    u64::try_from(framed.st_size).map_err(|_| PhysicalRootError::Snapshot)?;
+                let size = u64::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
                 bodies = bodies
                     .checked_add(size)
                     .filter(|sum| *sum <= limits.bodies)
@@ -625,7 +625,7 @@ fn capture_at_with_sources<'prior>(
                 rows[index].node = Node::Link(Some(retained));
             }
         }
-        if !seal::unchanged(&framed, &io.lstat(path)?) {
+        if !framed.matches(&io.lstat(path)?) {
             return Err(PhysicalRootError::Snapshot);
         }
     }
@@ -633,7 +633,7 @@ fn capture_at_with_sources<'prior>(
     // authority precondition; finite checks never prove child/writer death.
     for row in &rows {
         check(scope, active)?;
-        if !seal::unchanged(&row.stat, &io.lstat(Path::new(row.path.as_str()))?) {
+        if !row.frame.matches(&io.lstat(Path::new(row.path.as_str()))?) {
             return Err(PhysicalRootError::Snapshot);
         }
     }
@@ -662,7 +662,7 @@ fn capture_at_with_sources<'prior>(
             _ => return Err(PhysicalRootError::Snapshot),
         };
         capture.entries.push(
-            RepositoryWorkspaceEntry::new(row.path, (row.stat.st_mode & 0o7777) as u16, node)
+            RepositoryWorkspaceEntry::new(row.path, (row.frame.mode & 0o7777) as u16, node)
                 .map_err(PhysicalRootError::Protocol)?,
         );
     }
@@ -725,7 +725,7 @@ fn body_bytes(length: usize) -> Result<usize, PhysicalRootError> {
 fn capture_body(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     prior: &RepositoryWorkspaceState,
     credit: &mut resources::ResourceCredit,
     scope: &Arc<SourceServiceScope>,
@@ -738,7 +738,7 @@ fn capture_body(
 fn capture_body_covered(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     prior: &RepositoryWorkspaceState,
     credit: &mut resources::ResourceCredit,
     mut candidates: Option<&mut NativeBodyCandidates>,
@@ -747,7 +747,7 @@ fn capture_body_covered(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
-    let length = usize::try_from(framed.st_size).map_err(|_| PhysicalRootError::Snapshot)?;
+    let length = usize::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
     // Pure sampler retains its original full, conservative body forecast.
     if candidates.is_none() {
         credit
@@ -825,7 +825,7 @@ fn capture_body_covered(
     });
     check(scope, active)?;
     let captured = captured?;
-    if offset != length || !seal::unchanged(framed, &captured) {
+    if offset != length || !framed.matches(&captured) {
         return Err(PhysicalRootError::Snapshot);
     }
     // SAFETY: every exact admitted slot was initialized once; actual EOF and

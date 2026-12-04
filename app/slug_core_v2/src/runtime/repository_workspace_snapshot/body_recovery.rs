@@ -6,7 +6,7 @@ use super::*;
 pub(super) fn capture_existing(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     candidates: &mut NativeBodyCandidates,
     refusal: NativeBodyRefusal,
     scope: &Arc<SourceServiceScope>,
@@ -33,7 +33,7 @@ pub(super) fn capture_existing(
 pub(in crate::runtime::repository_physical_root) fn observed_equal(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     old: &RepositoryWorkspaceBody,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
@@ -46,7 +46,7 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal(
 pub(in crate::runtime::repository_physical_root) fn observed_equal_with_resources(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     old: &RepositoryWorkspaceBody,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
@@ -89,12 +89,12 @@ pub(in crate::runtime::repository_physical_root) fn compare_with_resources<R>(
 pub(in crate::runtime::repository_physical_root) fn verify_framed_contents(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     length: usize,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), PhysicalRootError> {
-    if usize::try_from(framed.st_size) == Ok(length) {
+    if usize::try_from(framed.size) == Ok(length) {
         let running = || active() && scope.check().is_ok();
         match io.try_drain_framed_file(path, framed, &running) {
             Ok(None) => {}
@@ -110,7 +110,7 @@ pub(in crate::runtime::repository_physical_root) fn verify_framed_contents(
 fn read_framed_contents(
     io: &RootIo<'_>,
     path: &Path,
-    framed: &libc::stat,
+    framed: &RootedFrame,
     length: usize,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
@@ -131,7 +131,7 @@ fn read_framed_contents(
     });
     check(scope, active)?;
     let captured = captured?;
-    if !seal::unchanged(framed, &captured) || offset != length {
+    if !framed.matches(&captured) || offset != length {
         return Err(PhysicalRootError::Snapshot);
     }
     Ok(())

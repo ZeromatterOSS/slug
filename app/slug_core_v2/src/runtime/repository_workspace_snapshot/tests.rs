@@ -628,7 +628,7 @@ fn snapshot_cancellation_and_mutation_during_old_body_comparison_release_all_sto
         )
         .is_err()
     );
-    let framed = io.lstat(Path::new("file")).unwrap();
+    let framed = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
     let calls = Cell::new(0);
     let active = || {
         let call = calls.get();
