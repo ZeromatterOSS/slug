@@ -82,11 +82,13 @@ and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
 Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
 40 and 35 ms across all helper modes. These command-wide totals use the local
 full-query harness and fewer than 7 KiB of output per run.
-In the 16-root O3 run, completed Cquery root computations take 10.72 s
-across 1,212 attempts. The 326 attempts returning mixed path and other Needs
-account for 7.89 s. Pure path attempts take 2.00 s and nonpath reservation
-attempts take 0.62 s. The timings include dependency computation up to the
-returned frontier. All 32 focused checks pass.
+In the 16-root O3 run, 326 of 1,212 completed Cquery attempts return mixed
+path and other Needs, taking 7.89 s of 10.72 s including dependencies.
+`SLUG_TEST_MIXED_ROOT_WINDOWS` writes up to 512 monotonic intervals to one new
+scratch file. A 199 Hz profile filters to 317 intervals totaling 7.65 s. Allocator
+leaves account for at least 15.3% of mixed samples, and `memcmp` and `memmove`
+account for 12.0%. XZ decode leads the whole command at 15.9%. All 33 focused
+O3 observer and scheduling checks pass.
 Covered path Needs reuse the leading sorted slice and file-read route. Growth
 keeps sorted order and first-row ownership. O3 passes 100 Workspace, 35 Core
 and five protected native checks. The 16-root replay again stops after 55

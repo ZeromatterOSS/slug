@@ -1,4 +1,9 @@
 //! Cquery root computation grouped by returned Needs, using the phase clocks.
+use std::fs::File;
+use std::io;
+use std::io::BufWriter;
+use std::io::Write;
+
 use serde_json::Value;
 use serde_json::json;
 use slug_bzlmod_v2::SourcePreparationNeeds;
@@ -23,6 +28,8 @@ const LABELS: [&str; Frontier::OtherOrComplete as usize + 1] = [
     "materializations",
     "other_or_complete",
 ];
+
+const MIXED_WINDOW_LIMIT: usize = 512;
 
 fn classify(needs: Option<&SourcePreparationNeeds>) -> Frontier {
     let Some(needs) = needs else {
@@ -52,17 +59,43 @@ pub(super) struct RootFrontiers {
     wall_ns: [u64; LABELS.len()],
     completed: [u32; LABELS.len()],
     invalid: bool,
+    // The always-present observer counters have a separate 4 KiB limit.
+    mixed_windows: Option<Box<MixedWindows>>,
 }
 
 impl RootFrontiers {
-    pub(super) fn record(&mut self, needs: Option<&SourcePreparationNeeds>, wall_ns: Option<u64>) {
-        let index = classify(needs) as usize;
+    pub(super) fn capture_mixed_windows(&mut self, output: File) {
+        self.mixed_windows = Some(Box::new(MixedWindows {
+            output,
+            intervals: Vec::with_capacity(MIXED_WINDOW_LIMIT),
+            truncated: false,
+        }));
+    }
+
+    pub(super) fn finish_capture(&mut self) -> Option<Box<MixedWindows>> {
+        self.mixed_windows.take()
+    }
+
+    pub(super) fn record(
+        &mut self,
+        needs: Option<&SourcePreparationNeeds>,
+        window: Option<[u64; 2]>,
+    ) {
+        let frontier = classify(needs);
+        let index = frontier as usize;
+        let duration = window.and_then(|[start, end]| end.checked_sub(start));
         let totals = self.completed[index]
             .checked_add(1)
-            .zip(wall_ns.and_then(|ns| self.wall_ns[index].checked_add(ns)));
+            .zip(duration.and_then(|ns| self.wall_ns[index].checked_add(ns)));
         if let Some((completed, wall_ns)) = totals {
             self.completed[index] = completed;
             self.wall_ns[index] = wall_ns;
+            if matches!(frontier, Frontier::MixedPaths)
+                && let Some(capture) = &mut self.mixed_windows
+                && let Some(interval) = window
+            {
+                capture.record(interval);
+            }
         } else {
             self.invalid = true;
         }
@@ -78,10 +111,41 @@ impl RootFrontiers {
     }
 }
 
+pub(super) struct MixedWindows {
+    output: File,
+    intervals: Vec<[u64; 2]>,
+    truncated: bool,
+}
+
+impl MixedWindows {
+    fn record(&mut self, interval: [u64; 2]) {
+        if self.intervals.len() == MIXED_WINDOW_LIMIT {
+            self.truncated = true;
+        } else {
+            self.intervals.push(interval);
+        }
+    }
+
+    pub(super) fn write(self) -> io::Result<()> {
+        let mut writer = BufWriter::new(self.output);
+        writeln!(
+            writer,
+            "mixed-root-monotonic-ns {} {}",
+            self.intervals.len(),
+            self.truncated,
+        )?;
+        for [start, end] in self.intervals {
+            writeln!(writer, "{start},{end}")?;
+        }
+        writer.flush()
+    }
+}
+
 #[test]
 fn root_frontiers_keep_exact_completed_counts_and_bound_the_report() {
     let mut totals = RootFrontiers::default();
-    totals.record(None, Some(7));
+    totals.record(None, Some([11, 18]));
+    totals.record(None, Some([18, 11]));
     totals.record(None, None);
     let index = Frontier::OtherOrComplete as usize;
     assert_eq!(totals.completed[index], 1);
@@ -91,6 +155,24 @@ fn root_frontiers_keep_exact_completed_counts_and_bound_the_report() {
         completed: [u32::MAX; LABELS.len()],
         wall_ns: [u64::MAX; LABELS.len()],
         invalid: true,
+        mixed_windows: None,
     };
     assert!(maximal.report().to_string().len() < 512);
+}
+
+#[test]
+fn mixed_root_frontier_windows_bound_storage_and_report_truncation() {
+    let mut frontiers = RootFrontiers::default();
+    frontiers.capture_mixed_windows(File::options().write(true).open("/dev/null").unwrap());
+    let capture = frontiers.mixed_windows.as_mut().unwrap();
+    for start in 0..=MIXED_WINDOW_LIMIT as u64 {
+        capture.record([start, start + 1]);
+    }
+    let capture = frontiers.finish_capture().unwrap();
+    assert!(capture.truncated);
+    assert_eq!(capture.intervals.len(), MIXED_WINDOW_LIMIT);
+    assert_eq!(capture.intervals[0], [0, 1]);
+    assert_eq!(capture.intervals[MIXED_WINDOW_LIMIT - 1], [511, 512]);
+    assert!(frontiers.finish_capture().is_none());
+    capture.write().unwrap();
 }

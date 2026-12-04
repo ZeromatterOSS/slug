@@ -93,6 +93,7 @@ impl ProbeGuard {
     pub(crate) fn install_for_test() -> io::Result<Self> {
         use std::os::fd::AsRawFd;
         use std::os::fd::FromRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
 
         let raw = unsafe {
             libc::memfd_create(
@@ -115,7 +116,22 @@ impl ProbeGuard {
         {
             return Err(io::Error::last_os_error());
         }
-        Self::install_from_fd(fd)
+        let guard = Self::install_from_fd(fd)?;
+        if let Some(path) = std::env::var_os("SLUG_TEST_MIXED_ROOT_WINDOWS") {
+            let output = std::fs::File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?;
+            guard
+                .observer
+                .test_counters
+                .root_frontiers
+                .lock()
+                .expect("root frontier sampler poisoned")
+                .capture_mixed_windows(output);
+        }
+        Ok(guard)
     }
 
     pub fn install_from_fd(fd: OwnedFd) -> io::Result<Self> {
@@ -162,6 +178,21 @@ impl Drop for ProbeGuard {
                 active.take();
             }
         });
+        #[cfg(test)]
+        {
+            let capture = self
+                .observer
+                .test_counters
+                .root_frontiers
+                .lock()
+                .ok()
+                .and_then(|mut frontiers| frontiers.finish_capture());
+            if let Some(capture) = capture
+                && let Err(error) = capture.write()
+            {
+                eprintln!("Writing mixed root intervals: {error}");
+            }
+        }
     }
 }
 
@@ -636,17 +667,16 @@ impl PhaseGuard {
         needs: Option<&slug_bzlmod_v2::SourcePreparationNeeds>,
     ) {
         let exit = self.close();
-        let wall_ns = self.entry.zip(exit).and_then(|(entry, exit)| {
-            (entry.2 & exit.2 & 1 != 0)
-                .then(|| exit.0.checked_sub(entry.0))
-                .flatten()
-        });
+        let window = self
+            .entry
+            .zip(exit)
+            .and_then(|(entry, exit)| (entry.2 & exit.2 & 1 != 0).then_some([entry.0, exit.0]));
         self.observer
             .test_counters
             .root_frontiers
             .lock()
             .expect("root frontier sampler poisoned")
-            .record(needs, wall_ns);
+            .record(needs, window);
     }
 
     #[cfg(test)]
