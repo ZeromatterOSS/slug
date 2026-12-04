@@ -25,9 +25,7 @@ struct Workspace {
 }
 impl Workspace {
     fn new() -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp743/fixtures");
-        fs::create_dir_all(&parent).unwrap();
-        let root = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         fixture::write(root.path());
         fs::write(root.path().join("defs.bzl"), DEFS).unwrap();
         fs::write(root.path().join("standalone"), "aaa").unwrap();

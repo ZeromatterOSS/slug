@@ -138,9 +138,7 @@ fn key(
 
 #[test]
 fn native_source_staging_tracks_sources_and_rejects_conflicting_roots() {
-    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp731/fixtures");
-    fs::create_dir_all(&parent).unwrap();
-    let workspace = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+    let workspace = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     fixture::write(workspace.path());
     let runtime =
         WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())

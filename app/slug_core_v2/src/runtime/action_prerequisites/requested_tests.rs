@@ -1,7 +1,6 @@
 //! Requested forests through native analysis; no execution or source staging.
 
 use std::fs;
-use std::path::Path;
 
 use super::*;
 use crate::runtime::AcceptedCommand;
@@ -21,9 +20,7 @@ struct Workspace {
 
 impl Workspace {
     fn new() -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp742/fixtures");
-        fs::create_dir_all(&parent).unwrap();
-        let root = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         fixture::write(root.path());
         fs::write(root.path().join("BUILD.bazel"), BUILD).unwrap();
         fs::write(

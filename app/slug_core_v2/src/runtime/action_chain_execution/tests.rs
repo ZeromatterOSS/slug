@@ -33,9 +33,7 @@ struct Workspace {
 }
 impl Workspace {
     fn fixture_dir() -> tempfile::TempDir {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp737/fixtures");
-        fs::create_dir_all(&parent).unwrap();
-        tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap()
+        tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
     }
 
     fn new() -> Self {

@@ -13,7 +13,6 @@ mod runfiles_build_tests;
 mod runfiles_generation_tests;
 
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
 use sha2::Digest;
@@ -49,9 +48,7 @@ struct Workspace {
 }
 impl Workspace {
     fn new() -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp741/fixtures");
-        fs::create_dir_all(&parent).unwrap();
-        let root = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         fixture::write(root.path());
         fs::write(
             root.path().join("defs.bzl"),

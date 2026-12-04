@@ -573,10 +573,7 @@ fn native_generated_prerequisites_restore_and_source_staging_stays_closed() {
     use crate::runtime::ProcessHostOwner;
     use crate::runtime::TargetPattern;
     use crate::runtime::WorkspaceRuntime;
-    let parent =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wp736/fixtures");
-    std::fs::create_dir_all(&parent).unwrap();
-    let root = tempfile::tempdir_in(parent.canonicalize().unwrap()).unwrap();
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     fixture::write(root.path());
     let defs = r#"def _impl(ctx):
     seed = ctx.actions.declare_file('seed')
