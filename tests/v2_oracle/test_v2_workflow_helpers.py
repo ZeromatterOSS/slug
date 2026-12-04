@@ -272,6 +272,70 @@ class WorkflowHelpersTest(unittest.TestCase):
         self.assertIn("CrateInfo mismatch", diagnostics.getvalue())
         self.assertEqual([], list(scratch_parent.iterdir()))
 
+    def test_retained_build_comparison_removes_each_lane_and_failed_run(self) -> None:
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        from tools.v2_oracle import rust_build_compare
+
+        options = SimpleNamespace(
+            bazel=None,
+            baseline_slug=self.root / "baseline",
+            slug=self.root / "candidate",
+            nativelink=self.root / "nativelink",
+            cache_root=self.root,
+            scratch_dir=self.root,
+            min_free_bytes=0,
+        )
+        lanes = []
+
+        def lane(tool, path, *_args):
+            self.assertTrue(path.is_dir())
+            self.assertEqual([path.parent], list(self.root.iterdir()))
+            self.assertEqual([path], list(path.parent.iterdir()))
+            self.assertTrue(all(not previous.exists() for _, previous in lanes))
+            lanes.append((tool, path))
+            (path / "output").touch()
+            return {"ns": [100, 100] if tool == "baseline_slug" else [125, 150]}
+
+        with (
+            mock.patch.object(rust_build_compare, "_sha256",
+                              return_value=rust_build_compare.NATIVELINK_SHA256),
+            mock.patch.object(rust_build_compare.rust_toolchain_fixture, "assemble",
+                              return_value={"variant_inventory_sha256": "fixture"}),
+            mock.patch.object(rust_build_compare, "offline_mirror", return_value=nullcontext(None)),
+            mock.patch.object(rust_build_compare, "_run_lane", side_effect=lane) as run,
+        ):
+            result = rust_build_compare._compare(options)
+            self.assertEqual(["baseline_slug", "slug", "slug", "baseline_slug"],
+                             [tool for tool, _ in lanes])
+            self.assertEqual([[1.25, 1.5], [1.25, 1.5]], result["ratios"])
+            self.assertEqual([], list(self.root.iterdir()))
+            run.side_effect = RuntimeError("invalid cache accounting")
+            with self.assertRaisesRegex(RuntimeError, "invalid cache accounting"):
+                rust_build_compare._compare(options)
+            self.assertEqual([], list(self.root.iterdir()))
+
+    def test_retained_build_rejects_same_process_reexecution_on_repeat(self) -> None:
+        from tools.v2_oracle.rust_build_compare import _verify_evidence
+
+        digest = "a" * 64 + "/1"
+        actions = [f"{char * 64}/1" for char in "abcd"]
+        first = {
+            "success": True, "runtime_mode": "daemon", "completed_boundary": "reapi_native_execution",
+            "reapi_actions": 4, "direct_local_actions": 0, "ac_misses": 4, "ac_hits": 0,
+            "action_digests": actions, "materialized_outputs": [digest] * 4,
+            "uploaded_digests": [digest],
+        }
+        hit = {**first, "ac_hits": 4, "ac_misses": 0, "uploaded_digests": []}
+        _verify_evidence([first, hit])
+        with self.assertRaisesRegex(RuntimeError, "cache accounting"):
+            _verify_evidence([first, {**hit, "ac_hits": 3, "ac_misses": 1}])
+        with self.assertRaisesRegex(RuntimeError, "none on repeat"):
+            _verify_evidence([first, {**hit, "uploaded_digests": [digest]}])
+        with self.assertRaisesRegex(RuntimeError, "action_digests"):
+            _verify_evidence([first, {**hit, "action_digests": ["b" * 64 + "/1"] * 4}])
+
 
 if __name__ == "__main__":
     unittest.main()

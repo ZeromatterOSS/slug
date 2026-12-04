@@ -14,3 +14,18 @@ Runs remove the temporary workspace and output bases after comparison. Pass
 `SLUG_V2_BIN` points the harness at the Slug V2 binary created by
 `slug_cli_v2`. The harness does not assume the V1 `app/slug` binary is the V2
 implementation.
+
+Run the retained Rust Build comparison with an installed O3 Slug image.
+
+```bash
+python3 -B -m tools.v2_oracle.rust_build_compare \
+  --slug "$installed_slug" --bazel "$bazel_9_2" \
+  --bazel-install-base "$bazel_install" --nativelink "$nativelink_1_7_1" \
+  --cache-root "$archive_cas" --scratch-dir "$scratch_parent"
+```
+
+Each lane verifies exact CrateInfo before timing the first and repeat Builds
+on one retained daemon. The runner checks the pinned executable and cache
+records and prints one bounded JSON result. It creates one temporary run root
+outside the checkout and removes each lane before starting the next. Use
+`--baseline-slug` in place of both Bazel options for a Slug before-and-after run.

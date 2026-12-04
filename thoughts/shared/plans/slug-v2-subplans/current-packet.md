@@ -108,6 +108,9 @@ checks that discard the payload account for 58% of sampled repeat-read bytes
 across two lanes. The proof-backed Linux drain keeps the complete rooted read,
 scope and EOF checks. Two O3 pairs save 112–150 ms on first Build and 202–205 ms
 on repeat, with the pinned executable and cache results verified in every lane.
+The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
+daemons and removes each lane before the next. The latest O3 run measures Slug
+at 5.89–5.90 s first and 2.90 s repeat, and Bazel at 2.82–3.07 s and 41–42 ms.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
