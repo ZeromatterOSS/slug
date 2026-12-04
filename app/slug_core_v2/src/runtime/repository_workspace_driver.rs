@@ -670,6 +670,12 @@ impl NativeDemandCommand<'_> {
         if !writer.workspace_stage_ready(staging.target.get()) {
             return Ok(false);
         }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let handoff = runtime.probe_observer.as_ref().and_then(|observer| {
+            observer.workspace_progress_interval(
+                crate::runtime::probe_observer::workspace_progress::Stage::WriterHandoff,
+            )
+        });
         let origin = self
             .workspace_input_ledger
             .workspace_stage_context(writer.epoch(), workspace)
@@ -731,6 +737,10 @@ impl NativeDemandCommand<'_> {
         runtime
             .native_demand_sessions
             .record_trace(NativeDemandTestTrace::WorkspaceWriterStageAdvanced);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(handoff) = handoff {
+            handoff.finish();
+        }
         Ok(true)
     }
 
@@ -1789,10 +1799,20 @@ mod native {
                 .command
                 .take()
                 .ok_or_else(|| refusal("workspace command was consumed"))?;
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let finalization = runtime.probe_observer.as_ref().and_then(|observer| {
+                observer.workspace_progress_interval(
+                    crate::runtime::probe_observer::workspace_progress::Stage::WorkspaceFinalize,
+                )
+            });
             let (command, sealed) = runtime
                 .runtime
                 .block_on(command.finalize_workspace(request, &self.scope, &active))
                 .map_err(physical)?;
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if let Some(finalization) = finalization {
+                finalization.finish();
+            }
             self.command = Some(command);
             #[cfg(test)]
             runtime

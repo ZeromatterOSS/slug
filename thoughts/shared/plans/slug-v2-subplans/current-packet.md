@@ -63,39 +63,25 @@ Pinned Bazel 9.2 reports 1,270 labels in the configured-rule closure for
 `deps(//app/slug_cli_v2:slug)`. The selected Slug crate repositories map to 314
 distinct HTTP archive pins in the lockfile. Cold self-query admission needs
 to account for that input frontier under the existing custody and resource rules.
-`SLUG_GENUINE_QUERY_STAGE_ROOTS` runs selected replay on the command-owned
-writer with the existing staged qualification budget and network disabled.
-Earlier runs reach the work deadline after four and 57 handoffs at 16 and one
-roots per stage. With `native-probe-observer` and
-`SLUG_GENUINE_QUERY_WORKSPACE_PROFILE`, both O3 runs complete locked Generate
-with 903 entries and refuse `SourceAttempts` after 81 completed Archive
-dispatches. Each final writer stage exhausts its 64 attempts after entering
-with 467 request attempts available. Graph computation takes 9.89 s across
-1,289 attempts and 10.43 s across 1,342 attempts. Archive dispatch takes 7.21 s
-and 7.09 s, including 2.18 s of nested XZ decode each. Peak native FDs are
-473 and peak backing is 7.41 GiB per run. At the one-root cutoff, the writer
-has 60 finalized roots, one bound root and four pending reservations before
-a frontier of four Archive operations. Those live slots prevent retirement.
-The local full-query harness reports under 7 KiB per run.
-All 27 O3 observer and staged-budget checks pass. Full configured closure
-remains open.
-A rejected O3 trial limited new reservations to the stage target with a
-one-reservation fallback for stalled roots. At 16 roots the stage still
-exhausted its Source attempts with 60 finalized roots, one bound root and
-one pending reservation. At one root, 64 handoffs reached the deadline
-after 77 Archive operations. All 29 focused checks and four protected
-replay tests passed. The O3 writer probe observes the same bound
-`sorted_vector_map` 0.2.1 root after six records for 110 baseline retries and
-115 limited-admission retries. Every retry has fresh path demands. Other
-workspace operations are present on 93 and 64 retries respectively.
-Staged retries now serve fresh paths when bound roots have no operation
-ready, then bound new reservations by the stage target. The O3 16-root and
-one-root runs record six and 95 handoffs with no bound-root wait after reaching
-their targets. Both stop at the work deadline after 55 and 52 Archive
-dispatches. The one-root run uses rooted extraction on 51 dispatches. Fresh
-writers begin without the mount domain required by first-Archive projection.
+The offline O3 `SLUG_GENUINE_QUERY_STAGE_ROOTS` probe completes locked
+Generate with 903 entries. Before staged path scheduling, the final writer
+exhausts 64 Source attempts after 81 completed Archive dispatches. The
+one-root cutoff holds 60 finalized roots, one bound root and four pending
+reservations. Reservation limiting alone retains the 16-root refusal
+(`6120d5756`). The bound `sorted_vector_map` root waits at six records for
+110 baseline retries and 115 limited-admission retries, each with fresh path
+demands (`57ec89169`).
+Staged retries now drain fresh paths when bound roots have no operation ready
+and bound new reservations by the stage target. The O3 16-root and one-root
+runs record six and 95 handoffs and stop at the deadline after 55 and 52
+Archive dispatches. The one-root run uses rooted extraction on 51 dispatches.
 All 31 focused checks and five protected replays pass. Full self-query remains
 open.
+The O3 setup split attributes 0.21 s and 0.39 s to writer bootstraps and 0.9 ms
+and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
+Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
+40 and 35 ms across all helper modes. These command-wide totals use the local
+full-query harness and fewer than 7 KiB of output per run.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

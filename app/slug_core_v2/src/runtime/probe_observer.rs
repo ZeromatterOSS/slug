@@ -442,6 +442,15 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn workspace_setup_report(&self) -> serde_json::Value {
+        self.test_counters
+            .workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .setup_report()
+    }
+
+    #[cfg(test)]
     pub(crate) fn source_attempt_refusal(
         &self,
     ) -> Option<workspace_progress::SourceAttemptRefusal> {

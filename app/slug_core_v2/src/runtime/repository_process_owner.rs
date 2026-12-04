@@ -766,8 +766,15 @@ fn drive<L: ProcessLaunch>(
     let owner = driver.launch.as_ref().unwrap();
     let captures = capture::Captures::new(owner.resources())?;
     driver.captures = Some(captures);
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    let mirror_interval =
+        probe.and_then(|probe| probe.workspace_progress_interval(Stage::HostMirror));
     let (mirror, rows) =
         spawn::HostMirror::collect(owner.resources(), &stop, owner.scope(), owner.mode())?;
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    if let Some(interval) = mirror_interval {
+        interval.finish();
+    }
     driver.mirror = Some(mirror);
     driver.plan = Some(plan(owner, rows, attempt_nonce)?);
     if stop.load(Ordering::Acquire) {

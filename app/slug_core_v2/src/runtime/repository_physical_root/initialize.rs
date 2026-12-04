@@ -53,6 +53,18 @@ impl RepositoryWorkspaceCommand {
         if !claim.belongs_to(resources) {
             return Err(PhysicalRootError::Reservation);
         }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let probe = crate::runtime::probe_observer::capture();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let bootstrap = probe.as_ref().and_then(|observer| {
+            use crate::runtime::probe_observer::workspace_progress::Stage;
+            let stage = if self.mount_domain().is_some() {
+                Stage::JoinedWriterBootstrap
+            } else {
+                Stage::FreshWriterBootstrap
+            };
+            observer.workspace_progress_interval(stage)
+        });
         let producer = BootstrapLaunch::new_claimed_in_domain(
             reservation.clone(),
             resources.clone(),
@@ -66,7 +78,12 @@ impl RepositoryWorkspaceCommand {
         let producer = producer.with_process_probe(self.process_probe());
         let (builder, initial) =
             process_owner::run(producer, self.launcher().platform()?, active).await?;
-        self.bind_initialized_root(builder, initial, scope, active)
+        let command = self.bind_initialized_root(builder, initial, scope, active)?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(bootstrap) = bootstrap {
+            bootstrap.finish();
+        }
+        Ok(command)
     }
 }
 

@@ -34,6 +34,12 @@ pub(crate) enum Stage {
     SourceFinalize,
     SourcePostReap,
     SourceAdoption,
+    FreshWriterBootstrap,
+    JoinedWriterBootstrap,
+    ProjectedFirstArchive,
+    WorkspaceFinalize,
+    WriterHandoff,
+    HostMirror,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +71,14 @@ impl Stage {
     }
 }
 
-const LABELS: [&str; 23] = [
+const SETUP_START: usize = Stage::FreshWriterBootstrap as usize;
+const COLUMNS: [&str; 4] = [
+    "completed",
+    "completed_wall_ns",
+    "aborted",
+    "aborted_wall_ns",
+];
+const LABELS: [&str; Stage::HostMirror as usize + 1] = [
     "preflight",
     "reserve_and_initialize",
     "source_snapshot",
@@ -89,6 +102,12 @@ const LABELS: [&str; 23] = [
     "source_finalize",
     "source_post_reap",
     "source_adoption",
+    "fresh_writer_bootstrap",
+    "joined_writer_bootstrap",
+    "projected_first_archive",
+    "workspace_finalize",
+    "writer_handoff",
+    "host_mirror",
 ];
 
 #[derive(Clone, Copy)]
@@ -263,9 +282,9 @@ impl Totals {
 
     pub(super) fn report(&self) -> Value {
         json!({
-            "stages": LABELS,
-            "columns": ["completed", "completed_wall_ns", "aborted", "aborted_wall_ns"],
-            "rows": self.rows,
+            "stages": &LABELS[..SETUP_START],
+            "columns": COLUMNS,
+            "rows": &self.rows[..SETUP_START],
             "invalid_clock_or_overflow": self.invalid,
             "backing_admission_refusals": self.backing_refusals,
             "last_backing_admission_refusal": self.last_backing_refusal.map(|[live, requested, limit]| {
@@ -295,6 +314,16 @@ impl Totals {
             },
             "archive_snapshot_work": self.snapshot_report(SnapshotKind::Archive),
             "filesystem_snapshot_work": self.snapshot_report(SnapshotKind::Filesystem),
+        })
+    }
+
+    pub(super) fn setup_report(&self) -> Value {
+        json!({
+            "stages": &LABELS[SETUP_START..],
+            "columns": COLUMNS,
+            "rows": &self.rows[SETUP_START..],
+            "host_mirror_overlaps_helper_calls": true,
+            "projected_first_archive_overlaps_archive_dispatch": true,
         })
     }
 }
@@ -524,7 +553,7 @@ fn workspace_progress_snapshot_work_stays_in_the_operation_and_outcome_that_star
 
 #[test]
 fn workspace_progress_report_is_bounded_at_maximum_counts() {
-    let report = Totals {
+    let totals = Totals {
         rows: [[u64::MAX; 4]; LABELS.len()],
         invalid: false,
         xz: [xz_calls::Work {
@@ -571,9 +600,11 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
         }),
         closed_archive_quotas: [Some((u32::MAX, u32::MAX, u32::MAX, u32::MAX));
             CLOSED_ARCHIVE_QUOTA_ROWS],
-    }
-    .report();
+    };
+    let report = totals.report();
+    assert_eq!(report["stages"].as_array().unwrap().len(), SETUP_START);
     assert!(json!({"workspace_progress": report}).to_string().len() < REPORT_BYTES);
+    assert!(totals.setup_report().to_string().len() < 1024);
 }
 
 // The original probe subtracts this from its fixed event partition. Reserve

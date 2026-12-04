@@ -1318,6 +1318,14 @@ impl RepositoryWorkspaceCommand {
         )
             -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError>,
     ) -> Result<Self, PhysicalRootError> {
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let probe = crate::runtime::probe_observer::capture();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let projection = probe.as_ref().and_then(|observer| {
+            observer.workspace_progress_interval(
+                crate::runtime::probe_observer::workspace_progress::Stage::ProjectedFirstArchive,
+            )
+        });
         self.check_scope(scope, active)?;
         archive::first_pinned_archive(&request)?;
         let slot = self.reservation_slot(request.reservation())?;
@@ -1450,6 +1458,10 @@ impl RepositoryWorkspaceCommand {
         self.publish(slot, scope, active)?;
         self.roots[slot].pending_claim = None;
         self.archive_lower = Some((lower, producer));
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(projection) = projection {
+            projection.finish();
+        }
         Ok(self)
     }
 
