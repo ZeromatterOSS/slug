@@ -12,9 +12,10 @@ use slug_commands_v2::CommandKind;
 use slug_commands_v2::aquery::AqueryRequest;
 use slug_commands_v2::normalize_bzlmod_environment_value;
 use slug_core_v2::error::json_escape;
+use slug_core_v2::runtime::AqueryTextOptions;
 use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::TerminalOutput;
-use slug_core_v2::runtime::format_aquery_text_output_for_scope_with_mnemonic_filter;
+use slug_core_v2::runtime::format_aquery_text_output_for_scope_with_options;
 use slug_server_v2::AqueryRequest as DaemonAqueryRequest;
 
 use super::RuntimeStartup;
@@ -103,10 +104,13 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
     let published = accepted
         .project(|terminal| match terminal.as_ref() {
             Ok(evaluation) => {
-                match format_aquery_text_output_for_scope_with_mnemonic_filter(
+                match format_aquery_text_output_for_scope_with_options(
                     evaluation,
                     request.scope,
-                    request.mnemonic_filter.as_ref(),
+                    AqueryTextOptions {
+                        mnemonic_filter: request.mnemonic_filter.as_ref(),
+                        include_file_write_contents: request.include_file_write_contents,
+                    },
                 ) {
                     Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
                     Err(error) => {
@@ -150,6 +154,7 @@ fn run_daemon(
     };
     match daemon.send(slug_server_v2::DaemonRequest::Aquery(DaemonAqueryRequest {
         expression: request.expression,
+        include_file_write_contents: request.include_file_write_contents,
         configuration_overlay: request.configuration_overlay,
         distdirs: request.distdirs,
         repository_cache: request.repository_cache,

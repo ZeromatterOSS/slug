@@ -655,8 +655,8 @@ fn required_joined_value<'a>(
 
 fn parse_bool_value(flag: &str, value: &str) -> Result<bool, CommandParseError> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" => Ok(true),
-        "0" | "false" | "no" => Ok(false),
+        "1" | "true" | "yes" | "t" | "y" => Ok(true),
+        "0" | "false" | "no" | "f" | "n" => Ok(false),
         _ => Err(CommandParseError::InvalidFlagValue {
             flag: flag.to_owned(),
             message: "expected a boolean value".to_owned(),
@@ -684,6 +684,8 @@ fn classify_flag(name: &str) -> FlagDisposition {
         "output"
         | "order_output"
         | "output_base"
+        | "include_file_write_contents"
+        | "noinclude_file_write_contents"
         | "graph:factored"
         | "nograph:factored"
         | "graph:node_limit"

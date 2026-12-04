@@ -11,14 +11,24 @@ use super::aquery_text::append_environment;
 use super::aquery_text::append_execution_info;
 use super::aquery_text::append_list;
 use super::aquery_text::escaped_unicode;
+use super::file_write_aquery_text::append_file_write_contents;
 use super::file_write_aquery_text::aquery_label;
 use super::symlink_aquery_text::progress_message;
 
 pub(super) fn append_runfiles_support(
     output: &mut String,
     view: ConfiguredRunfilesSupportActionView<'_>,
-) -> Result<(), &'static str> {
+    include_file_write_contents: bool,
+) -> Result<(), String> {
     let spec = view.spec();
+    if include_file_write_contents
+        && matches!(
+            spec,
+            RunfilesSupportActionSpec::SourceSymlinkManifest { .. }
+        )
+    {
+        return Err("SourceSymlinkManifest aquery contents require prepared artifact paths".into());
+    }
     let owner = view.owner();
     let configuration = owner
         .configuration()
@@ -125,6 +135,13 @@ pub(super) fn append_runfiles_support(
         RunfilesSupportActionSpec::RepoMappingManifest { .. }
         | RunfilesSupportActionSpec::SourceSymlinkManifest { .. } => {
             output.push_str("  IsExecutable: false\n");
+            if include_file_write_contents {
+                let contents = spec
+                    .repo_mapping_manifest_bytes()
+                    .map_err(|error| error.to_string())?;
+                append_file_write_contents(output, &contents);
+                output.push('\n');
+            }
         }
         RunfilesSupportActionSpec::RunfilesTree { .. } => {}
     }

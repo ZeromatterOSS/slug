@@ -8,6 +8,10 @@
  * above-listed licenses.
  */
 
+use std::fmt::Write as _;
+
+use base64::display::Base64Display;
+use base64::engine::general_purpose::STANDARD;
 use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredActionAspectProvenance;
 use slug_analysis_v2::ConfiguredActionView;
@@ -26,11 +30,21 @@ use super::symlink_aquery_text::progress_message;
 pub fn format_file_write_aquery_text(
     view: &ResolvedFileWriteSemanticView<'_>,
 ) -> Result<String, &'static str> {
+    let mut output = String::new();
+    append_file_write(&mut output, view, false)?;
+    Ok(output)
+}
+
+pub(super) fn append_file_write(
+    text: &mut String,
+    view: &ResolvedFileWriteSemanticView<'_>,
+    include_contents: bool,
+) -> Result<(), &'static str> {
     let action = view.action();
     validate_file_write_query_context(action)?;
     let owner = action.owner();
     let output = action.output().root_relative_path();
-    let is_executable = validate_renderable_action(
+    let (contents, is_executable) = validate_renderable_action(
         action.spec().mnemonic(),
         action.spec().kind(),
         action.spec().exec_group(),
@@ -51,13 +65,31 @@ pub fn format_file_write_aquery_text(
         ""
     };
 
-    Ok(format!(
+    write!(
+        text,
         "action 'Writing {writing} {progress}{tool_suffix}'\n  Mnemonic: FileWrite\n  Target: {target}\n  Configuration: {configuration}\n  Execution platform: {platform}\n  SlugActionToken: {action_token}\n  Inputs: []\n  Outputs: [{exec_path}]\n  IsExecutable: {is_executable}",
         configuration = projection.display_token(),
         platform = aquery_label(action.execution_platform().label()),
         action_token = identity.aquery_display_token(),
         exec_path = escaped_unicode(action.output().path()),
-    ))
+    )
+    .unwrap();
+    if include_contents {
+        text.push('\n');
+        // The retained Starlark string already uses Bazel's internal byte
+        // representation. Base64 encodes its UTF-8 form exactly once.
+        append_file_write_contents(text, contents.as_bytes());
+    }
+    Ok(())
+}
+
+pub(super) fn append_file_write_contents(output: &mut String, contents: &[u8]) {
+    write!(
+        output,
+        "  FileWriteContents: [{}]",
+        Base64Display::new(contents, &STANDARD)
+    )
+    .unwrap();
 }
 
 pub fn format_file_write_aquery_text_output(
@@ -79,7 +111,7 @@ pub fn format_file_write_aquery_text_output_for_scope(
     }
     let mut output = String::new();
     for view in &views {
-        output.push_str(&format_file_write_aquery_text(view)?);
+        append_file_write(&mut output, view, false)?;
         output.push_str("\n\n");
     }
     Ok(output)
@@ -120,16 +152,20 @@ pub(super) fn validate_file_write_query_context(
     Ok(())
 }
 
-fn validate_renderable_action(
+fn validate_renderable_action<'a>(
     mnemonic: &str,
-    kind: &ActionKind,
+    kind: &'a ActionKind,
     exec_group: Option<&str>,
     output: &str,
-) -> Result<bool, &'static str> {
+) -> Result<(&'a str, bool), &'static str> {
     if mnemonic != "FileWrite" {
         return Err("FileWrite aquery text requires the FileWrite mnemonic");
     }
-    let ActionKind::Write { is_executable, .. } = kind else {
+    let ActionKind::Write {
+        content,
+        is_executable,
+    } = kind
+    else {
         return Err("FileWrite aquery text requires a Write action");
     };
     if exec_group.is_some() {
@@ -138,7 +174,7 @@ fn validate_renderable_action(
     if !is_admitted_output_path(output) {
         return Err("FileWrite aquery text requires a normalized relative output");
     }
-    Ok(*is_executable)
+    Ok((content, *is_executable))
 }
 
 fn is_admitted_output_path(path: &str) -> bool {
@@ -158,9 +194,26 @@ mod tests {
     use slug_build_api_v2::ActionKind;
     use slug_identity_v2::CanonicalLabel;
 
+    use super::append_file_write_contents;
     use super::aquery_label;
     use super::is_admitted_output_path;
     use super::validate_renderable_action;
+
+    #[test]
+    fn file_write_contents_preserve_bazel_bytes_and_base64_padding() {
+        for (bytes, expected) in [
+            (b"".as_slice(), ""),
+            (b"one\r\ntwo\t!".as_slice(), "b25lDQp0d28JIQ=="),
+            (
+                "\u{c3}\u{a9}\u{e9}\u{9b}\u{aa}\u{f0}\u{9f}\u{8d}\u{83}".as_bytes(),
+                "w4PCqcOpwpvCqsOwwp/CjcKD",
+            ),
+        ] {
+            let mut output = String::new();
+            append_file_write_contents(&mut output, bytes);
+            assert_eq!(output, format!("  FileWriteContents: [{expected}]"));
+        }
+    }
 
     #[test]
     fn aquery_labels_use_bazel_root_and_canonical_external_spelling() {
@@ -206,11 +259,11 @@ mod tests {
         };
         assert_eq!(
             validate_renderable_action("FileWrite", &ordinary, None, "write.txt"),
-            Ok(false)
+            Ok(("content", false))
         );
         assert_eq!(
             validate_renderable_action("FileWrite", &ordinary, None, "external/repo/pkg/write.txt"),
-            Ok(false)
+            Ok(("content", false))
         );
         assert_eq!(
             validate_renderable_action("Other", &ordinary, None, "write.txt"),
@@ -222,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             validate_renderable_action("FileWrite", &executable, None, "write.txt"),
-            Ok(true)
+            Ok(("content", true))
         );
         assert_eq!(
             validate_renderable_action("FileWrite", &ordinary, Some("named"), "write.txt"),

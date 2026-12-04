@@ -145,6 +145,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
             "aquery",
             DaemonRequest::Aquery(AqueryRequest {
                 expression: "//:probe".to_owned(),
+                include_file_write_contents: false,
                 configuration_overlay: Default::default(),
                 distdirs: Vec::new(),
                 repository_cache: None,
@@ -403,6 +404,7 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
     let request = |expression: &str| {
         serde_json::to_string(&DaemonRequest::Aquery(AqueryRequest {
             expression: expression.to_owned(),
+            include_file_write_contents: false,
             configuration_overlay: Default::default(),
             distdirs: Vec::new(),
             repository_cache: None,
@@ -458,6 +460,7 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
     let wire = |configuration_overlay, distdirs| {
         serde_json::to_value(DaemonRequest::Aquery(AqueryRequest {
             expression: "mnemonic(\"(FileWrite|Missing)\", //pkg:probe)".to_owned(),
+            include_file_write_contents: false,
             configuration_overlay,
             distdirs,
             repository_cache: None,
@@ -470,6 +473,11 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
         .unwrap()
     };
     let default = wire(Default::default(), Vec::new());
+    assert!(
+        default["request"]
+            .get("include_file_write_contents")
+            .is_none()
+    );
     assert!(default["request"].get("configuration_overlay").is_none());
     assert!(default["request"].get("distdirs").is_none());
     let ordered = vec![

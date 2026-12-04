@@ -64,8 +64,11 @@ The O3 installed image matches all four checksummed Rust `CrateInfo` cases
 and the same-host Bazel 9.2 `Rustc`, `SymlinkTree` and `RunfilesTree` action
 projections on both Slug CLI routes. Each retained action replay keeps its
 daemon, with byte-identical repeat and restoration within each tool. The
-default CLI refuses General execution at `local_config_cc`. The recursive
-FileWrite oracle reaches the unsupported contents flag.
+default CLI refuses General execution at `local_config_cc`. Text aquery with
+`--include_file_write_contents` matches Bazel 9.2 for the three checksummed
+recursive writes, a Unicode executable write and a repo mapping manifest on
+both O3 Slug routes. All 90 selected O3 checks pass. SourceSymlinkManifest
+contents still require prepared artifact paths.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

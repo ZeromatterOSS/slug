@@ -129,6 +129,8 @@ pub struct QueryRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AqueryRequest {
     pub expression: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_file_write_contents: bool,
     #[serde(default, skip_serializing_if = "CommandConfigurationOverlay::is_empty")]
     pub configuration_overlay: CommandConfigurationOverlay,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -718,7 +720,10 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
             let result = daemon.aquery_with_selection_and_distdirs(
                 &target,
                 scope,
-                mnemonic_filter.as_ref(),
+                slug_core_v2::runtime::AqueryTextOptions {
+                    mnemonic_filter: mnemonic_filter.as_ref(),
+                    include_file_write_contents: request.include_file_write_contents,
+                },
                 command_policy,
                 environment_policy,
                 lockfile_mode,
@@ -967,6 +972,7 @@ pub fn send_aquery_request(
     let json = frame::encode(
         &DaemonRequest::Aquery(AqueryRequest {
             expression: request.expression.clone(),
+            include_file_write_contents: request.include_file_write_contents,
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),
             repository_cache: request.repository_cache.clone(),

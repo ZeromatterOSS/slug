@@ -29,13 +29,19 @@ use super::build_info_aquery_text::append_build_info;
 use super::cpp_compile_aquery_text::append_cpp_compile;
 use super::dice::BuildCommandEvaluation;
 use super::dice::ResolvedFileWriteSemanticView;
+use super::file_write_aquery_text::append_file_write;
 use super::file_write_aquery_text::aquery_label;
-use super::file_write_aquery_text::format_file_write_aquery_text;
 use super::file_write_aquery_text::validate_file_write_query_context;
 use super::runfiles_support_aquery_text::append_runfiles_support;
 use super::solib_aquery_text::append_solib;
 use super::spawn_query_inputs::visit_declared_artifacts;
 use super::symlink_aquery_text::append_symlink;
+
+#[derive(Default)]
+pub struct AqueryTextOptions<'a> {
+    pub mnemonic_filter: Option<&'a AqueryMnemonicFilter>,
+    pub include_file_write_contents: bool,
+}
 
 /// Only final command text is owned beyond one action's projection scratch.
 /// Unsupported families fail the complete command; no partial output escapes.
@@ -56,7 +62,12 @@ pub fn format_aquery_text_output_for_scope_with_context(
     scope: AqueryScope,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
 ) -> Result<String, String> {
-    render_aquery_text(evaluation, scope, None, args_context)
+    render_aquery_text(
+        evaluation,
+        scope,
+        AqueryTextOptions::default(),
+        args_context,
+    )
 }
 
 /// Select by the mnemonic shown in action-query text.
@@ -65,10 +76,25 @@ pub fn format_aquery_text_output_for_scope_with_mnemonic_filter(
     scope: AqueryScope,
     filter: Option<&AqueryMnemonicFilter>,
 ) -> Result<String, String> {
+    format_aquery_text_output_for_scope_with_options(
+        evaluation,
+        scope,
+        AqueryTextOptions {
+            mnemonic_filter: filter,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn format_aquery_text_output_for_scope_with_options(
+    evaluation: &BuildCommandEvaluation,
+    scope: AqueryScope,
+    options: AqueryTextOptions<'_>,
+) -> Result<String, String> {
     render_aquery_text(
         evaluation,
         scope,
-        filter,
+        options,
         &slug_build_api_v2::NoopArgsDirectoryContext,
     )
 }
@@ -76,11 +102,13 @@ pub fn format_aquery_text_output_for_scope_with_mnemonic_filter(
 fn render_aquery_text(
     evaluation: &BuildCommandEvaluation,
     scope: AqueryScope,
-    filter: Option<&AqueryMnemonicFilter>,
+    options: AqueryTextOptions<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
 ) -> Result<String, String> {
     let selected = |action: &&ConfiguredAction| {
-        filter.is_none_or(|filter| filter.is_match(text_mnemonic(action)))
+        options
+            .mnemonic_filter
+            .is_none_or(|filter| filter.is_match(text_mnemonic(action)))
     };
     // Preserve the old FileWrite guard-before-render error priority across all
     // selected owners. This pass only constructs borrowed views.
@@ -98,9 +126,10 @@ fn render_aquery_text(
             owner.actions().iter().filter(&selected),
             evaluation.workspace(),
             args_context,
+            options.include_file_write_contents,
         )
     })?;
-    if output.is_empty() && filter.is_none() {
+    if output.is_empty() && options.mnemonic_filter.is_none() {
         return Err("FileWrite aquery text requires at least one resolved action".into());
     }
     Ok(output)
@@ -163,13 +192,14 @@ fn append_actions<'a>(
     actions: impl Iterator<Item = &'a ConfiguredAction>,
     workspace: &NormalizedAbsolutePath,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
+    include_file_write_contents: bool,
 ) -> Result<(), String> {
     for action in actions {
         if matches!(action.kind(), ActionKind::Write { .. }) {
             let view = ResolvedFileWriteSemanticView::from_configured_action(
                 ConfiguredActionView::from_configured_action(action)?,
             );
-            output.push_str(&format_file_write_aquery_text(&view)?);
+            append_file_write(output, &view, include_file_write_contents)?;
             output.push_str("\n\n");
         } else if action.symlink_spec().is_some() {
             append_symlink(
@@ -180,6 +210,7 @@ fn append_actions<'a>(
             append_runfiles_support(
                 output,
                 ConfiguredRunfilesSupportActionView::from_configured_action(action)?,
+                include_file_write_contents,
             )?;
         } else if action.solib_symlink_spec().is_some() {
             append_solib(

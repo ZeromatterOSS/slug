@@ -5481,7 +5481,7 @@ def _root_impl(ctx):
     z = ctx.actions.declare_file("z-root.txt")
     a = ctx.actions.declare_file("a-root.txt")
     ctx.actions.write(z, "z")
-    ctx.actions.write(a, "a")
+    ctx.actions.write(a, "é雪🍃")
     return [DefaultInfo(files = depset([z, a]))]
 
 root_rule = rule(
@@ -5514,9 +5514,15 @@ root_rule(name = "root", deps = [":left", ":right"])
     let output_base = scratch_dir(&scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
+    let registry_arg = configured_cli_registry_arg(&configured_cli_fixture(&scratch));
     let run = |args: &[&str]| {
         let mut command = slug();
-        command.current_dir(&workspace).args(args).output().unwrap()
+        command
+            .current_dir(&workspace)
+            .args(args)
+            .arg(&registry_arg)
+            .output()
+            .unwrap()
     };
     let accepted = |output: &std::process::Output| {
         assert!(output.status.success(), "{output:?}");
@@ -5558,6 +5564,39 @@ root_rule(name = "root", deps = [":left", ":right"])
     };
     let baseline_tokens = tokens(&baseline);
     assert_eq!(baseline_tokens.len(), 2);
+
+    let contents_flag = "--include_file_write_contents";
+    let with_contents = accepted(&run(&["aquery", "//:root", contents_flag]));
+    assert_eq!(
+        with_contents
+            .lines()
+            .filter(|line| line.starts_with("  FileWriteContents: "))
+            .collect::<Vec<_>>(),
+        [
+            "  FileWriteContents: [eg==]",
+            "  FileWriteContents: [w4PCqcOpwpvCqsOwwp/CjcKD]"
+        ]
+    );
+    assert_eq!(tokens(&with_contents), baseline_tokens);
+    assert_eq!(
+        accepted(&run(&[
+            output_base_arg.as_str(),
+            "aquery",
+            "//:root",
+            contents_flag
+        ])),
+        with_contents
+    );
+    assert_eq!(
+        accepted(&run(&[
+            output_base_arg.as_str(),
+            "aquery",
+            "//:root",
+            contents_flag,
+            "--noinclude_file_write_contents",
+        ])),
+        baseline
+    );
 
     let deps_one_shot = accepted(&run(&["aquery", "deps(//:root)"]));
     let deps_explicit = accepted(&run(&["aquery", "--output=text", "deps(//:root)"]));
@@ -5607,8 +5646,8 @@ root_rule(name = "root", deps = [":left", ":right"])
     );
 
     let source = std::fs::read_to_string(&defs).unwrap();
-    let order_a = "    ctx.actions.write(z, \"z\")\n    ctx.actions.write(a, \"a\")";
-    let order_b = "    ctx.actions.write(a, \"a\")\n    ctx.actions.write(z, \"z\")";
+    let order_a = "    ctx.actions.write(z, \"z\")\n    ctx.actions.write(a, \"é雪🍃\")";
+    let order_b = "    ctx.actions.write(a, \"é雪🍃\")\n    ctx.actions.write(z, \"z\")";
     assert!(source.contains(order_a));
     write(&defs, &source.replace(order_a, order_b));
     let edited = accepted(&run(&[

@@ -116,6 +116,7 @@ fn render_support(owner: &slug_analysis_v2::ConfiguredNodeResult) -> String {
         crate::runtime::runfiles_support_aquery_text::append_runfiles_support(
             &mut text,
             ConfiguredRunfilesSupportActionView::from_configured_action(action).unwrap(),
+            false,
         )
         .unwrap();
     }
@@ -133,6 +134,33 @@ async fn runfiles_aquery_real_support_fields_and_scopes() {
     let evaluation = runfiles_evaluation(&outcome);
     let owner = tool_owner(evaluation);
     assert_eq!(owner.actions().len(), 5);
+    let support_action = |mnemonic| {
+        ConfiguredRunfilesSupportActionView::from_configured_action(
+            owner
+                .actions()
+                .iter()
+                .find(|action| action.mnemonic() == mnemonic)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let mapping = support_action("RepoMappingManifest");
+    let bytes = mapping.spec().repo_mapping_manifest_bytes().unwrap();
+    let mut expected = String::from("  IsExecutable: false\n");
+    crate::runtime::file_write_aquery_text::append_file_write_contents(&mut expected, &bytes);
+    expected.push_str("\n\n");
+    let mut text = String::new();
+    crate::runtime::runfiles_support_aquery_text::append_runfiles_support(&mut text, mapping, true)
+        .unwrap();
+    assert!(text.ends_with(&expected), "{text}");
+    assert_eq!(
+        crate::runtime::runfiles_support_aquery_text::append_runfiles_support(
+            &mut String::new(),
+            support_action("SourceSymlinkManifest"),
+            true,
+        ),
+        Err("SourceSymlinkManifest aquery contents require prepared artifact paths".into())
+    );
     let provider = &owner.providers().default_info().unwrap().files_to_run();
     let support = provider.support.as_ref().unwrap();
     let target = "//:tool";

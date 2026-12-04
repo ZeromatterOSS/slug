@@ -29,6 +29,7 @@ use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
 use crate::common::bzlmod_registry_urls;
+use crate::common::parse_bool_flag;
 use crate::common::parse_query_expression_for;
 use crate::common::repository_environment_overrides;
 use crate::common::split_args;
@@ -41,6 +42,7 @@ pub struct AqueryRequest {
     pub target: TargetPattern,
     pub scope: AqueryScope,
     pub mnemonic_filter: Option<AqueryMnemonicFilter>,
+    pub include_file_write_contents: bool,
     pub output_base: Option<String>,
     pub configuration_overlay: CommandConfigurationOverlay,
     pub distdirs: Vec<String>,
@@ -103,6 +105,7 @@ impl AqueryRequest {
         })?;
 
         let mut output_seen = false;
+        let mut include_file_write_contents = false;
         let mut output_base = None;
         let mut configuration = Vec::new();
         let mut distdirs = Vec::new();
@@ -124,6 +127,13 @@ impl AqueryRequest {
                             message: "only --output=text is supported by this aquery".to_owned(),
                         });
                     }
+                }
+                "include_file_write_contents" => {
+                    include_file_write_contents = parse_bool_flag(flag, false)?;
+                }
+                "noinclude_file_write_contents" => {
+                    validate_bare_boolean_flag(flag)?;
+                    include_file_write_contents = false;
                 }
                 "output_base" => set_once(&mut output_base, flag, "--output_base")?,
                 "noshow_progress" => validate_bare_boolean_flag(flag)?,
@@ -151,6 +161,7 @@ impl AqueryRequest {
             target,
             scope: spec.scope(),
             mnemonic_filter,
+            include_file_write_contents,
             output_base,
             configuration_overlay: configuration.into(),
             distdirs,
@@ -197,6 +208,40 @@ mod tests {
     use slug_configuration_v2::CommandConfigurationOccurrence;
 
     use super::*;
+
+    #[test]
+    fn file_write_contents_uses_the_last_boolean_occurrence() {
+        let enabled = "--include_file_write_contents";
+        let disabled = "--noinclude_file_write_contents";
+        for (flags, expected) in [
+            (["//:probe", enabled, disabled], false),
+            (["//:probe", disabled, enabled], true),
+            (
+                ["//:probe", disabled, "--include_file_write_contents=Y"],
+                true,
+            ),
+            (
+                ["//:probe", enabled, "--include_file_write_contents=0"],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                AqueryRequest::parse(&flags)
+                    .unwrap()
+                    .include_file_write_contents,
+                expected
+            );
+        }
+        for invalid in [
+            "--noinclude_file_write_contents=true",
+            "--include_file_write_contents=maybe",
+        ] {
+            assert!(matches!(
+                AqueryRequest::parse(&["//:probe", invalid]),
+                Err(CommandParseError::InvalidFlagValue { .. })
+            ));
+        }
+    }
 
     #[test]
     fn pinned_rust_aquery_flags_retain_setting_and_ordered_distdirs() {

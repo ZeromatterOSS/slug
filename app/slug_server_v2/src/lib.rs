@@ -31,7 +31,6 @@ use slug_core_v2::runtime::format_cquery_starlark_file;
 use slug_core_v2::runtime::publish_cquery_starlark_file;
 use slug_core_v2::runtime::validate_cquery_starlark_source;
 use slug_identity_v2::TargetPattern;
-use slug_query_v2::AqueryMnemonicFilter;
 use slug_query_v2::AqueryScope;
 use slug_query_v2::QueryOrder;
 use slug_query_v2::QueryOutputCompletion;
@@ -820,7 +819,7 @@ impl Daemon {
         self.aquery_with_selection_and_distdirs(
             target,
             scope,
-            None,
+            slug_core_v2::runtime::AqueryTextOptions::default(),
             command_policy,
             environment_policy,
             lockfile_mode,
@@ -836,7 +835,7 @@ impl Daemon {
         &mut self,
         target: &TargetPattern,
         scope: AqueryScope,
-        mnemonic_filter: Option<&AqueryMnemonicFilter>,
+        text_options: slug_core_v2::runtime::AqueryTextOptions<'_>,
         command_policy: BzlmodCommandPolicyKey,
         environment_policy: BzlmodEnvironmentPolicyKey,
         lockfile_mode: LockfileMode,
@@ -915,8 +914,10 @@ impl Daemon {
         let published = accepted
             .project(|terminal| match terminal.as_ref() {
                 Ok(evaluation) => {
-                    match slug_core_v2::runtime::format_aquery_text_output_for_scope_with_mnemonic_filter(
-                        evaluation, scope, mnemonic_filter,
+                    match slug_core_v2::runtime::format_aquery_text_output_for_scope_with_options(
+                        evaluation,
+                        scope,
+                        text_options,
                     ) {
                         Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
                         Err(error) => TerminalOutput::new(
