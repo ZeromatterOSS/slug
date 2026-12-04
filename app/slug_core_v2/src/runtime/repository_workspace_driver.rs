@@ -1477,8 +1477,17 @@ mod native {
                         &self.source_epoch,
                         &runtime.source_readers,
                     )
-                    .map_err(|_| {
-                        refusal("workspace source declarations differ from current selection")
+                    .map_err(|error| {
+                        // The checked lease construction can cross the command deadline.
+                        // Preserve its recorded Source failure and the actual selection error.
+                        self.scope.first_error().map_or_else(
+                            || {
+                                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                                    "workspace source declaration preflight refused: {error}"
+                                ))
+                            },
+                            NativeDemandSessionError::SourceService,
+                        )
                     })?;
             }
             drop(comparison);
