@@ -49,47 +49,15 @@ Protected correctness review, the current Core inventory and nested Host proc
 checks passed. Retained Build wall time remains above the activation gate.
 
 The installed O3 runner passes locked `cargo-bazel query` and `generate`.
-The generation replay matches the 679 expected host files byte for byte.
-The pinned extension's Query and Generate publish the immutable hub on the
-original clock with the supervisor wakeup candidate. The stock supervisor
-still reaches the deadline, and the wakeup candidate has an intermittent
-refusal. Loading query follows literal cross-repository alias actuals through
-the canonical route. The production self-query remains open.
-The layered Archive route passes locked Query and Generate under General.
-Verified local cache input clears the first offline Archive refusal. The pinned
-Git checkout matches Bazel with a local mirror. Sizing Archive uppers for the
-issued write clears the Semver refusal within the native caps. The configured
-query passes toolchain registration. The focused `serde_core` query clears
-the retained-visit refusal after shared mapping accounting. The full pinned
-Git query clears the previous import refusal under the 27-second work clock. A
-[separate O3 diagnostic](./slug-v2-subplans/wp1225-owner-runfiles-backings.json)
-adopts all 76 crates and admits `syn`, `serde_derive` and `serde`.
-[Shared owner file stores](./slug-v2-subplans/wp1225-owner-closed-file-stores.json)
-admit `semver`. [Accumulated row counts](./slug-v2-subplans/wp1225-seal-row-counts.json)
-clear the 3,911-row seal. [Shared provider names](./slug-v2-subplans/wp1225-shared-provider-names.json)
-clear the previous import boundary. [Derived artifact backing reuse](./slug-v2-subplans/wp1225-derived-artifact-backings.json)
-reduces the next refusal to 131,836. [Shared source artifact backing](./slug-v2-subplans/wp1225-source-artifact-backings.json)
-clears that gate. Exact source File sharing admits the `toml_edit` owner at
-130,384 facts. Fixed provider field layouts, borrowed depset traversal and
-the final backing merge clear the preceding pinned producer refusal. Packed
-depset successors and exact root edges admit the `toml` owner at 127,188
-retained facts. A shared source target file proof clears its producer gate.
-Guarded canonical configuration bytes clear the import byte gate. Inline local
-edge ranges admit `icu_provider`. Packing the local backing admits
-`icu_properties`. Same-draft source File proofs clear the `idna` Args
-membership refusal. Header dependency proofs clear the BzlLoad producer and
-`cc-compiler-k8` retained-fact refusals. Packed depset successor ranges admit
-the nightly `rust_toolchain`. Shared runfiles bodies, dense ordinal successors
-and typed provider layouts admit the `cargo_util_schemas` owner at 128,943
-retained facts against 131,072. Its rule capture reaches the 65,536-visit
-producer limit. An O3 recheck after mixed edge packing and projection
-admission reaches the same gate. `CrateInfo` parity remains open.
-[Bazel 9.2 reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json).
-Pinned extension orchestration, broader Rust coverage, Stage 10 and whole-goal
-memory fit remain open. Comparative benchmarks follow configured graph parity
-and identify Bazel's cold-server and warm-daemon runs separately.
-[Locked generation](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
-and [Pinned hub query](./slug-v2-subplans/wp1225-generated-alias-query-2026-11-30.json).
+The [generation replay](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
+matches 679 files byte for byte. The [pinned hub query](./slug-v2-subplans/wp1225-generated-alias-query-2026-11-30.json)
+uses the PID1 wakeup path. The pinned self-query matches the
+[Bazel 9.2 CrateInfo reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json)
+in 24.734 s through normal O3 rule publication within the original allowance.
+Pinned extension orchestration, the production self-query, broader Rust
+coverage, Stage 10 and whole-goal memory fit remain open. Comparative timing
+follows configured graph parity and identifies Bazel's cold-server and
+warm-daemon runs.
 
 ### Bootstrap command queue
 

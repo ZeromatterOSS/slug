@@ -44,71 +44,22 @@ locates a later deadline in `rules_rust+` Source TAR population. [Independent
 decoder offsets][archive-offsets] preserve the capture's file position.
 [Launch deadline][launch-deadline] records a typed Source refusal when less
 than one whole wire millisecond remains.
-[Shared scratch payloads][scratch-equality] bypass repeat comparisons of a
-single frozen owner. [Image capture][sealed-image-copy] reuses the digest
-of an exact sealed Archive member while copying all bytes. The pinned Git
-query still needs to match the full
-[Bazel 9.2 batch `CrateInfo` projection][configured-frontier], including both
-artifact short paths, within the original command budget.
-The 16-worker diagnostic adopted all 76 required crates. Shared source
-and File proofs, sealed provider layouts, retained regions and packed edges
-cleared the configured owners through the nightly `rust_toolchain` and
-`idna_adapter`. [Owner admission][canonical-import-visits] and
-[row certificates][seal-row-counts] keep producer work, retained facts and
-backing bytes separately bounded. Keep exact lookup when the optional
-membership filter cannot fit. The earlier measurements and rejected trials
-remain in the [packet at `c625bb9b7`][prior-publication-trials].
+[Shared scratch payloads][scratch-equality] skip repeated comparisons of an
+identical frozen owner. [Image capture][sealed-image-copy] copies the full
+sealed Archive member using its verified digest.
 
-The [configured owner and retention receipts][configured-owner-receipts]
-cover the original 279,197 raw arena facts, compound reuse that selected
-larger closures and static scalar packing that left the same refusal. Rules
-admit their full configured owner when comparison, hashing or publication
-needs identity. The `rules_cc` private `temps` callback needs none of these.
-Sharing contexts and certified defining-source mappings clears 1,610 facts at
-the same boundary. Checked successor widths admit the `serde_core` owner, and
-pooling partial words admits `typeid`.
-The census finds 2,154 FilesToRun rows and only 22 repeated field-name
-records across distinct allocations. One-allocation singleton depsets keep
-each logical node, edge and leaf reference, and reduce the offered region
-from 133,570 to 131,605 arena facts. All 620 focused O3 checks pass. The
-25.474 s replay admits the prior prefix and stops at a later import with
-132,202 facts against 131,072.
-The tagged file-provider layout keeps singleton executables in the file store
-and moves separate executables out of line. All 620 focused O3 checks pass.
-The offered region falls to 129,451 arena facts. The 25.447 s replay advances
-to an import requiring 131,425 aggregate facts against 131,072.
-Only 451 of 16,996 observed label references have a nonempty package path.
-Implicit root paths preserve logical edge and work charges and bring the
-offered region to 126,308 arena facts. All 1,890 focused O3 checks pass. The
-24.895 s replay advances to an import requiring 131,192 aggregate facts.
-Runfiles and package groups now apply the same root-path accounting. All
-622 focused O3 checks pass. The 24.993 s replay stops at 131,181. The complete
-offered closure reaches 126,308 arena facts and 41,430 owner facts after exact
-reuse, so the remaining work needs a reduction in the closure itself.
-The affected provider reaches 55,963 of 56,335 rows in its touched arenas
-without reaching a function row. Regional separation for single-provider
-rules moves the 24.847 s replay past the import refusal. Region seven then
-exhausts 65,536 producer visits during relocated row certification.
-Sharing the exact common import proof and budgeting optional edge packing
-across siblings passes 623 focused O3 checks. The 24.985 s replay projects
-`cargo_util_schemas` and reaches the node cap at `cargo_toml_variable_extractor`.
-That region offers 61,147 imported rows and reaches 56,107. One 4,385-row
-arena accounts for 4,371 excess rows. Demand within it reaches four
-`depset[File]` fields and ten files. Per-field regions exhausted producer
-visits earlier at `idna`. Grouping shallow fields left the arena intact.
-Under node pressure, grouping file depsets moves those 14 rows out of the
-metadata arena. Reusing deferred import payments and counting paid rows
-on admission saves 2,274 visits before regional binding. All 625 focused
-O3 checks pass. The pinned replay certifies the 4,371-row arena and stops
-at `CcHeaderInfo` in a later 193-row region.
-Reusing the source-artifact entry clears the package-schema provider.
-Capturing the bounded local File depset graph at use retains the exact
-imported successors and clears the extractor's node and visit limits.
-Releasing finished projection scratch keeps the live byte ceiling. The
-scoped O3 replay matches Bazel 9.2 `CrateInfo`, including both artifact
-`short_path` values in 24.652 s. Normal rule publication repeats that
-comparison in 24.734 s. All 1,863 selected O3 Build API, Loading, Analysis
-and Core checks pass. The fresh release CLI passes seven provider cqueries.
+The pinned Slug self-query matches the [Bazel 9.2 CrateInfo reference][configured-frontier]
+in 24.734 s with normal O3 rule publication. It checks both artifact
+`short_path` values within the original budget. Single-allocation depsets,
+implicit root paths and bounded provider regions reduce offered rows. See the
+[row census][seal-row-counts] and [reused import proofs][canonical-import-visits].
+The consumer captures local File depset graphs with exact imported successors.
+Completed projection scratch releases its credit. Exact lookup handles
+membership-filter refusal.
+[Owner measurements][configured-owner-receipts] and [publication trials][prior-publication-trials]
+retain the stopped prefixes and rejected layouts. All 1,863 selected O3 Build
+API, Loading, Analysis and Core checks pass. The fresh release CLI passes
+seven provider cqueries.
 The recursive action oracle stops at the FileWrite contents flag. The O3
 installed qualification image matches all four checksummed Rust `CrateInfo`
 cases on both CLI routes, with one authenticated daemon. The default CLI
@@ -299,7 +250,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
-[prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/c625bb9b7/thoughts/shared/plans/slug-v2-subplans/current-packet.md
+[prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/957dd9560/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L48-L111
 [configured-owner-receipts]: https://github.com/ZeromatterOSS/slug/blob/4f07803ee/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L62-L92
 [canonical-import-visits]: wp1225-canonical-import-visits.json
 [seal-row-counts]: wp1225-seal-row-counts.json
