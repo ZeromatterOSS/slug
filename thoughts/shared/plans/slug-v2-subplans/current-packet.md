@@ -86,6 +86,10 @@ and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
 Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
 40 and 35 ms across all helper modes. These command-wide totals use the local
 full-query harness and fewer than 7 KiB of output per run.
+Shared archive spans cover all 55 dispatches, including 42 first projections.
+Of 6.85 s, capture takes 0.19 s, extraction 4.56 s and snapshots 1.61 s. XZ
+accounts for 4.09 s within extraction. Other dispatch work takes 0.50 s.
+O3 passes 50 focused and six installed checks. The cold query still times out.
 In the 16-root O3 run, 326 of 1,212 completed Cquery attempts return mixed
 path and other Needs, taking 7.89 s of 10.72 s including dependencies.
 `SLUG_TEST_MIXED_ROOT_WINDOWS` writes up to 512 monotonic intervals to one new

@@ -280,17 +280,6 @@ impl RepositoryWorkspaceProgress {
         }
         self.builder
             .check_archive_write_capacity(incoming.request.operation())?;
-        // The test installs its observer on the synchronous dispatch thread.
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let observer = capture();
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let span = |stage| {
-            observer
-                .as_ref()
-                .and_then(|observer| observer.workspace_progress_span(stage))
-        };
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let capture_span = span(Stage::ArchiveCapture);
         let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
             &incoming.request,
             &self.builder.resources,
@@ -299,12 +288,6 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
         )?;
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        if let Some(span) = capture_span {
-            span.finish();
-        }
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let extract_span = span(Stage::ArchiveExtract);
         // Replay is complete. Extraction and capture carry their own scratch.
         // The receipt borrows the idle allowance through capture and drops
         // before transcript completion uses it again.
@@ -317,25 +300,14 @@ impl RepositoryWorkspaceProgress {
             accepted.as_deref(),
             &semantic_working,
         )?;
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        if let Some(span) = extract_span {
-            span.finish();
-        }
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        let snapshot_span = span(Stage::ArchiveSnapshot);
-        let progress = self.complete_snapshot(
+        self.complete_snapshot(
             incoming,
             result,
             scope,
             active,
             writes.map(CompletedWrites::Archive),
             accepted,
-        )?;
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        if let Some(span) = snapshot_span {
-            span.finish();
-        }
-        Ok(progress)
+        )
     }
 
     fn complete_snapshot(
@@ -347,6 +319,14 @@ impl RepositoryWorkspaceProgress {
         writes: Option<CompletedWrites<'_>>,
         mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let archive_observer = matches!(&result, RepositoryWorkspaceResult::Archive(_))
+            .then(capture)
+            .flatten();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let archive_span = archive_observer
+            .as_ref()
+            .and_then(|observer| observer.workspace_progress_span(Stage::ArchiveSnapshot));
         // Result (which can own a newly captured body) precedes incoming
         // candidates, including capture refusal before completion is entered.
         struct CompletionInput {
@@ -390,7 +370,7 @@ impl RepositoryWorkspaceProgress {
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(capture);
         #[cfg(all(test, feature = "native-probe-observer"))]
-        let _record = span(Phase::Record, 0);
+        let record = span(Phase::Record, 0);
         let mut next = snapshot
             .with_body_candidates(input.incoming.candidates)
             .complete_active(
@@ -405,6 +385,12 @@ impl RepositoryWorkspaceProgress {
         }
         self.transcript = next;
         self.link_sources = None;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        drop(record);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(archive_span) = archive_span {
+            archive_span.finish();
+        }
         Ok(self)
     }
 

@@ -1979,7 +1979,9 @@ stopped probe remains no public-command or memory-ratio proof.
 
 The native workspace observer shares the same ceiling. Its 7 KiB plus 512
 bytes come from the event allowance. Keep fixed synchronous wall intervals for
-Archive acquisition, closed-FD verification, rooted extraction, and snapshot completion.
+Archive acquisition, closed-FD verification, rooted extraction and snapshot completion.
+The shared capture, decoder and snapshot owners count both direct and projected
+archives. Projection setup overlaps the Archive dispatch interval.
 Start filesystem operation and snapshot spans after exact replay. Separate
 completed and aborted snapshots for both owners, with prior comparison and
 builder append nested in capture and record completion measured separately.

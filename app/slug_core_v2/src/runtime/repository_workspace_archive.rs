@@ -305,11 +305,6 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
-        check(scope, active)?;
-        let archive = checked_archive(request)?;
-        // Eight conservative acquisition slots include capture/source/control
-        // peaks. The 128 MiB compressed file is charged to the backing bank.
-        let credit = resources.reserve(add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?, 8, 0)?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -318,6 +313,13 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 .as_ref()
                 .and_then(|observer| observer.workspace_progress_span(stage))
         };
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let capture_span = span(Stage::ArchiveCapture);
+        check(scope, active)?;
+        let archive = checked_archive(request)?;
+        // Eight conservative acquisition slots include capture/source/control
+        // peaks. The 128 MiB compressed file is charged to the backing bank.
+        let credit = resources.reserve(add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?, 8, 0)?;
 
         if let Some(digest) = archive.expected_sha256()
             && let Some(tar) = replay_for(resources, archive).and_then(|owner| owner.get(&digest))
@@ -336,6 +338,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(verification) = verification {
                 verification.finish();
+            }
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if let Some(capture_span) = capture_span {
+                capture_span.finish();
             }
             return Ok(Self {
                 capture: ArchiveInput::Replayed {
@@ -380,6 +386,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             Err(error) => return Err(error),
         };
         let capture = capture.into_capture(active, credit, storage_credit)?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(capture_span) = capture_span {
+            capture_span.finish();
+        }
         Ok(Self {
             capture: ArchiveInput::Compressed(capture),
             request,
@@ -540,6 +550,12 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         replay: Option<&'replay ArchiveReplay>,
     ) -> Result<(RepositoryWorkspaceResult, Option<replay::Writer<'replay>>), PhysicalRootError>
     {
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let observer = capture();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let extract_span = observer
+            .as_ref()
+            .and_then(|observer| observer.workspace_progress_span(Stage::ArchiveExtract));
         self.check_scope(scope, active)?;
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
@@ -588,6 +604,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         self.check_scope(scope, active)?;
         if let ArchiveInput::Compressed(capture) = &self.capture {
             capture.verified_file(scope, active)?;
+        }
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some(extract_span) = extract_span {
+            extract_span.finish();
         }
         Ok((
             RepositoryWorkspaceResult::Archive(self.capture.digest()),
