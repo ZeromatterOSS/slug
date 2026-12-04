@@ -50,59 +50,16 @@ of an exact sealed Archive member while copying all bytes. The pinned Git
 query still needs to match the full
 [Bazel 9.2 batch `CrateInfo` projection][configured-frontier], including both
 artifact short paths, within the original command budget.
-The 16-worker diagnostic adopted all 76 required crates. Shared source and
-file proofs, exact original edges and packed successor storage cleared the
-configured owners through the nightly `rust_toolchain`. [Owner admission][canonical-import-visits]
-and [row certificates][seal-row-counts] keep producer work, retained facts and
-backing bytes separately bounded. Typed source anchors derive their certificate
-from the immutable label (`d8cde48ca`). The provider census counts 9,203 rows
-and 238 identity descriptors summed across 44 imported arenas. Typed builtin
-layouts and shared immutable user identities reduce `cargo_util_schemas`
-owner retention from 138,110 to 128,943 against 131,072. Mixed edge packing,
-compact containment validation and separate frozen-root binding preserve exact
-provenance. The edge census finds early `CrateInfo` roots using 38–96 rows of
-338–396. Four `cargo_util_schemas` donors use more than 97% of their arena rows.
-Fused row moves and reference rewrites agree on 14 pinned arenas. Whole-arena
-depset reuse clears `icu_properties`. Capture pays immutable body storage and
-owner depth. The destination certifies each closure and reuses exact mapping
-allocations and row overlaps. Bounded sibling indexes and addressed owner
-imports clear `toml_edit` in 25.288 s at O3. All 746 focused tests and three
-Core checks pass. Keep exact lookup when the optional membership filter cannot
-fit.
+The 16-worker diagnostic adopted all 76 required crates. Shared source
+and File proofs, sealed provider layouts, retained regions and packed edges
+cleared the configured owners through the nightly `rust_toolchain` and
+`idna_adapter`. [Owner admission][canonical-import-visits] and
+[row certificates][seal-row-counts] keep producer work, retained facts and
+backing bytes separately bounded. Keep exact lookup when the optional
+membership filter cannot fit. The earlier measurements and rejected trials
+remain in the [packet at `c625bb9b7`][prior-publication-trials].
 
-`icu_normalizer` next requires 131,527 import facts against 131,072. Packed
-provider field selection preserves the schema and visible fields. Exact source
-body reuse (`516cecede`) and shared defining-module arrays (`209c72428`) clear
-the import refusal. Final owner admission then requires 142,945 facts. Existing
-slot packing leaves no further savings across 135 arenas (`e560e200f`).
-The returned-provider region selector and exact scalar and File depset origins
-reach 140,966 facts (`8221b686c`). Callable and provider leaves retain joint
-original coordinates. Checked ordinal edge packing (`26d77371a`) saves 8,093
-records and reaches 132,873 facts. Packed source aliases (`82289869a`)
-preserve logical IDs, original slots and anchor edges. All 364 standalone
-Build API tests pass at O3. The 25.526 s replay admits the input owner
-and exhausts producer work in output region four (`8000077f3`). Reusing an
-exact prior closure across regions clears that refusal. All 815 focused O3
-tests and three Core checks pass. The 25.641 s replay reaches `idna_adapter`
-owner admission at 139,932 facts against 131,072. All 5,888 repeated empty
-runfiles rows repeat across arenas. Restored-provider leaf reuse leaves the
-25.366 s replay at the same total. Reusing exact frozen source targets saves
-568 facts in the 25.412 s replay. The census resolves all 3,197 target rows
-through omitted slots to 942 frozen targets. Source-target regions and
-smallest exact origin selection clear `idna_adapter`. The 25.588 s O3 replay
-reaches `cargo_util_schemas` at 133,324 import facts. A Bazel 9.2 source-file
-probe finds one shared empty runfiles value across both DefaultInfo fields
-and both targets. Sharing that value in Slug saves 2,128 facts. The 25.482 s
-O3 replay stops at 131,196 import facts against 131,072. The standalone
-singleton change passes 223 Analysis and 64 Starlark rule tests at O3.
-Dense edge lanes reach a later import in `cargo_util_schemas` at 131,469 facts.
-Provider headers, exact output-group names and `DefaultInfo` details remove
-462 facts. Configured inputs share the label allocation across key clones.
-The replay advances to 152,510 prior raw import facts. Derived artifact label
-text and repeated native provider tables remove another 123 facts. The
-26.118 s O3 replay stops at 131,251 against 131,072 while auditing providers
-at dependency index 21 of 43. All 703 standalone O3 checks, 819 focused
-integration checks and three Core checks pass. The remaining provider roots
+The remaining provider roots
 reach 260 additional arenas. The 26.432 s O3 census counts 279,197 raw arena
 facts across the offered roots, or 148,368 after exact reuse, before owner
 facts. Compound reuse selected larger arena closures. Static scalar packing
@@ -120,7 +77,10 @@ within each owner saves 922 facts at the same boundary. All 229 Analysis
 checks and three Core checks pass at O3. The 26.062 s replay stops at 132,059.
 Reusing the exact certified definition mapping removes 688 more facts.
 All 742 focused O3 checks pass. The 25.845 s replay stops at 131,371.
-Full `CrateInfo` and both artifact short paths remain open.
+Packing depset successors by their checked destination widths admits the
+`serde_core` owner. The 25.873 s O3 replay reaches the `typeid` build-script
+owner at 131,174 facts. The offered region has 134,259 arena facts after
+exact reuse, down from 148,891. All 619 focused O3 checks pass.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -307,6 +267,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [glob-prefix]: wp1225-host-glob-observation-prefix.json
 [validated-epoch-union]: wp1225-validated-observation-union.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
+[prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/c625bb9b7/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 [canonical-import-visits]: wp1225-canonical-import-visits.json
 [seal-row-counts]: wp1225-seal-row-counts.json
 [critical-profile]: wp1225-current-critical-profile.json

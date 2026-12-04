@@ -26,13 +26,18 @@ impl EdgeOrdinals {
         self.max_node = self.max_node.max(node.0);
     }
 
-    pub(super) fn layout(self, len: usize) -> EdgeWordLayout {
+    pub(super) fn interleaved_widths(self) -> (u8, u8) {
         let node_bits = ordinal_bits(self.max_node);
         let import_bits = if self.imported == 0 {
             0
         } else {
             ordinal_bits(self.max_import + 1)
         };
+        (node_bits, import_bits)
+    }
+
+    pub(super) fn layout(self, len: usize) -> EdgeWordLayout {
+        let (node_bits, import_bits) = self.interleaved_widths();
         let inline_imports = EdgeWordLayout::Interleaved {
             node_bits,
             import_bits,
@@ -59,7 +64,7 @@ fn ordinal_bits(maximum: u32) -> u8 {
     (u32::BITS - maximum.leading_zeros()).max(1) as u8
 }
 
-fn words_for_bits(len: usize, bits: u8) -> usize {
+pub(super) fn words_for_bits(len: usize, bits: u8) -> usize {
     (len * usize::from(bits)).div_ceil(u64::BITS as usize)
 }
 
@@ -175,7 +180,7 @@ impl PackedEdgeWords {
         Self { words, len, layout }
     }
 
-    fn write_lane(words: &mut [u64], index: usize, bits: u8, value: u64) {
+    pub(super) fn write_lane(words: &mut [u64], index: usize, bits: u8, value: u64) {
         let offset = index * usize::from(bits);
         let word = offset / u64::BITS as usize;
         let shift = (offset % u64::BITS as usize) as u32;
@@ -185,7 +190,7 @@ impl PackedEdgeWords {
         }
     }
 
-    fn read_lane(words: &[u64], index: usize, bits: u8) -> u64 {
+    pub(super) fn read_lane(words: &[u64], index: usize, bits: u8) -> u64 {
         let offset = index * usize::from(bits);
         let word = offset / u64::BITS as usize;
         let shift = (offset % u64::BITS as usize) as u32;

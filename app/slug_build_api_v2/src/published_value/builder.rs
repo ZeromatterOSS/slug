@@ -470,13 +470,14 @@ impl PublishedValueArenaBuilder {
         }
         self.check_inline_edge_capacity(inputs.len())?;
         self.charge_bytes(0)?;
-        let mut all_local = true;
+        let mut ordinals = EdgeOrdinals::default();
         for input in inputs {
-            self.check_edge(input.edge())?;
-            all_local &= input.is_local();
+            let edge = input.edge();
+            self.check_edge(edge)?;
+            ordinals.observe(edge);
         }
         let start = self.depset_inputs.len();
-        let successors = PublishedDepsetRange::new(start, inputs, all_local);
+        let successors = PublishedDepsetRange::new(start, inputs, ordinals);
         let needed = start + successors.record_count();
         let capacity = self.depset_inputs.capacity();
         if needed > capacity {

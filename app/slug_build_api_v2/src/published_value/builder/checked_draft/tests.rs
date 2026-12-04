@@ -148,7 +148,7 @@ fn small_raw_full_counts_and_semantic_equality_survive_checked_seal() {
 #[test]
 fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
     let mut measured_work = None;
-    for (count, stored_words) in [(0, 0), (1, 0), (3, 0), (4, 2), (1024, 342)] {
+    for (count, stored_words) in [(0, 0), (1, 0), (3, 0), (4, 0), (1024, 32)] {
         let mut builder = PublishedValueArenaBuilder::new();
         let leaf = cell(&mut builder);
         let edge = PublishedEdge::Local(leaf);
