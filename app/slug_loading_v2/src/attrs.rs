@@ -1110,6 +1110,32 @@ impl fmt::Display for AttrCandidateError {
 
 impl std::error::Error for AttrCandidateError {}
 
+trait LabelVisitor<'a> {
+    fn visit(&mut self, label: &'a CanonicalLabel);
+
+    fn visit_each(&mut self, labels: impl Iterator<Item = &'a CanonicalLabel>) {
+        labels.for_each(|label| self.visit(label));
+    }
+}
+
+impl<'a, F: FnMut(&'a CanonicalLabel)> LabelVisitor<'a> for F {
+    fn visit(&mut self, label: &'a CanonicalLabel) {
+        self(label);
+    }
+}
+
+struct ClonedLabels<'a>(&'a mut Vec<CanonicalLabel>);
+
+impl<'a> LabelVisitor<'a> for ClonedLabels<'_> {
+    fn visit(&mut self, label: &'a CanonicalLabel) {
+        self.0.push(label.clone());
+    }
+
+    fn visit_each(&mut self, labels: impl Iterator<Item = &'a CanonicalLabel>) {
+        self.0.extend(labels.cloned());
+    }
+}
+
 impl CoercedAttributeValue {
     /// Returns the selector condition labels reachable from this retained
     /// expression, in first-seen order. Selector keys are configuration
@@ -1368,31 +1394,40 @@ impl CoercedAttributeValue {
     }
 
     pub fn labels(&self, labels: &mut Vec<CanonicalLabel>) {
+        self.walk_labels(&mut ClonedLabels(labels));
+    }
+
+    /// Visit labels in expression order, borrowing each typed value.
+    pub fn visit_labels<'a>(&'a self, visit: &mut impl FnMut(&'a CanonicalLabel)) {
+        self.walk_labels(visit);
+    }
+
+    fn walk_labels<'a>(&'a self, visitor: &mut impl LabelVisitor<'a>) {
         match self {
-            Self::Label(label) | Self::Output(label) => labels.push(label.clone()),
-            Self::LabelList(values) | Self::OutputList(values) => {
-                labels.extend(values.iter().cloned())
-            }
+            Self::Label(label) | Self::Output(label) => visitor.visit(label),
+            Self::LabelList(values) | Self::OutputList(values) => visitor.visit_each(values.iter()),
             Self::StringKeyedLabelDict(values) => {
-                labels.extend(values.iter().map(|(_, value)| value.clone()))
+                visitor.visit_each(values.iter().map(|(_, value)| value));
             }
             Self::LabelKeyedStringDict(values) => {
-                labels.extend(values.iter().map(|(key, _)| key.clone()))
+                visitor.visit_each(values.iter().map(|(key, _)| key));
             }
             Self::LabelListDict(values) => {
-                labels.extend(values.iter().flat_map(|(_, values)| values.iter().cloned()))
+                visitor.visit_each(values.iter().flat_map(|(_, values)| values.iter()));
             }
-            Self::Selector { branches, default, .. } => {
+            Self::Selector {
+                branches, default, ..
+            } => {
                 for (_, value) in branches.iter() {
-                    value.labels(labels);
+                    value.walk_labels(visitor);
                 }
                 if let Some(default) = default {
-                    default.labels(labels);
+                    default.walk_labels(visitor);
                 }
             }
             Self::Concatenation(left, right) => {
-                left.labels(labels);
-                right.labels(labels);
+                left.walk_labels(visitor);
+                right.walk_labels(visitor);
             }
             Self::String(_)
             | Self::StringList(_)
@@ -1984,6 +2019,20 @@ mod tests {
         let mut labels = Vec::new();
         query_value.value.labels(&mut labels);
         assert_eq!(labels, [before, selected, fallback]);
+
+        let mut retained_labels = Vec::new();
+        retained.visit_labels(&mut |label| retained_labels.push(label));
+        let mut borrowed_labels = Vec::new();
+        query_value
+            .value
+            .visit_labels(&mut |label| borrowed_labels.push(label));
+        assert!(borrowed_labels.iter().copied().eq(labels.iter()));
+        assert!(
+            borrowed_labels
+                .into_iter()
+                .zip(retained_labels)
+                .all(|(borrowed, owner)| std::ptr::eq(borrowed, owner))
+        );
     }
 
     #[test]

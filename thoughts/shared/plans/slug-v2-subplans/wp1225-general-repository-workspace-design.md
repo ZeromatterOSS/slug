@@ -3014,6 +3014,11 @@ Configured target keys also compute one 32-bit label routing hash on creation.
 The tested 64-bit key layout fits it in padding. Equality, ordering and
 artifact construction use the full label.
 
+Loading and Analysis walk borrowed labels from immutable typed attributes.
+Loading retains the first occurrence in dependency order. Analysis retains
+each resolved edge with its original ordinal within the attribute and its
+resolved configuration.
+
 Before acceptance, repeated fresh natural-key construction and hashing from the
 same immutable configuration must reduce configuration-slot bytes from the full
 canonical stream to exactly 32 per call for both families and observation keys.

@@ -1932,6 +1932,8 @@ impl PackageRecorder {
         visibility: Option<RuleVisibility>,
     ) -> anyhow::Result<()> {
         let mut dependencies = Vec::new();
+        // Deduplicate borrowed values before retaining the first occurrence.
+        let mut seen = SmallSet::new();
         for value in values.iter() {
             if let CoercedAttributeValue::LabelList(labels) = value.value.as_ref() {
                 reject_duplicate_canonical_labels(labels, &value.declaration_name, &name)?;
@@ -1942,13 +1944,14 @@ impl PackageRecorder {
             if schema
                 .is_some_and(|schema| schema.dependency_reachable() && schema.ordinary_dependency())
             {
-                value.value.labels(&mut dependencies);
+                value.value.visit_labels(&mut |label| {
+                    if seen.insert(label) {
+                        dependencies.push(label.clone());
+                    }
+                });
             }
         }
-        // Existing analysis/query consumers use this aggregate. It is derived
-        // after structured values are retained, and selector keys never enter.
-        let mut seen = SmallSet::new();
-        dependencies.retain(|label| seen.insert(label.clone()));
+        drop(seen);
         self.record_target(
             name,
             PackageTargetKind::StarlarkRule(StarlarkRuleImplementation {

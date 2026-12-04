@@ -1620,6 +1620,9 @@ async fn prepare_configured_rule_attributes(
         .iter()
         .zip(implementation.schema())
         .filter(|(attribute, _)| {
+            if omitted_transition_outputs.is_empty() {
+                return true;
+            }
             !attribute.value.selector_key_labels().iter().any(|label| {
                 conditions.values.iter().any(|condition| {
                     &condition.label == label
@@ -1700,8 +1703,6 @@ async fn root_declared_dependency_keys(
         if schema.declaration_name() == "$allowlist_function_transition" {
             continue;
         }
-        let mut labels = Vec::new();
-        value.value.labels(&mut labels);
         let (configuration, dependency) = match schema.dependency_configuration() {
             AttributeDependencyConfiguration::Target => (
                 configured_target.configuration().clone(),
@@ -1782,7 +1783,8 @@ async fn root_declared_dependency_keys(
             },
             None => None,
         };
-        for (attribute_index, label) in labels.into_iter().enumerate() {
+        let attribute_start = dependencies.len();
+        value.value.visit_labels(&mut |label| {
             let node = if label.package() == configured_target.label().package()
                 && package
                     .targets
@@ -1790,16 +1792,16 @@ async fn root_declared_dependency_keys(
                     .find(|target| target.name == label.target().as_str())
                     .is_none()
             {
-                ConfiguredNodeKey::null(label)
+                ConfiguredNodeKey::null(label.clone())
             } else {
                 ConfiguredNodeKey::configured(ConfiguredTargetKey::new(
-                    label,
+                    label.clone(),
                     configuration.clone(),
                 ))
             };
             dependencies.push(DeclaredDependencyKey {
                 attribute: CompactString::from(value.declaration_name.as_str()),
-                attribute_index: u32::try_from(attribute_index)
+                attribute_index: u32::try_from(dependencies.len() - attribute_start)
                     .expect("attribute dependency index fits u32"),
                 node,
                 dependency: dependency.clone(),
@@ -1817,7 +1819,7 @@ async fn root_declared_dependency_keys(
                 )),
                 configured_row: None,
             });
-        }
+        });
     }
     analysis_semantic_complete(Ok(dependencies))
 }
@@ -2784,14 +2786,16 @@ fn package_declares_source_label(package: &LoadedPackage, label: &CanonicalLabel
             {
                 return false;
             }
-            let mut labels = Vec::new();
+            let mut found = false;
             if let Some((_, data)) = package
                 .native_attributes(&target.name)
                 .and_then(|attributes| attributes.get("data"))
             {
-                data.value.labels(&mut labels);
+                data.value.visit_labels(&mut |candidate| {
+                    found = found || candidate == label;
+                });
             }
-            labels.contains(label)
+            found
         }
         PackageTargetKind::LabelFlag(flag) => flag.default() == label,
         _ => false,

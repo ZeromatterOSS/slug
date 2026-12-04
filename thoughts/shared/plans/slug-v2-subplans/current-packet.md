@@ -103,14 +103,14 @@ Coallocating a 64 KiB compressed-input window cuts liblzma calls from 34,789
 to 16,208 over the same bytes. XZ wall time stays near 4.1 s and the cold query
 still reaches the deadline after 55 Archives. All 90 focused and native O3
 checks pass.
-Mixed Cquery retries take about 7.6–7.9 s of graph work. The 512-interval O3
-sampler identifies allocation, byte copying and label hashing. Prior receipts
-cover sampling (`ce38594ce`), path buffer transfer (`742244a3b`), pre-sized
-joins (`a27d7491d`) and covered path unions (`5d6f0f36e`).
-Configured target keys cache their label routing hash in the existing key
-layout. Alternating O3 runs sample canonical-label hashing at 1.92% of mixed
-work in the control and 1.57% in the candidate. All 312 selected checks pass.
-Each cold replay reaches the deadline after 55 Archives.
+Mixed Cquery profiles identify allocation, byte copying and label hashing
+(`ce38594ce`). Prior reductions cover path transfers and merges (`742244a3b`,
+`a27d7491d`, `5d6f0f36e`) and cached label routing (`cc48e83cf`).
+Loading and Analysis borrow typed labels until publication. In alternating O3
+profiles, dependency-key construction accounts for 1.12% of mixed-retry leaf
+samples in the control and 0.43% in the candidate. All 1,551 selected O3 checks
+pass. Every replay returns 903 locked Generate entries and stops at the
+cold-query deadline after 55 Archives.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.
