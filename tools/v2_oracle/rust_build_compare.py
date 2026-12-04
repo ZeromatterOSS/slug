@@ -86,6 +86,18 @@ def _cache_records(root: Path) -> dict[str, str]:
     }
 
 
+def _daemon_peak_rss_kib(pid: int) -> int:
+    with Path(f"/proc/{pid}/status").open() as status:
+        for line in status:
+            label, _, value = line.partition(":")
+            if label == "VmHWM":
+                size, unit = value.split()
+                if unit == "kB":
+                    return int(size)
+                break
+    raise RuntimeError(f"could not read peak RSS for retained daemon {pid}")
+
+
 def _verify_output(workspace: Path, env: dict[str, str]) -> None:
     outputs = list((workspace / "bazel-out").glob("*/bin/pkg/probe"))
     if len(outputs) != 1 or not os.access(outputs[0], os.X_OK):
@@ -199,7 +211,11 @@ def _run_lane(tool: str, root: Path, options, inputs: dict, mirror: Path) -> dic
                 evidence.append(json.loads(result.stderr))
         if evidence:
             _verify_evidence(evidence)
-        return {"tool": tool, "generation": generation, "ns": elapsed}
+        pid = generation[0] if tool == "bazel" else generation
+        return {
+            "tool": tool, "generation": generation, "ns": elapsed,
+            "daemon_peak_rss_kib": _daemon_peak_rss_kib(pid),
+        }
 
 
 def _compare(options) -> dict:

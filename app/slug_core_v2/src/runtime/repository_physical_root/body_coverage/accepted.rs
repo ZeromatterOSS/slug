@@ -226,32 +226,38 @@ impl AcceptedBodyComparison<'_> {
         let Some(text) = path.to_str() else {
             return Ok(None);
         };
-        let (state, proved_emission) = match self.source {
+        let (entry, proved_emission) = match self.source {
             ComparisonSource::Final {
                 source,
                 projected_input,
             } => {
                 let prior = &source.prior;
+                let state = prior.state();
+                let Some(index) = state.entry_index(text) else {
+                    return Ok(None);
+                };
                 let proved = projected_input.is_none()
-                    && emissions.is_some_and(|proof| proof.covers(prior, text, framed));
+                    && emissions.is_some_and(|proof| proof.covers(prior, index, framed));
                 if source.archive_only && !proved {
-                    let member = projected_input.and_then(|input| {
+                    let member = projected_input.is_some_and(|input| {
                         prior
                             .archive_emission_origins
-                            .as_ref()?
-                            .member(prior.state(), input, text)
+                            .as_ref()
+                            .is_some_and(|origins| origins.is_member(input, index))
                     });
-                    if member.is_none() {
+                    if !member {
                         return Ok(None);
                     }
                 }
-                (prior.state().as_ref(), proved)
+                (&state.entries()[index], proved)
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            ComparisonSource::Projected { state, .. } => (state, false),
-        };
-        let Some(entry) = state.entry(text) else {
-            return Ok(None);
+            ComparisonSource::Projected { state, .. } => {
+                let Some(entry) = state.entry(text) else {
+                    return Ok(None);
+                };
+                (entry, false)
+            }
         };
         let RepositoryWorkspaceNode::File(body) = entry.node() else {
             return Ok(None);

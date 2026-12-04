@@ -81,6 +81,12 @@ fn sealed_origins_follow_the_pinned_producer_and_exact_final_body() {
     let origins = ArchiveEmissionOrigins::from_sealed(&realization, &resources).unwrap();
     assert_eq!(origins.members, [None, NonZeroUsize::new(1), None, None]);
     assert_eq!(origins.inputs.len(), 1);
+    let state = realization.final_state();
+    let input = origins.input(&first_archive, [4; 32]).unwrap();
+    assert!(origins.is_member(input, state.entry_index("keep").unwrap()));
+    assert!(!origins.is_member(input, state.entry_index("replace").unwrap()));
+    assert!(!origins.is_member(input, state.entries().len()));
+    assert!(size_of::<Cell<Option<RootedFrame>>>() < size_of::<Cell<Option<libc::stat>>>());
     let origin = &origins.inputs[0];
     assert!(origin.matches(&first_archive, [4; 32]));
     assert!(!origin.matches(&first_archive, [9; 32]));

@@ -26,6 +26,7 @@ python3 -B -m tools.v2_oracle.rust_build_compare \
 
 Each lane verifies exact CrateInfo before timing the first and repeat Builds
 on one retained daemon. The runner checks the pinned executable and cache
-records and prints one bounded JSON result. It creates one temporary run root
-outside the checkout and removes each lane before starting the next. Use
+records and reports wall time and peak daemon RSS in one bounded JSON result.
+It creates one temporary run root outside the checkout and removes each lane
+before starting the next. Use
 `--baseline-slug` in place of both Bazel options for a Slug before-and-after run.

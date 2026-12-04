@@ -122,10 +122,14 @@ impl RepositoryWorkspaceState {
         &self.entries
     }
     pub fn entry(&self, path: &str) -> Option<&RepositoryWorkspaceEntry> {
+        self.entry_index(path).map(|index| &self.entries[index])
+    }
+
+    /// Index into this state's immutable ordered entries and their side tables.
+    pub fn entry_index(&self, path: &str) -> Option<usize> {
         self.entries
             .binary_search_by(|entry| entry.path().cmp(path))
             .ok()
-            .map(|i| &self.entries[i])
     }
 
     pub fn source_bindings(&self) -> &[RepositoryWorkspaceReadView] {

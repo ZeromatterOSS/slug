@@ -111,6 +111,10 @@ on repeat, with the pinned executable and cache results verified in every lane.
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
 daemons and removes each lane before the next. The latest O3 run measures Slug
 at 5.89–5.90 s first and 2.90 s repeat, and Bazel at 2.82–3.07 s and 41–42 ms.
+Pinned Archive writer receipts retain compact frames and look up each prior row
+once. All 33 focused O3 and five native Archive tests pass. Both retained pairs
+verify identical pinned output and cache behavior. Wall time shifts by at most
+1.1%, and paired peak daemon RSS shifts by at most 1.5 MiB.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse

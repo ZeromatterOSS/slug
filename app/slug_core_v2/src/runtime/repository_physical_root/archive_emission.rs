@@ -14,6 +14,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 
 use super::*;
+use crate::runtime::repository_root_io::RootedFrame;
 
 #[derive(Debug)]
 pub(super) struct ArchiveEmissionOrigins {
@@ -72,17 +73,8 @@ fn pinned_archive<'a>(
 }
 
 impl ArchiveEmissionOrigins {
-    pub(super) fn member(
-        &self,
-        state: &RepositoryWorkspaceState,
-        input: NonZeroUsize,
-        path: &str,
-    ) -> Option<usize> {
-        let index = state
-            .entries()
-            .binary_search_by(|entry| entry.path().cmp(path))
-            .ok()?;
-        (self.members.get(index) == Some(&Some(input))).then_some(index)
+    pub(super) fn is_member(&self, input: NonZeroUsize, index: usize) -> bool {
+        self.members.get(index) == Some(&Some(input))
     }
 
     pub(super) fn input(
@@ -102,7 +94,8 @@ impl ArchiveEmissionOrigins {
         realization: &RepositoryWorkspaceRealization,
         resources: &Arc<RepositoryRootResources>,
     ) -> Option<Self> {
-        let entries = realization.final_state().entries();
+        let state = realization.final_state();
+        let entries = state.entries();
         let records = realization.transcript().records();
         let (count, prefix_bytes) =
             records
@@ -151,9 +144,7 @@ impl ArchiveEmissionOrigins {
                 if before.entry(entry.path()).is_some() {
                     continue;
                 }
-                let Ok(index) =
-                    entries.binary_search_by(|final_entry| final_entry.path().cmp(entry.path()))
-                else {
+                let Some(index) = state.entry_index(entry.path()) else {
                     continue;
                 };
                 let final_entry = &entries[index];
@@ -186,7 +177,7 @@ impl ArchiveEmissionOrigins {
 /// Produced by the scoped rooted writer after the final metadata update.
 /// The exact originating allocation lives through use of all recorded frames.
 pub(super) struct ArchiveEmissions {
-    frames: Vec<Cell<Option<libc::stat>>>,
+    frames: Vec<Cell<Option<RootedFrame>>>,
     prior: Arc<RepositoryPhysicalRoot>,
     input: NonZeroUsize,
     _credit: ResourceCredit,
@@ -205,7 +196,7 @@ impl ArchiveEmissions {
         let input = origins.input(archive, digest)?;
         let count = origins.members.len();
         let bytes = count
-            .checked_mul(size_of::<Cell<Option<libc::stat>>>())?
+            .checked_mul(size_of::<Cell<Option<RootedFrame>>>())?
             .checked_add(64)?;
         let credit = prior.resources.reserve_optional(bytes, 0, 0).ok()?;
         let mut frames = fixed_vector(count)?;
@@ -219,30 +210,33 @@ impl ArchiveEmissions {
     }
 
     pub(super) fn record(&self, path: &str, file: &File) {
-        if let Some(index) = self.member(path) {
-            self.frames[index].set(nix::sys::stat::fstat(file).ok());
+        if let Some(index) = self.prior.state().entry_index(path)
+            && self
+                .prior
+                .archive_emission_origins
+                .as_ref()
+                .is_some_and(|origins| origins.is_member(self.input, index))
+        {
+            let written = nix::sys::stat::fstat(file)
+                .ok()
+                .map(|stat| RootedFrame::from(&stat));
+            self.frames[index].set(written);
         }
     }
 
+    /// The index must come from a path lookup on the supplied prior state.
     pub(super) fn covers(
         &self,
         prior: &Arc<RepositoryPhysicalRoot>,
-        path: &str,
+        index: usize,
         framed: &libc::stat,
     ) -> bool {
         Arc::ptr_eq(prior, &self.prior)
-            && self.member(path).is_some_and(|index| {
-                self.frames[index]
-                    .get()
-                    .is_some_and(|written| seal::unchanged(&written, framed))
-            })
-    }
-
-    fn member(&self, path: &str) -> Option<usize> {
-        self.prior
-            .archive_emission_origins
-            .as_ref()?
-            .member(self.prior.state(), self.input, path)
+            && self
+                .frames
+                .get(index)
+                .and_then(Cell::get)
+                .is_some_and(|written| written.matches(framed))
     }
 }
 
