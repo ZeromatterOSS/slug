@@ -217,8 +217,10 @@ route after its first missing fact. It covers the [anchored General read][anchor
 and the exact current immutable materialization on the legacy route. New facts
 stay within that generation and namespace. The window keeps 32 facts and 256
 KiB each for resolver scratch and terminal file bytes. DICE consumes each fact
-through its existing keys. Escaping links and unavailable scratch use ordinary
-progress. Both pinned reruns reach the work deadline before this file frontier.
+through its existing keys. A staged turn selected for paths can continue the
+leading read after whole-frontier preflight. The published generation and
+existing read bounds remain authoritative. Escaping links and unavailable
+scratch use ordinary progress.
 
 ### Cold repository realization across bounded stages
 

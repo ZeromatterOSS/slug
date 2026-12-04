@@ -1340,6 +1340,10 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
 #[test]
 #[ignore = "actual native root lifecycle with a bank that fits one writable root"]
 fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
+    use std::num::NonZeroUsize;
+
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
     use slug_bzlmod_v2::RepositoryWorkspaceBody;
     use slug_bzlmod_v2::RepositoryWorkspaceOperation;
     use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
@@ -1347,10 +1351,14 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     use slug_bzlmod_v2::SourcePreparationNeeds;
     use slug_bzlmod_v2::source_preparation::RepositoryMaterializationRequestId;
     use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+    use slug_workspace_v2::AnchoredResolvedPathObservationKey;
+    use slug_workspace_v2::MaterializationPathAnchor;
 
     const WRITABLE: u64 = 2 * 1024 * 1024 * 1024;
     let workspace = tempfile::tempdir().unwrap();
-    let mut runtime = scoped(workspace.path());
+    let mut runtime =
+        WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
+            .unwrap();
     let resources = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, WRITABLE + WRITABLE / 2).unwrap(),
     )
@@ -1359,6 +1367,12 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     runtime
         .enable_general_repository_workspaces_for_test(resources.clone(), limits())
         .unwrap();
+    runtime.enable_repository_writer_stages_for_test(
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(3).unwrap(),
+        source_service::SourceServiceLimits::default().into(),
+        false,
+    );
     let mut guard = NativeDemandAbortGuard::new(
         runtime
             .begin_native_demand_command()
@@ -1373,9 +1387,9 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         },
         attributes: Arc::new(SmallMap::new()),
     });
-    let reserve = |name, ordinal| {
+    let reserve = |workspace: &NormalizedAbsolutePath, name, ordinal| {
         let key = RepositoryWorkspaceStableKey::new(
-            normalized.clone(),
+            workspace.clone(),
             physical_root_owner_for_test(),
             slug_identity_v2::CanonicalRepoName::new(name).unwrap(),
             ordinal,
@@ -1385,8 +1399,8 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
             RepositoryWorkspaceReservationDemand::new(Arc::new(key), spec.clone()).unwrap(),
         ))
     };
-    let first = reserve("first", 0);
-    let second = reserve("second", 1);
+    let first = reserve(normalized, "first", 0);
+    let second = reserve(normalized, "second", 1);
     assert!(matches!(
         guard.progress(&first.try_union(&second).unwrap()).unwrap(),
         NativeDemandProgress::Workspaces
@@ -1489,11 +1503,63 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         guard.progress(&second_operation).unwrap(),
         NativeDemandProgress::Workspaces
     ));
+    // While the second writer is bound, a staged path turn can finish a
+    // leading file read against the already published first generation.
+    let third = reserve(normalized, "third", 2);
+    let published = guard
+        .command()
+        .repository_results
+        .entry_for_repository(&slug_identity_v2::CanonicalRepoName::new("first").unwrap())
+        .unwrap();
+    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+        generation_root,
+        observation_instance,
+        ..
+    }) = &published.result
+    else {
+        panic!("first workspace must be published");
+    };
+    let namespace = PathObservationNamespace::Materialization(*observation_instance);
+    let root = NormalizedAbsolutePath::new(generation_root.clone()).unwrap();
+    let file = NormalizedAbsolutePath::new(root.as_path().join("out")).unwrap();
+    let key = AnchoredResolvedPathObservationKey::new(
+        MaterializationPathAnchor::new(namespace, root).unwrap(),
+        file.as_path(),
+    )
+    .unwrap();
+    let PathOutcome::Need(initial) = runtime.runtime.block_on(async {
+        let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
+        dice.updater().commit().await.compute(&key).await.unwrap()
+    }) else {
+        panic!("unobserved file must produce an exact path demand");
+    };
+    let paths = key.prepare_file_read(initial);
+    let missing = paths.file_read().unwrap().first_missing().clone();
+    let file_bytes =
+        PathObservationDemand::new(namespace, file, PathObservationOperation::FileBytes);
+    let paths = SourcePreparationNeeds::path(paths);
+    let foreign = NormalizedAbsolutePath::new(normalized.as_path().join("foreign")).unwrap();
+    let malformed = paths.try_union(&reserve(&foreign, "foreign", 3)).unwrap();
+    assert!(guard.progress_graph_retry(&malformed).is_err());
+    assert!(guard.command().path_observations.get(&missing).is_none());
+
+    let mixed = paths.try_union(&third).unwrap();
+    assert!(matches!(
+        guard.progress_graph_retry(&mixed).unwrap(),
+        NativeDemandProgress::Paths
+    ));
+    let published = &guard.command().path_observations;
+    assert!(published.get(&missing).is_some());
+    assert!(matches!(published.get(&file_bytes).map(Arc::as_ref),
+        Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes)))
+        if bytes.as_ref() == b"ready"));
+
     let transcripts = guard
         .command()
         .current_workspace_epoch()
         .transcripts()
         .unwrap();
+    assert_eq!(transcripts.len(), 2);
     assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
     let second_terminal = terminal(transcripts[1].realize(1).unwrap());
     assert!(matches!(
@@ -1505,7 +1571,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     // on its authenticated terminal demand.
     let sealed = resources.snapshot().backing_bytes;
     assert!(matches!(
-        guard.progress(&reserve("third", 2)).unwrap(),
+        guard.progress(&third).unwrap(),
         NativeDemandProgress::Workspaces
     ));
     assert_eq!(resources.snapshot().backing_bytes, sealed);

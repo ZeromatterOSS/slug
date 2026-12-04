@@ -77,6 +77,10 @@ runs record six and 95 handoffs and stop at the deadline after 55 and 52
 Archive dispatches. The one-root run uses rooted extraction on 51 dispatches.
 All 31 focused checks and five protected replays pass. Full self-query remains
 open.
+After full preflight, a staged path turn can continue the leading file read
+in a published generation. O3 records three extra facts in 115 staged path
+turns at 16 roots and zero in 70 turns at one root. Both replays reach the
+same deadline and Archive counts. All 37 focused and five native checks pass.
 The O3 setup split attributes 0.21 s and 0.39 s to writer bootstraps and 0.9 ms
 and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
 Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals

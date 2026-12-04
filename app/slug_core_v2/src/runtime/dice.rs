@@ -1162,6 +1162,16 @@ enum NativeDemandProgress {
     Workspaces,
 }
 
+enum PathObservationRound {
+    Ordinary,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    ValidatedWorkspaceFrontier,
+}
+
 #[allow(dead_code)]
 struct NativeDemandCommand<'a> {
     runtime: &'a WorkspaceRuntime,
@@ -8957,7 +8967,9 @@ impl NativeDemandCommand<'_> {
             };
         }
 
-        if let Some(progress) = self.progress_path_observations(needs)? {
+        if let Some(progress) =
+            self.progress_path_observations(needs, PathObservationRound::Ordinary)?
+        {
             return Ok(progress);
         }
 
@@ -9035,6 +9047,7 @@ impl NativeDemandCommand<'_> {
     fn progress_path_observations(
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+        _round: PathObservationRound,
     ) -> Result<Option<NativeDemandProgress>, NativeDemandSessionError> {
         let Some(path_needs) = needs.path_observations() else {
             return Ok(None);
@@ -9058,8 +9071,26 @@ impl NativeDemandCommand<'_> {
             return Ok(None);
         }
         let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-        let observed = anchored_file_reads::extend(self, needs, observed)?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let observed = {
+            let staged = matches!(_round, PathObservationRound::ValidatedWorkspaceFrontier);
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let initial_facts = observed.observations().len();
+            let observed = if staged || needs.only_path_observations().is_some() {
+                anchored_file_reads::extend(self, path_needs, observed)?
+            } else {
+                observed
+            };
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if staged && let Some(observer) = &self.runtime.probe_observer {
+                observer.record_staged_path_round(observed.observations().len() - initial_facts);
+            }
+            observed
+        };
         self.check_source_scope()?;
         self.path_input_ledger
             .append_observations(&mut self.path_observations, &observed)

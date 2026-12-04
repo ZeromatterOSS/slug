@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
-use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_workspace_v2::FileReadProgress;
+use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
@@ -36,20 +36,17 @@ enum RouteStop {
 
 pub(super) fn extend(
     command: &NativeDemandCommand<'_>,
-    needs: &SourcePreparationNeeds,
+    paths: &NeedPathObservations,
     mut observed: PathObservationEpoch,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
     let Some(scope) = command.command_source_scope() else {
         return Ok(observed);
     };
-    // Mixed frontiers retain their existing progress barrier. Only one
-    // already-requested file route may be extended in this round.
-    let Some(paths) = needs
-        .only_path_observations()
-        .filter(|paths| paths.demands().len() <= MAX_FACTS)
-    else {
+    // The driver has already selected this path turn. Extend at most one
+    // already-requested file route in the exact current generation.
+    if paths.demands().len() > MAX_FACTS {
         return Ok(observed);
-    };
+    }
     let Some(request) = paths.file_read() else {
         return Ok(observed);
     };

@@ -551,7 +551,10 @@ impl NativeDemandCommand<'_> {
             }
             let advanced = result?;
             if matches!(dispatch, native::WorkspaceDispatch::Paths) {
-                return self.progress_path_observations(needs);
+                return self.progress_path_observations(
+                    needs,
+                    PathObservationRound::ValidatedWorkspaceFrontier,
+                );
             }
             return Ok(advanced.then_some(NativeDemandProgress::Workspaces));
         }

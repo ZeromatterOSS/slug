@@ -69,11 +69,20 @@ impl RootFrontiers {
             output,
             intervals: Vec::with_capacity(MIXED_WINDOW_LIMIT),
             truncated: false,
+            staged_path_rounds: 0,
+            staged_extra_facts: 0,
         }));
     }
 
     pub(super) fn finish_capture(&mut self) -> Option<Box<MixedWindows>> {
         self.mixed_windows.take()
+    }
+
+    pub(super) fn record_staged_path_round(&mut self, extra_facts: usize) {
+        if let Some(capture) = &mut self.mixed_windows {
+            capture.staged_path_rounds = capture.staged_path_rounds.saturating_add(1);
+            capture.staged_extra_facts = capture.staged_extra_facts.saturating_add(extra_facts);
+        }
     }
 
     pub(super) fn record(
@@ -107,6 +116,10 @@ impl RootFrontiers {
             "completed": self.completed,
             "wall_ns": self.wall_ns,
             "invalid_clock_or_overflow": self.invalid,
+            "staged_path_progress": self.mixed_windows.as_ref().map(|capture| json!({
+                "rounds": capture.staged_path_rounds,
+                "extra_file_facts": capture.staged_extra_facts,
+            })),
         })
     }
 }
@@ -115,6 +128,8 @@ pub(super) struct MixedWindows {
     output: File,
     intervals: Vec<[u64; 2]>,
     truncated: bool,
+    staged_path_rounds: usize,
+    staged_extra_facts: usize,
 }
 
 impl MixedWindows {

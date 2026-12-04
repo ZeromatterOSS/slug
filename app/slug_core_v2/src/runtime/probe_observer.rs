@@ -494,6 +494,15 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn record_staged_path_round(&self, extra_facts: usize) {
+        self.test_counters
+            .root_frontiers
+            .lock()
+            .expect("root frontier sampler poisoned")
+            .record_staged_path_round(extra_facts);
+    }
+
+    #[cfg(test)]
     pub(crate) fn source_attempt_refusal(
         &self,
     ) -> Option<workspace_progress::SourceAttemptRefusal> {
