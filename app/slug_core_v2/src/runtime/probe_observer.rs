@@ -15,6 +15,8 @@ mod source_admission;
 #[cfg(test)]
 pub(crate) mod workspace_progress;
 #[cfg(test)]
+pub(crate) mod writer_wait;
+#[cfg(test)]
 pub(crate) mod xz_calls;
 
 use std::cell::RefCell;
@@ -182,6 +184,7 @@ pub struct Observer {
 struct TestCounters {
     family_counts: family_counts::FamilyCounts,
     workspace_progress: std::sync::Mutex<workspace_progress::Totals>,
+    writer_wait: std::sync::Mutex<writer_wait::WriterWait>,
 }
 
 impl Observer {
@@ -460,6 +463,24 @@ impl Observer {
             .expect("workspace progress sampler poisoned")
             .source_attempt_refusal
             .get_or_insert(refusal);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_writer_retry(&self, retry: writer_wait::WriterRetry<'_>) {
+        self.test_counters
+            .writer_wait
+            .lock()
+            .expect("writer wait sampler poisoned")
+            .observe(retry);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writer_wait_report(&self) -> serde_json::Value {
+        self.test_counters
+            .writer_wait
+            .lock()
+            .expect("writer wait sampler poisoned")
+            .report()
     }
 
     #[cfg(test)]

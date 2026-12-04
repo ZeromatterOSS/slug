@@ -84,8 +84,11 @@ one-reservation fallback for stalled roots. At 16 roots the stage still
 exhausted its Source attempts with 60 finalized roots, one bound root and
 one pending reservation. At one root, 64 handoffs reached the deadline
 after 77 Archive operations. All 29 focused checks and four protected
-replay tests passed. Trace the bound root's unresolved dependency before
-changing admission order.
+replay tests passed. The O3 writer probe observes the same bound
+`sorted_vector_map` 0.2.1 root after six records for 110 baseline retries and
+115 limited-admission retries. Every retry has fresh path demands. Other
+workspace operations are present on 93 and 64 retries respectively. All 28
+focused checks pass. Test path observation priority for the stalled writer.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

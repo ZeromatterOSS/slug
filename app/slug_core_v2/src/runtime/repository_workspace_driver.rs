@@ -520,6 +520,71 @@ impl NativeDemandCommand<'_> {
         Ok(None)
     }
 
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    fn observe_writer_retry(
+        &self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+        target: usize,
+        observer: &crate::runtime::probe_observer::Observer,
+    ) {
+        use crate::runtime::probe_observer::writer_wait::WriterRetry;
+
+        let Some(writer) = self
+            .workspace_progress
+            .as_ref()
+            .and_then(|p| p.command.as_ref())
+        else {
+            observer.observe_writer_retry(WriterRetry::BelowTarget);
+            return;
+        };
+        let roots = writer.writer_roots_for_probe(target);
+        if roots.finalized < target || roots.bound + roots.pending == 0 {
+            observer.observe_writer_retry(WriterRetry::BelowTarget);
+            return;
+        }
+        if roots.bound == 0 {
+            observer.observe_writer_retry(WriterRetry::PendingReservations);
+            return;
+        }
+        let Some((reservation, records)) = writer.first_bound_for_probe() else {
+            observer.observe_writer_retry(WriterRetry::BelowTarget);
+            return;
+        };
+        let bound_operation = needs.workspace_operations().values().any(|demand| {
+            demand.request().reservation().as_ref() == reservation
+                && demand.request().index() == records
+        });
+        let bound_terminal = needs.repository_materializations().values().any(|request| {
+            matches!(&request.kind, RepositoryMaterializationKind::GeneralWorkspace(realization)
+                if realization.reservation().as_ref() == reservation)
+        });
+        if bound_operation || bound_terminal {
+            observer.observe_writer_retry(WriterRetry::ReadyBoundRoot);
+            return;
+        }
+        observer.observe_writer_retry(WriterRetry::Waiting {
+            lease: reservation.lease(),
+            instance: reservation.instance().value(),
+            repository: reservation.repository().as_str(),
+            records,
+            reservations: !needs.workspace_reservations().is_empty(),
+            other_operations: !needs.workspace_operations().is_empty(),
+            fresh_paths: needs.path_observations().is_some_and(|paths| {
+                paths
+                    .demands()
+                    .iter()
+                    .any(|demand| self.path_observations.get(demand).is_none())
+            }),
+            fresh_environment: needs.repository_environment().is_some_and(|environment| {
+                environment
+                    .names()
+                    .difference(&self.repository_environment_frontier)
+                    .next()
+                    .is_some()
+            }),
+        });
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -537,6 +602,12 @@ impl NativeDemandCommand<'_> {
         else {
             return Ok(false);
         };
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if self.owns_command_scope
+            && let Some(observer) = runtime.probe_observer.as_ref()
+        {
+            self.observe_writer_retry(needs, staging.target.get(), observer);
+        }
         let workspace = runtime.repository_materializer.workspace();
         if !self.owns_command_scope
             || needs.workspace_reservations().is_empty()

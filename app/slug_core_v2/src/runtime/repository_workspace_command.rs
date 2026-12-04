@@ -517,6 +517,19 @@ impl RepositoryWorkspaceCommand {
         }
     }
 
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(in crate::runtime) fn first_bound_for_probe(
+        &self,
+    ) -> Option<(&RepositoryWorkspaceReservation, usize)> {
+        let root = self.roots.iter().find(|slot| slot.progress.is_some())?;
+        let transcript = self
+            .epoch()
+            .transcripts()?
+            .iter()
+            .find(|transcript| transcript.reservation() == &root.reservation)?;
+        Some((&root.reservation, transcript.records().len()))
+    }
+
     /// Close the native writer before allowing the materializer to advance its
     /// acquisition stage. Completed data and sealed Source mount tokens cross
     /// this boundary. Their setup controllers retire with the writer.
