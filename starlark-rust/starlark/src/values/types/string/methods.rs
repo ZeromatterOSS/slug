@@ -35,6 +35,7 @@ use crate::environment::MethodsBuilder;
 use crate::eval::Arguments;
 use crate::eval::Evaluator;
 use crate::eval::ExecutionBudget;
+use crate::eval::ExecutionLimit;
 use crate::typing::Ty;
 use crate::values::Heap;
 use crate::values::StringValue;
@@ -158,6 +159,54 @@ fn invalid_endswith_suffix(suffix: Value<'_>, budget: &ExecutionBudget) -> crate
         expected: StringOrTuple::starlark_type_repr(),
         actual,
     }))
+}
+
+fn join_bounded<'v>(
+    separator: &str,
+    values: Value<'v>,
+    heap: Heap<'v>,
+    budget: &ExecutionBudget,
+) -> starlark::Result<StringValue<'v>> {
+    let mut iter = heap.bounded_iterator(values, "string.join")?;
+    let mut next = || -> starlark::Result<Option<StringValue<'v>>> {
+        budget.charge(1, 0)?;
+        iter.next()
+            .map(|value| {
+                StringValue::new(value).ok_or_else(|| {
+                    budget
+                        .refuse(ExecutionLimit::UnsupportedOperation {
+                            operation: "string.join",
+                            value_type: value.get_type(),
+                        })
+                        .into()
+                })
+            })
+            .transpose()
+    };
+    let Some(first) = next()? else {
+        return Ok(heap.alloc_budgeted_str("")?);
+    };
+    let Some(second) = next()? else {
+        return Ok(first);
+    };
+    let Some(third) = next()? else {
+        return Ok(heap.alloc_budgeted_str_parts(&[first.as_str(), separator, second.as_str()])?);
+    };
+    let mut parts = Vec::new();
+    for part in [
+        first.as_str(),
+        separator,
+        second.as_str(),
+        separator,
+        third.as_str(),
+    ] {
+        budget.push_vec(&mut parts, part)?;
+    }
+    while let Some(part) = next()? {
+        budget.push_vec(&mut parts, separator)?;
+        budget.push_vec(&mut parts, part.as_str())?;
+    }
+    Ok(heap.alloc_budgeted_str_parts(&parts)?)
 }
 
 #[starlark_module]
@@ -697,11 +746,17 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
     /// # "#);
     /// ```
     #[starlark(speculative_exec_safe)]
+    #[starlark(bounded_method)]
     fn join<'v>(
         this: &str,
         #[starlark(require = pos)] to_join: ValueOfUnchecked<'v, StarlarkIter<String>>,
         heap: Heap<'v>,
     ) -> starlark::Result<ValueOfUnchecked<'v, String>> {
+        if let Some(budget) = heap.bounded_operation_budget() {
+            return Ok(join_bounded(this, to_join.get(), heap, budget)?
+                .to_value_of_unchecked()
+                .cast());
+        }
         #[inline(always)]
         fn as_str<'v>(x: Value<'v>) -> crate::Result<StringValue<'v>> {
             StringValue::unpack_named_param(x, "to_join")

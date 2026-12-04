@@ -255,6 +255,28 @@ fn closed_formatter_admits_string_membership_in_a_dictionary() {
 }
 
 #[test]
+fn closed_formatter_joins_admitted_strings() {
+    let program = freeze("def run(items): return ','.join(items)", &Dialect::Standard);
+    let budget = Arc::new(ExecutionBudget::new(4096, 4096, 16).with_closed_formatter_bytecode());
+    let module = Module::new_with_execution_budget(budget.clone());
+    for (parts, expected) in [
+        (&[][..], ""),
+        (&["é"][..], "é"),
+        (&["a", "b"][..], "a,b"),
+        (&["a", "", "雪", "d"][..], "a,,雪,d"),
+    ] {
+        let values: Vec<_> = parts
+            .iter()
+            .map(|part| module.heap().alloc(*part))
+            .collect();
+        let items = module.heap().alloc_list(&values);
+        let value = run(&program, "run", &module, &[items]).unwrap();
+        assert_eq!(value.unpack_str(), Some(expected));
+    }
+    assert_eq!(budget.check(), Ok(()));
+}
+
+#[test]
 fn closed_formatter_refuses_frozen_annotations_and_captures_before_dispatch() {
     let program = freeze(
         r#"
