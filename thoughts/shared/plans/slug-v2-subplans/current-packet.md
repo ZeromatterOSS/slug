@@ -84,9 +84,13 @@ Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
 full-query harness and fewer than 7 KiB of output per run.
 In the 16-root O3 run, completed Cquery root computations take 10.72 s
 across 1,212 attempts. The 326 attempts returning mixed path and other Needs
-account for 7.89 s. Pure path attempts take 2.00 s and reservation-only
-classes take 0.62 s. The timings include dependency computation up to the
+account for 7.89 s. Pure path attempts take 2.00 s and nonpath reservation
+attempts take 0.62 s. The timings include dependency computation up to the
 returned frontier. All 32 focused checks pass.
+Covered path Needs reuse the leading sorted slice and file-read route. Growth
+keeps sorted order and first-row ownership. O3 passes 100 Workspace, 35 Core
+and five protected native checks. The 16-root replay again stops after 55
+Archives with 903 locked Generate entries and 7.93 s of mixed-frontier work.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

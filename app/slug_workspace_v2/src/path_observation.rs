@@ -257,9 +257,34 @@ impl NeedPathObservations {
     }
 
     pub fn union(&self, other: &Self) -> Self {
-        let mut merged = Vec::with_capacity(self.demands.len() + other.demands.len());
-        let mut left = self.demands.iter();
-        let mut right = other.demands.iter();
+        if Arc::ptr_eq(&self.demands, &other.demands) {
+            return self.dupe();
+        }
+
+        // Consume the covered prefix. A fully covered frontier needs no new slice.
+        let mut left = self.demands.as_ref();
+        let mut right = other.demands.as_ref();
+        while let (Some((current, remaining)), Some(incoming)) = (left.split_first(), right.first())
+        {
+            match current.cmp(incoming) {
+                Ordering::Less => left = remaining,
+                Ordering::Equal => {
+                    left = remaining;
+                    right = &right[1..];
+                }
+                Ordering::Greater => break,
+            }
+        }
+        let Some((first_new, remaining_right)) = right.split_first() else {
+            return self.dupe();
+        };
+        let prefix_len = self.demands.len() - left.len();
+        let mut merged = Vec::with_capacity(self.demands.len() + right.len());
+        merged.extend(self.demands[..prefix_len].iter().map(Dupe::dupe));
+        merged.push(first_new.dupe());
+
+        let mut left = left.iter();
+        let mut right = remaining_right.iter();
         let mut left_value = left.next();
         let mut right_value = right.next();
         while let (Some(left_demand), Some(right_demand)) = (left_value, right_value) {
@@ -2099,8 +2124,63 @@ mod tests {
         let left =
             NeedPathObservations::try_from_iter([two.dupe(), one.dupe(), two.dupe()]).unwrap();
         assert_eq!(left.demands(), &[one.dupe(), two.dupe()]);
-        let right = NeedPathObservations::singleton(two.dupe());
-        assert_eq!(left.union(&right).demands(), &[one, two]);
+        let right = NeedPathObservations::singleton(two);
+        assert!(Arc::ptr_eq(&left.demands, &left.union(&right).demands));
+        assert!(Arc::ptr_eq(&left.demands, &left.union(&left).demands));
+        let between = demand(
+            PathObservationNamespace::Host,
+            "/workspace/ab",
+            PathObservationOperation::Lstat,
+        );
+        let after = demand(
+            PathObservationNamespace::Host,
+            "/workspace/c",
+            PathObservationOperation::Lstat,
+        );
+        let growth = NeedPathObservations::try_from_iter([
+            one.dupe(),
+            between.dupe(),
+            right.demands()[0].dupe(),
+            after.dupe(),
+        ])
+        .unwrap();
+        assert_eq!(
+            left.union(&growth).demands(),
+            &[one, between, right.demands()[0].dupe(), after],
+        );
+    }
+
+    #[test]
+    fn path_observation_need_union_keeps_the_leading_file_read() {
+        let namespace =
+            PathObservationNamespace::Materialization(PathObservationInstanceId::new(7));
+        let directory = demand(
+            namespace,
+            "/generation/repository",
+            PathObservationOperation::Lstat,
+        );
+        let primary = NeedPathObservations::singleton(directory.dupe())
+            .with_materialized_file_read(namespace, &path("/generation/repository/a"));
+        let sibling = NeedPathObservations::singleton(directory)
+            .with_materialized_file_read(namespace, &path("/generation/repository/b"));
+        let earlier = demand(
+            namespace,
+            "/generation/other",
+            PathObservationOperation::Lstat,
+        );
+        let growth = NeedPathObservations::singleton(earlier.dupe()).union(&sibling);
+
+        let covered = primary.union(&sibling);
+        assert!(Arc::ptr_eq(&primary.demands, &covered.demands));
+        let merged = primary.union(&growth);
+        assert_eq!(merged.demands(), &[earlier, primary.demands()[0].dupe()]);
+        for need in [&covered, &merged] {
+            assert!(std::ptr::eq(
+                need.file_read().unwrap(),
+                primary.file_read().unwrap()
+            ));
+        }
+        assert!(growth.union(&primary).file_read().is_none());
     }
 
     #[test]
