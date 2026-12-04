@@ -59,6 +59,53 @@ fn configured_dependencies_share_the_exact_cloned_label() {
     assert_eq!(visit_count(distinct) - visit_count(shared), 5);
 }
 
+#[test]
+fn configured_execution_contexts_pay_one_body_per_exact_allocation() {
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::native::host::ActionEnvironmentHost;
+    use slug_configuration_v2::native::host::ActionEnvironmentHostOs;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap()
+    .with_action_environment_host(ActionEnvironmentHost::without_environment(
+        ActionEnvironmentHostOs::Linux,
+    ));
+    let key = ConfiguredTargetKey::new(
+        mapped_label("short"),
+        crate::ConfigurationKey::from_slug(SlugConfiguration::default_target(&host).unwrap()),
+    );
+    let first = Arc::new(ConfiguredActionOwnerContext::unresolved_default(key).unwrap());
+    let distinct = Arc::new(first.as_ref().clone());
+    assert_eq!(first, distinct);
+    let weak = Arc::downgrade(&first);
+
+    let mut audit = Audit::default();
+    audit.action_context(&first).unwrap();
+    let admitted = audit.intrinsic_shape();
+    audit.action_context(&first).unwrap();
+    let repeated = audit.intrinsic_shape();
+    assert_eq!(repeated.visits - admitted.visits, 1);
+    assert_eq!(repeated.edges - admitted.edges, 1);
+    assert_eq!(repeated.bytes, admitted.bytes);
+
+    audit.action_context(&distinct).unwrap();
+    let foreign = audit.intrinsic_shape();
+    assert!(foreign.visits - repeated.visits > 1);
+    assert!(foreign.bytes > repeated.bytes);
+    drop(first);
+    assert!(weak.upgrade().is_some());
+    drop(audit);
+    assert!(weak.upgrade().is_none());
+}
+
 fn mapping_entries() -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
     Arc::from([(
         ApparentRepoName::new("dependency").unwrap(),

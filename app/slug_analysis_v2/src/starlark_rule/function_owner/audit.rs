@@ -3,6 +3,8 @@
 #[cfg(test)]
 use slug_build_api_v2::RunfilesRepositoryMapping;
 use slug_configuration_v2::SlugConfiguration;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 
 use super::*;
 
@@ -14,11 +16,78 @@ mod tests;
 #[derive(Default)]
 pub(super) struct Audit {
     pub(super) native: PublishedValueArenaBuilder,
+    actions: ContextBodies<ConfiguredActionOwnerContext>,
+    toolchains: ContextBodies<crate::result::ConfiguredActionToolchainContext>,
+}
+
+struct ContextBodies<T> {
+    seen: SmallMap<usize, Arc<T>>,
+    work: usize,
+    scratch: usize,
+}
+
+impl<T> Default for ContextBodies<T> {
+    fn default() -> Self {
+        Self {
+            seen: SmallMap::new(),
+            work: 0,
+            scratch: 0,
+        }
+    }
+}
+
+impl<T> ContextBodies<T> {
+    /// Pay every reference and audit a body on its first encounter. The
+    /// temporary guards keep addresses live until the configured audit ends.
+    fn first(
+        &mut self,
+        audit: &mut PublishedValueArenaBuilder,
+        value: &Arc<T>,
+    ) -> Result<bool, String> {
+        audit
+            .charge_owner_edge()
+            .map_err(|error| error.to_string())?;
+        audit.charge_visit().map_err(|error| error.to_string())?;
+        let key = Hashed::new(Arc::as_ptr(value) as usize);
+        let mut charge = |work, bytes| -> Result<(), String> {
+            for _ in 0..work {
+                audit.charge_visit().map_err(|error| error.to_string())?;
+            }
+            if bytes != 0 {
+                audit
+                    .producer_scratch()
+                    .charge_bytes(bytes)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.work += work;
+            self.scratch += bytes;
+            Ok(())
+        };
+        let map_error = |error| match error {
+            BoundedMapError::Operation(error) => error,
+            error => format!("configured context memo: {error:?}"),
+        };
+        let seen = self
+            .seen
+            .get_hashed_bounded(key.hash(), |prior| Ok(prior == key.key()), &mut charge)
+            .map_err(map_error)?;
+        if let Some(seen) = seen {
+            debug_assert!(Arc::ptr_eq(seen, value));
+            return Ok(false);
+        }
+        self.seen
+            .try_insert_unique_hashed_bounded(key, value.clone(), charge)
+            .map_err(map_error)?;
+        Ok(true)
+    }
 }
 
 impl Audit {
     pub(super) fn intrinsic_shape(&self) -> PublicationShape {
-        self.native.owner_draft_shape()
+        let mut shape = self.native.owner_draft_shape();
+        shape.visits -= self.actions.work + self.toolchains.work;
+        shape.bytes -= self.actions.scratch + self.toolchains.scratch;
+        shape
     }
 
     pub(super) fn bytes(&mut self, bytes: usize) -> Result<(), String> {
@@ -251,8 +320,11 @@ impl Audit {
     }
     pub(super) fn toolchain(
         &mut self,
-        context: &crate::result::ConfiguredActionToolchainContext,
+        context: &Arc<crate::result::ConfiguredActionToolchainContext>,
     ) -> Result<(), String> {
+        if !self.toolchains.first(&mut self.native, context)? {
+            return Ok(());
+        }
         self.row::<crate::result::ConfiguredActionToolchainContext>()?;
         self.input_key(context.execution_platform())?;
         for row in context.rows() {
@@ -284,8 +356,11 @@ impl Audit {
     }
     pub(super) fn action_context(
         &mut self,
-        context: &ConfiguredActionOwnerContext,
+        context: &Arc<ConfiguredActionOwnerContext>,
     ) -> Result<(), String> {
+        if !self.actions.first(&mut self.native, context)? {
+            return Ok(());
+        }
         self.row::<ConfiguredActionOwnerContext>()?;
         self.input_key(context.owner())?;
         self.group(context.exec_group())?;

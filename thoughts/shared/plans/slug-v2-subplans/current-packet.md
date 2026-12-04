@@ -113,7 +113,11 @@ after freeze. Configured rules admit the full owner when comparison, hashing
 or publication needs its identity. All 359 focused O3 checks pass. The
 25.949 s O3 replay clears the input audit. Provider region one reaches
 132,981 retained facts against 131,072, with 120,256 import facts and 12,725
-owner facts.
+owner facts. Its incoming `serde_core` build-script owner contributes
+6,589 raw facts. The offered region reaches 148,891 arena facts after exact
+reuse, with 38 additional owners. Sharing exact action and toolchain contexts
+within each owner saves 922 facts at the same boundary. All 229 Analysis
+checks and three Core checks pass at O3. The 26.062 s replay stops at 132,059.
 Full `CrateInfo` and both artifact short paths remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
