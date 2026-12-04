@@ -87,6 +87,12 @@ The original readback deadline and recovery pass. The same-host retained
 repeat falls from 4.01–4.04 s to 3.06–3.11 s. First Build takes 6.02–6.18 s.
 Bazel 9.2 takes 2.84–3.04 s first and 45–49 ms on repeat. Each lane verifies
 the pinned executable and four cache records. The wall gate remains open.
+Current O3 daemon samples put SHA-256 at 850 of 1,705 first-Build samples.
+Repeat caller attribution places 106 packed decoder samples in block comparison
+and prefetch workers, and 122 SHA-256 samples mainly in archive checksums and
+rooted file reads. Both profiled Builds retain the pinned output and cache
+behavior. Attribute first-Build hashing by transport and native owner before
+changing any verification path.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
