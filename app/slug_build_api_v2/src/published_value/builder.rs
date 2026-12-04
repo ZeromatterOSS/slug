@@ -24,6 +24,7 @@ pub struct PublishedValueArenaBuilder {
     pack_edge_backing: bool,
     backing_ordinals: EdgeOrdinals,
     depset_inputs: Vec<u64>,
+    depset_bit_len: usize,
     imports: Vec<PublishedValueArena>,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
     slots: Vec<Option<PublishedRootSlot>>,
@@ -477,7 +478,7 @@ impl PublishedValueArenaBuilder {
             ordinals.observe(edge);
         }
         let start = self.depset_inputs.len();
-        let successors = PublishedDepsetRange::new(start, inputs, ordinals);
+        let successors = PublishedDepsetRange::new(self.depset_bit_len, inputs, ordinals);
         let needed = start + successors.record_count();
         let capacity = self.depset_inputs.capacity();
         if needed > capacity {
@@ -495,7 +496,7 @@ impl PublishedValueArenaBuilder {
             successors,
         });
         self.record_row_facts(id, retained_facts::InspectedRow::inspect(&row).into_facts())?;
-        successors.append(inputs, &mut self.depset_inputs);
+        successors.append(inputs, &mut self.depset_inputs, &mut self.depset_bit_len);
         self.inline_edges += inputs.len();
         self.containment_references += inputs.len();
         self.rows[id.index()] = Some(row);

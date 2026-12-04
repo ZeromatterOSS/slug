@@ -1,7 +1,6 @@
 //! Ordered depset successor ranges with inline and dense encodings.
 use super::edge_backing::EdgeOrdinals;
 use super::edge_backing::PackedEdgeWords;
-use super::edge_backing::words_for_bits;
 use super::*;
 
 /// One successor with its destination and direct or transitive relation.
@@ -70,8 +69,7 @@ impl PublishedDepsetInput {
     }
 }
 
-/// A single descriptor supports both inline successors and ranges in the same
-/// dense word array. Stored ranges start at word boundaries.
+/// Inline successors or a range in the arena's shared bit stream.
 #[derive(Debug, Clone, Copy, Allocative)]
 pub(super) struct PublishedDepsetRange(u64);
 
@@ -117,18 +115,19 @@ impl PublishedDepsetRange {
     const TAG_SHIFT: u32 = 60;
     const PAYLOAD_MASK: u64 = (1 << Self::TAG_SHIFT) - 1;
     const STORED: u64 = 0;
-    const PACKED: u64 = 1;
     const INLINE_SINGLE: u64 = 2;
     const INLINE_LAST: u64 = 4;
     const INLINE_DENSE: u64 = 5;
     const STORED_DENSE: u64 = 6;
     // The dense forms share five bits per destination width. The remaining
-    // payload holds either inline successors or a word offset and length.
+    // payload holds either inline successors or a bit offset and length.
     const INLINE_DENSE_LEN_SHIFT: u32 = 45;
     const DENSE_NODE_SHIFT: u32 = 50;
     const DENSE_IMPORT_SHIFT: u32 = 55;
     const DENSE_RANGE_BITS: u32 = 20;
     const DENSE_RANGE_MASK: u64 = (1 << Self::DENSE_RANGE_BITS) - 1;
+    const DENSE_OFFSET_BITS: u32 = 25;
+    const DENSE_OFFSET_MASK: u64 = (1 << Self::DENSE_OFFSET_BITS) - 1;
     const DENSE_WIDTH_MASK: u64 = 31;
     const LOCAL_PER_WORD: usize = 3;
 
@@ -137,14 +136,14 @@ impl PublishedDepsetRange {
     }
 
     pub(super) fn new(
-        start: usize,
+        bit_offset: usize,
         inputs: &[PublishedDepsetInput],
         ordinals: EdgeOrdinals,
     ) -> Self {
         let (node_bits, import_bits) = ordinals.interleaved_widths();
         let all_local = import_bits == 0;
         match inputs {
-            [] => Self::stored(start as u32, 0),
+            [] => Self::stored(0, 0),
             [input] => Self((Self::INLINE_SINGLE << Self::TAG_SHIFT) | input.0),
             _ if all_local && inputs.len() <= Self::LOCAL_PER_WORD => {
                 let tag = Self::INLINE_SINGLE + inputs.len() as u64 - 1;
@@ -171,22 +170,13 @@ impl PublishedDepsetRange {
                             | payload,
                     );
                 }
-                let span = Self::stored(start as u32, inputs.len() as u32);
-                let tag = if all_local {
-                    Self::PACKED
-                } else {
-                    Self::STORED
-                };
-                let prior = Self(span.0 | (tag << Self::TAG_SHIFT));
-                if words_for_bits(count, bits) < prior.record_count() {
-                    return Self(
-                        (Self::STORED_DENSE << Self::TAG_SHIFT)
-                            | widths
-                            | ((count as u64) << Self::DENSE_RANGE_BITS)
-                            | start as u64,
-                    );
-                }
-                prior
+                debug_assert!(bit_offset as u64 <= Self::DENSE_OFFSET_MASK);
+                Self(
+                    (Self::STORED_DENSE << Self::TAG_SHIFT)
+                        | widths
+                        | ((count as u64) << Self::DENSE_OFFSET_BITS)
+                        | bit_offset as u64,
+                )
             }
         }
     }
@@ -207,42 +197,46 @@ impl PublishedDepsetRange {
     }
 
     fn dense_count(self) -> usize {
-        ((self.0 >> Self::DENSE_RANGE_BITS) & Self::DENSE_RANGE_MASK) as usize
+        ((self.0 >> Self::DENSE_OFFSET_BITS) & Self::DENSE_RANGE_MASK) as usize
+    }
+
+    fn dense_start(self) -> usize {
+        (self.0 & Self::DENSE_OFFSET_MASK) as usize
+    }
+
+    fn dense_end(self) -> usize {
+        self.dense_start() + self.dense_count() * usize::from(self.dense_lanes().width())
     }
 
     pub(super) fn record_count(self) -> usize {
         match self.tag() {
             Self::STORED => self.stored_len(),
-            Self::PACKED => self.stored_len().div_ceil(Self::LOCAL_PER_WORD),
-            Self::STORED_DENSE => words_for_bits(self.dense_count(), self.dense_lanes().width()),
+            Self::STORED_DENSE => {
+                // An earlier range owns the existing partial word.
+                self.dense_end().div_ceil(64) - self.dense_start().div_ceil(64)
+            }
             _ => 0,
         }
     }
 
-    pub(super) fn append(self, inputs: &[PublishedDepsetInput], words: &mut Vec<u64>) {
-        match self.tag() {
-            Self::STORED => words.extend(inputs.iter().map(|input| input.0)),
-            Self::PACKED => words.extend(
-                inputs
-                    .chunks(Self::LOCAL_PER_WORD)
-                    .map(PublishedDepsetInput::pack_local),
-            ),
-            Self::STORED_DENSE => {
-                let lanes = self.dense_lanes();
-                let offset = words.len();
-                words.resize(offset + self.record_count(), 0);
-                let destination = &mut words[offset..];
-                for (index, &input) in inputs.iter().enumerate() {
-                    PackedEdgeWords::write_lane(
-                        destination,
-                        index,
-                        lanes.width(),
-                        lanes.encode(input),
-                    );
-                }
-            }
-            _ => {}
+    pub(super) fn append(
+        self,
+        inputs: &[PublishedDepsetInput],
+        words: &mut Vec<u64>,
+        bit_len: &mut usize,
+    ) {
+        if self.tag() != Self::STORED_DENSE {
+            return;
         }
+        debug_assert_eq!(self.dense_start(), *bit_len);
+        let lanes = self.dense_lanes();
+        let end = self.dense_end();
+        words.resize(end.div_ceil(64), 0);
+        for (index, &input) in inputs.iter().enumerate() {
+            let offset = *bit_len + index * usize::from(lanes.width());
+            PackedEdgeWords::write_bits(words, offset, lanes.width(), lanes.encode(input));
+        }
+        *bit_len = end;
     }
 
     pub(super) fn resolve(
@@ -265,26 +259,25 @@ impl PublishedDepsetRange {
                 lanes: self.dense_lanes(),
             }));
         }
-        let start = if tag == Self::STORED_DENSE {
-            (self.0 & Self::DENSE_RANGE_MASK) as usize
-        } else {
-            self.0 as u32 as usize
-        };
+        if tag == Self::STORED_DENSE {
+            let start = self.dense_start();
+            let stored = words
+                .get(start / 64..self.dense_end().div_ceil(64))
+                .ok_or(PublishedValueError::Invalid("dense depset range"))?;
+            return Ok(PublishedDepsetInputs(InputStorage::Dense {
+                words: stored,
+                len: self.dense_count(),
+                leading_bits: (start % 64) as u8,
+                lanes: self.dense_lanes(),
+            }));
+        }
+        let start = self.0 as u32 as usize;
         let stored = start
             .checked_add(self.record_count())
             .and_then(|end| words.get(start..end))
             .ok_or(PublishedValueError::Invalid("depset range"))?;
         let storage = match tag {
             Self::STORED => InputStorage::Stored(stored),
-            Self::PACKED => InputStorage::Packed {
-                words: stored,
-                len: self.stored_len(),
-            },
-            Self::STORED_DENSE => InputStorage::Dense {
-                words: stored,
-                len: self.dense_count(),
-                lanes: self.dense_lanes(),
-            },
             _ => return Err(PublishedValueError::Invalid("depset range tag")),
         };
         Ok(PublishedDepsetInputs(storage))
@@ -293,6 +286,9 @@ impl PublishedDepsetRange {
 
 const _: () = assert!(EDGE_LIMIT < 1 << (PublishedDepsetRange::TAG_SHIFT - 32));
 const _: () = assert!(EDGE_LIMIT < 1 << PublishedDepsetRange::DENSE_RANGE_BITS);
+const _: () = assert!(
+    EDGE_LIMIT * (2 * u16::BITS as usize + 2) < 1 << PublishedDepsetRange::DENSE_OFFSET_BITS
+);
 
 #[derive(Debug)]
 enum InputStorage<'a> {
@@ -301,10 +297,6 @@ enum InputStorage<'a> {
         len: usize,
     },
     Stored(&'a [u64]),
-    Packed {
-        words: &'a [u64],
-        len: usize,
-    },
     DenseInline {
         word: u64,
         len: usize,
@@ -313,6 +305,7 @@ enum InputStorage<'a> {
     Dense {
         words: &'a [u64],
         len: usize,
+        leading_bits: u8,
         lanes: SuccessorLanes,
     },
 }
@@ -325,7 +318,6 @@ impl PublishedDepsetInputs<'_> {
     pub fn len(&self) -> usize {
         match self.0 {
             InputStorage::Inline { len, .. }
-            | InputStorage::Packed { len, .. }
             | InputStorage::DenseInline { len, .. }
             | InputStorage::Dense { len, .. } => len,
             InputStorage::Stored(words) => words.len(),
@@ -344,15 +336,17 @@ impl PublishedDepsetInputs<'_> {
             InputStorage::Inline { word, len: 1 } => PublishedDepsetInput(word),
             InputStorage::Inline { word, .. } => PublishedDepsetInput::unpack_local(word, index),
             InputStorage::Stored(words) => PublishedDepsetInput(words[index]),
-            InputStorage::Packed { words, .. } => {
-                let group = PublishedDepsetRange::LOCAL_PER_WORD;
-                PublishedDepsetInput::unpack_local(words[index / group], index % group)
-            }
             InputStorage::DenseInline { word, lanes, .. } => lanes.decode(
                 PackedEdgeWords::read_lane(std::slice::from_ref(&word), index, lanes.width()),
             ),
-            InputStorage::Dense { words, lanes, .. } => {
-                lanes.decode(PackedEdgeWords::read_lane(words, index, lanes.width()))
+            InputStorage::Dense {
+                words,
+                leading_bits,
+                lanes,
+                ..
+            } => {
+                let offset = usize::from(leading_bits) + index * usize::from(lanes.width());
+                lanes.decode(PackedEdgeWords::read_bits(words, offset, lanes.width()))
             }
         };
         Some(value)
@@ -394,28 +388,30 @@ mod tests {
         });
         let mixed = [small_foreign, small_local].repeat(11);
         let mut words = Vec::new();
+        let mut bit_len = 0;
         for (inputs, records) in [
             (&[][..], 0),
             (&[foreign][..], 0),
             (&[direct, transitive, direct][..], 0),
             (&[transitive, direct, transitive, direct][..], 2),
-            (&[direct, foreign, transitive][..], 2),
+            (&[direct, foreign, transitive][..], 1),
             (&[small_local, small_foreign, small_local][..], 0),
             (&mixed[..], 3),
+            (&mixed[..8], 0),
         ] {
             let start = words.len();
             let mut ordinals = EdgeOrdinals::default();
             for input in inputs {
                 ordinals.observe(input.edge());
             }
-            let range = PublishedDepsetRange::new(start, inputs, ordinals);
+            let range = PublishedDepsetRange::new(bit_len, inputs, ordinals);
             assert_eq!(range.record_count(), records);
-            range.append(inputs, &mut words);
+            range.append(inputs, &mut words, &mut bit_len);
             assert_eq!(words.len() - start, records);
             let resolved = range.resolve(&words).unwrap();
             assert!(resolved.iter().eq(inputs.iter().copied()));
             assert_eq!(resolved.get(inputs.len()), None);
-            if records != 0 {
+            if range.tag() == PublishedDepsetRange::STORED_DENSE {
                 assert!(range.resolve(&words[..words.len() - 1]).is_err());
             }
         }

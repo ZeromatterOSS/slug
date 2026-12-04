@@ -81,6 +81,9 @@ Packing depset successors by their checked destination widths admits the
 `serde_core` owner. The 25.873 s O3 replay reaches the `typeid` build-script
 owner at 131,174 facts. The offered region has 134,259 arena facts after
 exact reuse, down from 148,891. All 619 focused O3 checks pass.
+Sharing partial words across depset ranges admits `typeid`. The 25.843 s
+O3 replay reaches the next import at 132,161 against 131,072. All 619
+focused O3 checks pass with the pooled layout.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

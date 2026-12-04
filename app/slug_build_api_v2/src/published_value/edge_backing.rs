@@ -64,7 +64,7 @@ fn ordinal_bits(maximum: u32) -> u8 {
     (u32::BITS - maximum.leading_zeros()).max(1) as u8
 }
 
-pub(super) fn words_for_bits(len: usize, bits: u8) -> usize {
+fn words_for_bits(len: usize, bits: u8) -> usize {
     (len * usize::from(bits)).div_ceil(u64::BITS as usize)
 }
 
@@ -180,8 +180,11 @@ impl PackedEdgeWords {
         Self { words, len, layout }
     }
 
-    pub(super) fn write_lane(words: &mut [u64], index: usize, bits: u8, value: u64) {
-        let offset = index * usize::from(bits);
+    fn write_lane(words: &mut [u64], index: usize, bits: u8, value: u64) {
+        Self::write_bits(words, index * usize::from(bits), bits, value);
+    }
+
+    pub(super) fn write_bits(words: &mut [u64], offset: usize, bits: u8, value: u64) {
         let word = offset / u64::BITS as usize;
         let shift = (offset % u64::BITS as usize) as u32;
         words[word] |= value << shift;
@@ -191,7 +194,10 @@ impl PackedEdgeWords {
     }
 
     pub(super) fn read_lane(words: &[u64], index: usize, bits: u8) -> u64 {
-        let offset = index * usize::from(bits);
+        Self::read_bits(words, index * usize::from(bits), bits)
+    }
+
+    pub(super) fn read_bits(words: &[u64], offset: usize, bits: u8) -> u64 {
         let word = offset / u64::BITS as usize;
         let shift = (offset % u64::BITS as usize) as u32;
         let mut value = words[word] >> shift;
