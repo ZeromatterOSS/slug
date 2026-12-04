@@ -467,8 +467,9 @@ impl<'root> RootIo<'root> {
         buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
-        let (metadata, digest) =
-            self.read_file_kernel::<true>(relative, active, parent, buffer, capture)?;
+        let (metadata, digest) = self
+            .read_file_kernel::<true>(relative, active, parent, None, buffer, capture)?
+            .expect("digest read has no expected frame");
         Ok(FileCapture {
             metadata,
             digest: digest.ok_or_else(|| invalid("required rooted digest was not derived"))?,
@@ -490,10 +491,33 @@ impl<'root> RootIo<'root> {
             relative,
             active,
             None,
+            None,
             &mut [0; FILE_READ_BUFFER_BYTES],
             capture,
         )
-        .map(|(metadata, _)| metadata)
+        .map(|result| result.expect("content read has no expected frame").0)
+    }
+
+    /// Check the discovered snapshot frame on the opened file before passing
+    /// bytes to a consumer. The ordinary EOF and fresh pathname checks still
+    /// attest that same descriptor at completion.
+    #[inline(never)]
+    pub(super) fn read_framed_file_contents(
+        &self,
+        relative: &Path,
+        expected: &RootedFrame,
+        active: &dyn Fn() -> bool,
+        capture: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        self.read_file_kernel::<false>(
+            relative,
+            active,
+            None,
+            Some(expected),
+            &mut [0; FILE_READ_BUFFER_BYTES],
+            capture,
+        )
+        .map(|result| result.is_some())
     }
 
     /// Drain a current framed file through EOF without a userspace copy.
@@ -563,9 +587,10 @@ impl<'root> RootIo<'root> {
         relative: &Path,
         active: &dyn Fn() -> bool,
         parent: Option<&File>,
+        expected: Option<&RootedFrame>,
         buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
         mut capture: impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<(libc::stat, Option<[u8; 32]>)> {
+    ) -> io::Result<Option<(libc::stat, Option<[u8; 32]>)>> {
         check_active(active)?;
         let mut file = if let Some(parent) = parent {
             let (_, name) = self.split_parent(relative)?;
@@ -574,6 +599,9 @@ impl<'root> RootIo<'root> {
             self.open_read_regular(relative)?
         };
         let before = self.check_regular(&file)?;
+        if expected.is_some_and(|expected| !expected.matches(&before)) {
+            return Ok(None);
+        }
         let mut remaining = u64::try_from(before.st_size).map_err(|_| limit())?;
         self.admit_file_size(remaining)?;
         // Only a digest-returning API requests SHA; both result classes retain
@@ -595,7 +623,10 @@ impl<'root> RootIo<'root> {
             remaining -= count as u64;
         }
         self.finish_regular_read(relative, &mut file, &before, active)?;
-        Ok((before, digest.map(|digest| digest.finalize().into())))
+        Ok(Some((
+            before,
+            digest.map(|digest| digest.finalize().into()),
+        )))
     }
 
     fn finish_regular_read(

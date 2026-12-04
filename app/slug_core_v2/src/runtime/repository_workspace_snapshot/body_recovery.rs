@@ -118,7 +118,7 @@ fn read_framed_contents(
 ) -> Result<(), PhysicalRootError> {
     let mut offset = 0usize;
     let running = || active() && scope.check().is_ok();
-    let captured = io.read_file_contents(path, &running, |chunk| {
+    let captured = io.read_framed_file_contents(path, framed, &running, |chunk| {
         let end = offset
             .checked_add(chunk.len())
             .ok_or_else(|| io::Error::other("workspace compare overflow"))?;
@@ -130,8 +130,7 @@ fn read_framed_contents(
         Ok(())
     });
     check(scope, active)?;
-    let captured = captured?;
-    if !framed.matches(&captured) || offset != length {
+    if !captured? || offset != length {
         return Err(PhysicalRootError::Snapshot);
     }
     Ok(())

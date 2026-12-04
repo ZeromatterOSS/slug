@@ -103,7 +103,8 @@ pub(super) fn capture(
     }
     let mut offset = 0usize;
     let mut callback_error = None;
-    let captured = io.read_file_contents(path, &|| active() && scope.check().is_ok(), |chunk| {
+    let running = || active() && scope.check().is_ok();
+    let captured = io.read_framed_file_contents(path, framed, &running, |chunk| {
         let result = (|| {
             check(scope, active)?;
             offset = offset
@@ -126,8 +127,7 @@ pub(super) fn capture(
         if let Some(error) = callback_error {
             return Err(error);
         }
-        let captured = captured?;
-        if offset != length || !framed.matches(&captured) {
+        if !captured? || offset != length {
             return Err(PhysicalRootError::Snapshot);
         }
         if !buffer.is_empty() {

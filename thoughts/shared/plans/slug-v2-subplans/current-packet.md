@@ -97,12 +97,12 @@ and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
 Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
 40 and 35 ms across all helper modes. These command-wide totals use the local
 full-query harness and fewer than 7 KiB of output per run.
-Shared archive spans cover all 55 dispatches, including 42 first projections.
-Of 6.85 s, capture takes 0.19 s, extraction 4.56 s and snapshots 1.61 s.
-Coallocating a 64 KiB compressed-input window cuts liblzma calls from 34,789
-to 16,208 over the same bytes. XZ wall time stays near 4.1 s and the cold query
-still reaches the deadline after 55 Archives. All 90 focused and native O3
-checks pass.
+Archive profiles attribute 4.56 of 6.85 s to extraction (`946b16085`).
+The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`).
+Matching the discovered file frame in the rooted read cuts filesystem
+snapshot time from 1.303–1.308 s to 1.158–1.165 s. All O3 replays compare the
+same 77,488,055 prior-body bytes. Both candidates reach 60 Archive dispatches
+at the deadline, up from 59 in both controls. All 129 selected O3 checks pass.
 Mixed Cquery profiles identify allocation, byte copying and label hashing
 (`ce38594ce`). Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed

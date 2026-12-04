@@ -97,6 +97,47 @@ fn contents_and_required_digest_streams_preserve_all_facts_before_zero_sha_gate(
 }
 
 #[test]
+fn framed_contents_checks_discovery_before_payload_and_the_rooted_name_at_eof() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("data");
+    let relative = Path::new("data");
+    let prior = fixture.path().join("prior");
+    let body = b"same bytes";
+    fs::write(&data, body).unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let discovered = RootedFrame::from(&io.lstat(relative).unwrap());
+
+    fs::rename(&data, &prior).unwrap();
+    fs::write(&data, body).unwrap();
+    assert!(
+        !io.read_framed_file_contents(relative, &discovered, &|| true, |_| {
+            panic!("foreign discovery frame reached the byte consumer")
+        })
+        .unwrap()
+    );
+    let current = RootedFrame::from(&io.lstat(relative).unwrap());
+    let mut bytes = Vec::new();
+    assert!(
+        io.read_framed_file_contents(relative, &current, &|| true, |chunk| {
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert_eq!(bytes, body);
+
+    let concurrent = fixture.path().join("concurrent");
+    assert!(
+        io.read_framed_file_contents(relative, &current, &|| true, |_| {
+            fs::rename(&data, &concurrent)?;
+            fs::write(&data, body)
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn kernel_drain_checks_full_length_cancellation_and_the_current_named_frame() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path().join("data");

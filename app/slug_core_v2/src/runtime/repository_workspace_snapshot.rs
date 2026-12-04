@@ -498,7 +498,10 @@ fn capture_at_with_sources<'prior>(
             .expect("only validated Unicode paths retained");
         let path = Path::new(text);
         let framed = rows[index].frame;
-        if !framed.matches(&io.lstat(path)?) {
+        // Regular-file streams check the discovered frame on the opened FD,
+        // then resolve the full name again at EOF.
+        let regular = matches!(rows[index].node, Node::File(_));
+        if !regular && !framed.matches(&io.lstat(path)?) {
             return Err(PhysicalRootError::Snapshot);
         }
         match &rows[index].node {
@@ -625,7 +628,7 @@ fn capture_at_with_sources<'prior>(
                 rows[index].node = Node::Link(Some(retained));
             }
         }
-        if !framed.matches(&io.lstat(path)?) {
+        if !regular && !framed.matches(&io.lstat(path)?) {
             return Err(PhysicalRootError::Snapshot);
         }
     }
@@ -809,7 +812,7 @@ fn capture_body_covered(
     }
     let mut body = Arc::<[u8]>::new_uninit_slice(length);
     let mut offset = 0usize;
-    let captured = io.read_file_contents(path, &running, |chunk| {
+    let captured = io.read_framed_file_contents(path, framed, &running, |chunk| {
         let end = offset
             .checked_add(chunk.len())
             .ok_or_else(|| io::Error::other("workspace capture overflow"))?;
@@ -824,8 +827,7 @@ fn capture_body_covered(
         Ok(())
     });
     check(scope, active)?;
-    let captured = captured?;
-    if offset != length || !framed.matches(&captured) {
+    if !captured? || offset != length {
         return Err(PhysicalRootError::Snapshot);
     }
     // SAFETY: every exact admitted slot was initialized once; actual EOF and
