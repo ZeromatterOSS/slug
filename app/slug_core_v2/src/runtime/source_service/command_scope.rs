@@ -114,6 +114,19 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn command_resources(&self) -> Option<&Arc<RepositoryRootResources>> {
         self.command.as_ref().map(|command| &command.resources)
     }
+
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(in crate::runtime) fn source_attempt_budget_at_refusal(&self) -> Option<(u64, u64, u64)> {
+        let command = self.command.as_ref()?;
+        let state = self.state();
+        let counter = SourceCounter::SourceAttempts;
+        (state.first == Some(SourceServiceError::Limit(counter))).then_some((
+            state.counters.source_attempts,
+            self.limits.maximum(counter),
+            command.work.remaining(counter),
+        ))
+    }
+
     pub(super) fn reserve_command_bytes(
         &self,
         bytes: usize,

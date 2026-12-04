@@ -439,6 +439,29 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn source_attempt_refusal(&self) -> Option<[u64; 3]> {
+        self.test_counters
+            .workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .source_attempt_refusal
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_source_attempt_refusal(
+        &self,
+        used: u64,
+        stage_limit: u64,
+        request_remaining: u64,
+    ) {
+        self.test_counters
+            .workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_source_attempt_refusal(used, stage_limit, request_remaining);
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_backing_refusal(&self, live: u64, requested: u64, limit: u64) {
         self.test_counters
             .workspace_progress

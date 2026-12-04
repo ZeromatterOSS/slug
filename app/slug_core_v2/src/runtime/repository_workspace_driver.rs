@@ -456,18 +456,25 @@ impl NativeDemandCommand<'_> {
                     "general original evaluation emitted a legacy operation or realization",
                 ));
             }
-            if demanded
-                && progress.progress(
-                    self.runtime,
-                    self.repository_session,
-                    needs,
-                    &self.inputs.request.repository_environment,
-                    &self.inputs.request.archive_distdirs,
-                )?
-            {
-                return Ok(Some(NativeDemandProgress::Workspaces));
+            if !demanded {
+                return Ok(None);
             }
-            return Ok(None);
+            let result = progress.progress(
+                self.runtime,
+                self.repository_session,
+                needs,
+                &self.inputs.request.repository_environment,
+                &self.inputs.request.archive_distdirs,
+            );
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if result.is_err()
+                && let Some(observer) = self.runtime.probe_observer.as_ref()
+                && let Some((used, stage_limit, request_remaining)) =
+                    progress.source_attempt_budget_at_refusal()
+            {
+                observer.record_source_attempt_refusal(used, stage_limit, request_remaining);
+            }
+            return Ok(result?.then_some(NativeDemandProgress::Workspaces));
         }
         if demanded {
             return Err(refusal(
@@ -802,6 +809,11 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
     impl NativeWorkspaceProgress {
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        pub(super) fn source_attempt_budget_at_refusal(&self) -> Option<(u64, u64, u64)> {
+            self.scope.source_attempt_budget_at_refusal()
+        }
+
         #[cfg(test)]
         pub(in crate::runtime::dice) fn execute_native_selected_view(
             &mut self,

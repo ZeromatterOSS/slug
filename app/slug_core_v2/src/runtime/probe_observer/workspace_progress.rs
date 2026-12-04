@@ -141,6 +141,7 @@ pub(super) struct Totals {
     xz: [xz_calls::Work; 2],
     snapshots: [[snapshot_work::Work; 2]; 2],
     backing_refusals: u64,
+    pub(super) source_attempt_refusal: Option<[u64; 3]>,
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
     backing_inventory: Option<BackingInventory>,
@@ -148,6 +149,16 @@ pub(super) struct Totals {
 }
 
 impl Totals {
+    pub(super) fn record_source_attempt_refusal(
+        &mut self,
+        used: u64,
+        stage_limit: u64,
+        request_remaining: u64,
+    ) {
+        self.source_attempt_refusal
+            .get_or_insert([used, stage_limit, request_remaining]);
+    }
+
     pub(super) fn record_backing_refusal(&mut self, live: u64, requested: u64, limit: u64) {
         self.backing_refusals = self.backing_refusals.saturating_add(1);
         self.last_backing_refusal = Some([live, requested, limit]);
@@ -494,6 +505,7 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
             invalid: false,
         }; 2]; 2],
         backing_refusals: u64::MAX,
+        source_attempt_refusal: Some([u64::MAX; 3]),
         last_backing_refusal: Some([u64::MAX; 3]),
         last_retained_refusal: Some([usize::MAX; 3]),
         backing_inventory: Some(BackingInventory {

@@ -180,6 +180,13 @@ fn staged_work_preserves_each_request_limit_and_retires_the_exact_predecessor() 
         assert_eq!(third.check(), Err(refusal));
         assert!(matches!(third.prepare_successor_stage(), Err(error) if error == refusal));
         assert_eq!(*third.snapshot().slot(counter), 0);
+        #[cfg(feature = "native-probe-observer")]
+        if counter == SourceCounter::SourceAttempts {
+            assert_eq!(
+                third.source_attempt_budget_at_refusal(),
+                Some((0, stage_limit, 0))
+            );
+        }
 
         let unrelated = fresh(&resources).unwrap();
         assert_eq!(unrelated.remaining(counter), Ok(stage_limit));
