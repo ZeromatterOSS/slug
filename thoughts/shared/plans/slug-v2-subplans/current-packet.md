@@ -92,6 +92,10 @@ Pairing published path reads with writer work advances 11 batches in each O3
 candidate run. Alternating 16-root runs record 320–321 mixed retries versus
 325–326 in the control, with 1,208–1,209 total retries and 55 Archives in both.
 The one-root run reaches 53 Archives. All 81 focused and native checks pass.
+An O3 adoption trial required the complete path batch to qualify both before
+and after publication. All 87 selected checks pass. Both candidates pair zero
+adoptions on the pinned cold replay. All four runs return 903 locked Generate
+entries and reach the deadline after 59–60 Archives. Retire adoption pairing.
 The O3 setup split attributes 0.21 s and 0.39 s to writer bootstraps and 0.9 ms
 and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
 Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
