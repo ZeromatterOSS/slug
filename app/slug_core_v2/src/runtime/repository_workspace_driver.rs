@@ -432,10 +432,36 @@ impl NativeDemandCommand<'_> {
     pub(super) fn progress_general_workspace(
         &mut self,
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+        _allow_workspace_stage_handoff: bool,
     ) -> Result<Option<NativeDemandProgress>, NativeDemandSessionError> {
         let demanded = !needs.workspace_reservations().is_empty()
             || !needs.workspace_operations().is_empty()
             || !needs.source_snapshots().is_empty();
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let stage_target = if _allow_workspace_stage_handoff && self.owns_command_scope {
+            self.runtime
+                .general_workspaces
+                .as_ref()
+                .and_then(|config| config.workspace_staging)
+                .map(|staging| staging.target)
+        } else {
+            None
+        };
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let paths_can_advance = stage_target.is_some()
+            && needs.repository_materializations().is_empty()
+            && needs.source_snapshots().is_empty()
+            && needs.repository_environment().is_none()
+            && needs.selected_extension_downloads().is_empty()
+            && self.has_fresh_path_observations(needs);
         #[cfg(all(
             target_os = "linux",
             target_arch = "x86_64",
@@ -459,6 +485,18 @@ impl NativeDemandCommand<'_> {
             if !demanded {
                 return Ok(None);
             }
+            let dispatch = if paths_can_advance
+                && progress
+                    .command
+                    .as_ref()
+                    .is_some_and(|writer| writer.bound_roots_waiting(needs))
+            {
+                native::WorkspaceDispatch::Paths
+            } else if let Some(target) = stage_target {
+                native::WorkspaceDispatch::Staged(target)
+            } else {
+                native::WorkspaceDispatch::Standard
+            };
             // A failed dispatch can consume the writer before we see its refusal.
             #[cfg(all(test, feature = "native-probe-observer"))]
             let writer_before_dispatch = self.runtime.probe_observer.as_ref().and_then(|_| {
@@ -480,6 +518,7 @@ impl NativeDemandCommand<'_> {
                 needs,
                 &self.inputs.request.repository_environment,
                 &self.inputs.request.archive_distdirs,
+                dispatch,
             );
             #[cfg(all(test, feature = "native-probe-observer"))]
             if result.is_err()
@@ -510,7 +549,11 @@ impl NativeDemandCommand<'_> {
                     materializations: needs.repository_materializations().len(),
                 });
             }
-            return Ok(result?.then_some(NativeDemandProgress::Workspaces));
+            let advanced = result?;
+            if matches!(dispatch, native::WorkspaceDispatch::Paths) {
+                return self.progress_path_observations(needs);
+            }
+            return Ok(advanced.then_some(NativeDemandProgress::Workspaces));
         }
         if demanded {
             return Err(refusal(
@@ -569,12 +612,7 @@ impl NativeDemandCommand<'_> {
             records,
             reservations: !needs.workspace_reservations().is_empty(),
             other_operations: !needs.workspace_operations().is_empty(),
-            fresh_paths: needs.path_observations().is_some_and(|paths| {
-                paths
-                    .demands()
-                    .iter()
-                    .any(|demand| self.path_observations.get(demand).is_none())
-            }),
+            fresh_paths: self.has_fresh_path_observations(needs),
             fresh_environment: needs.repository_environment().is_some_and(|environment| {
                 environment
                     .names()
@@ -842,6 +880,13 @@ mod native {
         pub(super) publications: NonZeroUsize,
         pub(super) work: source_service::SourceWorkBudget,
         pub(super) allow_network: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum WorkspaceDispatch {
+        Standard,
+        Staged(NonZeroUsize),
+        Paths,
     }
 
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
@@ -1302,6 +1347,7 @@ mod native {
             needs: &slug_bzlmod_v2::SourcePreparationNeeds,
             environment: &slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
             distdirs: &crate::runtime::ArchiveDistdirPolicy,
+            dispatch: WorkspaceDispatch,
         ) -> Result<bool, NativeDemandSessionError> {
             #[cfg(all(test, feature = "native-probe-observer"))]
             use crate::runtime::probe_observer::workspace_progress::Stage;
@@ -1388,6 +1434,11 @@ mod native {
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(preflight) = preflight {
                 preflight.finish();
+            }
+            // A fresh path observation can unblock a bound root before we
+            // start more sibling work. The complete frontier was validated.
+            if matches!(dispatch, WorkspaceDispatch::Paths) {
+                return Ok(false);
             }
             if needs.repository_materializations().values().any(|request| {
                 matches!(
@@ -1645,8 +1696,16 @@ mod native {
                 return Ok(true);
             }
 
-            // Publish the preflighted logical paths after ready work. Each
-            // root still gets backing only for its first effect or terminal.
+            // Publish the logical paths after ready work. For staged retries,
+            // one extra slot permits dependency progress when the current
+            // cohort has no runnable work and cannot retire yet.
+            let reservation_limit = match dispatch {
+                WorkspaceDispatch::Staged(target) => {
+                    target.get().saturating_sub(self.tickets.len()).max(1)
+                }
+                _ => usize::MAX,
+            };
+            let mut reserved = 0;
             for demand in needs.workspace_reservations().values() {
                 if self.tickets.contains_key(demand.key()) {
                     continue;
@@ -1685,9 +1744,12 @@ mod native {
                 if let Some(reservation) = reservation {
                     reservation.finish();
                 }
-                advanced = true;
+                reserved += 1;
+                if reserved == reservation_limit {
+                    break;
+                }
             }
-            if !advanced {
+            if reserved == 0 {
                 return Err(refusal("workspace frontier made no progress"));
             }
             Ok(true)

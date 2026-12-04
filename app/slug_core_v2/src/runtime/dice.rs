@@ -8735,7 +8735,9 @@ impl NativeDemandCommand<'_> {
                 return Ok(NativeDemandProgress::Workspaces);
             }
         }
-        if let Some(progress) = self.progress_general_workspace(needs)? {
+        if let Some(progress) =
+            self.progress_general_workspace(needs, allow_workspace_stage_handoff)?
+        {
             return Ok(progress);
         }
         // Validate every archive descriptor before any mixed-frontier I/O.
@@ -8932,33 +8934,8 @@ impl NativeDemandCommand<'_> {
             };
         }
 
-        if let Some(path_needs) = needs.path_observations() {
-            #[cfg(test)]
-            self.runtime
-                .native_demand_sessions
-                .mark_workspace_stage("path_observation");
-            begin_probe_phase!(need_phase, self.runtime, NeedPath);
-            let new_demands = path_needs
-                .demands()
-                .iter()
-                .filter(|demand| self.path_observations.get(demand).is_none())
-                .cloned()
-                .collect::<Vec<_>>();
-            if !new_demands.is_empty() {
-                let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
-                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-                let observed = anchored_file_reads::extend(self, needs, observed)?;
-                self.check_source_scope()?;
-                self.path_input_ledger
-                    .append_observations(&mut self.path_observations, &observed)
-                    .map_err(NativeDemandSessionError::PathEpoch)?;
-                finish_probe_phase!(need_phase);
-                return Ok(NativeDemandProgress::Paths);
-            }
-            if needs.repository_filesystem_operations().is_empty() {
-                return Err(NativeDemandSessionError::PathInternalNonProgress);
-            }
-            finish_probe_phase!(need_phase);
+        if let Some(progress) = self.progress_path_observations(needs)? {
+            return Ok(progress);
         }
 
         if !needs.repository_filesystem_operations().is_empty() {
@@ -9020,6 +8997,52 @@ impl NativeDemandCommand<'_> {
         }
 
         Err(NativeDemandSessionError::PathInternalNonProgress)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn has_fresh_path_observations(&self, needs: &slug_bzlmod_v2::SourcePreparationNeeds) -> bool {
+        needs.path_observations().is_some_and(|paths| {
+            paths
+                .demands()
+                .iter()
+                .any(|demand| self.path_observations.get(demand).is_none())
+        })
+    }
+
+    fn progress_path_observations(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<Option<NativeDemandProgress>, NativeDemandSessionError> {
+        let Some(path_needs) = needs.path_observations() else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        self.runtime
+            .native_demand_sessions
+            .mark_workspace_stage("path_observation");
+        begin_probe_phase!(need_phase, self.runtime, NeedPath);
+        let new_demands = path_needs
+            .demands()
+            .iter()
+            .filter(|demand| self.path_observations.get(demand).is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        if new_demands.is_empty() {
+            if needs.repository_filesystem_operations().is_empty() {
+                return Err(NativeDemandSessionError::PathInternalNonProgress);
+            }
+            finish_probe_phase!(need_phase);
+            return Ok(None);
+        }
+        let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+        let observed = anchored_file_reads::extend(self, needs, observed)?;
+        self.check_source_scope()?;
+        self.path_input_ledger
+            .append_observations(&mut self.path_observations, &observed)
+            .map_err(NativeDemandSessionError::PathEpoch)?;
+        finish_probe_phase!(need_phase);
+        Ok(Some(NativeDemandProgress::Paths))
     }
 
     fn associate_terminal_observations(

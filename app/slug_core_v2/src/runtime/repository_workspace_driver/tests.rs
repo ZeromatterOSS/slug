@@ -436,6 +436,99 @@ fn enabled_policy_rejects_legacy_realizations_in_complete_frontier_before_setup(
 }
 
 #[test]
+fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
+    use std::num::NonZeroUsize;
+
+    use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
+    use slug_bzlmod_v2::SourcePreparationNeeds;
+    use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut runtime =
+        WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
+            .unwrap();
+    let resources = bank();
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    runtime.enable_repository_writer_stages_for_test(
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(3).unwrap(),
+        source_service::SourceServiceLimits::default().into(),
+        false,
+    );
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime
+            .begin_native_demand_command()
+            .unwrap()
+            .into_command(),
+    );
+    let normalized = runtime.repository_materializer.workspace();
+    let owner = physical_root_owner_for_test();
+    let spec = Arc::new(slug_bzlmod_v2::RepoSpec {
+        rule_id: slug_bzlmod_v2::RepoRuleId {
+            bzl_file: slug_identity_v2::CanonicalLabel::parse("@@//:ext.bzl").unwrap(),
+            rule_name: "ordinary".into(),
+        },
+        attributes: Arc::new(SmallMap::new()),
+    });
+    let reservation = |root: &NormalizedAbsolutePath, name, ordinal| {
+        let key = RepositoryWorkspaceStableKey::new(
+            root.clone(),
+            owner.clone(),
+            slug_identity_v2::CanonicalRepoName::new(name).unwrap(),
+            ordinal,
+        )
+        .unwrap();
+        SourcePreparationNeeds::repository_workspace_reservation(Arc::new(
+            RepositoryWorkspaceReservationDemand::new(Arc::new(key), spec.clone()).unwrap(),
+        ))
+    };
+    let first = reservation(normalized, "first", 0);
+    let foreign = NormalizedAbsolutePath::new(normalized.as_path().join("foreign")).unwrap();
+    assert!(
+        guard
+            .progress_graph_retry(
+                &first
+                    .try_union(&reservation(&foreign, "foreign", 1))
+                    .unwrap()
+            )
+            .is_err()
+    );
+    assert!(
+        guard
+            .command()
+            .current_workspace_epoch()
+            .transcripts()
+            .unwrap()
+            .is_empty()
+    );
+
+    let second = reservation(normalized, "second", 1);
+    let third = reservation(normalized, "third", 2);
+    let remaining = second.try_union(&third).unwrap();
+    for (needs, expected) in [(first.try_union(&remaining).unwrap(), 1), (remaining, 2)] {
+        assert!(matches!(
+            guard.progress_graph_retry(&needs).unwrap(),
+            NativeDemandProgress::Workspaces
+        ));
+        let transcripts = guard
+            .command()
+            .current_workspace_epoch()
+            .transcripts()
+            .unwrap();
+        assert_eq!(transcripts.len(), expected);
+        assert!(
+            transcripts
+                .iter()
+                .all(|transcript| transcript.records().is_empty())
+        );
+        assert_eq!(resources.snapshot().backing_bytes, 0);
+    }
+    guard.discard().unwrap();
+}
+
+#[test]
 fn combined_root_frontier_exact_capacity_and_plus_one_precede_native_setup() {
     use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
     use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
@@ -1350,10 +1443,19 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
             .request(RepositoryWorkspaceOperation::Exists("out".into()))
             .unwrap(),
     );
+    let mixed = second_operation.try_union(&next_first).unwrap();
+    let writer = guard
+        .command()
+        .workspace_progress
+        .as_ref()
+        .unwrap()
+        .command
+        .as_ref()
+        .unwrap();
+    assert!(writer.bound_roots_waiting(&second_operation));
+    assert!(!writer.bound_roots_waiting(&mixed));
     assert!(matches!(
-        guard
-            .progress(&second_operation.try_union(&next_first).unwrap())
-            .unwrap(),
+        guard.progress(&mixed).unwrap(),
         NativeDemandProgress::Workspaces
     ));
     assert_eq!(resources.snapshot().backing_bytes, WRITABLE);

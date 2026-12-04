@@ -499,6 +499,19 @@ impl RepositoryWorkspaceCommand {
             })
     }
 
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn bound_roots_waiting(
+        &self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> bool {
+        self.roots.iter().any(|slot| slot.progress.is_some())
+            && !needs.workspace_operations().values().any(|demand| {
+                self.roots.iter().any(|slot| {
+                    slot.progress.is_some() && &slot.reservation == demand.request().reservation()
+                })
+            })
+    }
+
     #[cfg(all(test, feature = "native-probe-observer"))]
     pub(in crate::runtime) fn writer_roots_for_probe(
         &self,

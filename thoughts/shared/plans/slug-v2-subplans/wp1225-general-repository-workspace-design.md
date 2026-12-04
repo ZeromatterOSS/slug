@@ -157,10 +157,13 @@ Generated Archive and File use [the same staging on overlays][layered-writes].
 The target frame is checked under the rename FD. Native proof covers exact
 decode and write charges, permissions, mtime and peer isolation.
 
-Logical reservations publish empty histories and paths without mounts. Admit
-the full validated reservation frontier after ready work. Bound effects and
-ready terminals retain priority over one pending writable root per frontier.
-An authenticated empty terminal can bind directly. The
+Logical reservations publish empty histories and paths without mounts. Validate
+the full frontier before work. Bound effects and ready terminals retain
+priority over one pending writable root per frontier. Staged graph retries
+can serve fresh path observations while bound roots wait. Staged reservation
+grants fill the writer's target, with one additional slot available when
+existing work stalls on a repository dependency. An authenticated empty
+terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.
 The [installed archive projection proof][archive-lower] seals 388,931,931
 selected bytes from the pinned first Rustc Archive. A second view pays for a
