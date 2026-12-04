@@ -1623,6 +1623,7 @@ enum NativeDemandTestTrace {
     FirstArchiveProjectionSelected,
     OrderedFileWriteAdvanced,
     WorkspaceWriterStageAdvanced,
+    WorkspaceWriterStageReserved,
     SelectedInjectionCommitted,
     TerminalTransactionDropped,
     MaterializerAccepted,

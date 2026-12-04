@@ -81,6 +81,9 @@ An O3 A/B/B/A trial of filling spare reservation slots after ready operations
 records zero combined turns in both candidate runs. All four runs perform 112
 reservations and six handoffs and reach the deadline after 55 Archives. The
 trial was dropped.
+The successor now reserves a fresh batch during handoff. O3 exercises this on
+all six 16-root and 95 one-root handoffs, reaching the deadline after 55 and 53
+Archives respectively. All 81 focused and native checks pass.
 After full preflight, a staged path turn can continue the leading file read
 in a published generation. O3 records three extra facts in 115 staged path
 turns at 16 roots and zero in 70 turns at one root. Both replays reach the

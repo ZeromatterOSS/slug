@@ -507,7 +507,10 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
     let second = reservation(normalized, "second", 1);
     let third = reservation(normalized, "third", 2);
     let remaining = second.try_union(&third).unwrap();
-    for (needs, expected) in [(first.try_union(&remaining).unwrap(), 1), (remaining, 2)] {
+    for (needs, expected) in [
+        (first.try_union(&remaining).unwrap(), 1),
+        (remaining.clone(), 2),
+    ] {
         assert!(matches!(
             guard.progress_graph_retry(&needs).unwrap(),
             NativeDemandProgress::Workspaces
@@ -525,6 +528,21 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
         );
         assert_eq!(resources.snapshot().backing_bytes, 0);
     }
+    let command = guard.command();
+    let epoch = command.current_workspace_epoch();
+    let ledger = &command.workspace_input_ledger;
+    assert!(
+        ledger
+            .prepare_workspace_handoff(epoch, normalized, &third)
+            .unwrap()
+            .1
+    );
+    assert!(
+        !ledger
+            .prepare_workspace_handoff(epoch, normalized, &remaining)
+            .unwrap()
+            .1
+    );
     guard.discard().unwrap();
 }
 
@@ -1008,6 +1026,17 @@ ext = module_extension(implementation=_extension)
     let archive_bytes = fs::metadata(&second).unwrap().len();
     let archive_work = crate::runtime::repository_archive_checksum::work_for_test::begin();
     let accepted = cquery().unwrap_or_else(|error| panic!("configured archive replay: {error:#?}"));
+    assert!(
+        runtime
+            .native_demand_sessions
+            .take_trace()
+            .windows(2)
+            .any(|pair| pair
+                == [
+                    NativeDemandTestTrace::WorkspaceWriterStageAdvanced,
+                    NativeDemandTestTrace::WorkspaceWriterStageReserved,
+                ])
+    );
     let archive_work = {
         let snapshot = archive_work.snapshot();
         drop(archive_work);

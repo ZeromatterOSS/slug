@@ -636,11 +636,10 @@ impl NativeDemandCommand<'_> {
         needs: &slug_bzlmod_v2::SourcePreparationNeeds,
     ) -> Result<bool, NativeDemandSessionError> {
         let runtime = self.runtime;
-        let Some(staging) = runtime
-            .general_workspaces
-            .as_ref()
-            .and_then(|config| config.workspace_staging)
-        else {
+        let Some(config) = runtime.general_workspaces.as_ref() else {
+            return Ok(false);
+        };
+        let Some(staging) = config.workspace_staging else {
             return Ok(false);
         };
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -679,9 +678,9 @@ impl NativeDemandCommand<'_> {
                 crate::runtime::probe_observer::workspace_progress::Stage::WriterHandoff,
             )
         });
-        let origin = self
+        let (origin, reservations_are_fresh) = self
             .workspace_input_ledger
-            .workspace_stage_context(writer.epoch(), workspace)
+            .prepare_workspace_handoff(writer.epoch(), workspace, needs)
             .map_err(|error| NativeDemandSessionError::Injection(error.into()))?;
         let previous = self.command_scope.clone().expect("owned command scope");
         let registry = self.close_registry_epoch();
@@ -743,6 +742,24 @@ impl NativeDemandCommand<'_> {
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(handoff) = handoff {
             handoff.finish();
+        }
+        // The retired writer's publications can satisfy an existing slot on
+        // reevaluation. Carry only a wholly fresh reservation frontier into
+        // normal admission under the successor scope.
+        if reservations_are_fresh
+            && needs.workspace_reservations().len() <= config.limits.max_roots()
+        {
+            let _progress = self.progress_general_workspace(needs, true)?;
+            #[cfg(test)]
+            if matches!(_progress, Some(NativeDemandProgress::Workspaces)) {
+                runtime
+                    .native_demand_sessions
+                    .record_trace(NativeDemandTestTrace::WorkspaceWriterStageReserved);
+                #[cfg(feature = "native-probe-observer")]
+                if let Some(observer) = &runtime.probe_observer {
+                    observer.record_staged_reservation_handoff();
+                }
+            }
         }
         Ok(true)
     }

@@ -71,6 +71,7 @@ impl RootFrontiers {
             truncated: false,
             staged_path_rounds: 0,
             staged_extra_facts: 0,
+            staged_reservation_handoffs: 0,
         }));
     }
 
@@ -82,6 +83,13 @@ impl RootFrontiers {
         if let Some(capture) = &mut self.mixed_windows {
             capture.staged_path_rounds = capture.staged_path_rounds.saturating_add(1);
             capture.staged_extra_facts = capture.staged_extra_facts.saturating_add(extra_facts);
+        }
+    }
+
+    pub(super) fn record_staged_reservation_handoff(&mut self) {
+        if let Some(capture) = &mut self.mixed_windows {
+            capture.staged_reservation_handoffs =
+                capture.staged_reservation_handoffs.saturating_add(1);
         }
     }
 
@@ -120,6 +128,7 @@ impl RootFrontiers {
                 "rounds": capture.staged_path_rounds,
                 "extra_file_facts": capture.staged_extra_facts,
             })),
+            "staged_reservation_handoffs": self.mixed_windows.as_ref().map(|capture| capture.staged_reservation_handoffs),
         })
     }
 }
@@ -130,6 +139,7 @@ pub(super) struct MixedWindows {
     truncated: bool,
     staged_path_rounds: usize,
     staged_extra_facts: usize,
+    staged_reservation_handoffs: usize,
 }
 
 impl MixedWindows {

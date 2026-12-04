@@ -59,18 +59,27 @@ impl NativeWorkspaceInputLedger {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn workspace_stage_context(
+    pub(super) fn prepare_workspace_handoff(
         &self,
         epoch: &RepositoryWorkspaceEpoch,
         workspace: &NormalizedAbsolutePath,
-    ) -> Result<Arc<RepositoryWorkspaceContext>, RepositoryWorkspaceError> {
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<(Arc<RepositoryWorkspaceContext>, bool), RepositoryWorkspaceError> {
         let state = self.state.lock().expect("workspace input ledger poisoned");
-        match &state.publications {
+        let context = match &state.publications {
             Some(publications) => {
                 RepositoryWorkspaceContext::from_stage(epoch, &publications.request_context)
             }
             None => RepositoryWorkspaceContext::from_epoch(epoch, workspace),
-        }
+        }?;
+        let reservations_are_fresh = needs.workspace_reservations().values().all(|demand| {
+            demand.find_in(epoch).is_ok_and(|slot| slot.is_none())
+                && state.publications.as_ref().is_none_or(|publications| {
+                    let key = RepositoryWorkspaceTranscriptInputKey::new(demand.key().clone());
+                    !publications.slots.contains_key(&key)
+                })
+        });
+        Ok((context, reservations_are_fresh))
     }
 
     /// Keep only the transcripts backed by this retiring writer's exact

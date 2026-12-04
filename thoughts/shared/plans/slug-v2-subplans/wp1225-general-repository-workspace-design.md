@@ -162,8 +162,10 @@ the full frontier before work. Bound effects and ready terminals retain
 priority over one pending writable root per frontier. Staged graph retries
 can serve fresh path observations while bound roots wait. Staged reservation
 grants fill the writer's target, with one additional slot available when
-existing work stalls on a repository dependency. An authenticated empty
-terminal can bind directly. The
+existing work stalls on a repository dependency. A drained writer can carry
+a wholly fresh reservation frontier into its successor's normal admission.
+The current and published transcript slots determine freshness. An
+authenticated empty terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.
 The [installed archive projection proof][archive-lower] seals 388,931,931
 selected bytes from the pinned first Rustc Archive. A second view pays for a
