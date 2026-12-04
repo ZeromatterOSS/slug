@@ -101,6 +101,13 @@ metadata arena. Reusing deferred import payments and counting paid rows
 on admission saves 2,274 visits before regional binding. All 625 focused
 O3 checks pass. The pinned replay certifies the 4,371-row arena and stops
 at `CcHeaderInfo` in a later 193-row region.
+Reusing the source-artifact entry clears the package-schema provider.
+Capturing the bounded local File depset graph at use retains the exact
+imported successors and clears the extractor's node and visit limits.
+Releasing finished projection scratch keeps the live byte ceiling. The
+scoped O3 replay matches Bazel 9.2 `CrateInfo`, including both artifact
+`short_path` values in 24.652 s. All 626 focused checks pass. Normal rule
+publication and activation checks remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

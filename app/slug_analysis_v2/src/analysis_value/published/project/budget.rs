@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ProjectionBudget {
     used: usize,
+    temporary: usize,
     arena_map_credit: usize,
     arenas: UnorderedMap<PublishedArenaIdentity, ()>,
     failed: bool,
@@ -16,7 +17,7 @@ impl ProjectionBudget {
         match self
             .used
             .checked_add(bytes)
-            .filter(|n| *n <= BYTE_LIMIT && !self.failed)
+            .filter(|n| *n <= BYTE_LIMIT - self.temporary && !self.failed)
         {
             Some(next) => {
                 self.used = next;
@@ -77,7 +78,7 @@ impl ProjectionBudget {
     ) -> Result<(), String> {
         self.admission(|budget| budget.reserve_batch(credit, forecast()?))
     }
-    /// No refunds: finished batches retain their conservative native/caller peak.
+    /// Retained projection entries outlive their construction batch.
     pub(super) fn reserve_batch(&mut self, credit: &mut usize, bytes: usize) -> Result<(), String> {
         if bytes > *credit {
             self.charge(bytes - *credit)?;
@@ -86,6 +87,31 @@ impl ProjectionBudget {
             return Err("poisoned native projection budget".into());
         }
         Ok(())
+    }
+
+    /// Nested batches compete for the same live budget until their own
+    /// traversal arrays have been dropped.
+    pub(super) fn reserve_temporary(
+        &mut self,
+        credit: &mut usize,
+        forecast: impl FnOnce() -> Result<usize, String>,
+    ) -> Result<(), String> {
+        self.admission(|budget| {
+            let bytes = forecast()?;
+            let growth = bytes.saturating_sub(*credit);
+            let temporary = budget
+                .temporary
+                .checked_add(growth)
+                .filter(|total| *total <= BYTE_LIMIT - budget.used)
+                .ok_or("combined native projection byte limit")?;
+            budget.temporary = temporary;
+            *credit += growth;
+            Ok(())
+        })
+    }
+
+    pub(super) fn release_temporary(&mut self, credit: usize) {
+        self.temporary -= credit;
     }
 }
 
@@ -112,17 +138,14 @@ fn vec_peak<T>(count: usize) -> Result<usize, String> {
         .and_then(|n| n.checked_add(std::mem::size_of::<Vec<T>>()))
         .ok_or_else(|| "projection vector forecast".into())
 }
-/// Covers explicit DFS frames, local/active maps, originals and input rows,
-/// segmented successor snapshots, persistent native memo and outward-value memo.
-pub(super) fn caller_peak(nodes: usize, edges: usize) -> Result<usize, String> {
+/// Caller arrays released with the checked depset construction batch.
+pub(super) fn caller_temporary_peak(nodes: usize, edges: usize) -> Result<usize, String> {
     let mut total = 0usize;
     let frames = nodes.checked_add(edges).ok_or("projection frame count")?;
     for cost in [
         vec_peak::<(PublishedValueRef, bool)>(frames)?,
         map_peak::<PublishedValueIdentity, usize>(nodes)?,
         map_peak::<PublishedValueIdentity, ()>(nodes)?,
-        map_peak::<PublishedValueIdentity, AnalysisDepset>(nodes)?,
-        map_peak::<PublishedValueIdentity, AnalysisValue>(nodes)?,
         vec_peak::<PublishedValueRef>(nodes)?,
         vec_peak::<AnalysisDepsetGraphNode>(nodes)?,
         vec_peak::<AnalysisDepsetGraphInput>(edges)?,
@@ -135,6 +158,12 @@ pub(super) fn caller_peak(nodes: usize, edges: usize) -> Result<usize, String> {
             .ok_or("projection caller forecast")?;
     }
     Ok(total)
+}
+
+pub(super) fn caller_retained_peak(nodes: usize) -> Result<usize, String> {
+    map_peak::<PublishedValueIdentity, AnalysisDepset>(nodes)?
+        .checked_add(map_peak::<PublishedValueIdentity, AnalysisValue>(nodes)?)
+        .ok_or_else(|| "projection memo forecast".into())
 }
 
 #[cfg(test)]
@@ -234,6 +263,24 @@ mod tests {
         assert!(b.reserve_batch(&mut nested, 1).is_err());
     }
     #[test]
+    fn released_temporary_batches_leave_only_live_and_retained_storage() {
+        let mut budget = ProjectionBudget::default();
+        budget.charge(BYTE_LIMIT - 1024).unwrap();
+        let mut outer = 0;
+        let mut nested = 0;
+        budget.reserve_temporary(&mut outer, || Ok(512)).unwrap();
+        budget.reserve_temporary(&mut nested, || Ok(256)).unwrap();
+        budget.charge(128).unwrap();
+        budget.release_temporary(nested);
+        let mut next = 0;
+        budget.reserve_temporary(&mut next, || Ok(384)).unwrap();
+        assert_eq!(budget.used + budget.temporary, BYTE_LIMIT);
+        budget.release_temporary(next);
+        budget.release_temporary(outer);
+        assert_eq!(budget.temporary, 0);
+        assert_eq!(budget.used, BYTE_LIMIT - 896);
+    }
+    #[test]
     fn failed_forecast_poison_refuses_cached_value_and_prior_arena() {
         let arena = arena();
         let original = arena.value(PublishedNodeId::new(0).unwrap()).unwrap();
@@ -243,7 +290,7 @@ mod tests {
         assert!(
             projector
                 .budget
-                .reserve_forecast(&mut credit, || caller_peak(usize::MAX, 1))
+                .reserve_forecast(&mut credit, || caller_temporary_peak(usize::MAX, 1))
                 .is_err()
         );
         assert!(projector.budget.failed);
@@ -252,10 +299,13 @@ mod tests {
     }
     #[test]
     fn caller_forecast_covers_empty_small_allocations_and_checked_overflow() {
-        assert!(caller_peak(0, 0).unwrap() > 0);
-        assert!(caller_peak(1, 0).unwrap() >= caller_peak(0, 0).unwrap());
-        assert!(caller_peak(0, 1).unwrap() >= caller_peak(0, 0).unwrap());
-        assert!(caller_peak(usize::MAX, 1).is_err());
+        let empty = caller_temporary_peak(0, 0).unwrap();
+        assert!(empty > 0);
+        assert!(caller_temporary_peak(1, 0).unwrap() >= empty);
+        assert!(caller_temporary_peak(0, 1).unwrap() >= empty);
+        assert!(caller_temporary_peak(usize::MAX, 1).is_err());
+        assert!(caller_retained_peak(0).unwrap() > 0);
+        assert!(caller_retained_peak(usize::MAX).is_err());
         assert!(
             map_peak::<PublishedValueIdentity, AnalysisDepset>(1).unwrap()
                 > 4 * std::mem::size_of::<(PublishedValueIdentity, AnalysisDepset)>()

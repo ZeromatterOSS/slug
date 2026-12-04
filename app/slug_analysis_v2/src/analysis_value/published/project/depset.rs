@@ -1,29 +1,44 @@
 //! Preserve typed DAG rows with iterative dense postorder projection.
 use super::*;
 
+#[derive(Default)]
+struct DepsetProjectionCredit {
+    temporary: usize,
+    retained: usize,
+}
+
 impl Projector {
     fn reserve_depset_batch(
         &mut self,
-        credit: &mut usize,
+        credit: &mut DepsetProjectionCredit,
         nodes: usize,
         edges: usize,
     ) -> Result<(), String> {
-        self.budget.reserve_forecast(credit, || {
+        self.budget.reserve_temporary(&mut credit.temporary, || {
+            budget::caller_temporary_peak(nodes, edges)
+        })?;
+        self.budget.reserve_forecast(&mut credit.retained, || {
             let native = AnalysisDepset::local_graph_storage_upper_bound(nodes, edges)
                 .ok_or("typed projection native peak overflow")?;
-            budget::caller_peak(nodes, edges)?
+            budget::caller_retained_peak(nodes)?
                 .checked_add(native)
                 .ok_or_else(|| "typed projection combined peak overflow".into())
         })
     }
     pub(super) fn depset(&mut self, root: &PublishedValueRef) -> Result<AnalysisValue, String> {
-        let result = self.depset_inner(root);
+        let mut credit = DepsetProjectionCredit::default();
+        let result = self.depset_inner(root, &mut credit);
+        self.budget.release_temporary(credit.temporary);
         if result.is_err() {
             self.budget.poison();
         }
         result
     }
-    fn depset_inner(&mut self, root: &PublishedValueRef) -> Result<AnalysisValue, String> {
+    fn depset_inner(
+        &mut self,
+        root: &PublishedValueRef,
+        credit: &mut DepsetProjectionCredit,
+    ) -> Result<AnalysisValue, String> {
         if let Some(value) = self.depsets.get(&root.identity()) {
             let value = AnalysisValue::with_original_origin(
                 AnalysisValue::depset(value.clone()),
@@ -41,9 +56,7 @@ impl Projector {
         let mut visits = 0usize;
         let mut nodes = 0usize;
         let mut edges = 0usize;
-        let mut batch_credit = 0usize;
-        self.budget
-            .reserve_forecast(&mut batch_credit, || budget::caller_peak(0, 0))?;
+        self.reserve_depset_batch(credit, 0, 0)?;
         stack.push((root.clone(), false));
         while let Some((original, exiting)) = stack.pop() {
             visits = visits
@@ -75,7 +88,7 @@ impl Projector {
                 if nodes > NODE_LIMIT || edges > EDGE_LIMIT {
                     return Err("typed projection shape limit".into());
                 }
-                self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
+                self.reserve_depset_batch(credit, nodes, edges)?;
                 active.insert(identity, ());
                 stack.push((original.clone(), true));
                 for input in inputs.iter().rev() {
@@ -93,7 +106,7 @@ impl Projector {
                 }
                 continue;
             }
-            self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
+            self.reserve_depset_batch(credit, nodes, edges)?;
             let mut successors = Vec::with_capacity(inputs.len());
             for input in inputs.iter() {
                 visits = visits
@@ -145,7 +158,7 @@ impl Projector {
             originals.push(original);
             active.remove(&identity);
         }
-        self.reserve_depset_batch(&mut batch_credit, nodes, edges)?;
+        self.reserve_depset_batch(credit, nodes, edges)?;
         let values = AnalysisDepset::from_local_graph(graph).map_err(err)?;
         for (original, value) in originals.into_iter().zip(values) {
             self.depsets.insert(original.identity(), value);
