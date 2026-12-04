@@ -3019,6 +3019,10 @@ Loading retains the first occurrence in dependency order. Analysis retains
 each resolved edge with its original ordinal within the attribute and its
 resolved configuration.
 
+One DICE key reuses the existing native execution projection across candidate
+selection, platform normalization and execution groups. The complete source
+configuration and canonical platform label determine the immutable result.
+
 Before acceptance, repeated fresh natural-key construction and hashing from the
 same immutable configuration must reduce configuration-slot bytes from the full
 canonical stream to exactly 32 per call for both families and observation keys.

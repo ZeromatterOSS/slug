@@ -105,12 +105,12 @@ still reaches the deadline after 55 Archives. All 90 focused and native O3
 checks pass.
 Mixed Cquery profiles identify allocation, byte copying and label hashing
 (`ce38594ce`). Prior reductions cover path transfers and merges (`742244a3b`,
-`a27d7491d`, `5d6f0f36e`) and cached label routing (`cc48e83cf`).
-Loading and Analysis borrow typed labels until publication. In alternating O3
-profiles, dependency-key construction accounts for 1.12% of mixed-retry leaf
-samples in the control and 0.43% in the candidate. All 1,551 selected O3 checks
-pass. Every replay returns 903 locked Generate entries and stops at the
-cold-query deadline after 55 Archives.
+`a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
+dependency labels (`c4ef42614`). Sharing the execution configuration in DICE
+advances both O3 candidate replays to 58 Archives at the same deadline, up from
+55 in both controls. Mixed graph work takes 7.32–7.38 s, down from 7.61–7.62 s,
+and configuration encoding and finalization leaf samples fall from 46 to zero.
+All 319 selected O3 checks pass. All replays return 903 locked Generate entries.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

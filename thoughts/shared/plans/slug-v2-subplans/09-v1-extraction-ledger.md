@@ -119,6 +119,9 @@ records complete identity/collision controls, unchanged layout and native proof.
 Configured target label routing reuses Buck2-derived `StarlarkHashValue`.
 The 32-bit scalar fits the existing 64-bit key layout. Full label equality,
 ordering and the artifact label owner govern identity.
+Execution projection follows Zabel's `session_exec_transition_configuration.zig`
+ownership pattern. Slug's DICE key retains the complete existing configuration
+and canonical platform. The native projector returns the shared typed Arc.
 
 Shared immutable path ordering reuses the existing Arc<PathBuf> owner and
 constant-time pointer comparison as a sufficient equality witness for one path

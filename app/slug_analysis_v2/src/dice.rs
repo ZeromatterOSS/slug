@@ -121,9 +121,11 @@ use crate::subrule::DeclaredDependencyKey;
 use crate::subrule::configured_dependency_rows;
 use crate::subrule::validate_configured_dependency;
 
+mod execution_configuration;
 mod source_file;
 #[cfg(feature = "native-probe-observer")]
 mod toolchain_resolution_probe;
+use execution_configuration::execution_configuration;
 pub use source_file::ObservedCatalogSourceFile;
 pub use source_file::ObservedSourcePath;
 pub use source_file::resolve_catalog_source_input_observed;
@@ -2994,20 +2996,11 @@ async fn compute_configured_platform(
     let (actual, platform) =
         analysis_value!(observed_actual_result(ctx, &key.0, requested_result).await);
     if key.1.configuration().kind() == ConfigurationKind::Exec {
-        let structural = key
-            .1
-            .configuration()
-            .slug_configuration()
-            .expect("exec platform configuration remains structural");
-        let normalized = match structural.to_exec_for_platform(actual.label()) {
-            Ok(configuration) => ConfiguredTargetKey::new(
-                actual.label().clone(),
-                ConfigurationKey::from_slug(configuration),
-            ),
-            Err(error) => {
-                return analysis_semantic_complete(Err(AnalysisError::message(error.to_string())));
-            }
-        };
+        let normalized =
+            match execution_configuration(ctx, key.1.configuration(), actual.label()).await {
+                Ok(configuration) => ConfiguredTargetKey::new(actual.label().clone(), configuration),
+                Err(error) => return analysis_semantic_complete(Err(error)),
+            };
         if normalized != actual {
             let platform =
                 analysis_value!(resolution_platform(ctx, key.0.dupe(), normalized).await);
@@ -4269,11 +4262,9 @@ async fn configured_candidate_execution_platforms(
     let mut candidates = Vec::with_capacity(labels.len() + 1);
     let mut seen = SmallSet::with_capacity(labels.len() + 1);
     for (index, label) in labels.iter().chain(std::iter::once(&host)).enumerate() {
-        let exec = match structural.to_exec_for_platform(label) {
-            Ok(value) => ConfigurationKey::from_slug(value),
-            Err(error) => {
-                return analysis_semantic_complete(Err(AnalysisError::message(error.to_string())));
-            }
+        let exec = match execution_configuration(ctx, configuration, label).await {
+            Ok(value) => value,
+            Err(error) => return analysis_semantic_complete(Err(error)),
         };
         let platform = analysis_value!(
             resolution_platform(
@@ -4474,13 +4465,10 @@ async fn compute_configured_toolchain_resolution(
     candidate_labels.push(host);
     let candidate_outcomes = ctx
         .compute_join(candidate_labels.iter().cloned(), |ctx, label| {
-            let configuration = structural
-                .to_exec_for_platform(&label)
-                .map(ConfigurationKey::from_slug)
-                .map_err(|error| AnalysisError::message(error.to_string()));
             let workspace = key.workspace.dupe();
+            let configuration = key.configuration.clone();
             Box::pin(async move {
-                let value = match configuration {
+                let value = match execution_configuration(ctx, &configuration, &label).await {
                     Ok(configuration) => {
                         resolution_platform(
                             ctx,
@@ -4593,14 +4581,11 @@ async fn compute_configured_toolchain_resolution(
     let known_preferred_execution_platform = match key.toolchain_execution_platform() {
         Some(preference) => {
             if target_platform.actual().label() == preference.as_ref() {
-                let configuration = match structural.to_exec_for_platform(preference) {
-                    Ok(configuration) => ConfigurationKey::from_slug(configuration),
-                    Err(error) => {
-                        return analysis_semantic_complete(Err(AnalysisError::message(
-                            error.to_string(),
-                        )));
-                    }
-                };
+                let configuration =
+                    match execution_configuration(ctx, &key.configuration, preference).await {
+                        Ok(configuration) => configuration,
+                        Err(error) => return analysis_semantic_complete(Err(error)),
+                    };
                 match resolution_platform(
                     ctx,
                     key.workspace.dupe(),
@@ -6620,10 +6605,14 @@ impl ConfiguredNodeAnalysisKey {
             resolution.known_preferred_execution_platform().cloned();
         let mut exec_configurations = BTreeMap::new();
         for (group, resolution) in normalized_exec_groups.rows().iter().zip(&resolutions) {
-            let configuration = match structural_configuration
-                .to_exec_for_platform(resolution.execution_platform().actual().label())
+            let configuration = match execution_configuration(
+                ctx,
+                configured_target.configuration(),
+                resolution.execution_platform().actual().label(),
+            )
+            .await
             {
-                Ok(configuration) => ConfigurationKey::from_slug(configuration),
+                Ok(configuration) => configuration,
                 Err(error) => {
                     return root_analysis_driver_complete(Err(AnalysisError::message(format!(
                         "projecting execution-group configuration: {error}"
