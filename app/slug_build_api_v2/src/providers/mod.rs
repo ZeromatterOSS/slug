@@ -319,23 +319,28 @@ impl PartialEq for RunfilesSupport {
 impl Eq for RunfilesSupport {}
 
 #[derive(Debug, Clone, Allocative)]
-enum FilesToRunExecutable {
-    Absent,
-    Owned(AnalysisArtifact),
-    // The private constructor proves the only direct leaf is an origin-free File.
-    Singleton,
+enum FilesToRunContents {
+    Files(AnalysisDepset),
+    // The tag says that the only direct leaf is an origin-free executable File.
+    SingletonExecutable(AnalysisDepset),
+    Explicit(Arc<FilesToRunDetails>),
+}
+
+#[derive(Debug, Allocative)]
+struct FilesToRunDetails {
+    files: AnalysisDepset,
+    executable: AnalysisArtifact,
 }
 
 #[derive(Debug, Clone, Allocative)]
 pub struct FilesToRunProvider {
-    files: AnalysisDepset,
-    executable: FilesToRunExecutable,
+    contents: FilesToRunContents,
     pub support: Option<Arc<RunfilesSupport>>,
 }
 
 impl PartialEq for FilesToRunProvider {
     fn eq(&self, other: &Self) -> bool {
-        self.files == other.files
+        self.files() == other.files()
             && self.executable() == other.executable()
             && self.support == other.support
     }
@@ -345,7 +350,7 @@ impl Eq for FilesToRunProvider {}
 
 impl FilesToRunProvider {
     pub(crate) fn shares_file_view(&self, other: &Self) -> bool {
-        self.files.shares_node_with(&other.files)
+        self.files().shares_node_with(other.files())
             && self.executable() == other.executable()
             && match (&self.support, &other.support) {
                 (None, None) => true,
@@ -355,22 +360,23 @@ impl FilesToRunProvider {
     }
 
     pub fn empty() -> Self {
-        Self {
-            files: AnalysisDepset::empty(DepsetOrder::Default),
-            executable: FilesToRunExecutable::Absent,
-            support: None,
-        }
+        Self::from_files(AnalysisDepset::empty(DepsetOrder::Default))
     }
 
     pub fn files(&self) -> &AnalysisDepset {
-        &self.files
+        match &self.contents {
+            FilesToRunContents::Files(files) | FilesToRunContents::SingletonExecutable(files) => {
+                files
+            }
+            FilesToRunContents::Explicit(details) => &details.files,
+        }
     }
 
     pub fn executable(&self) -> Option<&AnalysisArtifact> {
-        match &self.executable {
-            FilesToRunExecutable::Absent => None,
-            FilesToRunExecutable::Owned(artifact) => Some(artifact),
-            FilesToRunExecutable::Singleton => {
+        match &self.contents {
+            FilesToRunContents::Files(_) => None,
+            FilesToRunContents::Explicit(details) => Some(&details.executable),
+            FilesToRunContents::SingletonExecutable(_) => {
                 match self.executable_file().expect("singleton executable").kind() {
                     AnalysisValueKind::Artifact(artifact) => Some(artifact),
                     _ => unreachable!("singleton executable is a File"),
@@ -380,16 +386,27 @@ impl FilesToRunProvider {
     }
 
     pub fn set_executable(&mut self, executable: Option<AnalysisArtifact>) {
-        self.executable =
-            executable.map_or(FilesToRunExecutable::Absent, FilesToRunExecutable::Owned);
+        let files = self.files().clone();
+        self.contents = match executable {
+            Some(executable) => FilesToRunContents::explicit(files, executable),
+            None => FilesToRunContents::Files(files),
+        };
     }
 
     /// Borrow the original File value when the executable uses the singleton store.
     pub fn executable_file(&self) -> Option<&AnalysisValue> {
-        match self.executable {
-            FilesToRunExecutable::Singleton => self.files.singleton_value(),
+        match &self.contents {
+            FilesToRunContents::SingletonExecutable(files) => files.singleton_value(),
             _ => None,
         }
+    }
+
+    pub(crate) fn explicit_executable(&self) -> Option<(&AnalysisArtifact, usize)> {
+        let FilesToRunContents::Explicit(details) = &self.contents else {
+            return None;
+        };
+        let bytes = std::mem::size_of::<FilesToRunDetails>() + 2 * std::mem::size_of::<usize>();
+        Some((&details.executable, bytes))
     }
 
     pub fn runfiles_manifest(&self) -> Option<&AnalysisArtifact> {
@@ -417,7 +434,7 @@ impl FilesToRunProvider {
                             .unwrap_or_else(AnalysisValue::none)
                     }),
                 ),
-                ("_files_to_run", AnalysisValue::depset(self.files.clone())),
+                ("_files_to_run", AnalysisValue::depset(self.files().clone())),
                 (
                     "runfiles_manifest",
                     self.runfiles_manifest()
@@ -450,23 +467,22 @@ impl FilesToRunProvider {
 
     fn from_files(files: AnalysisDepset) -> Self {
         Self {
-            files,
-            ..Self::empty()
+            contents: FilesToRunContents::Files(files),
+            support: None,
         }
     }
 
     fn executable_without_support(files: AnalysisDepset, executable: AnalysisArtifact) -> Self {
-        let executable = if files.singleton_value().is_some_and(|value| {
+        let contents = if files.singleton_value().is_some_and(|value| {
             value.original_origin().is_none()
                 && matches!(value.kind(), AnalysisValueKind::Artifact(file) if file == &executable)
         }) {
-            FilesToRunExecutable::Singleton
+            FilesToRunContents::SingletonExecutable(files)
         } else {
-            FilesToRunExecutable::Owned(executable)
+            FilesToRunContents::explicit(files, executable)
         };
         Self {
-            files,
-            executable,
+            contents,
             support: None,
         }
     }
@@ -479,14 +495,13 @@ impl FilesToRunProvider {
         )
         .expect("a singleton executable artifact depset is valid");
         Self {
-            files,
-            executable: FilesToRunExecutable::Singleton,
+            contents: FilesToRunContents::SingletonExecutable(files),
             support: None,
         }
     }
 
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
-        self.files.publication_eq_with(&other.files, state)
+        self.files().publication_eq_with(other.files(), state)
             && self.executable() == other.executable()
             && match (&self.support, &other.support) {
                 (Some(left), Some(right)) => left.publication_eq_with(right, state),
@@ -528,10 +543,15 @@ impl FilesToRunProvider {
         )
         .expect("typed files, runfiles tree, and executable compose in stable order");
         Ok(Self {
-            files,
-            executable: FilesToRunExecutable::Owned(executable.clone()),
+            contents: FilesToRunContents::explicit(files, executable.clone()),
             support: Some(support),
         })
+    }
+}
+
+impl FilesToRunContents {
+    fn explicit(files: AnalysisDepset, executable: AnalysisArtifact) -> Self {
+        Self::Explicit(Arc::new(FilesToRunDetails { files, executable }))
     }
 }
 

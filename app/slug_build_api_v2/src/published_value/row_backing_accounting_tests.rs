@@ -277,6 +277,10 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
 
 #[test]
 fn singleton_executable_reuses_the_file_payload_and_keeps_logical_equality() {
+    assert!(
+        std::mem::size_of::<FilesToRunProvider>()
+            <= std::mem::size_of::<AnalysisDepset>() + 2 * std::mem::size_of::<usize>()
+    );
     let label = CanonicalLabel::parse("@@//pkg:file").unwrap();
     let visits = super::super::super::native::label_visits(&label) as usize;
     let artifact = AnalysisArtifact::Source(label);
@@ -305,7 +309,7 @@ fn singleton_executable_reuses_the_file_payload_and_keeps_logical_equality() {
             .unwrap()
             .retained_visits()
     };
-    assert_eq!(audit(&explicit), audit(&compact) + visits);
+    assert_eq!(audit(&explicit), audit(&compact) + 1 + visits);
 }
 
 fn install_file_default_view(

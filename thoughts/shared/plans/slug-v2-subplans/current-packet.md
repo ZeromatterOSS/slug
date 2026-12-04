@@ -59,37 +59,24 @@ backing bytes separately bounded. Keep exact lookup when the optional
 membership filter cannot fit. The earlier measurements and rejected trials
 remain in the [packet at `c625bb9b7`][prior-publication-trials].
 
-The remaining provider roots
-reach 260 additional arenas. The 26.432 s O3 census counts 279,197 raw arena
-facts across the offered roots, or 148,368 after exact reuse, before owner
-facts. Compound reuse selected larger arena closures. Static scalar packing
-left the same refusal. First-function admission reached the same limit when
-`rules_cc` created its private `temps` callback. The 26.056 s O3 trace
-finds three local functions with zero comparisons, hashes and survivors
-after freeze. Configured rules admit the full owner when comparison, hashing
-or publication needs its identity. All 359 focused O3 checks pass. The
-25.949 s O3 replay clears the input audit. Provider region one reaches
-132,981 retained facts against 131,072, with 120,256 import facts and 12,725
-owner facts. Its incoming `serde_core` build-script owner contributes
-6,589 raw facts. The offered region reaches 148,891 arena facts after exact
-reuse, with 38 additional owners. Sharing exact action and toolchain contexts
-within each owner saves 922 facts at the same boundary. All 229 Analysis
-checks and three Core checks pass at O3. The 26.062 s replay stops at 132,059.
-Reusing the exact certified definition mapping removes 688 more facts.
-All 742 focused O3 checks pass. The 25.845 s replay stops at 131,371.
-Packing depset successors by their checked destination widths admits the
-`serde_core` owner. The 25.873 s O3 replay reaches the `typeid` build-script
-owner at 131,174 facts. The offered region has 134,259 arena facts after
-exact reuse, down from 148,891. All 619 focused O3 checks pass.
-Sharing partial words across depset ranges admits `typeid`. The 25.843 s
-O3 replay reaches the next import at 132,161 against 131,072. All 619
-focused O3 checks pass with the pooled layout.
+The [configured owner and retention receipts][configured-owner-receipts]
+cover the original 279,197 raw arena facts, compound reuse that selected
+larger closures and static scalar packing that left the same refusal. Rules
+admit their full configured owner when comparison, hashing or publication
+needs identity. The `rules_cc` private `temps` callback needs none of these.
+Sharing contexts and certified defining-source mappings clears 1,610 facts at
+the same boundary. Checked successor widths admit the `serde_core` owner, and
+pooling partial words admits `typeid`.
 The census finds 2,154 FilesToRun rows and only 22 repeated field-name
 records across distinct allocations. One-allocation singleton depsets keep
 each logical node, edge and leaf reference, and reduce the offered region
 from 133,570 to 131,605 arena facts. All 620 focused O3 checks pass. The
 25.474 s replay admits the prior prefix and stops at a later import with
 132,202 facts against 131,072.
+The tagged file-provider layout keeps singleton executables in the file store
+and moves separate executables out of line. All 620 focused O3 checks pass.
+The offered region falls to 129,451 arena facts. The 25.447 s replay advances
+to an import requiring 131,425 aggregate facts against 131,072.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
@@ -277,6 +264,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [validated-epoch-union]: wp1225-validated-observation-union.json
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/c625bb9b7/thoughts/shared/plans/slug-v2-subplans/current-packet.md
+[configured-owner-receipts]: https://github.com/ZeromatterOSS/slug/blob/4f07803ee/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L62-L92
 [canonical-import-visits]: wp1225-canonical-import-visits.json
 [seal-row-counts]: wp1225-seal-row-counts.json
 [critical-profile]: wp1225-current-critical-profile.json

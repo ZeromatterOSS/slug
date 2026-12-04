@@ -326,13 +326,9 @@ impl PublishedValueArenaBuilder {
             // table. Their imported origins and file stores have separate proofs.
             inline_records += 1;
             match value {
-                ProviderValue::DefaultInfo(default) => {
-                    inline_records += files_to_run_inline_records(default.files_to_run());
-                }
-                ProviderValue::FilesToRunProvider(files) => {
-                    inline_records += files_to_run_inline_records(files);
-                }
-                ProviderValue::Occurrence(_) => inline_records += 1,
+                ProviderValue::DefaultInfo(_)
+                | ProviderValue::FilesToRunProvider(_)
+                | ProviderValue::Occurrence(_) => inline_records += 1,
                 ProviderValue::OutputGroupInfo(info) if !info.groups().is_empty() => {
                     let key = OwnerBackingKey::OutputGroupNames(info.storage_identity());
                     if !self.has_owner_backing(key)? {
@@ -381,10 +377,6 @@ impl PublishedValueArenaBuilder {
             visits: self.owner_backing_draft.visits + file_visits,
         })
     }
-}
-
-fn files_to_run_inline_records(files: &crate::FilesToRunProvider) -> u32 {
-    1 + u32::from(files.executable_file().is_some())
 }
 
 #[cfg(test)]
@@ -474,7 +466,7 @@ mod tests {
         // independently account for headers and for the ordered name records.
         assert_eq!(
             names_only.retained_shape().visits - reused.retained_shape().visits,
-            6
+            5
         );
         assert_eq!(
             separate.retained_shape().visits - names_only.retained_shape().visits,
@@ -496,7 +488,7 @@ mod tests {
         };
         let (shared_facts, shared_work) = dependency_and_attribute(&shared);
         let (distinct_facts, distinct_work) = dependency_and_attribute(&shared_names);
-        assert_eq!(distinct_facts - shared_facts, 6);
+        assert_eq!(distinct_facts - shared_facts, 5);
         assert_eq!(distinct_work - shared_work, 1); // Only the new guard costs extra work.
 
         let detailed = || {

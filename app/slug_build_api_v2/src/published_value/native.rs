@@ -517,9 +517,11 @@ pub(super) fn files_to_run(
     b.observe_depth(depth)?;
     files(b, f.files(), depth + 1)?;
     if f.executable_file().is_some() {
-        b.charge_visit()?; // The file store already retains the executable body.
-    } else if let Some(a) = f.executable() {
-        artifact(b, a)?;
+        // The wrapper tag selects the audited leaf without owning an executable record.
+        b.producer_scratch().charge_visit()?;
+    } else if let Some((executable, bytes)) = f.explicit_executable() {
+        b.charge_bytes(bytes)?;
+        artifact(b, executable)?;
     }
     if let Some(s) = &f.support {
         runfiles(b, &s.runfiles, depth + 1)?;
