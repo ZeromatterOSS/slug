@@ -85,6 +85,10 @@ Runfiles and package groups now apply the same root-path accounting. All
 622 focused O3 checks pass. The 24.993 s replay stops at 131,181. The complete
 offered closure reaches 126,308 arena facts and 41,430 owner facts after exact
 reuse, so the remaining work needs a reduction in the closure itself.
+The affected provider reaches 55,963 of 56,335 rows in its touched arenas
+without reaching a function row. Regional separation for single-provider
+rules moves the 24.847 s replay past the import refusal. Region seven then
+exhausts 65,536 producer visits during relocated row certification.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
