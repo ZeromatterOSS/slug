@@ -368,12 +368,14 @@ where
     enum ReadState {
         Pending,
         Reading,
-        Complete(Result<(), CacheError>),
+        Verified,
+        Failed,
     }
 
-    // Keep at most two live responses and eight ordered positions. The
-    // oldest pending read can always advance delivery. While it is running,
-    // start the largest eligible read in the bounded window on the free slot.
+    // Each admitted position holds a borrowed digest and a status. Only the
+    // first failure in digest order can be reported, so retain its error once.
+    // The oldest pending digest and largest eligible digest share two readers.
+    const { assert!(STREAM_WINDOW * std::mem::size_of::<(&ReapiDigest, ReadState)>() <= 128) };
     let mut checked = initial[0];
     let mut initial = initial.into_iter();
     let mut check_position = |digest, check_active: &mut Active| -> Result<(), CacheError> {
@@ -387,18 +389,22 @@ where
     let mut ordered = VecDeque::<(_, ReadState)>::with_capacity(STREAM_WINDOW);
     let mut accepted = 0;
     let mut end_of_window = false;
-    let mut first_failure = usize::MAX;
+    let mut first_failure: Option<(usize, CacheError)> = None;
     loop {
         while let Some((digest, state)) = ordered.front() {
             check_position(*digest, check_active)?;
-            if !matches!(state, ReadState::Complete(_)) {
-                break;
+            match state {
+                ReadState::Pending | ReadState::Reading => break,
+                ReadState::Verified => {
+                    ordered.pop_front();
+                    accepted += 1;
+                }
+                ReadState::Failed => {
+                    let (position, error) = first_failure.take().expect("missing stream failure");
+                    debug_assert_eq!(position, accepted);
+                    return Err(error);
+                }
             }
-            let Some((_, ReadState::Complete(result))) = ordered.pop_front() else {
-                unreachable!("front result was complete")
-            };
-            result?;
-            accepted += 1;
         }
         while !end_of_window && ordered.len() < STREAM_WINDOW {
             let next = match initial.next() {
@@ -413,9 +419,12 @@ where
         }
         while in_flight.len() < STREAM_READERS {
             let head_waiting = matches!(ordered.front(), Some((_, ReadState::Pending)));
+            let eligible = first_failure
+                .as_ref()
+                .map_or(ordered.len(), |(position, _)| position - accepted);
             let mut pending = ordered
                 .iter_mut()
-                .take(first_failure - accepted)
+                .take(eligible)
                 .enumerate()
                 .filter(|(_, (_, state))| matches!(state, ReadState::Pending));
             let next = if head_waiting || in_flight.is_empty() {
@@ -439,11 +448,19 @@ where
             debug_assert!(ordered.is_empty());
             return Ok(());
         };
-        if result.is_err() {
-            end_of_window = true;
-            first_failure = first_failure.min(index);
-        }
-        ordered[index - accepted].1 = ReadState::Complete(result);
+        ordered[index - accepted].1 = match result {
+            Ok(()) => ReadState::Verified,
+            Err(error) => {
+                end_of_window = true;
+                if first_failure
+                    .as_ref()
+                    .is_none_or(|(prior, _)| index < *prior)
+                {
+                    first_failure = Some((index, error));
+                }
+                ReadState::Failed
+            }
+        };
     }
 }
 

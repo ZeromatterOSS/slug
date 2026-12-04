@@ -81,8 +81,8 @@ first-owner retention. All 70 selected default-feature O3 Core checks pass.
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
 daemons and checks pinned CrateInfo, executable and cache records. O3 Slug takes
-5.55–5.56 s first and 2.89–2.91 s on repeat. Bazel 9.2 takes 2.93–2.98 s and
-42 ms. The first-Build ratio is 1.86–1.89× against the 1.25× gate. Slug verifies
+5.57–5.67 s first and 2.93–2.95 s on repeat. Bazel 9.2 takes 2.90–3.10 s and
+41–45 ms. The first-Build ratio is 1.80–1.96× against the 1.25× gate. Slug verifies
 cached outputs before staging inputs. Missing bytes trigger remote execution
 after source recertification. Keep full CAS readback before Execute.
 Bazel 9.2's `RemoteExecutionCache` caches presence and successful uploads for
@@ -103,7 +103,13 @@ led by rooted file reads and compressed Archive checks. Earlier decoder counts
 attribute 1.082–1.088 GB to repeat packed comparisons and 4.4 KB to publication.
 CAS readback fills the second stream with the largest eligible digest in the
 eight-entry window. Results and failures remain in digest order. Four O3 pairs
-save 23–41 ms on first Build. All 94 REAPI unit and three protected checks pass.
+save 23–41 ms on first Build.
+The four verified first-Build input closures share 606.09 MB. Their largest
+blobs, 186.89 and 153.29 MB, sit 16 stream positions apart in digest order.
+The 32-position trial shifted paired first Build by +63 and −14 ms. Keep eight
+positions and store one failure separately. O3 sizes the rows and error slot at
+312 bytes, down from 1,472 bytes. The compact queue passed the 94 REAPI and
+three protected checks. Its first-Build pairs were 15 and 74 ms faster.
 The sealed digest drain passed 42 focused O3 Core and eight native checks.
 Retire it after first Builds slowed by 13 and 19 ms. Repeats saved 46 and 34 ms
 with the pinned output and four cache hits. Retired packed-block and scope

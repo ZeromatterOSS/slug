@@ -333,14 +333,17 @@ fn releases_a_reader_before_ordered_delivery_and_stops_at_window_bound() {
 
 #[test]
 fn largest_read_can_finish_first_and_older_pending_failures_still_win() {
-    let required = super::tests::sized_digests([4096, 2048, 32768, 8192]);
-    let gates = [
-        StreamGate::new(false, None),
-        StreamGate::new(true, Some("older pending stream")),
-        StreamGate::new(true, Some("largest stream")),
-        StreamGate::new(false, None),
-    ];
-    let mut dispatch = [0, 2, 1].into_iter();
+    const LARGEST: usize = STREAM_WINDOW - 2;
+    let mut sizes = [4096; LARGEST + 2];
+    sizes[1] = 8192;
+    sizes[LARGEST] = 32768;
+    let required = super::tests::sized_digests(sizes);
+    let gates: [_; LARGEST + 2] = std::array::from_fn(|index| match index {
+        1 => StreamGate::new(true, Some("older pending stream")),
+        LARGEST => StreamGate::new(true, Some("largest stream")),
+        _ => StreamGate::new(false, None),
+    });
+    let mut dispatch = [0, LARGEST, 1].into_iter();
     let mut task = Box::pin(verify_required_in_order(
         &required,
         BatchLimits::new(1024, 0),
@@ -356,8 +359,8 @@ fn largest_read_can_finish_first_and_older_pending_failures_still_win() {
     ));
     let mut context = Context::from_waker(futures::task::noop_waker_ref());
     assert!(task.as_mut().poll(&mut context).is_pending());
-    assert!(gates[1..=2].iter().all(|gate| gate.returned.load(SeqCst)));
-    assert!(!gates[3].polled.load(SeqCst));
+    assert!(gates[1].returned.load(SeqCst) && gates[LARGEST].returned.load(SeqCst));
+    assert!(!gates[LARGEST + 1].polled.load(SeqCst));
     gates[0].release();
     let Poll::Ready(Err(error)) = task.as_mut().poll(&mut context) else {
         panic!("the earlier stream failure must be reported first");
