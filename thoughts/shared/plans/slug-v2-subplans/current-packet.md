@@ -89,11 +89,13 @@ after source recertification. Keep full CAS readback before Execute.
 The current O3 profile puts 2.889–2.902 s of repeat Build before REAPI and
 80–81 ms after. Across the two lanes, scope checks account for 47/821 and
 48/859 pre-REAPI user-mode cycle samples. LZ4 accounts for 112 and 100 samples.
+The live-scope fast path passed correctness checks. Retire it after paired
+repeat Build times shifted by +7 and −13 ms.
 Discarded framed payloads accounted for 58% of sampled read bytes before the
 Linux drain. The drain keeps the complete rooted stream, scope and EOF checks.
-Packed bodies share one payload
-allocation per four blocks under the 2 MiB construction allowance and full
-decode checks. Snapshot rows and pinned Archive receipts use compact frames.
+Packed bodies share one payload allocation per four blocks under the 2 MiB
+construction allowance and full decode checks. Snapshot rows and pinned Archive
+receipts use compact frames.
 All 33 focused O3 and five native Archive tests pass. Both retained pairs verify
 the pinned output and cache behavior, with wall shifts under 0.8% and paired
 peak daemon RSS shifts under 0.8 MiB.
