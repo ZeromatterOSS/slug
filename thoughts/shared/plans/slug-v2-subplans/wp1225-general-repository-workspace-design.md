@@ -3130,10 +3130,9 @@ deduplication. This selects a representation experiment, not native fit or RSS.
 
 Bzlmod owns a closed immutable `RepositoryWorkspaceBody`: Raw transfers an
 existing Arc plus an inline routing word; Packed shares private data owning
-independent64KiB blocks. The private safe block codec below supersedes the
-predecessor's miniz Raw Deflate storage; store a raw block when compression is
-not smaller. No blocks are shared between
-distinct Packed owners. Only whole-body clones share the private allocations.
+independent 64 KiB blocks. Up to four adjacent blocks share an exact byte
+allocation, with checked 32-bit end offsets into each payload. Equal stored
+and logical lengths identify raw blocks. Only whole-body clones share storage.
 No FD, IO, Scope, resource bank, mutable root, global pool or decoded cache enters
 pure DICE. Existing Source digest states and Execute output types stay unchanged.
 
@@ -3160,11 +3159,10 @@ from semantic identity.
 
 Core's covered snapshot producer encodes directly from verified FD chunks; it
 never allocates a complete raw file first. Prepay builder tables, final controls
-and transfer overlap before construction, plus a conservatively justified2MiB
-encoder/raw/decode workspace, retained across the codec substitution. The safe
-encoder's bounded tables, fixed output/validation buffers and transfer overlap
-must fit together; sizeof alone cannot prove this bound. After encoding/validation,
-admit the selected block's actual Arc Layout before its retained copy. Every XZ,
+and transfer overlap before construction. The 2 MiB scratch allowance covers
+encoder tables, output and validation buffers, and up to three pending blocks.
+Admit each validated block's selected bytes before copying them. The finished
+payload allocation contains exactly the admitted bytes for its group. Every XZ,
 capture, metadata and prior-body credit remains concurrent. Failure/cancel/frame/
 EOF refusal drops partial payloads before their credits. The existing uncovered
 capture remains fully prepaid Raw; Packed refusal never retries through it.
@@ -3179,7 +3177,7 @@ Logical archive/history1GiB and Process64MiB totals use full decoded lengths.
 Full uncovered forecasts remain logical payload plus complete owner controls.
 Covered forecasts still subtract only independently leased logical payload terms;
 controls stay conservative in both metadata and full native body leases. The
-native ledger covers actual encoded/raw payload, Arc headers, tables and private
+native ledger covers actual encoded/raw payload, owner header, tables and private
 controls using whole-owner identity and held guards. No negative compression
 subtraction, bank-total refund, partial-block sharing or logical-to-backing
 reclassification is permitted. Existing flat history and filtered final-data

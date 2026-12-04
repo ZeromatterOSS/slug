@@ -85,7 +85,7 @@ needs no execution Action blob in CAS. Missing cached output bytes trigger
 remote execution after source recertification. NativeLink proves scalar and
 Tree descendant recovery, corruption refusal, and the original readback
 deadline. The same-host retained repeat falls from 4.01–4.04 s to
-3.09–3.17 s. First Build takes 6.00–6.01 s in the current packet.
+3.09–3.17 s. First Build takes 6.00–6.01 s in that comparison.
 Bazel 9.2 takes 2.90–2.91 s first and 46–47 ms on repeat. Each lane verifies
 the pinned executable and four cache records. The wall gate remains open.
 Current O3 first Build has 871 SHA-256 samples of 1,752 daemon CPU samples.
@@ -94,6 +94,10 @@ upload stream 122. Warm repeat SHA-256 (122 of 886) is chiefly native archive
 checks and rooted reads. Packed decoder samples land in block comparison
 and prefetch workers. The pinned output and four misses followed by four hits
 pass in the same retained daemon. Keep full readback verification before Execute.
+Packed bodies share one payload allocation per four blocks. The O3 before/
+after/after/before runs verify the same pinned output and cache behavior.
+Repeat improves 14–43 ms in the two pairs. Paired peak daemon RSS shifts by
+at most 1.42 MiB. The 2 MiB construction allowance and full decode checks stay.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse

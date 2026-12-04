@@ -9,6 +9,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use super::range_comparison::block_bytes;
+use super::range_comparison::block_len;
 use super::range_comparison::compare_ranges;
 use super::*;
 
@@ -114,10 +115,8 @@ type Stripe = (usize, Vec<u8>);
 
 fn decode_stripes(data: &PackedData, jobs: Receiver<Stripe>, done: SyncSender<Vec<u8>>) {
     while let Ok((first, mut buffer)) = jobs.recv() {
-        for (index, slot) in (first..data.blocks.len()).zip(buffer.chunks_exact_mut(CHUNK)) {
-            if data.blocks[index].compressed {
-                block_bytes(data, index, slot);
-            }
+        for (index, slot) in (first..data.ends.len()).zip(buffer.chunks_exact_mut(CHUNK)) {
+            block_bytes(data.block(index), block_len(data, index), slot);
         }
         if done.send(buffer).is_err() {
             // The caller stopped comparing and will join us.
@@ -180,10 +179,12 @@ fn compare_prefetched<R>(
             return false;
         }
         compare_ranges(data, offset, bytes, |index, range, actual| {
-            let decoded = lookahead.stripe(index, data.blocks.len());
+            let decoded = lookahead.stripe(index, data.ends.len());
+            let stored = data.block(index);
+            let length = block_len(data, index);
             let expected = match decoded {
-                Some(bytes) if data.blocks[index].compressed => bytes,
-                _ => block_bytes(data, index, &mut scratch),
+                Some(bytes) if stored.len() < length => bytes,
+                _ => block_bytes(stored, length, &mut scratch),
             };
             expected[range] == *actual
         })

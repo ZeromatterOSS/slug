@@ -37,8 +37,8 @@ fn append(
         .builder
         .as_mut()
         .unwrap()
-        .append(bytes, &mut |layout| {
-            pending.admit_packed_arc(layout, active)
+        .append(bytes, &mut |bytes| {
+            pending.admit_packed_payload(bytes, active)
         })
         .map_err(build_error)?;
     #[cfg(all(test, feature = "native-probe-observer"))]

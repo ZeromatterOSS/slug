@@ -333,8 +333,8 @@ fn packed_body_controls_and_block_allocations_remain_covered_until_last_data_own
         &block[..7],
     ] {
         builder
-            .append(bytes, &mut |layout| {
-                pending.admit_packed_arc(layout, &|| true)
+            .append(bytes, &mut |bytes| {
+                pending.admit_packed_payload(bytes, &|| true)
             })
             .unwrap();
     }

@@ -72,7 +72,7 @@ pub(super) fn packed_range_eq(
     scratch: &mut [u8; CHUNK],
 ) -> bool {
     compare_ranges(data, offset, bytes, |index, range, actual| {
-        block_bytes(data, index, scratch)[range] == *actual
+        block_bytes(data.block(index), block_len(data, index), scratch)[range] == *actual
     })
 }
 
@@ -108,18 +108,12 @@ pub(super) fn block_len(data: &PackedData, index: usize) -> usize {
     (data.logical - index * CHUNK).min(CHUNK)
 }
 
-pub(super) fn block_bytes<'a>(
-    data: &'a PackedData,
-    index: usize,
-    scratch: &'a mut [u8],
-) -> &'a [u8] {
-    let block = &data.blocks[index];
-    if !block.compressed {
-        return &block.bytes;
+pub(super) fn block_bytes<'a>(stored: &'a [u8], length: usize, scratch: &'a mut [u8]) -> &'a [u8] {
+    if stored.len() == length {
+        return stored;
     }
-    let length = block_len(data, index);
     #[cfg(test)]
     super::range_comparison_work_for_test::decode(length);
-    codec::decode(&block.bytes, &mut scratch[..length]).expect("closed workspace body invariant");
+    codec::decode(stored, &mut scratch[..length]).expect("closed workspace body invariant");
     &scratch[..length]
 }

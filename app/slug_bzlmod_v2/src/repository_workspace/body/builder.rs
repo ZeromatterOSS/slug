@@ -4,13 +4,17 @@ pub enum RepositoryWorkspaceBodyBuildError<E> {
     Body(Error),
     Admission(E),
 }
+
+const PENDING_BYTES: usize = (BLOCKS_PER_PAYLOAD - 1) * CHUNK;
+
 pub struct RepositoryWorkspaceBodyBuilder {
     expected: usize,
     appended: usize,
-    blocks: Vec<Block>,
+    ends: Vec<u32>,
+    payloads: Vec<Box<[u8]>>,
     routing: StarlarkHasher,
-    // Vec headers are covered by storage_bytes(sizeofSelf); their bounded heap
-    // storage belongs to the separately prepaid encoding scratch allowance.
+    // These working buffers are covered by the prepaid construction allowance.
+    pending: Vec<u8>,
     workspace: codec::Workspace,
 }
 impl RepositoryWorkspaceBodyBuilder {
@@ -33,20 +37,15 @@ impl RepositoryWorkspaceBodyBuilder {
     pub fn new(expected: usize) -> Result<Self, Error> {
         Self::storage_bytes(expected)?;
         let count = expected.checked_add(CHUNK - 1).ok_or(Error::Storage)? / CHUNK;
-        let mut blocks = Vec::new();
-        blocks
-            .try_reserve_exact(count)
-            .map_err(|_| Error::Allocation)?;
-        if blocks.capacity() > count {
-            return Err(Error::Storage);
-        }
         let mut routing = StarlarkHasher::new();
         expected.hash(&mut routing);
         Ok(Self {
             expected,
             appended: 0,
-            blocks,
+            ends: exact_buffer(count)?,
+            payloads: exact_buffer(count.div_ceil(BLOCKS_PER_PAYLOAD))?,
             routing,
+            pending: Vec::new(),
             workspace: codec::Workspace::default(),
         })
     }
@@ -63,14 +62,32 @@ impl RepositoryWorkspaceBodyBuilder {
         // Framing is checked before lazy scratch allocation. A refused append
         // may keep scratch, but every retry reruns encode/decode/full comparison.
         let encoded = self.workspace.encode_and_validate(raw).map_err(B::Body)?;
-        let compressed = encoded.len() < raw.len();
-        let selected = if compressed { encoded } else { raw };
-        admit(arc_bytes(selected.len()).map_err(B::Body)?).map_err(B::Admission)?;
-        // Table was prepaid/reserved exactly before any block allocation.
-        self.blocks.push(Block {
-            bytes: Arc::from(selected),
-            compressed,
-        });
+        let selected = if encoded.len() < raw.len() {
+            encoded
+        } else {
+            raw
+        };
+        let closes_group =
+            (self.ends.len() + 1) % BLOCKS_PER_PAYLOAD == 0 || raw.len() == remaining;
+        let end = self.pending.len() + selected.len();
+        let offset = u32::try_from(end).map_err(|_| B::Body(Error::Storage))?;
+        if !closes_group && self.pending.capacity() == 0 {
+            self.pending = exact_buffer(self.expected.min(PENDING_BYTES)).map_err(B::Body)?;
+        }
+
+        // Each block pays its selected bytes before copying. The exact final
+        // payload has no per-block allocator header or unused capacity.
+        admit(selected.len()).map_err(B::Admission)?;
+        if closes_group {
+            let mut payload = exact_buffer(end).map_err(B::Body)?;
+            payload.extend_from_slice(&self.pending);
+            payload.extend_from_slice(selected);
+            self.payloads.push(payload.into_boxed_slice());
+            self.pending.clear();
+        } else {
+            self.pending.extend_from_slice(selected);
+        }
+        self.ends.push(offset);
         self.routing.write(raw);
         self.appended += raw.len();
         Ok(())
@@ -79,25 +96,16 @@ impl RepositoryWorkspaceBodyBuilder {
         if self.appended != self.expected {
             return Err(Error::Length);
         }
-        let mut control = add(
+        let control = add(
             arc_layout(Layout::new::<PackedData>())?,
-            table_bytes(self.blocks.len())?,
+            table_bytes(self.ends.len())?,
         )?;
-        let mut payload = 0;
-        for block in &self.blocks {
-            payload = add(payload, block.bytes.len())?;
-            control = add(
-                control,
-                arc_bytes(block.bytes.len())?
-                    .checked_sub(block.bytes.len())
-                    .ok_or(Error::Storage)?,
-            )?;
-        }
+        let payload = self.payloads.iter().map(|payload| payload.len()).sum();
         let native = add(control, payload)?;
         let retained = add(control, self.expected)?;
-        // No working slice escapes into PackedData; retire both buffers before
-        // constructing the immutable owner and before native scratch can retire.
+        // Construction scratch retires before publishing the immutable owner.
         drop(self.workspace);
+        drop(self.pending);
         let data = PackedData {
             logical: self.expected,
             routing: self.routing.finish_small(),
@@ -105,8 +113,20 @@ impl RepositoryWorkspaceBodyBuilder {
             control,
             native,
             retained,
-            blocks: self.blocks.into_boxed_slice(),
+            ends: self.ends.into_boxed_slice(),
+            payloads: self.payloads.into_boxed_slice(),
         };
         Ok(RepositoryWorkspaceBody(Repr::Packed(Arc::new(data))))
     }
+}
+
+fn exact_buffer<T>(capacity: usize) -> Result<Vec<T>, Error> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::Allocation)?;
+    if buffer.capacity() != capacity {
+        return Err(Error::Storage);
+    }
+    Ok(buffer)
 }

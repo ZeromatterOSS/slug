@@ -93,10 +93,9 @@ pub(super) fn decode(encoded: &[u8], out: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 /// Preserve the admitted 2MiB construction workspace. The pinned safe encoder
-/// has a fresh 4096-entry u16 table below 65535 input bytes, otherwise u32;
-/// no alloc/std/frame features are enabled. Output and validation Vecs are
-/// fallible, bounded and construction-local; all initialized storage is
-/// discarded before Body publication. No headroom refund.
+/// has a fresh 4096-entry u16 table below 65535 input bytes, otherwise u32.
+/// The output, round-trip validation and pending payload group buffers are
+/// bounded to this construction. Their storage retires before Body publication.
 pub(super) fn scratch_bound() -> usize {
     2 * 1024 * 1024
 }
@@ -106,5 +105,8 @@ pub(super) fn scratch_components() -> usize {
     // copies, output Vec overlap, validation/raw/selected blocks and controls.
     // hashtable.rs: 4096 entries; u16 table repr(align(64)), size 8192;
     // u32 table size 16384. Decoder is scalar/slice-only (no table or heap).
-    2 * (4096 * size_of::<u16>() + 4096 * size_of::<u32>()) + 2 * OUTPUT_BOUND + 4 * CHUNK + 8192
+    2 * (4096 * size_of::<u16>() + 4096 * size_of::<u32>())
+        + 2 * OUTPUT_BOUND
+        + (4 + BLOCKS_PER_PAYLOAD - 1) * CHUNK
+        + 8192
 }

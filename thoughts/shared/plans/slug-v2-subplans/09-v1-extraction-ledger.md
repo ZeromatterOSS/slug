@@ -804,8 +804,10 @@ uses pinned safe `lz4_flex0.14.0` block APIs, superseding the predecessor's mini
 storage as recorded in the [fast-codec receipt](wp1225-fast-body-codec-acceptance-2026-11-10.json).
 This is dependency/API reuse, with no copied donor code,
 global pool, native authority in DICE or decoded cache. Raw Arc ownership remains
-available; private Packed owners hold validated independent64KiB blocks. Full
-logical Eq, canonical SHA and decoded history limits stay authoritative. The
+available. Packed owners group four independent 64 KiB blocks per payload.
+The dense offsets follow Zabel `0795445f3`'s `core/packed_storage.zig` and
+`analysis/nested_set.zig` layout principles, with Rust-owned payload groups.
+Logical Eq, canonical SHA and decoded history limits stay authoritative. The
 ordinary body Hash writer changes explicitly and consistently across forms;
 its private construction-time Starlark value routes only the canonical pool.
 Native leases cover complete encoded allocation/control storage and construction

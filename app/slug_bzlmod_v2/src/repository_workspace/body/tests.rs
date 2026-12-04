@@ -109,7 +109,11 @@ fn range_copy_refusal_short_circuit_and_weak_storage_lifetime() {
     assert_eq!(calls, 1);
     assert!(body.control_storage_bytes() > size_of::<PackedData>());
     let stored = match &body.0 {
-        Repr::Packed(d) => d.blocks.iter().map(|b| b.bytes.len()).sum::<usize>(),
+        Repr::Packed(d) => d
+            .payloads
+            .iter()
+            .map(|payload| payload.len())
+            .sum::<usize>(),
         _ => unreachable!(),
     };
     assert_eq!(
@@ -334,15 +338,9 @@ fn independent_valid_block_storage_flags_do_not_enter_content_equality_or_hash()
     let data = Arc::get_mut(data).unwrap();
     // Private valid representation fixture: same decoded bytes stored as a raw
     // block, not a public encoded factory or a corruption fallback.
-    data.blocks[0] = Block {
-        bytes: Arc::from(bytes.as_slice()),
-        compressed: false,
-    };
+    data.ends[0] = CHUNK as u32;
+    data.payloads[0] = bytes.into_boxed_slice();
     data.routing = compressed.routing_hash();
-    data.control = arc_layout(Layout::new::<PackedData>()).unwrap()
-        + table_bytes(1).unwrap()
-        + arc_bytes(CHUNK).unwrap()
-        - CHUNK;
     data.native = data.control + CHUNK;
     data.retained = data.control + CHUNK;
     assert_eq!(compressed, raw_block);

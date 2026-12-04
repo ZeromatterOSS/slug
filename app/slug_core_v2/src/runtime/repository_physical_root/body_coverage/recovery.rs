@@ -47,8 +47,8 @@ fn control_bytes() -> Result<usize, PhysicalRootError> {
 }
 
 impl PendingNativeBody {
-    /// Only exact retained block allocation pressure mints a recovery witness.
-    pub(in crate::runtime) fn admit_packed_arc(
+    /// Only exact retained payload pressure mints a recovery witness.
+    pub(in crate::runtime) fn admit_packed_payload(
         &mut self,
         bytes: usize,
         active: &dyn Fn() -> bool,

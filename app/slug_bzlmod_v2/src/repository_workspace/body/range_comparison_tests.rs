@@ -17,7 +17,7 @@ fn check_closed(body: &RepositoryWorkspaceBody, bytes: &[u8]) {
         .chunks(CHUNK)
         .map(|raw| {
             let (_, selected) = fresh_selected(raw);
-            arc_bytes(selected.len()).unwrap()
+            selected.len()
         })
         .collect::<Vec<_>>();
     closed_semantics(body, bytes, &admissions);

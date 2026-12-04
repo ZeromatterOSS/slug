@@ -27,6 +27,7 @@ pub use builder::RepositoryWorkspaceBodyBuilder;
 
 pub const REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES: usize = 64 * 1024;
 const CHUNK: usize = REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
+const BLOCKS_PER_PAYLOAD: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RepositoryWorkspaceBodyError {
@@ -67,11 +68,6 @@ enum Repr {
     Packed(Arc<PackedData>),
 }
 #[derive(Allocative)]
-struct Block {
-    bytes: Arc<[u8]>,
-    compressed: bool,
-}
-#[derive(Allocative)]
 struct PackedData {
     logical: usize,
     routing: StarlarkHashValue,
@@ -79,7 +75,21 @@ struct PackedData {
     control: usize,
     native: usize,
     retained: usize,
-    blocks: Box<[Block]>,
+    // End offsets are relative to their group of BLOCKS_PER_PAYLOAD blocks.
+    ends: Box<[u32]>,
+    payloads: Box<[Box<[u8]>]>,
+}
+
+impl PackedData {
+    fn block(&self, index: usize) -> &[u8] {
+        let start = if index % BLOCKS_PER_PAYLOAD == 0 {
+            0
+        } else {
+            self.ends[index - 1] as usize
+        };
+        let end = self.ends[index] as usize;
+        &self.payloads[index / BLOCKS_PER_PAYLOAD][start..end]
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RepositoryWorkspaceBodyAllocation {
@@ -130,9 +140,10 @@ fn arc_bytes(length: usize) -> Result<usize, Error> {
     arc_layout(Layout::array::<u8>(length).map_err(|_| Error::Storage)?)
 }
 fn table_bytes(count: usize) -> Result<usize, Error> {
-    Layout::array::<Block>(count)
-        .map(|l| l.size())
-        .map_err(|_| Error::Storage)
+    let ends = Layout::array::<u32>(count).map_err(|_| Error::Storage)?;
+    let payloads = Layout::array::<Box<[u8]>>(count.div_ceil(BLOCKS_PER_PAYLOAD))
+        .map_err(|_| Error::Storage)?;
+    add(ends.size(), payloads.size())
 }
 fn add(a: usize, b: usize) -> Result<usize, Error> {
     a.checked_add(b).ok_or(Error::Storage)
@@ -243,14 +254,15 @@ impl RepositoryWorkspaceBody {
             }
             Repr::Packed(data) => {
                 let mut output = [0u8; CHUNK];
-                for (index, block) in data.blocks.iter().enumerate() {
+                for index in 0..data.ends.len() {
                     let length = (data.logical - index * CHUNK).min(CHUNK);
-                    if block.compressed {
-                        codec::decode(&block.bytes, &mut output[..length])
+                    let block = data.block(index);
+                    if block.len() < length {
+                        codec::decode(block, &mut output[..length])
                             .expect("closed workspace body invariant");
                         visit(&output[..length])?;
                     } else {
-                        visit(&block.bytes)?;
+                        visit(block)?;
                     }
                 }
             }
@@ -280,14 +292,14 @@ impl RepositoryWorkspaceBody {
                 while written < out.len() {
                     let block_index = position / CHUNK;
                     let within = position % CHUNK;
-                    let block = &data.blocks[block_index];
+                    let block = data.block(block_index);
                     let length = (data.logical - block_index * CHUNK).min(CHUNK);
-                    let bytes = if block.compressed {
-                        codec::decode(&block.bytes, &mut scratch[..length])
+                    let bytes = if block.len() < length {
+                        codec::decode(block, &mut scratch[..length])
                             .expect("closed workspace body invariant");
                         &scratch[..length]
                     } else {
-                        &block.bytes
+                        block
                     };
                     let count = (length - within).min(out.len() - written);
                     out[written..written + count].copy_from_slice(&bytes[within..within + count]);

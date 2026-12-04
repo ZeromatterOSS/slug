@@ -123,28 +123,35 @@ pub(super) fn closed_semantics(body: &RepositoryWorkspaceBody, bytes: &[u8], adm
     let Repr::Packed(data) = &body.0 else {
         panic!("closed builder must return Packed");
     };
-    assert_eq!(data.blocks.len(), bytes.len().div_ceil(CHUNK));
+    let blocks = bytes.len().div_ceil(CHUNK);
+    assert_eq!(data.ends.len(), blocks);
+    let mut group_lengths = vec![0; blocks.div_ceil(BLOCKS_PER_PAYLOAD)];
     let mut payload = 0usize;
-    let mut control =
-        arc_layout(Layout::new::<PackedData>()).unwrap() + table_bytes(data.blocks.len()).unwrap();
+    let control = arc_layout(Layout::new::<PackedData>()).unwrap() + table_bytes(blocks).unwrap();
     let mut model_admissions = Vec::new();
-    for (block, raw) in data.blocks.iter().zip(bytes.chunks(CHUNK)) {
+    for (index, raw) in bytes.chunks(CHUNK).enumerate() {
         let (compressed, selected) = fresh_selected(raw);
-        assert_eq!(block.compressed, compressed);
-        assert_eq!(block.bytes.as_ref(), selected);
-        let allocation = arc_bytes(selected.len()).unwrap();
-        model_admissions.push(allocation);
+        let stored = data.block(index);
+        assert_eq!(stored.len() < raw.len(), compressed);
+        assert_eq!(stored, selected);
+        model_admissions.push(selected.len());
         payload += selected.len();
-        control += allocation - selected.len();
+        group_lengths[index / BLOCKS_PER_PAYLOAD] += selected.len();
     }
+    assert_eq!(
+        data.payloads
+            .iter()
+            .map(|bytes| bytes.len())
+            .collect::<Vec<_>>(),
+        group_lengths
+    );
     assert_eq!(admissions, model_admissions);
     assert_eq!(body.native_storage_bytes(), control + payload);
     assert_eq!(body.control_storage_bytes(), control);
     assert_eq!(body.retained_storage_bytes(), control + bytes.len());
     assert!(
         RepositoryWorkspaceBodyBuilder::storage_bytes(bytes.len()).unwrap()
-            >= size_of::<RepositoryWorkspaceBodyBuilder>()
-                + 2 * table_bytes(data.blocks.len()).unwrap()
+            >= size_of::<RepositoryWorkspaceBodyBuilder>() + 2 * table_bytes(blocks).unwrap()
     );
     let raw = RepositoryWorkspaceBody::from_arc(Arc::from(bytes));
     let independent = build(bytes);
@@ -154,8 +161,8 @@ pub(super) fn closed_semantics(body: &RepositoryWorkspaceBody, bytes: &[u8], adm
     let Repr::Packed(independent_data) = &independent.0 else {
         unreachable!()
     };
-    for (left, right) in data.blocks.iter().zip(independent_data.blocks.iter()) {
-        assert!(!Arc::ptr_eq(&left.bytes, &right.bytes));
+    for (left, right) in data.payloads.iter().zip(independent_data.payloads.iter()) {
+        assert_ne!(left.as_ptr(), right.as_ptr());
     }
     assert!(body.equals_slice(bytes));
     let mut restored = Vec::new();
@@ -208,6 +215,9 @@ fn bounded_workspace(count: work::Snapshot, maximum_raw: usize) {
 fn construction_workspace_preserves_closed_blocks_and_bounds_transient_work() {
     let mut bytes = vec![b'c'; CHUNK];
     bytes.extend(noise(CHUNK));
+    bytes.extend(vec![b'r'; CHUNK]);
+    bytes.extend(noise(CHUNK));
+    bytes.extend(vec![b's'; CHUNK]);
     bytes.extend(vec![b'z'; 37]);
     let witness = work::begin();
     let mut builder = RepositoryWorkspaceBodyBuilder::new(bytes.len()).unwrap();
@@ -223,7 +233,7 @@ fn construction_workspace_preserves_closed_blocks_and_bounds_transient_work() {
     let body = builder.finish().unwrap();
     let count = witness.snapshot();
     drop(witness);
-    required_work(count, 3, bytes.len());
+    required_work(count, 6, bytes.len());
     closed_semantics(&body, &bytes, &admissions);
     let weak = body.downgrade();
     let clone = body.clone();
@@ -280,7 +290,7 @@ fn construction_workspace_refusal_retry_and_empty_paths_preserve_full_work() {
     drop(witness);
     required_work(count, 2, 2 * CHUNK);
     let (_, first_selected) = fresh_selected(&first);
-    assert_eq!(refused, Some(arc_bytes(first_selected.len()).unwrap()));
+    assert_eq!(refused, Some(first_selected.len()));
     closed_semantics(&body, &changed, &admitted);
     assert!(!body.equals_slice(&first));
     let weak = body.downgrade();
@@ -288,6 +298,36 @@ fn construction_workspace_refusal_retry_and_empty_paths_preserve_full_work() {
     assert!(weak.upgrade().is_none());
     // A refused attempt never advances cursor/routing or publishes first bytes.
     bounded_workspace(count, CHUNK);
+}
+
+#[test]
+fn refused_group_close_preserves_prior_blocks_and_never_publishes_refused_bytes() {
+    let mut expected = noise(3 * CHUNK);
+    let mut builder = RepositoryWorkspaceBodyBuilder::new(4 * CHUNK + 3).unwrap();
+    let mut admissions = Vec::new();
+    let mut admit = |size| {
+        admissions.push(size);
+        Ok::<(), u8>(())
+    };
+    for block in expected.chunks(CHUNK) {
+        builder.append(block, &mut admit).unwrap();
+    }
+    let refused = vec![7; CHUNK];
+    assert!(matches!(
+        builder.append(&refused, &mut |_| Err(9)),
+        Err(RepositoryWorkspaceBodyBuildError::Admission(9))
+    ));
+    let accepted = noise(CHUNK);
+    builder.append(&accepted, &mut admit).unwrap();
+    builder.append(b"end", &mut admit).unwrap();
+    expected.extend(accepted);
+    expected.extend(b"end");
+    let body = builder.finish().unwrap();
+    closed_semantics(&body, &expected, &admissions);
+    let mut across = [0; 8];
+    assert!(body.copy_into(4 * CHUNK - 5, &mut across));
+    assert_eq!(across, expected[4 * CHUNK - 5..]);
+    assert!(body.range_eq(4 * CHUNK - 5, &across));
 }
 
 #[test]
