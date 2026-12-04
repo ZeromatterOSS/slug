@@ -103,6 +103,9 @@ A recovered mixed-retry stack shows growth while rebuilding an absolute
 path. Canonical Unix paths now transfer compact input storage. O3 passes
 107 Workspace, 35 Core and five protected native checks. The pinned replay
 again reaches the deadline after 55 Archives, with 7.77 s of mixed retries.
+Pre-sizing resolver joins removes two reallocations in each O3 path case.
+All 305 focused and native checks pass. The pinned replay still stops after
+55 Archives, with 7.91 s of mixed retries.
 Covered path Needs reuse the leading sorted slice and file-read route. Growth
 keeps sorted order and first-row ownership. O3 passes 100 Workspace, 35 Core
 and five protected native checks. The 16-root replay again stops after 55

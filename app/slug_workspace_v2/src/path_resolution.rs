@@ -980,7 +980,21 @@ fn filesystem_root(path: &Path) -> PathBuf {
 }
 
 fn join_normalized(parent: &NormalizedAbsolutePath, basename: &OsStr) -> NormalizedAbsolutePath {
-    NormalizedAbsolutePath::new(parent.as_path().join(basename))
+    let parent = parent.as_path();
+    #[cfg(unix)]
+    let child = {
+        // A resolver basename is one normal component. Size the path before
+        // copying its parent so the compact owner can keep that allocation.
+        let parent = parent.as_os_str();
+        let separator = usize::from(!parent.as_encoded_bytes().ends_with(b"/"));
+        let mut child = PathBuf::with_capacity(parent.len() + separator + basename.len());
+        child.push(parent);
+        child.push(basename);
+        child
+    };
+    #[cfg(not(unix))]
+    let child = parent.join(basename);
+    NormalizedAbsolutePath::new(child)
         .expect("an absolute parent joined with a basename is absolute")
 }
 
