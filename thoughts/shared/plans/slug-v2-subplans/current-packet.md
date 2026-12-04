@@ -60,10 +60,12 @@ membership-filter refusal.
 retain the stopped prefixes and rejected layouts. All 1,863 selected O3 Build
 API, Loading, Analysis and Core checks pass. The fresh release CLI passes
 seven provider cqueries.
-The recursive action oracle stops at the FileWrite contents flag. The O3
-installed qualification image matches all four checksummed Rust `CrateInfo`
-cases on both CLI routes, with one authenticated daemon. The default CLI
-refuses General execution at `local_config_cc`.
+The O3 installed image matches all four checksummed Rust `CrateInfo` cases
+and the same-host Bazel 9.2 `Rustc`, `SymlinkTree` and `RunfilesTree` action
+projections on both Slug CLI routes. Each retained action replay keeps its
+daemon, with byte-identical repeat and restoration within each tool. The
+default CLI refuses General execution at `local_config_cc`. The recursive
+FileWrite oracle reaches the unsupported contents flag.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
