@@ -45,7 +45,7 @@ impl PublishedEdgeRange {
     const INLINE_NODE_BITS: u32 = 15;
     const INLINE_LENGTH_SHIFT: u32 = 28;
     const INLINE_TAG: u32 = 8;
-    const INLINE_MAX: usize = 4;
+    pub(super) const INLINE_MAX: usize = 4;
     const INLINE_NODE_MASK: u64 = (1 << Self::INLINE_NODE_BITS) - 1;
 
     /// Four local destinations fit in the existing range descriptor. Longer,

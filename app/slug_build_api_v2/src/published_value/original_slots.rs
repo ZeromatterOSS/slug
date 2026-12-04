@@ -75,6 +75,7 @@ impl PublishedValueArenaBuilder {
     pub(super) fn finish_original_slots(
         &mut self,
         root_count: usize,
+        mut place: impl FnMut(usize) -> Result<(), PublishedValueError>,
     ) -> Result<OriginalSlots, PublishedValueError> {
         let dense_bytes = self.slots.len() * size_of::<Option<PublishedRootSlot>>();
         let max_spans = dense_bytes.saturating_sub(1) / size_of::<SlotSpan>();
@@ -93,6 +94,7 @@ impl PublishedValueArenaBuilder {
             {
                 return Err(PublishedValueError::Invalid("missing original slot"));
             }
+            place(index)?;
             if let Some(packed) = &mut spans
                 && let Some(completed) = SlotSpan::push(&mut current, index as u32, slot)
                 && !self.append_slot_span(packed, completed, max_spans)?

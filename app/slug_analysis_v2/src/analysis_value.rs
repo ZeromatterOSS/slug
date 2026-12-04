@@ -763,6 +763,7 @@ pub(crate) struct AnalysisValueMaterializer<'a> {
     budget: Option<&'a ExecutionBudget>,
     depth: usize,
     originals: published::original_roots::OriginalReplay,
+    capture_origins: Option<published::CaptureOrigins>,
     // Owning keys are phase scratch: aliases survive all roots handled by this
     // materializer, and temporary native allocations cannot cause pointer ABA.
     containers: SmallMap<slug_build_api_v2::analysis_value::AnalysisContainerIdentity, FrozenValue>,
@@ -786,6 +787,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             budget,
             depth: 0,
             originals: published::original_roots::OriginalReplay::default(),
+            capture_origins: None,
             containers: SmallMap::new(),
             cc_variables: SmallMap::new(),
             depsets: SmallMap::new(),
@@ -794,12 +796,24 @@ impl<'a> AnalysisValueMaterializer<'a> {
         }
     }
 
+    pub(crate) fn track_capture_origins(&mut self) {
+        self.capture_origins = Some(published::CaptureOrigins::default());
+    }
+
+    pub(crate) fn into_capture_origins(self) -> published::CaptureOrigins {
+        self.capture_origins.unwrap_or_default()
+    }
+
     fn project_original(
         &mut self,
         original: &slug_build_api_v2::PublishedValueRef,
     ) -> starlark::Result<FrozenValue> {
         use published::original_roots::ReplayError;
         let budget = self.budget;
+        let replay_error = |error| match error {
+            ReplayError::Limit(limit) => limit.into(),
+            ReplayError::Invalid(message) => projection_error(message),
+        };
         if let Some(budget) = budget {
             budget.charge(1, 0)?;
         }
@@ -811,17 +825,32 @@ impl<'a> AnalysisValueMaterializer<'a> {
                 }
                 Ok(())
             })
-            .map_err(|error| match error {
-                ReplayError::Limit(limit) => limit.into(),
-                ReplayError::Invalid(message) => projection_error(message),
-            })?;
+            .map_err(replay_error)?;
         let value = match budget {
             Some(budget) => root.owned_value_budgeted(self.heap, budget)?,
             None => root.owned_value(self.heap),
         };
-        Ok(value
+        let value = value
             .unpack_frozen()
-            .expect("an owned publication root is frozen"))
+            .expect("an owned publication root is frozen");
+        if let Some(origins) = &mut self.capture_origins {
+            let mut charge = |work, bytes| {
+                if let Some(budget) = budget {
+                    budget.charge(work, bytes)?;
+                }
+                Ok(())
+            };
+            origins
+                .remember_file_targets(original.arena(), &mut self.originals, &mut charge)
+                .map_err(replay_error)?;
+            origins
+                .remember(value, original, |work, bytes| {
+                    self.originals
+                        .reserve_scratch(bytes, || charge(work, bytes))
+                })
+                .map_err(replay_error)?;
+        }
+        Ok(value)
     }
 
     fn project_string(&self, text: &str) -> starlark::Result<FrozenStringValue> {

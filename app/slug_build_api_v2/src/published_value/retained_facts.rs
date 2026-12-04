@@ -14,6 +14,7 @@ pub(super) use checked_backing::checked_local_visits;
 pub(super) use checked_backing::prepare_checked_draft;
 pub(super) use row_summary::DraftRows;
 pub(super) use row_summary::InspectedRow;
+pub(super) use row_summary::RowFacts;
 
 /// Successful canonical local contributions, not a physical allocation partition.
 #[derive(Clone, Copy, Debug)]

@@ -16,6 +16,7 @@ const RECENT_NAME_TABLES: usize = 16;
 pub(super) struct LocalNameTables {
     entries: SmallMap<NameTable, ()>,
     recent: [Option<NameTable>; RECENT_NAME_TABLES],
+    relocated: Option<Box<fxhash::FxHashSet<usize>>>,
     pub(super) repeated_records: usize,
     pub(super) rows: Vec<PublishedNodeId>,
 }
@@ -23,7 +24,7 @@ pub(super) struct LocalNameTables {
 pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
     let names = match row {
         PublishedNode::Struct { names, .. } => names,
-        PublishedNode::Provider(provider) if !provider.has_fixed_names() => &provider.names,
+        PublishedNode::Provider(provider) if !provider.has_fixed_names() => &provider.names.backing,
         PublishedNode::Function(function) => &function.capture_names,
         PublishedNode::ProviderConstructor(constructor) => match &constructor.schema {
             PublishedProviderSchema::List(names)
@@ -45,7 +46,9 @@ impl PublishedValueArenaBuilder {
     ) -> Result<(), PublishedValueError> {
         let names = match row {
             PublishedNode::Struct { names, .. } => names,
-            PublishedNode::Provider(provider) if !provider.has_fixed_names() => &mut provider.names,
+            PublishedNode::Provider(provider) if !provider.has_fixed_names() => {
+                &mut provider.names.backing
+            }
             PublishedNode::Function(function) => &mut function.capture_names,
             PublishedNode::ProviderConstructor(constructor) => match &mut constructor.schema {
                 PublishedProviderSchema::List(names)
@@ -62,17 +65,61 @@ impl PublishedValueArenaBuilder {
         let result = self.intern_name_table(&mut entries, names, name_bytes);
         self.name_tables.entries = entries;
         if result? {
-            let rows = &self.name_tables.rows;
-            let capacity = rows.capacity();
-            if rows.len() == capacity {
-                let next = (capacity * 2).max(2);
-                let cell = size_of::<PublishedNodeId>();
-                self.producer_scratch()
-                    .charge_parts((next - capacity) * cell, capacity * cell)?;
-                self.name_tables.rows.reserve_exact(next - capacity);
-            }
-            self.name_tables.rows.push(id);
+            self.record_name_row(id)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn record_relocated_row_names(
+        &mut self,
+        id: PublishedNodeId,
+        row: &PublishedNode,
+        name_bytes: usize,
+    ) -> Result<(), PublishedValueError> {
+        let Some((address, facts)) = name_backing(row) else {
+            return Ok(());
+        };
+        // The consuming rewriter leaves ordered name tables untouched. Each
+        // address is guarded by an exact row in the relocated storage.
+        self.charge_visit()?;
+        if self.name_tables.relocated.is_none() {
+            self.producer_scratch()
+                .charge_bytes(size_of::<fxhash::FxHashSet<usize>>())?;
+            self.name_tables.relocated = Some(Box::default());
+        }
+        let set = self.name_tables.relocated.as_ref().unwrap();
+        let inserted = if set.len() == set.capacity() && set.contains(&address) {
+            false
+        } else {
+            if set.len() == set.capacity() {
+                let buckets = ((set.len() + 1) * 4).next_power_of_two().max(4);
+                self.charge_visit()?;
+                self.producer_scratch()
+                    .charge_bytes(buckets * (size_of::<usize>() + 1))?;
+                self.name_tables.relocated.as_mut().unwrap().reserve(1);
+            }
+            self.name_tables.relocated.as_mut().unwrap().insert(address)
+        };
+        if inserted {
+            self.record_name_row(id)
+        } else {
+            self.name_tables.repeated_records += facts;
+            self.producer_scratch_bytes += name_bytes;
+            Ok(())
+        }
+    }
+
+    fn record_name_row(&mut self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
+        let rows = &self.name_tables.rows;
+        let capacity = rows.capacity();
+        if rows.len() == capacity {
+            let next = (capacity * 2).max(2);
+            let cell = size_of::<PublishedNodeId>();
+            self.producer_scratch()
+                .charge_parts((next - capacity) * cell, capacity * cell)?;
+            self.name_tables.rows.reserve_exact(next - capacity);
+        }
+        self.name_tables.rows.push(id);
         Ok(())
     }
 

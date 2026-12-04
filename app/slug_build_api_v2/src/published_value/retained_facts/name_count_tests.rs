@@ -43,7 +43,7 @@ fn row(kind: usize, count: usize) -> PublishedNode {
         3 => PublishedNode::Provider(PublishedProvider {
             identity: crate::ProviderIdentity::builtin("ToolchainInfo").into(),
             has_schema: false,
-            names,
+            names: names.into(),
             values: range,
             files_to_run: None,
         }),

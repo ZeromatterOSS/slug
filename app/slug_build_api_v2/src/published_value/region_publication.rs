@@ -1,0 +1,752 @@
+//! Own a regional draft through exact certification and original binding.
+use std::mem::size_of;
+
+use super::region_body_accounting::RegionBody;
+use super::region_body_accounting::RegionBodyPayments;
+use super::regions::edges::RebasedRegion;
+use super::regions::edges::RegionImport;
+use super::regions::edges::RegionSources;
+use super::row_backing_accounting::RegionRowBackingIndex;
+use super::source_preparation::RelocatedSources;
+use super::*;
+
+pub struct RegionRootSlots {
+    pub slots: Vec<(PublishedNodeId, PublishedRootSlot)>,
+    pub root_count: usize,
+    pub retained_root_records: usize,
+}
+
+pub struct EmittedPublishedValueRegions {
+    layout: PublishedValueRegions,
+    regions: Box<[RebasedRegion]>,
+    prior: Vec<PublishedValueArena>,
+    owners: Vec<FunctionEvaluationOwner>,
+    sources: RelocatedSources,
+    body_payments: Option<Box<RegionBodyPayments>>,
+    work_left: usize,
+    bytes_left: usize,
+}
+
+pub struct BoundPublishedValueRegions {
+    layout: PublishedValueRegions,
+    arenas: Box<[PublishedValueArena]>,
+}
+
+struct RegionBinding {
+    arena: PublishedValueArena,
+    row_index: Option<Arc<RegionRowBackingIndex>>,
+}
+
+struct GroupedImportSeed {
+    regions: u64,
+    masks: Vec<u64>,
+    shape: PublicationShape,
+    index: Arc<RegionRowBackingIndex>,
+}
+
+impl GroupedImportSeed {
+    fn covers(&self, root: PublishedImportId) -> bool {
+        self.masks
+            .get(root.index())
+            .is_some_and(|mask| *mask == self.regions)
+    }
+}
+
+impl PublishedValueArenaBuilder {
+    /// Consume the checked draft without constructing an aggregate arena.
+    pub fn emit_regions_for_originals(
+        mut self,
+        root_count: usize,
+        groups: &[&[PublishedNodeId]],
+    ) -> Result<EmittedPublishedValueRegions, PublishedValueError> {
+        self.admit_seal()?;
+        if root_count > NODE_LIMIT {
+            return Err(PublishedValueError::Invalid("regional original count"));
+        }
+        let depth = projection::ProjectionLayout::new(self.rows.len(), self.containment_references);
+        self.producer_scratch()
+            .charge_bytes(depth.scratch_bytes()?)?;
+        let mut request = regions::RegionRequest {
+            groups,
+            isolate_file_targets: true,
+            charge: &mut |_, _| Ok(()),
+            result: None,
+        };
+        let (_, mut placement) = self.plan_region_placement(depth, &mut request)?;
+        self.finish_original_slots(root_count, |index| placement.assign(index))?;
+        let (layout, offsets) = placement.finish()?;
+        for _ in 0..self.owner_roots.len() {
+            self.charge_visit()?;
+        }
+        self.owner_roots
+            .retain(|owner| self.owner_seen[&owner.storage_identity()].explicit_root);
+        let body_payments = self.take_region_body_payments()?;
+        let mut work_left = NODE_LIMIT - self.charged_visits();
+        let mut bytes_left = BYTE_LIMIT - self.bytes;
+        let sources = self.take_relocated_sources();
+        let source = RegionSources {
+            edges: &self.edges,
+            depset_inputs: &self.depset_inputs,
+            import_count: self.imports.len(),
+        };
+        let regions = regions::edges::emit(
+            &layout,
+            self.rows,
+            offsets,
+            source,
+            |work, bytes| debit(&mut work_left, &mut bytes_left, work, bytes),
+            |_, _| Ok(()),
+        )?;
+        Ok(EmittedPublishedValueRegions {
+            layout,
+            regions,
+            prior: self.imports,
+            // An explicit owner can apply without a descriptor row. Function
+            // rows admit their own owners as each region is certified.
+            owners: self.owner_roots,
+            sources,
+            body_payments: Some(body_payments),
+            work_left,
+            bytes_left,
+        })
+    }
+
+    fn install_rebased_depset(
+        &mut self,
+        id: PublishedNodeId,
+        depset: PublishedDepset,
+    ) -> Result<(), PublishedValueError> {
+        self.check_uninitialized_row(id)?;
+        if depset.depth > crate::depset::MAX_DEPTH {
+            return Err(PublishedValueError::Limit("depset depth"));
+        }
+        let inputs = depset.successors.resolve(&self.depset_inputs)?;
+        let len = inputs.len();
+        for input in inputs.iter() {
+            self.check_edge(input.edge())?;
+        }
+        self.check_inline_edge_capacity(len)?;
+        let row = PublishedNode::Depset(depset);
+        self.record_row_facts(id, retained_facts::InspectedRow::inspect(&row).into_facts())?;
+        self.inline_edges += len;
+        self.containment_references += len;
+        self.rows[id.index()] = Some(row);
+        Ok(())
+    }
+}
+
+impl EmittedPublishedValueRegions {
+    pub fn layout(&self) -> &PublishedValueRegions {
+        &self.layout
+    }
+
+    pub fn charge_originals(
+        &mut self,
+        work: usize,
+        bytes: usize,
+    ) -> Result<(), PublishedValueError> {
+        debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
+    }
+
+    pub fn bind(
+        mut self,
+        roots: Box<[RegionRootSlots]>,
+        mut binding: impl FnMut(
+            usize,
+            Arc<[PublishedValueArena]>,
+        )
+            -> Result<Arc<dyn PublishedOriginalBinding>, PublishedValueError>,
+    ) -> Result<BoundPublishedValueRegions, PublishedValueError> {
+        let count = self.regions.len();
+        if roots.len() != count {
+            return Err(PublishedValueError::Invalid(
+                "regional original layout count",
+            ));
+        }
+        self.charge_originals(
+            3 * count + 2 * (u64::BITS as usize + 1),
+            count
+                * (size_of::<u16>()
+                    + size_of::<Option<(RebasedRegion, RegionRootSlots)>>()
+                    + size_of::<Option<RegionBinding>>()
+                    + size_of::<PublishedValueArena>()),
+        )?;
+        let order = dependency_order(&self.layout, count);
+        let grouped_seed = self.prepare_grouped_import_seed()?;
+        let prior_seed = if grouped_seed.is_none() {
+            self.prepare_prior_import_seed()?
+        } else {
+            None
+        };
+        let mut body_payments = self
+            .body_payments
+            .take()
+            .expect("regional draft owns payments");
+        let mut pending: Vec<_> = IntoIterator::into_iter(self.regions)
+            .zip(IntoIterator::into_iter(roots))
+            .map(Some)
+            .collect();
+        let mut bound: Vec<Option<RegionBinding>> = (0..count).map(|_| None).collect();
+        for (position, index) in order.into_iter().enumerate() {
+            let index = usize::from(index);
+            let (region, roots) = pending[index].take().expect("each region appears once");
+            let work_debt = NODE_LIMIT - self.work_left;
+            let byte_debt = BYTE_LIMIT - self.bytes_left;
+            let mut child = PublishedValueArenaBuilder {
+                visits: work_debt,
+                bytes: byte_debt,
+                producer_scratch_bytes: byte_debt,
+                region_body_payments: Some(body_payments),
+                regional_compaction_share: count - position,
+                // Only a later region importing this arena can borrow its proof.
+                keep_region_row_backing_index: region.has_regional_users,
+                ..PublishedValueArenaBuilder::default()
+            };
+            child.track_regional_row_overlaps();
+            let group = grouped_seed
+                .as_ref()
+                .filter(|seed| seed.regions & (1 << index) != 0);
+            let mut first_index = None;
+            for import in &*region.imports {
+                let (arena, row_index) = match *import {
+                    RegionImport::Prior(id) => self.prior.get(id.index()).map(|arena| {
+                        let index = prior_seed
+                            .as_ref()
+                            .filter(|(seed, _)| *seed == id)
+                            .map(|(_, index)| index);
+                        (arena, index)
+                    }),
+                    RegionImport::Region(id) => bound[usize::from(id)]
+                        .as_ref()
+                        .map(|region| (&region.arena, region.row_index.as_ref())),
+                }
+                .ok_or(PublishedValueError::Invalid("regional import order"))?;
+                let position = child.imports.len();
+                if let Some(row_index) = row_index
+                    && first_index.is_none_or(|(_, _, size)| row_index.coverage() > size)
+                {
+                    first_index = Some((position, row_index, row_index.coverage()));
+                }
+                if child.register_import(arena)?.index() != position {
+                    return Err(PublishedValueError::Invalid("duplicate regional import"));
+                }
+            }
+            // Reference coordinates require the original import order. The
+            // closure walk can seed its index from the largest checked import.
+            let first = if let Some(group) = group {
+                child.audit_grouped_regional_import(&group.index, group.shape)?;
+                None
+            } else if let Some((position, row_index, _)) = first_index {
+                let arena = child.imports[position].clone();
+                child.audit_first_regional_import(&arena, row_index)?;
+                Some(position)
+            } else {
+                None
+            };
+            for (position, import) in region.imports.iter().enumerate() {
+                let covered = group.is_some_and(
+                    |seed| matches!(import, RegionImport::Prior(id) if seed.covers(*id)),
+                );
+                if !covered && Some(position) != first {
+                    let arena = child.imports[position].clone();
+                    child.audit_prepaid_arena_closure(&arena)?;
+                }
+            }
+            for owner in &self.owners {
+                child.audit_owner_shape(owner)?;
+            }
+            child.adopt_rebased_edges(region.edges, region.edge_ordinals, region.depset_inputs)?;
+            child.adopt_rebased_rows(region.rows)?;
+            for (row, slot) in roots.slots {
+                child.set_original_slot(row, slot)?;
+            }
+            child.certify_rebased_rows(&self.sources)?;
+            let mut prepared =
+                child.prepare_for_originals(roots.root_count, roots.retained_root_records)?;
+            let (work, bytes) = prepared.preparation_cost;
+            self.work_left = NODE_LIMIT - work;
+            self.bytes_left = BYTE_LIMIT - bytes;
+            let originals = binding(index, prepared.imported_arenas())?;
+            let row_index = prepared.region_row_backing_index.clone();
+            body_payments = prepared
+                .region_body_payments
+                .take()
+                .expect("regional certificate owns payments");
+            let arena = prepared.bind(originals)?;
+            body_payments.record(RegionBody::Arena(&arena), |work, bytes| {
+                debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
+            })?;
+            bound[index] = Some(RegionBinding { arena, row_index });
+        }
+        Ok(BoundPublishedValueRegions {
+            layout: self.layout,
+            arenas: bound
+                .into_iter()
+                .map(|region| region.expect("every region was bound").arena)
+                .collect(),
+        })
+    }
+
+    fn prepare_grouped_import_seed(
+        &mut self,
+    ) -> Result<Option<GroupedImportSeed>, PublishedValueError> {
+        if self.prior.len() < 2 || !(2..=u64::BITS as usize).contains(&self.regions.len()) {
+            return Ok(None);
+        }
+        let edges = self
+            .regions
+            .iter()
+            .map(|region| region.imports.len())
+            .sum::<usize>();
+        let roots = self.prior.len();
+        let work = 2 * self.regions.len() + 4 * roots + edges;
+        let bytes = roots * size_of::<u64>() + 4 * roots * (size_of::<(u64, (usize, usize))>() + 1);
+        if work > self.work_left || bytes > self.bytes_left {
+            return Ok(None);
+        }
+        self.charge_originals(work, bytes)?;
+        let mut masks = vec![0u64; roots];
+        for (index, region) in self.regions.iter().enumerate() {
+            for import in &*region.imports {
+                if let RegionImport::Prior(id) = import {
+                    masks[id.index()] |= 1 << index;
+                }
+            }
+        }
+        let mut groups = fxhash::FxHashMap::<u64, (usize, usize)>::default();
+        for (&mask, arena) in masks.iter().zip(&self.prior) {
+            if mask.count_ones() < 2 {
+                continue;
+            }
+            let (length, records) = groups.entry(mask).or_default();
+            *length += 1;
+            *records += arena.0.row_backings.len()
+                + arena.0.name_rows.len()
+                + arena.imports().len()
+                + arena.owners().len();
+        }
+        let exact = groups
+            .iter()
+            .filter(|(_, (count, records))| *count > 1 && *records > work)
+            .map(|(&mask, &(_, records))| (records * (mask.count_ones() as usize - 1), mask))
+            .max();
+        let Some((_, regions)) = exact else {
+            return Ok(None);
+        };
+        let byte_debt = BYTE_LIMIT - self.bytes_left;
+        let mut proof = PublishedValueArenaBuilder {
+            visits: NODE_LIMIT - self.work_left,
+            bytes: byte_debt,
+            producer_scratch_bytes: byte_debt,
+            region_body_payments: self.body_payments.take(),
+            keep_region_row_backing_index: true,
+            ..PublishedValueArenaBuilder::default()
+        };
+        proof.track_regional_row_overlaps();
+        for (index, &mask) in masks.iter().enumerate() {
+            if mask == regions {
+                proof.audit_prepaid_arena_closure(&self.prior[index])?;
+            }
+        }
+        let complete = proof.complete_shape()?;
+        let shape = PublicationShape {
+            bytes: proof.import_bytes + proof.owner_payload.bytes + proof.shared_payload.bytes,
+            visits: retained_fact_refusal::checked_cached_total(
+                proof.cached_import_visits(),
+                proof.cached_owner_visits(),
+                Some(proof.certified_shared_visits),
+            )
+            .ok_or(PublishedValueError::Invalid("regional import group facts"))?,
+            ..complete
+        };
+        let index = proof.take_region_row_backing_index(&Default::default())?;
+        let index = index.and_then(|mut index| {
+            proof.bind_region_closure_index(&mut index);
+            index.closure.is_some().then_some(index)
+        });
+        self.work_left = NODE_LIMIT - proof.charged_visits();
+        self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
+        self.body_payments = proof.region_body_payments.take();
+        Ok(index.map(|index| GroupedImportSeed {
+            regions,
+            masks,
+            shape,
+            index,
+        }))
+    }
+
+    fn prepare_prior_import_seed(
+        &mut self,
+    ) -> Result<Option<(PublishedImportId, Arc<RegionRowBackingIndex>)>, PublishedValueError> {
+        if self.prior.is_empty() || self.regions.len() < 2 {
+            return Ok(None);
+        }
+        let entries = self
+            .regions
+            .iter()
+            .map(|region| region.imports.len())
+            .sum::<usize>();
+        let planning_work = 2 * self.regions.len() + self.prior.len() + entries;
+        let planning_bytes = self.prior.len() * size_of::<bool>();
+        if planning_work > self.work_left || planning_bytes > self.bytes_left {
+            return Ok(None);
+        }
+        debit(
+            &mut self.work_left,
+            &mut self.bytes_left,
+            planning_work,
+            planning_bytes,
+        )?;
+        let mut seen = vec![false; self.prior.len()];
+        let mut best = None;
+        for region in &*self.regions {
+            for &import in &*region.imports {
+                let RegionImport::Prior(id) = import else {
+                    continue;
+                };
+                let encountered = seen
+                    .get_mut(id.index())
+                    .ok_or(PublishedValueError::Invalid("regional prior import"))?;
+                if !std::mem::replace(encountered, true) {
+                    continue;
+                }
+                let arena = &self.prior[id.index()];
+                let direct_work = arena.0.row_backings.len()
+                    + arena.0.name_rows.len()
+                    + arena.imports().len()
+                    + arena.owners().len();
+                if direct_work > planning_work
+                    && best.is_none_or(|(_, facts)| arena.shape().visits > facts)
+                {
+                    best = Some((id, arena.shape().visits));
+                }
+            }
+        }
+        let Some((id, _)) = best else {
+            return Ok(None);
+        };
+        let arena = &self.prior[id.index()];
+        let byte_debt = BYTE_LIMIT - self.bytes_left;
+        let mut proof = PublishedValueArenaBuilder {
+            visits: NODE_LIMIT - self.work_left,
+            bytes: byte_debt,
+            producer_scratch_bytes: byte_debt,
+            region_body_payments: self.body_payments.take(),
+            keep_region_row_backing_index: true,
+            ..PublishedValueArenaBuilder::default()
+        };
+        proof.track_regional_row_overlaps();
+        proof.audit_prepaid_arena_closure(arena)?;
+        let index = proof.take_region_row_backing_index(&Default::default())?;
+        let index = index.and_then(|mut index| {
+            proof.bind_region_closure_index(&mut index);
+            index.closure.is_some().then_some((id, index))
+        });
+        self.work_left = NODE_LIMIT - proof.charged_visits();
+        self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
+        self.body_payments = proof.region_body_payments.take();
+        Ok(index)
+    }
+}
+
+impl PublishedValueArenaBuilder {
+    fn adopt_rebased_edges(
+        &mut self,
+        edges: Vec<PublishedEdge>,
+        edge_ordinals: EdgeOrdinals,
+        depset_inputs: Vec<u64>,
+    ) -> Result<(), PublishedValueError> {
+        // Emission charged both buffers. Ordinary edges eventually lose their
+        // spare capacity, while the arena keeps the depset buffer as a Vec.
+        self.retain_relocated_bytes(
+            edges.len() * size_of::<PublishedEdge>() + depset_inputs.capacity() * size_of::<u64>(),
+        )?;
+        self.edges = edges;
+        self.backing_ordinals = edge_ordinals;
+        self.pack_edge_backing = true;
+        self.relocated_edge_backing = true;
+        self.depset_bit_len = depset_inputs.len() * u64::BITS as usize;
+        self.depset_inputs = depset_inputs;
+        Ok(())
+    }
+
+    pub(super) fn retain_relocated_bytes(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), PublishedValueError> {
+        self.producer_scratch_bytes = self
+            .producer_scratch_bytes
+            .checked_sub(bytes)
+            .ok_or(PublishedValueError::Invalid("relocated backing bytes"))?;
+        Ok(())
+    }
+
+    fn adopt_rebased_rows(
+        &mut self,
+        rows: Vec<Option<PublishedNode>>,
+    ) -> Result<(), PublishedValueError> {
+        let count = rows.len();
+        if count + self.imported_nodes + self.owner_nodes > NODE_LIMIT {
+            return Err(PublishedValueError::Limit("nodes"));
+        }
+        self.charge_bytes(
+            count
+                * (size_of::<Option<PublishedRootSlot>>()
+                    + crate::analysis_value::published_projection_forecast()),
+        )?;
+        // Emission paid for the relocated array. That allocation now belongs
+        // to the destination, so its certificate includes the array's bytes.
+        self.retain_relocated_bytes(count * size_of::<Option<PublishedNode>>())?;
+        self.slots.resize(count, None);
+        self.rows = rows;
+        Ok(())
+    }
+
+    fn certify_rebased_rows(
+        &mut self,
+        sources: &RelocatedSources,
+    ) -> Result<(), PublishedValueError> {
+        // All the other relocated rows stay in place during each check.
+        // File and target views can resolve backings reserved after their row.
+        for index in 0..self.rows.len() {
+            let id = PublishedNodeId(index as u32);
+            let row = self.rows[index]
+                .take()
+                .ok_or(PublishedValueError::Invalid("missing rebased row"))?;
+            match row {
+                PublishedNode::Depset(depset) => self.install_rebased_depset(id, depset)?,
+                row => self.install_node(id, row, Some(sources))?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BoundPublishedValueRegions {
+    pub fn value(
+        &self,
+        original: PublishedNodeId,
+    ) -> Result<PublishedValueRef, PublishedValueError> {
+        let (region, local) = self
+            .layout
+            .location(original)
+            .ok_or(PublishedValueError::Invalid("regional original node"))?;
+        self.arenas[region].value(local)
+    }
+}
+
+pub(super) fn debit(
+    work_left: &mut usize,
+    bytes_left: &mut usize,
+    work: usize,
+    bytes: usize,
+) -> Result<(), PublishedValueError> {
+    let work = work_left
+        .checked_sub(work)
+        .ok_or(PublishedValueError::Limit("region publication visits"))?;
+    let bytes = bytes_left
+        .checked_sub(bytes)
+        .ok_or(PublishedValueError::Limit("region publication bytes"))?;
+    *work_left = work;
+    *bytes_left = bytes;
+    Ok(())
+}
+
+fn dependency_order(layout: &PublishedValueRegions, count: usize) -> Vec<u16> {
+    let mut sizes = [0; u64::BITS as usize + 1];
+    for (mask, _) in layout.regions() {
+        sizes[mask.count_ones() as usize] += 1;
+    }
+    let mut next = 0;
+    for size in sizes.iter_mut().rev() {
+        let end = next + *size;
+        *size = next;
+        next = end;
+    }
+    let mut order = vec![0; count];
+    // The checked edge rewrite only allows a cross-region dependency on a
+    // strict superset of users, so those destinations always appear first.
+    for (index, (mask, _)) in layout.regions().enumerate() {
+        let offset = &mut sizes[mask.count_ones() as usize];
+        order[*offset] = index as u16;
+        *offset += 1;
+    }
+    order
+}
+
+#[cfg(test)]
+#[test]
+fn moving_emitted_edge_buffers_reuses_their_admission() {
+    let mut edges = Vec::with_capacity(8);
+    edges.push(PublishedEdge::Local(PublishedNodeId(0)));
+    let depset_inputs = Vec::<u64>::with_capacity(4);
+    let admitted =
+        edges.capacity() * size_of::<PublishedEdge>() + depset_inputs.capacity() * size_of::<u64>();
+    let expected_scratch = (edges.capacity() - edges.len()) * size_of::<PublishedEdge>();
+    let mut child = PublishedValueArenaBuilder::new();
+    child.producer_scratch().charge_bytes(admitted).unwrap();
+    child
+        .adopt_rebased_edges(edges, EdgeOrdinals::default(), depset_inputs)
+        .unwrap();
+    assert_eq!(child.charged_bytes(), admitted);
+    assert_eq!(child.producer_scratch_bytes, expected_scratch);
+}
+
+#[cfg(test)]
+fn source_rows(prefix: &str, count: usize) -> PublishedValueArena {
+    use slug_identity_v2::CanonicalLabel;
+
+    use super::import_accounting::tests::finish;
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    for index in 0..count {
+        let node = builder.reserve().unwrap();
+        let file = CanonicalLabel::parse(&format!("@@//pkg:{prefix}{index}")).unwrap();
+        let value = crate::AnalysisValue::artifact(crate::AnalysisArtifact::Source(file));
+        builder.set_source_artifact(node, &value).unwrap();
+        builder
+            .set_original_slot(node, PublishedRootSlot::new(index).unwrap())
+            .unwrap();
+    }
+    finish(builder).unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn grouped_import_seed_reuses_only_the_common_roots() {
+    let arenas = ["first", "second", "separate"].map(|prefix| source_rows(prefix, 40));
+    let mut draft = PublishedValueArenaBuilder::new();
+    draft.track_retention_regions().unwrap();
+    let ids = arenas
+        .each_ref()
+        .map(|arena| draft.import(arena.clone()).unwrap());
+    let groups = [&ids[..], &ids[..2]].map(|imports| {
+        let edges = imports
+            .iter()
+            .map(|&arena| PublishedEdge::Imported {
+                arena,
+                node: PublishedNodeId(0),
+            })
+            .collect::<Vec<_>>();
+        let node = draft.reserve().unwrap();
+        let edges = draft.append_edges(&edges).unwrap();
+        draft.set_node(node, PublishedNode::List(edges)).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+        [node]
+    });
+    let roots = groups.each_ref().map(|group| group.as_slice());
+    let mut emitted = draft
+        .emit_regions_for_originals(groups.len(), &roots)
+        .unwrap();
+    let seed = emitted.prepare_grouped_import_seed().unwrap().unwrap();
+    let shared = |group: &[PublishedNodeId]| 1 << emitted.layout().location(group[0]).unwrap().0;
+    assert_eq!(seed.regions, shared(roots[0]) | shared(roots[1]));
+    assert!(seed.covers(ids[0]));
+    assert!(seed.covers(ids[1]));
+    assert!(!seed.covers(ids[2]));
+
+    let freeze = |seeded| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.track_regional_row_overlaps();
+        if seeded {
+            builder
+                .producer_scratch()
+                .charge_bytes(seed.shape.bytes)
+                .unwrap();
+            for arena in &arenas[..2] {
+                builder.register_import(arena).unwrap();
+            }
+            builder
+                .audit_grouped_regional_import(&seed.index, seed.shape)
+                .unwrap();
+            builder.import(arenas[2].clone()).unwrap();
+        } else {
+            for arena in &arenas {
+                builder.import(arena.clone()).unwrap();
+            }
+        }
+        builder.prepare_for_originals(0, 0).unwrap()
+    };
+    let seeded = freeze(true);
+    let regular = freeze(false);
+    let dimensions =
+        |shape: PublicationShape| (shape.nodes, shape.edges, shape.visits, shape.depth);
+    assert_eq!(
+        dimensions(seeded.storage.shape),
+        dimensions(regular.storage.shape)
+    );
+    assert!(seeded.preparation_cost.0 < regular.preparation_cost.0);
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_prior_import_seeds_the_exact_regional_closure() {
+    use slug_identity_v2::CanonicalLabel;
+
+    use super::import_accounting::tests::finish;
+
+    let mut prior = PublishedValueArenaBuilder::new();
+    let mut artifacts = Vec::new();
+    for index in 0..32 {
+        let value = crate::AnalysisValue::artifact(crate::AnalysisArtifact::Source(
+            CanonicalLabel::parse(&format!("@@//pkg:file{index}")).unwrap(),
+        ));
+        let node = prior.reserve().unwrap();
+        prior.set_source_artifact(node, &value).unwrap();
+        prior
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+        artifacts.push(value);
+    }
+    let prior = finish(prior).unwrap();
+    let mut input = PublishedValueArenaBuilder::new();
+    input.track_retention_regions().unwrap();
+    let import = input.import(prior.clone()).unwrap();
+    let roots = [0, 1].map(|index| {
+        let view = input
+            .append_edges(&[PublishedEdge::Imported {
+                arena: import,
+                node: PublishedNodeId(index),
+            }])
+            .unwrap();
+        let root = input.reserve().unwrap();
+        input.set_node(root, PublishedNode::List(view)).unwrap();
+        input
+            .set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap())
+            .unwrap();
+        root
+    });
+    let groups = roots.each_ref().map(std::slice::from_ref);
+    let mut draft = input
+        .emit_regions_for_originals(roots.len(), &groups)
+        .unwrap();
+    let (id, index) = draft.prepare_prior_import_seed().unwrap().unwrap();
+    assert_eq!(id, import);
+
+    let prepare = |seed: bool| {
+        let mut region = PublishedValueArenaBuilder::new();
+        region.track_regional_row_overlaps();
+        region.register_import(&prior).unwrap();
+        if seed {
+            region.audit_first_regional_import(&prior, &index).unwrap();
+        } else {
+            region.audit_arena_closure(&prior, 0).unwrap();
+        }
+        // A local source row must still match its inherited body proof.
+        let local = region.reserve().unwrap();
+        region.set_source_artifact(local, &artifacts[0]).unwrap();
+        region
+            .set_original_slot(local, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        region.prepare_for_originals(1, 1).unwrap()
+    };
+    let naive = prepare(false);
+    let seeded = prepare(true);
+    assert_eq!(seeded.storage.shape.visits, naive.storage.shape.visits);
+    assert_eq!(seeded.storage.shape.nodes, naive.storage.shape.nodes);
+    assert_eq!(seeded.storage.shape.depth, naive.storage.shape.depth);
+    assert_eq!(seeded.imported_arenas()[0].identity(), prior.identity());
+    assert!(seeded.preparation_cost.0 < naive.preparation_cost.0);
+}

@@ -63,12 +63,12 @@ async fn mutable_set_capture_keeps_final_membership_aliases_and_original_after_g
         module.owned_extra_value().unwrap(),
     )
     .unwrap();
-    let row = frozen.graph.value(set).unwrap();
+    let row = frozen.published(set).unwrap();
     assert_eq!(row.value_type(), slug_build_api_v2::AnalysisValueType::Set);
     let PublishedNode::Set(range) = row.node() else {
         panic!("set descriptor")
     };
-    assert_eq!(frozen.graph.edges(*range).unwrap().len(), 2);
+    assert_eq!(frozen.aggregate().edges(*range).unwrap().len(), 2);
     drop(row);
     assert!(
         frozen

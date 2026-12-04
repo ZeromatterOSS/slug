@@ -5,8 +5,7 @@ use super::*;
 pub(super) struct ProjectionBudget {
     used: usize,
     temporary: usize,
-    arena_map_credit: usize,
-    arenas: UnorderedMap<PublishedArenaIdentity, ()>,
+    storage: PublishedProjectionStorage,
     failed: bool,
 }
 impl ProjectionBudget {
@@ -44,30 +43,16 @@ impl ProjectionBudget {
     }
     pub(super) fn admit_arena(&mut self, arena: &PublishedValueArena) -> Result<(), String> {
         self.admission(|budget| {
-            let identity = arena.identity(); // cheap guard; no payload clone/allocation
-            if budget.arenas.contains_key(&identity) {
-                return Ok(());
-            }
-            let count = budget
-                .arenas
-                .len()
-                .checked_add(1)
-                .filter(|n| *n <= NODE_LIMIT)
-                .ok_or("projection arena count limit")?;
-            let next = map_peak::<PublishedArenaIdentity, ()>(count)?;
-            let delta = next
-                .checked_sub(budget.arena_map_credit)
-                .ok_or("projection map forecast")?;
-            budget.charge(
-                arena
-                    .shape()
-                    .bytes
-                    .checked_add(delta)
-                    .ok_or("projection arena forecast")?,
-            )?;
-            budget.arena_map_credit = next;
-            budget.arenas.insert(identity, ());
-            Ok(())
+            let bytes = budget
+                .storage
+                .admit(arena, BYTE_LIMIT - budget.used - budget.temporary)
+                .map_err(|error| match error {
+                    PublishedValueError::Limit("projection storage bytes") => {
+                        "combined native projection byte limit".into()
+                    }
+                    other => other.to_string(),
+                })?;
+            budget.charge(bytes)
         })
     }
     /// Forecast and admission share poisoning, including checked-arithmetic errors.
@@ -130,7 +115,7 @@ pub(in crate::analysis_value::published) fn map_peak<K, V>(count: usize) -> Resu
         .and_then(|n| n.checked_add(std::mem::size_of::<UnorderedMap<K, V>>()))
         .ok_or_else(|| "projection map forecast".into())
 }
-fn vec_peak<T>(count: usize) -> Result<usize, String> {
+pub(in crate::analysis_value::published) fn vec_peak<T>(count: usize) -> Result<usize, String> {
     count
         .max(4)
         .checked_mul(4)
@@ -204,7 +189,6 @@ mod tests {
         assert_eq!(b.used, used);
         b.admit_arena(&second).unwrap();
         assert_eq!(b.used, used + second.shape().bytes);
-        assert_eq!(b.arenas.len(), 2);
     }
     #[test]
     fn projection_covers_an_imported_child_with_the_admitted_root_closure() {
@@ -234,7 +218,7 @@ mod tests {
                 std::slice::from_ref(&self.0)
             }
         }
-        let parent = b.seal(Arc::new(ImportedOriginals(child))).unwrap();
+        let parent = b.seal(Arc::new(ImportedOriginals(child.clone()))).unwrap();
         let mut projector = Projector::default();
         projector.budget.admit_arena(&parent).unwrap();
         projector
@@ -243,8 +227,8 @@ mod tests {
             .unwrap();
         let projected = projector.value(&parent.value(root).unwrap()).unwrap();
         assert!(matches!(projected.kind(), AnalysisValueKind::List(values) if values.len() == 1));
+        projector.budget.admit_arena(&child).unwrap();
         assert_eq!(projector.budget.used, BYTE_LIMIT);
-        assert_eq!(projector.budget.arenas.len(), 1);
     }
     #[test]
     fn phase_budget_carries_nested_and_completed_peaks_without_extra_pool() {

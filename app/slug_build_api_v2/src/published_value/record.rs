@@ -7,7 +7,7 @@ use super::PublishedValueError;
 ///
 /// The builder remains exclusively borrowed. Only byte admission is exposed;
 /// callers cannot replace the owner or detach its paid admission. Dropping a
-/// record keeps its paid visit and reserves no row, as required for memo hits.
+/// record keeps its paid visit and reserves no row.
 #[must_use]
 pub struct PublicationRecord<'a> {
     builder: &'a mut PublishedValueArenaBuilder,
@@ -45,6 +45,11 @@ impl PublicationRecord<'_> {
             self.builder.failed_budget = true;
         }
         result
+    }
+
+    /// Consume a memo encounter to associate the active retention group.
+    pub fn retain(self, node: PublishedNodeId) -> Result<(), PublishedValueError> {
+        self.builder.record_retained_row(node)
     }
 
     /// Abandon an unsuccessful encounter and poison its builder without refund.

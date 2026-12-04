@@ -1308,6 +1308,12 @@ impl Display for TypeErrorRepr<'_> {
 }
 
 impl FrozenValue {
+    /// Process-local occurrence key, valid while the frozen heap is guarded.
+    /// Its equality is the same as `Value::identity()` for this frozen value.
+    pub fn occurrence_key(self) -> std::num::NonZeroUsize {
+        self.to_value().ptr_value().0
+    }
+
     #[inline]
     pub(crate) fn new_ptr(x: &'static AValueHeader, is_str: bool) -> Self {
         Self(FrozenPointer::new_frozen(x, is_str))

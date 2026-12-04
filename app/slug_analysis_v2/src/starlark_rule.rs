@@ -2367,8 +2367,10 @@ pub(crate) fn evaluate_loaded_rule(
         attribute_files,
         toolchain,
         prepared_exec_groups,
+        capture_origins,
     ) = {
         let mut materializer = AnalysisValueMaterializer::new(module.frozen_heap());
+        materializer.track_capture_origins();
         let (attribute_file, attribute_files) = attribute_files::materialize(
             implementation.schema(),
             &dependencies,
@@ -2424,6 +2426,7 @@ pub(crate) fn evaluate_loaded_rule(
             attribute_files,
             toolchain,
             prepared_exec_groups,
+            materializer.into_capture_origins(),
         )
     };
     let prepared_subrules = {
@@ -2541,7 +2544,12 @@ pub(crate) fn evaluate_loaded_rule(
     .map_err(LoadedRuleError::from_starlark_error)?;
 
     let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)?;
+    publisher.attach_capture_origins(capture_origins)?;
     let returned = build_info_transform::returned_providers(returned);
+    let track_provider_regions = (1..=u64::BITS as usize).contains(&returned.len());
+    if track_provider_regions {
+        publisher.track_retention_regions()?;
+    }
     let mut lowerer = AnalysisValueLowerer::from_module(&module);
     let mut provider_values = Vec::with_capacity(returned.len());
     let mut original_providers = Vec::new();
@@ -2551,7 +2559,9 @@ pub(crate) fn evaluate_loaded_rule(
             provider_values.push(Some(ProviderValue::RunEnvironmentInfo(info)));
         } else if let Some(info) = slug_loading_v2::provider::feature_flag_info(value) {
             provider_values.push(Some(ProviderValue::FeatureFlagInfo(info)));
-        } else if let Some(info) = crate::analysis_value::StarlarkConstraintValueInfo::from_value(value) {
+        } else if let Some(info) =
+            crate::analysis_value::StarlarkConstraintValueInfo::from_value(value)
+        {
             provider_values.push(Some(ProviderValue::ConstraintValueInfo(info.0.dupe())));
         } else if let Some(fields) = StarlarkDefaultInfo::fields_from_value(value) {
             let test_rule = rule_capability.as_ref().is_some_and(|capability| {
@@ -2590,7 +2600,11 @@ pub(crate) fn evaluate_loaded_rule(
             }
             provider_values.push(Some(ProviderValue::OutputGroupInfo(groups)));
         } else {
-            let node = publisher.capture(value, &mut lowerer)?;
+            let node = if track_provider_regions {
+                publisher.capture_provider(value, &mut lowerer, original_providers.len())?
+            } else {
+                publisher.capture(value, &mut lowerer)?
+            };
             original_providers.push((provider_values.len(), node));
             // Complete this placeholder only after the actual module freezes.
             provider_values.push(None);
@@ -2650,9 +2664,17 @@ pub(crate) fn evaluate_loaded_rule(
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     drop(preparing_publisher);
-    let draft = publisher
-        .seal(&mut lowerer)
-        .map_err(|error| error.to_string())?;
+    let draft = if track_provider_regions && !original_providers.is_empty() {
+        let mut groups = [&[][..]; u64::BITS as usize];
+        for (group, (_, node)) in groups.iter_mut().zip(&original_providers) {
+            *group = std::slice::from_ref(node);
+        }
+        publisher.seal_regions(&mut lowerer, &groups[..original_providers.len()])?
+    } else {
+        publisher
+            .seal(&mut lowerer)
+            .map_err(|error| error.to_string())?
+    };
     drop(lowerer);
     let frozen_module = module
         .freeze()

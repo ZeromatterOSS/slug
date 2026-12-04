@@ -230,7 +230,7 @@ fn bound_method_publication_preserves_wrapper_occurrences_receiver_aliases_and_c
             .unwrap_err()
             .contains("native API descriptors")
     );
-    let graph = &published.graph;
+    let graph = published.aggregate();
     assert!(
         graph
             .value(a)
@@ -342,18 +342,16 @@ fn bound_list_dict_methods_keep_mutated_receiver_snapshot_aliases_and_frozen_ref
     drop(lowerer);
     let frozen = producer.freeze().unwrap();
     let published = FrozenPublisher::new(graph, frozen.owned_extra_value().unwrap()).unwrap();
-    let graph = &published.graph;
+    let graph = published.aggregate();
     assert!(
         !before
-            .graph
-            .value(before_index)
+            .published(before_index)
             .unwrap()
             .publication_eq(&graph.value(index).unwrap())
     );
     assert!(
         !before
-            .graph
-            .value(before_get)
+            .published(before_get)
             .unwrap()
             .publication_eq(&graph.value(get).unwrap())
     );

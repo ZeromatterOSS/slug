@@ -164,26 +164,114 @@ impl From<ProviderIdentity> for PublishedProviderIdentity {
 }
 
 #[derive(Debug, Clone, Allocative)]
+pub struct PublishedProviderNames {
+    pub(super) backing: Arc<[CompactString]>,
+    selection: Option<std::num::NonZeroU64>,
+}
+
+impl From<Arc<[CompactString]>> for PublishedProviderNames {
+    fn from(backing: Arc<[CompactString]>) -> Self {
+        Self {
+            backing,
+            selection: None,
+        }
+    }
+}
+
+impl<const N: usize> From<[CompactString; N]> for PublishedProviderNames {
+    fn from(names: [CompactString; N]) -> Self {
+        Arc::<[CompactString]>::from(names).into()
+    }
+}
+
+impl PublishedProviderNames {
+    /// Preserve the backing of a sorted, declared schema for its present fields.
+    pub fn from_schema(
+        backing: Arc<[CompactString]>,
+        selection: std::num::NonZeroU64,
+    ) -> Option<Self> {
+        let width = u64::BITS - selection.get().leading_zeros();
+        if backing.len() > u64::BITS as usize || width as usize > backing.len() {
+            return None;
+        }
+        Some(Self {
+            backing,
+            selection: Some(selection),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.selection
+            .map_or(self.backing.len(), |bits| bits.get().count_ones() as usize)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.backing.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &CompactString> {
+        let mut bits = self.selection.map(std::num::NonZeroU64::get);
+        let mut names = self.backing.iter();
+        std::iter::from_fn(move || match &mut bits {
+            None => names.next(),
+            Some(0) => None,
+            Some(bits) => {
+                let index = bits.trailing_zeros() as usize;
+                *bits &= *bits - 1;
+                Some(&self.backing[index])
+            }
+        })
+    }
+
+    pub fn field_index(&self, name: &str) -> Option<usize> {
+        let index = self
+            .backing
+            .binary_search_by(|field| field.as_str().cmp(name))
+            .ok()?;
+        let Some(bits) = self.selection else {
+            return Some(index);
+        };
+        let field = 1 << index;
+        (bits.get() & field != 0).then(|| (bits.get() & (field - 1)).count_ones() as usize)
+    }
+
+    pub fn backing_len(&self) -> usize {
+        self.backing.len()
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+}
+
+impl PartialEq for PublishedProviderNames {
+    fn eq(&self, other: &Self) -> bool {
+        (self.selection == other.selection && Arc::ptr_eq(&self.backing, &other.backing))
+            || (self.len() == other.len() && self.iter().eq(other.iter()))
+    }
+}
+
+#[derive(Debug, Clone, Allocative)]
 pub struct PublishedProvider {
     pub identity: PublishedProviderIdentity,
     pub has_schema: bool,
-    pub names: Arc<[CompactString]>,
+    pub names: PublishedProviderNames,
     pub values: PublishedEdgeRange,
     pub files_to_run: Option<PurePublishedFilesToRun>,
 }
 
 impl PublishedProvider {
     pub(super) fn has_fixed_names(&self) -> bool {
-        self.identity
-            .fixed_names()
-            .is_some_and(|names| Arc::ptr_eq(names, &self.names))
+        self.identity.fixed_names().is_some_and(|names| {
+            !self.names.has_selection() && Arc::ptr_eq(names, &self.names.backing)
+        })
     }
 
     pub(super) fn name_body_facts(&self) -> usize {
         if self.has_fixed_names() {
             0
         } else {
-            self.names.len()
+            self.names.backing_len() + usize::from(self.names.has_selection())
         }
     }
 }
@@ -551,11 +639,25 @@ impl PublishedFileDefault {
     }
 
     pub(super) fn files_in(self, arena: &PublishedValueArena) -> Option<&FilesToRunProvider> {
-        let fields = Self::files_field(arena.node(self.0).ok()?)?;
-        let PublishedEdge::Local(files) = arena.edges(fields).ok()?.get(3)? else {
-            return None;
-        };
-        Self::files_node(arena.node(files).ok()?)
+        self.resolve_files(
+            |edge| match edge {
+                PublishedEdge::Local(node) => arena.node(node).ok(),
+                PublishedEdge::Imported {
+                    arena: import,
+                    node,
+                } => arena.imports().get(import.index())?.node(node).ok(),
+            },
+            |fields| arena.edges(fields).ok()?.get(3),
+        )
+    }
+
+    pub(super) fn resolve_files<'a>(
+        self,
+        mut resolve: impl FnMut(PublishedEdge) -> Option<&'a PublishedNode>,
+        files_edge: impl FnOnce(PublishedEdgeRange) -> Option<PublishedEdge>,
+    ) -> Option<&'a FilesToRunProvider> {
+        let fields = Self::files_field(resolve(self.view())?)?;
+        Self::files_node(resolve(files_edge(fields)?)?)
     }
 
     /// Additional outbound copies of source label text during projection.

@@ -1,6 +1,9 @@
 use super::*;
 use crate::analysis_value::PublicationEqState;
 
+mod occurrences;
+pub(crate) use occurrences::OriginalComparison;
+
 pub(super) fn equal(
     left: &PublishedValueRef,
     right: &PublishedValueRef,
@@ -8,7 +11,7 @@ pub(super) fn equal(
 ) -> bool {
     let mut work = vec![(left.clone(), right.clone())];
     while let Some((l, r)) = work.pop() {
-        match state.enter_callable_node_pair(l.key(), r.key()) {
+        match state.callable_nodes.enter(&l, &r) {
             Err(()) => return false,
             Ok(false) => continue,
             Ok(true) => {}

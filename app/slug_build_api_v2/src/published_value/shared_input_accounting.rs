@@ -67,7 +67,7 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Limit("storage visits"));
         }
         let key = input.storage_identity();
-        if self.shared_seen.contains_key(&key) {
+        if self.shared_seen.contains_key(&key) || self.inherited_shared(key)? {
             // A paid raw body is never promoted/refunded by a later owner path.
             return Ok(());
         }
@@ -131,12 +131,15 @@ impl PublishedValueArenaBuilder {
             } else {
                 None
             };
-            self.charge_storage(crate::DepsetStorageCharge {
-                nodes: shape.nodes,
-                edges: shape.edges,
-                bytes: shape.bytes,
-                visits: if certified { 0 } else { shape.visits },
-            })
+            self.charge_region_body_storage(
+                region_body_accounting::RegionBody::Shared(input),
+                crate::DepsetStorageCharge {
+                    nodes: shape.nodes,
+                    edges: shape.edges,
+                    bytes: shape.bytes,
+                    visits: if certified { 0 } else { shape.visits },
+                },
+            )
             .map_err(|error| match error {
                 PublishedValueError::Limit("visits") => {
                     PublishedValueError::Limit("shared body visits")

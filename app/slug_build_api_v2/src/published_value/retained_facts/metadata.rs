@@ -33,14 +33,17 @@ fn target_identity(
     identity: &crate::AnalysisTargetIdentity,
     meter: &mut Meter<'_>,
 ) -> Result<(), PublishedValueError> {
-    meter.record()?; // Identity variant plus complete CanonicalLabel incl mapping ID.
-    if let Some(key) = identity.configured() {
-        meter.record()?; // Configuration bytes.
-        if key.toolchain_execution_platform().is_some() {
-            meter.record()?; // Complete platform label incl optional mapping ID.
-        }
+    for _ in 0..target_identity_facts(identity) {
+        meter.record()?;
     }
     Ok(())
+}
+
+pub(super) fn target_identity_facts(identity: &crate::AnalysisTargetIdentity) -> usize {
+    // A complete label, plus any configuration and execution-platform label.
+    1 + identity.configured().map_or(0, |key| {
+        1 + usize::from(key.toolchain_execution_platform().is_some())
+    })
 }
 
 pub(super) fn constructor_names(schema: &PublishedProviderSchema) -> &[compact_str::CompactString] {
@@ -96,7 +99,10 @@ pub(super) fn row<B: checked_backing::Backing>(
             }
             draft.range(provider.values, meter)?;
             if !provider.has_fixed_names() {
-                meter.count_records(&provider.names)?;
+                meter.count_records(&provider.names.backing)?;
+                if provider.names.has_selection() {
+                    meter.record()?;
+                }
             }
             if let Some(value) = &provider.files_to_run {
                 meter.native(value.retained_visits())?;

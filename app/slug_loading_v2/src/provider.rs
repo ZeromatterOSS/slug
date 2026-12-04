@@ -874,6 +874,7 @@ enum LoadingProviderFieldsGen<V> {
         #[freeze(identity)]
         schema: Arc<[CompactString]>,
         values: SmallMap<u32, V>,
+        field_mask: u64,
     },
     Schemaless(SchemalessLoadingFieldsGen<V>),
 }
@@ -902,7 +903,7 @@ fn loading_provider_fields<'v, V: ValueLike<'v>>(
     provider: &LoadingStarlarkUserProviderGen<V>,
 ) -> Vec<(CompactString, Value<'v>)> {
     let mut fields = match &provider.fields {
-        LoadingProviderFieldsGen::Schemaful { schema, values } => values
+        LoadingProviderFieldsGen::Schemaful { schema, values, .. } => values
             .iter()
             .map(|(index, value)| (schema[*index as usize].clone(), value.to_value()))
             .collect::<Vec<_>>(),
@@ -950,7 +951,7 @@ pub fn visit_starlark_provider_fields<'v>(
         visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
     ) -> Result<(), String> {
         match &provider.fields {
-            LoadingProviderFieldsGen::Schemaful { schema, values } => {
+            LoadingProviderFieldsGen::Schemaful { schema, values, .. } => {
                 for (index, value) in values.iter() {
                     let name = schema
                         .get(*index as usize)
@@ -1004,24 +1005,36 @@ pub struct ProviderInstanceHeader<'v> {
     /// The source allocation is complete when it contains exactly the fields
     /// present on this instance. Its consumer must preserve its own order.
     pub field_names: Option<&'v Arc<[CompactString]>>,
+    /// An incomplete instance can retain the declared order with a compact mask.
+    pub field_selection: Option<(&'v Arc<[CompactString]>, std::num::NonZeroU64)>,
 }
 pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHeader<'_>> {
     fn user<V>(v: &LoadingStarlarkUserProviderGen<V>) -> ProviderInstanceHeader<'_> {
-        let (has_schema, len, field_names) = match &v.fields {
-            LoadingProviderFieldsGen::Schemaful { schema, values } => (
-                true,
-                values.len(),
-                (values.len() == schema.len()).then_some(schema),
-            ),
-            LoadingProviderFieldsGen::Schemaless(fields) => {
-                (fields.has_schema, fields.values.len(), Some(&fields.names))
+        let (has_schema, len, field_names, field_selection) = match &v.fields {
+            LoadingProviderFieldsGen::Schemaful {
+                schema,
+                values,
+                field_mask,
+            } => {
+                let complete = values.len() == schema.len();
+                let selection = std::num::NonZeroU64::new(*field_mask)
+                    .filter(|_| !complete)
+                    .map(|mask| (schema, mask));
+                (true, values.len(), complete.then_some(schema), selection)
             }
+            LoadingProviderFieldsGen::Schemaless(fields) => (
+                fields.has_schema,
+                fields.values.len(),
+                Some(&fields.names),
+                None,
+            ),
         };
         ProviderInstanceHeader {
             identity: ProviderInstanceIdentityRef::User(&v.id),
             has_schema,
             len,
             field_names,
+            field_selection,
         }
     }
     if let Some(v) = LoadingStarlarkUserProvider::from_value(value) {
@@ -1042,6 +1055,7 @@ pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHead
             has_schema: false,
             len: field_names.len(),
             field_names: Some(field_names),
+            field_selection: None,
         });
     }
     Some(ProviderInstanceHeader {
@@ -1049,6 +1063,7 @@ pub fn provider_instance_header(value: Value<'_>) -> Option<ProviderInstanceHead
         has_schema: false,
         len: StarlarkOutputGroupInfo::field_count(value)?,
         field_names: None,
+        field_selection: None,
     })
 }
 
@@ -1237,7 +1252,7 @@ where
 
     fn get_attr(&self, attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match &self.fields {
-            LoadingProviderFieldsGen::Schemaful { schema, values } => {
+            LoadingProviderFieldsGen::Schemaful { schema, values, .. } => {
                 let index = schema
                     .iter()
                     .position(|field| field.as_str() == attribute)?
@@ -1268,7 +1283,7 @@ where
             Ok(name == attribute)
         };
         match &self.fields {
-            LoadingProviderFieldsGen::Schemaful { schema, values } => {
+            LoadingProviderFieldsGen::Schemaful { schema, values, .. } => {
                 // Walk retained values so unset declarations do not require a map probe.
                 for (index, value) in values.iter() {
                     budget.charge(1, 0)?;
@@ -1354,6 +1369,8 @@ fn allocate_schemaful_loading_provider<'v>(
     eval: &Evaluator<'v, '_, '_>,
 ) -> starlark::Result<Value<'v>> {
     let mut retained = SmallMap::new();
+    let mut field_mask = 0;
+    let fits_mask = fields.len() <= u64::BITS as usize;
     for (name, value) in values {
         let name = name.unpack_str().ok_or_else(|| {
             starlark::Error::new_other(anyhow::anyhow!("provider field keys must be strings"))
@@ -1364,6 +1381,9 @@ fn allocate_schemaful_loading_provider<'v>(
                 id
             )));
         };
+        if fits_mask {
+            field_mask |= 1 << index;
+        }
         retained.insert(index as u32, value);
     }
     Ok(eval.heap().alloc_complex(LoadingStarlarkUserProviderGen {
@@ -1371,6 +1391,7 @@ fn allocate_schemaful_loading_provider<'v>(
         fields: LoadingProviderFieldsGen::Schemaful {
             schema: fields.dupe(),
             values: retained,
+            field_mask,
         },
     }))
 }

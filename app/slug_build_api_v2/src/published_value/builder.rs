@@ -17,11 +17,15 @@ struct AuditedConfiguration {
 #[derive(Debug, Default)]
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
+    capture_regions: Option<Box<capture_regions::CapturedRegions>>,
+    region_body_payments: Option<Box<region_body_accounting::RegionBodyPayments>>,
+    regional_compaction_share: usize,
     row_facts: retained_facts::DraftRows,
     source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
     source_rows: source_alias_rows::SourceRowCounts,
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
+    relocated_edge_backing: bool,
     backing_ordinals: EdgeOrdinals,
     depset_inputs: Vec<u64>,
     depset_bit_len: usize,
@@ -67,6 +71,7 @@ pub struct PublishedValueArenaBuilder {
     import_bytes: usize,
     import_visits: usize,
     feature_atoms: Vec<PublishedNodeId>,
+    keep_region_row_backing_index: bool,
     local_row_backings: row_backing_accounting::LocalRowBackings,
     name_tables: name_tables::LocalNameTables,
     retained_backings: backing_accounting::RetainedBackings,
@@ -143,6 +148,20 @@ impl PublishedValueArenaBuilder {
     ) -> Result<AnalysisValueType, PublishedValueError> {
         self.node(id).map(projection::value_type)
     }
+    pub fn edge_value_type(
+        &self,
+        edge: PublishedEdge,
+    ) -> Result<AnalysisValueType, PublishedValueError> {
+        match edge {
+            PublishedEdge::Local(node) => self.value_type(node),
+            PublishedEdge::Imported { arena, node } => self
+                .imports
+                .get(arena.index())
+                .ok_or(PublishedValueError::Invalid("import"))?
+                .node(node)
+                .map(projection::value_type),
+        }
+    }
     pub fn provider_value_atom_borrowed(
         &mut self,
         value: &crate::ProviderValue,
@@ -177,12 +196,28 @@ impl PublishedValueArenaBuilder {
     }
 
     fn file_default_view(&self, default: PublishedFileDefault) -> Option<&FilesToRunProvider> {
-        let fields = PublishedFileDefault::files_field(self.node(default.0).ok()?)?;
-        let PublishedEdge::Local(files) = projection::range(&self.edges, fields).ok()?.get(3)?
-        else {
-            return None;
-        };
-        PublishedFileDefault::files_node(self.node(files).ok()?)
+        default.resolve_files(
+            |edge| match edge {
+                PublishedEdge::Local(node) => self.node(node).ok(),
+                PublishedEdge::Imported { .. } => None,
+            },
+            |fields| projection::range(&self.edges, fields).ok()?.get(3),
+        )
+    }
+
+    fn retained_file_default_view(
+        &self,
+        default: PublishedFileDefault,
+    ) -> Option<&FilesToRunProvider> {
+        default.resolve_files(
+            |edge| match edge {
+                PublishedEdge::Local(node) => self.node(node).ok(),
+                PublishedEdge::Imported { arena, node } => {
+                    self.imports.get(arena.index())?.node(node).ok()
+                }
+            },
+            |fields| projection::range(&self.edges, fields).ok()?.get(3),
+        )
     }
 
     pub fn file_target(
@@ -311,6 +346,35 @@ impl PublishedValueArenaBuilder {
             Ok(())
         }
     }
+    pub fn track_retention_regions(&mut self) -> Result<(), PublishedValueError> {
+        if !self.rows.is_empty() || self.capture_regions.is_some() {
+            return Err(PublishedValueError::Invalid(
+                "retention capture must start before rows",
+            ));
+        }
+        self.producer_scratch()
+            .charge_bytes(std::mem::size_of::<capture_regions::CapturedRegions>())?;
+        self.capture_regions = Some(Box::default());
+        Ok(())
+    }
+
+    pub fn set_retention_group(&mut self, group: Option<usize>) -> Result<(), PublishedValueError> {
+        if let Some(captured) = &mut self.capture_regions {
+            captured.set_group(group)?;
+        }
+        Ok(())
+    }
+
+    pub fn record_retained_row(
+        &mut self,
+        node: PublishedNodeId,
+    ) -> Result<(), PublishedValueError> {
+        if let Some(captured) = &mut self.capture_regions {
+            captured.retain(node)?;
+        }
+        Ok(())
+    }
+
     pub fn reserve(&mut self) -> Result<PublishedNodeId, PublishedValueError> {
         self.reserve_impl(true)
     }
@@ -334,6 +398,13 @@ impl PublishedValueArenaBuilder {
                 + std::mem::size_of::<Option<PublishedRootSlot>>()
                 + crate::analysis_value::published_projection_forecast(),
         )?;
+        if let Some(mut captured) = self.capture_regions.take() {
+            let result = captured.reserve_next(id, |retained, overlap| {
+                self.producer_scratch().charge_parts(retained, overlap)
+            });
+            self.capture_regions = Some(captured);
+            result?;
+        }
         self.rows.push(None);
         self.slots.push(None);
         Ok(id)
@@ -407,7 +478,10 @@ impl PublishedValueArenaBuilder {
         Ok(range)
     }
 
-    fn pack_edge_words(&mut self) -> Result<Option<PackedEdgeWords>, PublishedValueError> {
+    fn pack_edge_words(
+        &mut self,
+        work_available: usize,
+    ) -> Result<Option<PackedEdgeWords>, PublishedValueError> {
         if !self.pack_edge_backing {
             return Ok(None);
         }
@@ -416,7 +490,7 @@ impl PublishedValueArenaBuilder {
         let records = layout.record_count(len, self.backing_ordinals);
         let bytes = records * std::mem::size_of::<u64>();
         if records >= len
-            || records > NODE_LIMIT - self.charged_visits()
+            || records > work_available
             || bytes > BYTE_LIMIT - self.bytes
         {
             return Ok(None);
@@ -506,7 +580,16 @@ impl PublishedValueArenaBuilder {
     pub fn set_node(
         &mut self,
         id: PublishedNodeId,
+        row: PublishedNode,
+    ) -> Result<(), PublishedValueError> {
+        self.install_node(id, row, None)
+    }
+
+    fn install_node(
+        &mut self,
+        id: PublishedNodeId,
         mut row: PublishedNode,
+        relocated: Option<&source_preparation::RelocatedSources>,
     ) -> Result<(), PublishedValueError> {
         self.check_uninitialized_row(id)?;
         if matches!(row, PublishedNode::Depset(_)) {
@@ -515,7 +598,9 @@ impl PublishedValueArenaBuilder {
             ));
         }
         let (bytes, edges, name_bytes) =
-            match projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge)) {
+            match projection::inspect_row(&row, &self.edges, relocated.is_some(), |edge| {
+                self.check_edge(edge)
+            }) {
                 Ok(cost) => cost,
                 Err(e) => {
                     if e.is_limit() {
@@ -525,42 +610,46 @@ impl PublishedValueArenaBuilder {
                 }
             };
         self.check_inline_edge_capacity(edges)?;
-        self.charge_bytes(bytes)?;
-        self.admit_source_artifact_storage(&row)?;
+        if relocated.is_some() {
+            self.charge_bytes(bytes - name_bytes)?;
+            self.retain_relocated_bytes(name_bytes)?;
+        } else {
+            self.charge_bytes(bytes)?;
+        }
+        self.admit_source_artifact_storage(&row, relocated.is_some())?;
         let inspection = retained_facts::InspectedRow::inspect(&row);
         if let Some(code) = inspection.code() {
-            let identity = code.source.storage_identity();
-            if !self.source_seen.contains_key(&identity) {
-                let prepared = self.prepared_source_audit(&code.source)?.is_some();
-                if !prepared {
-                    self.charge_bytes(code.source.byte_cost())?;
-                }
-                self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
-                // Only an exact same-builder completed native audit replaces
-                // this logical-fact replay. Seal still retains the FULL facts.
-                if !prepared {
-                    for _ in 0..code.source.fact_count() {
-                        self.charge_visit()?;
-                    }
-                }
-                self.source_seen.insert(identity, source_preparation::SourceUse::local());
-                self.sources.push(code.source.clone());
-            }
+            self.admit_row_source(&code.source, relocated)?;
         }
         if let PublishedNode::Function(f) = &row {
-            self.audit_owner_shape(f.symbol.owner())?;
+            self.audit_function_row_owner_at_depth(f.symbol.owner(), 0)?;
         }
         if matches!(&row, PublishedNode::Native(atom) if atom.has_feature_model()) {
             self.index_feature_atom(id)?;
         }
-        let facts = inspection.into_facts();
-        self.index_row_backings(&row).inspect_err(|_| {
-            self.failed_budget = true;
-        })?;
-        self.intern_row_names(id, &mut row, name_bytes).inspect_err(|_| {
-            self.failed_budget = true;
-        })?;
+        let facts = self
+            .index_row_backings(&row)
+            .inspect_err(|_| self.failed_budget = true)?
+            .or_else(|| inspection.into_facts());
+        let named = if relocated.is_some() {
+            self.record_relocated_row_names(id, &row, name_bytes)
+        } else {
+            self.intern_row_names(id, &mut row, name_bytes)
+        };
+        named.inspect_err(|_| self.failed_budget = true)?;
         self.record_row_facts(id, facts)?;
+        if let Some(mut captured) = self.capture_regions.take() {
+            let result = regions::visit_local_ties(&row, |anchor| {
+                captured.tie(id, anchor, |members| {
+                    for _ in 0..members {
+                        self.charge_visit()?;
+                    }
+                    Ok(())
+                })
+            });
+            self.capture_regions = Some(captured);
+            result?;
+        }
         self.inline_edges += edges;
         if !projection::is_symbolic(&row) {
             self.containment_references += edges;
@@ -794,7 +883,7 @@ impl PublishedValueArenaBuilder {
         mut self,
         originals: Arc<dyn PublishedOriginalBinding>,
     ) -> Result<PublishedValueArena, PublishedValueError> {
-        let work = self.admit_seal()?;
+        let work = self.admit_aggregate_seal()?;
         let root_count = originals.root_count();
         if root_count > NODE_LIMIT {
             return Err(PublishedValueError::Invalid("original imports"));
@@ -804,7 +893,7 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Invalid("original imports"));
         }
         check_original_imports(&self.imports, originals.imported_arenas())?;
-        let draft = self.prepare_admitted(work, (root_count, retained_root_records))?;
+        let draft = self.prepare_admitted(work, (root_count, retained_root_records), None)?;
         Ok(draft.bind_checked(originals))
     }
 
@@ -813,11 +902,50 @@ impl PublishedValueArenaBuilder {
         root_count: usize,
         retained_root_records: usize,
     ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
-        let work = self.admit_seal()?;
+        let work = self.admit_aggregate_seal()?;
         if root_count > NODE_LIMIT || retained_root_records > root_count {
             return Err(PublishedValueError::Invalid("original imports"));
         }
-        self.prepare_admitted(work, (root_count, retained_root_records))
+        self.prepare_admitted(work, (root_count, retained_root_records), None)
+    }
+
+    pub fn prepare_for_originals_with_regions(
+        mut self,
+        root_count: usize,
+        retained_root_records: usize,
+        groups: &[&[PublishedNodeId]],
+        mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<
+        (
+            PreparedPublishedValueArena,
+            PublishedValueRegions,
+            RegionRebaseReport,
+        ),
+        PublishedValueError,
+    > {
+        let work = self.admit_aggregate_seal()?;
+        if root_count > NODE_LIMIT || retained_root_records > root_count {
+            return Err(PublishedValueError::Invalid("original imports"));
+        }
+        let mut request = regions::RegionRequest {
+            groups,
+            isolate_file_targets: false,
+            charge: &mut charge,
+            result: None,
+        };
+        let prepared = self.prepare_admitted(
+            work,
+            (root_count, retained_root_records),
+            Some(&mut request),
+        )?;
+        let (layout, report) = request.result.expect("requested region plan");
+        Ok((prepared, layout, report))
+    }
+
+    fn admit_aggregate_seal(&mut self) -> Result<usize, PublishedValueError> {
+        self.complete_deferred_imports()?;
+        self.complete_deferred_rows()?;
+        self.admit_seal()
     }
 
     fn admit_seal(&mut self) -> Result<usize, PublishedValueError> {
@@ -865,6 +993,7 @@ impl PublishedValueArenaBuilder {
         mut self,
         mut work: usize,
         original_counts @ (root_count, _): (usize, usize),
+        mut regions: Option<&mut regions::RegionRequest<'_>>,
     ) -> Result<PreparedPublishedValueArena, PublishedValueError> {
         // Precharge every simultaneously retained validator array before any
         // allocation, in the same ledger as canonical sources/final seal arrays.
@@ -887,17 +1016,57 @@ impl PublishedValueArenaBuilder {
         let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
+        let mut region_row_backing_index = if self.keep_region_row_backing_index {
+            self.take_region_row_backing_index(&row_backings)?
+        } else {
+            None
+        };
+        drop(std::mem::take(&mut self.local_row_backings));
         let slot_count = self.slots.len();
-        let original_slots = self.finish_original_slots(root_count)?;
+        let (original_slots, placement) = if let Some(request) = regions.as_deref_mut() {
+            let (heights, mut placement) = self.plan_region_placement(depth, request)?;
+            let slots = self.finish_original_slots(root_count, |index| placement.assign(index))?;
+            (slots, Some((heights, placement.finish()?)))
+        } else {
+            (self.finish_original_slots(root_count, |_| Ok(()))?, None)
+        };
         // Ordinary publication work has been paid. If the optional conversion
         // cannot fit the remaining work or peak bytes, retain the checked array.
-        let packed_edges = self.pack_edge_words()?;
+        let local_without_packing = local_facts.total
+            - (slot_count - original_slots.record_count())
+            - self.name_tables.repeated_records;
+        let facts_without_packing = retained_fact_refusal::checked_total(
+            self.import_visits,
+            self.owner_payload.visits,
+            self.shared_payload.visits,
+            local_without_packing,
+        )
+        .and_then(|total| shared.remove_from(total))
+        .and_then(|total| shared.remove_owner_visits(total));
+        let mut optional_work = NODE_LIMIT - self.charged_visits();
+        if facts_without_packing.is_some_and(|facts| facts <= RETAINED_FACT_LIMIT) {
+            // Sibling regions share one producer budget. Limit optional packing
+            // to its current share when this region already fits in raw form.
+            optional_work /= self.regional_compaction_share.max(1);
+        }
+        let packed_edges = self.pack_edge_words(optional_work)?;
+        if packed_edges.is_none()
+            && self.relocated_edge_backing
+            && self.edges.len() < self.edges.capacity()
+        {
+            let bytes = self.edges.len() * std::mem::size_of::<PublishedEdge>();
+            self.producer_scratch().charge_bytes(bytes)?;
+        }
         let replaced_edge_records = packed_edges
             .as_ref()
             .map_or(0, |edges| edges.len - edges.words.len());
-        let source_aliases = self.admit_source_alias_packing()?;
-        // Count stored rows and their index alongside the original roots,
-        // interned name bodies and imports.
+        let source_aliases = if placement.is_none() {
+            self.admit_source_alias_packing()?
+        } else {
+            None
+        };
+        // Retain every logical row ID, and count the physical rows, mappings,
+        // interned names and imports in the publication certificate.
         let local_facts = retained_facts::LocalRetainedFacts {
             total: local_facts.total
                 - (slot_count - original_slots.record_count())
@@ -926,22 +1095,65 @@ impl PublishedValueArenaBuilder {
                 self.retained_fact_refusal(local_facts, work, shared.mapping_rows, checked_total)
             })?;
         intrinsic_shape.visits = local_facts.total;
-        let (intrinsic_depth, complete_depth) = projection::validate_complete(
-            depth,
-            &self.rows,
-            &self.edges,
-            &self.depset_inputs,
-            &self.imports,
-        )?;
-        let rows = match source_aliases {
-            Some(packing) => ArenaRows::SourceAliases(packing.pack(self.rows)?),
-            None => ArenaRows::Dense(
-                self.rows
-                    .into_iter()
-                    .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
-                    .collect::<Result<Box<[_]>, _>>()?,
-            ),
-        };
+        if let Some(index) = &mut region_row_backing_index {
+            self.bind_region_closure_index(index);
+        }
+        let ((intrinsic_depth, complete_depth), rows) =
+            if let Some((heights, (plan, offsets))) = placement {
+                let request = regions.expect("requested region placement");
+                let mut bytes_left = BYTE_LIMIT - self.charged_bytes();
+                let mut work_left = NODE_LIMIT - self.charged_visits();
+                let layout_shape = plan.layout_shape();
+                if layout_shape.visits > RETAINED_FACT_LIMIT - complete_shape.visits {
+                    return Err(PublishedValueError::Limit(
+                        "retained region mapping records",
+                    ));
+                }
+                let source = regions::edges::RegionSources {
+                    edges: &self.edges,
+                    depset_inputs: &self.depset_inputs,
+                    import_count: self.imports.len(),
+                };
+                let (rows, report) = plan.emit_verified(
+                    self.rows,
+                    offsets,
+                    source,
+                    intrinsic_shape.bytes,
+                    |visits, bytes| {
+                        work_left = work_left
+                            .checked_sub(visits)
+                            .ok_or(PublishedValueError::Limit("region emission visits"))?;
+                        bytes_left = bytes_left
+                            .checked_sub(bytes)
+                            .ok_or(PublishedValueError::Limit("region emission scratch"))?;
+                        (request.charge)(visits, bytes)
+                    },
+                )?;
+                intrinsic_shape.visits += layout_shape.visits;
+                complete_shape.visits += layout_shape.visits;
+                intrinsic_shape.bytes += layout_shape.bytes;
+                complete_shape.bytes += layout_shape.bytes;
+                request.result = Some((plan, report));
+                (heights, rows)
+            } else {
+                let heights = projection::validate_complete(
+                    depth,
+                    &self.rows,
+                    &self.edges,
+                    &self.depset_inputs,
+                    &self.imports,
+                )?;
+                let rows = match source_aliases {
+                    Some(packing) => ArenaRows::SourceAliases(packing.pack(self.rows)?),
+                    None => ArenaRows::Dense(
+                        self.rows
+                            .into_iter()
+                            .map(|row| row.ok_or(PublishedValueError::Invalid("incomplete row")))
+                            .collect::<Result<Box<[_]>, _>>()?,
+                    ),
+                };
+                (heights, rows)
+            };
         intrinsic_shape.depth = intrinsic_shape.depth.max(intrinsic_depth);
         complete_shape.depth = complete_shape.depth.max(complete_depth);
         // Host maps dropped at producer finish, and validators above returned
@@ -979,7 +1191,10 @@ impl PublishedValueArenaBuilder {
             None => ArenaEdges::Stored(self.edges.into_boxed_slice()),
         };
         Ok(PreparedPublishedValueArena {
+            region_body_payments: self.region_body_payments,
+            region_row_backing_index,
             original_counts,
+            preparation_cost: (work, self.bytes),
             storage: PublishedValueArenaStorage {
                 shape: complete_shape,
                 local_shape: intrinsic_shape,
@@ -996,6 +1211,50 @@ impl PublishedValueArenaBuilder {
                 source_body_paid,
             },
         })
+    }
+
+    fn plan_region_placement(
+        &mut self,
+        depth: projection::ProjectionLayout,
+        request: &mut regions::RegionRequest<'_>,
+    ) -> Result<((usize, usize), regions::RegionPlacement), PublishedValueError> {
+        let work_limit = NODE_LIMIT - self.charged_visits();
+        let scratch_limit = BYTE_LIMIT - self.charged_bytes();
+        let mut added_work = 0usize;
+        let mut scratch = 0usize;
+        let mut charge = |work, bytes| {
+            added_work = added_work
+                .checked_add(work)
+                .filter(|work| *work <= work_limit)
+                .ok_or(PublishedValueError::Limit("retention placement visits"))?;
+            scratch = scratch
+                .checked_add(bytes)
+                .filter(|bytes| *bytes <= scratch_limit)
+                .ok_or(PublishedValueError::Limit("retention placement scratch"))?;
+            (request.charge)(work, bytes)
+        };
+        let draft = regions::RegionDraft {
+            rows: &self.rows,
+            edges: &self.edges,
+            depset_inputs: &self.depset_inputs,
+            imports: &self.imports,
+        };
+        let captured = self.capture_regions.take().map(|captured| *captured);
+        let (heights, sized) = draft.validate_and_collect_demands(
+            depth,
+            request.groups,
+            request.isolate_file_targets,
+            captured,
+            &mut charge,
+        )?;
+        let placement = sized.begin_placement(charge)?;
+        // Preserve these admissions across the existing slot and edge packing
+        // passes so their allocations compete in the same seal ledger.
+        self.producer_scratch().charge_bytes(scratch)?;
+        for _ in 0..added_work {
+            self.charge_visit()?;
+        }
+        Ok((heights, placement))
     }
 }
 
@@ -1019,6 +1278,15 @@ mod name_tables;
 
 #[path = "original_slots.rs"]
 pub(super) mod original_slots;
+
+#[path = "region_publication.rs"]
+mod region_publication;
+pub use region_publication::BoundPublishedValueRegions;
+pub use region_publication::EmittedPublishedValueRegions;
+pub use region_publication::RegionRootSlots;
+
+#[path = "region_body_accounting.rs"]
+pub(super) mod region_body_accounting;
 
 #[path = "row_backing_accounting.rs"]
 pub(super) mod row_backing_accounting;
@@ -1063,9 +1331,9 @@ pub use retained_work_refusal::PublicationRetainedCertificateWorkRefusal;
 
 #[path = "retained_fact_refusal.rs"]
 mod retained_fact_refusal;
-pub use retained_fact_refusal::PublicationRetainedFactRefusal;
 pub use retained_fact_refusal::PublicationImportVisitRefusal;
 pub use retained_fact_refusal::PublicationOwnerCertificateVisitRefusal;
+pub use retained_fact_refusal::PublicationRetainedFactRefusal;
 pub use retained_fact_refusal::PublicationSharedCertificateVisitRefusal;
 
 #[path = "owner_retained_visit_refusal.rs"]

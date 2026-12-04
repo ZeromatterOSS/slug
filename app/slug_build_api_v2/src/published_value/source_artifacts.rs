@@ -29,6 +29,7 @@ impl PublishedValueArenaBuilder {
     pub(super) fn admit_source_artifact_storage(
         &mut self,
         row: &PublishedNode,
+        relocated: bool,
     ) -> Result<(), PublishedValueError> {
         let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
             value,
@@ -47,7 +48,11 @@ impl PublishedValueArenaBuilder {
         let (edges, bytes) = super::super::native::label_storage(label);
         let bytes = size_of::<AnalysisValue>() + bytes;
         self.charge_owner_edges(edges)?;
-        self.charge_bytes(bytes)
+        if relocated {
+            self.retain_relocated_bytes(bytes)
+        } else {
+            self.charge_bytes(bytes)
+        }
     }
 
     pub(in crate::published_value) fn reuse_checked_source_file(

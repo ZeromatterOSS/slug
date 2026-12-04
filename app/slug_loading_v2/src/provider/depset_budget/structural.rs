@@ -150,7 +150,7 @@ fn ordered_fields<'v, V: ValueLike<'v>>(
     budget.charge(count, 0)?;
     budget.reserve_vec(&mut fields, count)?;
     match &provider.fields {
-        LoadingProviderFieldsGen::Schemaful { schema, values } => {
+        LoadingProviderFieldsGen::Schemaful { schema, values, .. } => {
             for (index, value) in values.iter() {
                 let name = schema.get(*index as usize).ok_or_else(|| {
                     starlark::Error::new_other(anyhow::anyhow!("invalid provider schema index"))
@@ -249,6 +249,7 @@ mod tests {
                     (2, Value::new_none()),
                     (0, crate_info(&module).to_value()),
                 ]),
+                field_mask: 5,
             },
         });
         let right = alloc_starlark_user_provider(
@@ -313,6 +314,7 @@ mod tests {
             fields: LoadingProviderFieldsGen::Schemaful {
                 schema: Arc::from(["mutable".into()]),
                 values: SmallMap::from_iter([(0, heap.alloc(AllocList([1])))]),
+                field_mask: 1,
             },
         });
         let budget = ExecutionBudget::new(1000, 1000, 16);

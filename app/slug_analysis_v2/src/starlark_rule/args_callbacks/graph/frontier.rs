@@ -16,7 +16,7 @@ impl<'v> PublicationBuilder<'v> {
             .map_err(|e| e.to_string())?
             .ok_or("missing modeled function owner")?;
         let entry_visits = self.graph.charged_visits();
-        self.graph.audit_owner_shape_at_depth(owner, depth).map_err(|error| {
+        self.graph.audit_function_row_owner_at_depth(owner, depth).map_err(|error| {
             format!("actual function owner publication quota: {error}; domain={:?}; owner={:?}; aggregate_visits={}; local={:?}; entry_visits={entry_visits}; accepted_delta={}; intrinsic={:?}; stable_key={:?}; input_validity={:?}", owner.domain(), owner.retained_shape(), self.graph.charged_visits(), self.graph.local_shape(), self.graph.charged_visits().saturating_sub(entry_visits), owner.intrinsic_shape(), owner.stable_key().retained_shape(), owner.input_validity().retained_shape())
         })?;
         if let starlark::eval::FunctionSymbolStateRef::Global { name } = inspected.state() {
@@ -31,6 +31,7 @@ impl<'v> PublicationBuilder<'v> {
 
     pub(super) fn frontier(
         &mut self,
+        carrier: PublishedNodeId,
         value: Value<'v>,
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
@@ -62,7 +63,7 @@ impl<'v> PublicationBuilder<'v> {
                 if visible_identity != identity {
                     return Err("configured target physical/native provider order mismatch".into());
                 }
-                let view = self.original_child(view.to_value(), lowerer, depth + 1)?;
+                let view = self.original_child(carrier, view.to_value(), lowerer, depth + 1)?;
                 if let Some(source) = &source_file {
                     if let Some(row) = self
                         .graph

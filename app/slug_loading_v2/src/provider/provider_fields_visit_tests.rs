@@ -46,6 +46,7 @@ fn bounded_user_provider_lookup_preserves_live_field_identity_and_absence() {
                 CompactString::new("unset"),
             ]),
             values: SmallMap::from_iter([(1, payload), (0, Value::new_none())]),
+            field_mask: 3,
         },
         LoadingProviderFieldsGen::Schemaless(SchemalessLoadingFieldsGen {
             names: Arc::from([CompactString::new("present"), CompactString::new("none")]),
@@ -91,6 +92,7 @@ fn bounded_provider_inequality_with_none_preserves_live_and_frozen_values() {
             fields: LoadingProviderFieldsGen::Schemaful {
                 schema: Arc::from([CompactString::new("value")]),
                 values: SmallMap::from_iter([(0, Value::new_bool(true))]),
+                field_mask: 1,
             },
         }),
     );
@@ -188,9 +190,12 @@ fn borrowed_provider_fields_visit_mutable_frozen_schema_and_stop_on_error() {
         fields: LoadingProviderFieldsGen::Schemaful {
             schema: Arc::from([CompactString::new("unset"), CompactString::new("present")]),
             values: SmallMap::from_iter([(1u32, module.heap().alloc("payload"))]),
+            field_mask: 2,
         },
     });
-    assert!(provider_instance_header(user).unwrap().field_names.is_none());
+    let header = provider_instance_header(user).unwrap();
+    assert!(header.field_names.is_none());
+    assert_eq!(header.field_selection.unwrap().1.get(), 2);
     let tool = StarlarkToolchainInfo::alloc_value(
         module.heap(),
         [

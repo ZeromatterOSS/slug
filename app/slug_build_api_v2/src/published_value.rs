@@ -1,6 +1,7 @@
 //! Original-value publication: finite native descriptors and immutable imports.
 use std::any::Any;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -10,6 +11,7 @@ use crate::AnalysisValueType;
 use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
+mod capture_regions;
 mod depset_backing;
 mod edge_backing;
 mod equality;
@@ -18,10 +20,15 @@ mod leaf;
 mod native;
 mod owner;
 pub(crate) mod projection;
+mod regions;
 mod rows;
 mod runfiles;
 mod shared_input;
 mod source_alias_rows;
+#[doc(hidden)]
+pub use builder::AuditedOwnerBackings;
+pub use builder::BoundPublishedValueRegions;
+pub use builder::EmittedPublishedValueRegions;
 #[doc(hidden)]
 pub use builder::PublicationByteContext;
 pub use builder::PublicationByteRefusal;
@@ -29,31 +36,35 @@ pub use builder::PublicationClosureCensus;
 pub use builder::PublicationEdgeContext;
 pub use builder::PublicationEdgeRefusal;
 pub use builder::PublicationImportVisitRefusal;
-pub use builder::PublicationOwnerCertificateVisitRefusal;
-pub use builder::PublicationSharedCertificateVisitRefusal;
-pub use builder::PublicationOwnerDomainCensus;
 pub use builder::PublicationNativeChannel;
 pub use builder::PublicationNativeRetentionCensus;
 pub use builder::PublicationNativeRootFamily;
 pub use builder::PublicationNativeStatistics;
-pub use builder::PublicationRowKind;
+pub use builder::PublicationOwnerCertificateVisitRefusal;
+pub use builder::PublicationOwnerDomainCensus;
 pub use builder::PublicationOwnerRetainedVisitRefusal;
 pub use builder::PublicationRecord;
-pub use builder::PublicationRetainedFactRefusal;
 pub use builder::PublicationRetainedCertificateWorkRefusal;
+pub use builder::PublicationRetainedFactRefusal;
+pub use builder::PublicationRowKind;
 pub use builder::PublicationScratch;
+pub use builder::PublicationSharedCertificateVisitRefusal;
 pub use builder::PublicationSourcePreparation;
-#[doc(hidden)]
-pub use builder::AuditedOwnerBackings;
 pub use builder::PublishedValueArenaBuilder;
+pub use builder::RegionRootSlots;
+#[doc(hidden)]
+pub use builder::region_body_accounting::PublishedProjectionStorage;
 pub use depset_backing::PublishedDepsetInput;
 pub use depset_backing::PublishedDepsetInputs;
 use depset_backing::PublishedDepsetRange;
 use edge_backing::ArenaEdges;
 pub use edge_backing::PublishedEdges;
+pub(crate) use equality::OriginalComparison;
 pub use ids::*;
 pub use leaf::PublishedLeaf;
 pub use owner::*;
+pub use regions::PublishedValueRegions;
+pub use regions::RegionRebaseReport;
 pub use rows::*;
 pub use runfiles::*;
 pub use shared_input::ImmutablePublicationInput;
@@ -101,7 +112,10 @@ impl fmt::Display for PublishedValueError {
                 )
             }
             Self::ImportRetainedVisitBudget(refusal) => {
-                write!(f, "published value: import visits admission refused: {refusal:?}")
+                write!(
+                    f,
+                    "published value: import visits admission refused: {refusal:?}"
+                )
             }
             Self::OwnerCertificateVisitBudget(refusal) => {
                 write!(
@@ -140,6 +154,21 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
         self.root_count()
     }
     fn imported_arenas(&self) -> &[PublishedValueArena];
+
+    /// An exact process-local occurrence, guarded by this binding.
+    fn anchored_occurrence(&self, _slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+        None
+    }
+
+    /// Decode omitted occurrences for one comparison. Bindings without a
+    /// frozen runtime identity keep their arena-local occurrence namespace.
+    fn decode_occurrences(
+        &self,
+        _arena: &PublishedValueArena,
+        _charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<[Option<NonZeroUsize>]>>, PublishedValueError> {
+        Ok(None)
+    }
 }
 #[derive(Debug, Default, Clone, Copy, Allocative)]
 pub struct PublicationShape {
@@ -153,6 +182,7 @@ pub struct PublicationShape {
 enum ArenaRows {
     Dense(Box<[PublishedNode]>),
     SourceAliases(Box<source_alias_rows::PackedSourceRows>),
+    Partitioned(Box<regions::RegionStorage>),
 }
 
 impl ArenaRows {
@@ -160,6 +190,7 @@ impl ArenaRows {
         match self {
             Self::Dense(rows) => rows.len(),
             Self::SourceAliases(rows) => rows.len(),
+            Self::Partitioned(rows) => rows.len(),
         }
     }
 
@@ -167,11 +198,20 @@ impl ArenaRows {
         match self {
             Self::Dense(rows) => rows.get(index),
             Self::SourceAliases(rows) => rows.get(index),
+            Self::Partitioned(rows) => rows.get(index),
         }
     }
 
     fn iter(&self) -> impl ExactSizeIterator<Item = &PublishedNode> {
         (0..self.len()).map(|index| &self[index])
+    }
+
+    #[cfg(test)]
+    fn region_buffers(&self) -> Option<&[Box<[PublishedNode]>]> {
+        match self {
+            Self::Dense(_) | Self::SourceAliases(_) => None,
+            Self::Partitioned(rows) => Some(&rows.buffers),
+        }
     }
 }
 
@@ -223,6 +263,9 @@ impl std::ops::Deref for PublishedValueArenaData {
 pub struct PreparedPublishedValueArena {
     storage: PublishedValueArenaStorage,
     original_counts: (usize, usize),
+    preparation_cost: (usize, usize),
+    region_body_payments: Option<Box<builder::region_body_accounting::RegionBodyPayments>>,
+    region_row_backing_index: Option<Arc<builder::row_backing_accounting::RegionRowBackingIndex>>,
 }
 
 impl PreparedPublishedValueArena {
@@ -230,12 +273,22 @@ impl PreparedPublishedValueArena {
         self.storage.imports.clone()
     }
 
+    /// Plan independently retained regions and assign their local node IDs.
+    /// Input groups identify consumers that must retain all their roots together.
+    pub fn retention_regions(
+        &self,
+        root_groups: &[&[PublishedNodeId]],
+        mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<PublishedValueRegions, PublishedValueError> {
+        let masks = self.storage.retention_masks(root_groups, &mut charge)?;
+        PublishedValueRegions::assign(&masks, root_groups.len(), &mut charge)
+    }
+
     pub fn bind(
         self,
         originals: Arc<dyn PublishedOriginalBinding>,
     ) -> Result<PublishedValueArena, PublishedValueError> {
-        if self.original_counts != (originals.root_count(), originals.retained_root_records())
-        {
+        if self.original_counts != (originals.root_count(), originals.retained_root_records()) {
             return Err(PublishedValueError::Invalid("original imports"));
         }
         check_original_imports(&self.storage.imports, originals.imported_arenas())?;
@@ -405,6 +458,14 @@ impl PublishedValueRef {
     }
     pub fn original_slot(&self) -> Option<PublishedRootSlot> {
         self.arena.original_slot(self.node)
+    }
+    /// Visit the descriptor rows needed to retain this value. These include
+    /// callable metadata and private backing anchors as well as value children.
+    pub fn visit_storage_edges(
+        &self,
+        visit: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        self.arena.0.visit_storage_edges(self.node, visit)
     }
     pub fn value_type(&self) -> AnalysisValueType {
         projection::value_type(self.node())

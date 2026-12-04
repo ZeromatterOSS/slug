@@ -1,6 +1,9 @@
 //! A dense list of immutable allocations guarded by checked rows of one arena.
 use std::mem::size_of;
+use std::num::NonZeroU32;
 
+use super::backing_accounting::ImportedRowIndex;
+use super::backing_accounting::RegionClosureIndex;
 use super::owner_file_stores::FileStore;
 use super::*;
 use crate::AnalysisArtifact;
@@ -13,14 +16,142 @@ use crate::RetainedRunfiles;
 
 #[derive(Debug, Default)]
 pub(super) struct LocalRowBackings {
-    index: fxhash::FxHashMap<usize, LocalBackingIndex>,
+    index: RowBackingIndex,
     proofs: RowBackings,
+    presence: RowMembership,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum LocalBackingIndex {
-    Body(u32),
-    HeaderDependencies(u32),
+struct LocalBackingIndex {
+    index: u32,
+    header_total: Option<NonZeroU32>,
+}
+
+#[derive(Debug, Default)]
+struct RegionalBackingEntry {
+    local: Option<LocalBackingIndex>,
+    imported: Option<RowBackingBody>,
+}
+
+#[derive(Debug)]
+enum RowBackingIndex {
+    Local(fxhash::FxHashMap<usize, LocalBackingIndex>),
+    Regional(fxhash::FxHashMap<usize, RegionalBackingEntry>),
+}
+
+impl Default for RowBackingIndex {
+    fn default() -> Self {
+        Self::Local(fxhash::FxHashMap::default())
+    }
+}
+
+impl RowBackingIndex {
+    fn local(&self, key: usize) -> Option<LocalBackingIndex> {
+        self.proofs(key).0
+    }
+
+    fn proofs(&self, key: usize) -> (Option<LocalBackingIndex>, Option<RowBackingBody>) {
+        match self {
+            Self::Local(entries) => (entries.get(&key).copied(), None),
+            Self::Regional(entries) => entries
+                .get(&key)
+                .map_or((None, None), |entry| (entry.local, entry.imported)),
+        }
+    }
+
+    fn attach_local(&mut self, key: usize, local: LocalBackingIndex) {
+        match self {
+            Self::Local(entries) => {
+                entries.insert(key, local);
+            }
+            Self::Regional(entries) => entries.entry(key).or_default().local = Some(local),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Local(entries) => entries.len(),
+            Self::Regional(entries) => entries.len(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::published_value) struct RegionRowBackingIndex {
+    index: RowBackingIndex,
+    pub(super) closure: Option<RegionClosureIndex>,
+    pub(super) previous: Option<ImportedRowIndex>,
+    coverage: usize,
+    presence: RowMembership,
+}
+
+const ROW_PRESENCE_WORDS: usize = 64;
+
+#[derive(Clone, Debug, Default)]
+enum RowMembership {
+    #[default]
+    Empty,
+    Filter(Arc<RowPresence>),
+    Unavailable,
+}
+
+#[derive(Debug)]
+struct RowPresence([u64; ROW_PRESENCE_WORDS]);
+
+impl RowPresence {
+    fn positions(key: usize, kind: RowBackingKind) -> [(usize, u64); 2] {
+        let hash = fxhash::hash64(&(kind, key));
+        [hash, hash >> 32].map(|part| {
+            let bit = part as usize % (ROW_PRESENCE_WORDS * u64::BITS as usize);
+            (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
+        })
+    }
+
+    fn add(&mut self, row: &RowBacking) {
+        for (word, bit) in Self::positions(row.key, row.body.kind) {
+            self.0[word] |= bit;
+        }
+    }
+
+    fn might_contain(&self, key: usize, kind: RowBackingKind) -> bool {
+        Self::positions(key, kind)
+            .into_iter()
+            .all(|(word, bit)| self.0[word] & bit != 0)
+    }
+}
+
+impl RegionRowBackingIndex {
+    pub(super) fn coverage(&self) -> usize {
+        self.coverage
+    }
+
+    pub(super) fn might_contain_row(&self, key: usize, kind: RowBackingKind) -> bool {
+        match &self.presence {
+            RowMembership::Empty => false,
+            RowMembership::Filter(mask) => mask.might_contain(key, kind),
+            RowMembership::Unavailable => true,
+        }
+    }
+
+    pub(super) fn lookup_row(
+        &self,
+        rows: Option<&RowBackings>,
+        key: usize,
+        kind: RowBackingKind,
+        full_closure: bool,
+    ) -> Option<RowBackingBody> {
+        let (local, imported) = self.index.proofs(key);
+        if full_closure && imported.is_some_and(|body| body.kind == kind) {
+            return imported;
+        }
+        let row = rows?.entries.get(local?.index as usize)?;
+        (row.key == key && row.body.kind == kind && (!full_closure || row.body.visits != 0))
+            .then_some(row.body)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, allocative::Allocative)]
@@ -39,6 +170,13 @@ pub(super) struct RowBackingBody {
     pub(super) kind: RowBackingKind,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RegionalImportRow {
+    First,
+    Repeated,
+    OtherKind,
+}
+
 #[derive(Debug, allocative::Allocative)]
 pub(super) struct RowBacking {
     // The arena's checked rows keep the addressed allocation alive.
@@ -55,6 +193,10 @@ pub(in crate::published_value) struct RowBackings {
 impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -117,20 +259,153 @@ pub(super) fn source_artifact_visits(label: &slug_identity_v2::CanonicalLabel) -
     2 + super::super::native::label_visits(label)
 }
 
+#[derive(Clone, Copy)]
+enum RowBackingPass {
+    Validate,
+    Collect,
+    Both,
+}
+
 impl PublishedValueArenaBuilder {
+    pub(super) fn track_regional_row_overlaps(&mut self) {
+        self.local_row_backings.index = RowBackingIndex::Regional(fxhash::FxHashMap::default());
+        self.retained_backings.regional_row_overlaps = Some(0);
+    }
+
+    pub(super) fn register_regional_import_row(
+        &mut self,
+        row: &RowBacking,
+    ) -> Result<Option<RegionalImportRow>, PublishedValueError> {
+        let RowBackingIndex::Regional(entries) = &self.local_row_backings.index else {
+            return Ok(None);
+        };
+        let entry = entries.get(&row.key);
+        if let Some(imported) = entry.and_then(|entry| entry.imported) {
+            if imported.kind != row.body.kind {
+                return Ok(Some(RegionalImportRow::OtherKind));
+            }
+            if imported.visits != row.body.visits {
+                return Err(PublishedValueError::Invalid("shared backing visit proof"));
+            }
+            return Ok(Some(RegionalImportRow::Repeated));
+        }
+        let local = entry.and_then(|entry| entry.local);
+        if entries.len() == entries.capacity() && entry.is_none() {
+            self.charge_visit()?;
+            self.reserve_backing_key(row.key)?;
+        }
+        let RowBackingIndex::Regional(entries) = &mut self.local_row_backings.index else {
+            unreachable!("regional backing index");
+        };
+        entries.entry(row.key).or_default().imported = Some(row.body);
+        self.record_regional_row_presence(row)?;
+        if let Some(local) = local {
+            self.match_local_backing_index(row, local)?;
+        }
+        Ok(Some(RegionalImportRow::First))
+    }
+
+    pub(super) fn match_regional_local_row(
+        &mut self,
+        import: &RowBacking,
+    ) -> Result<(), PublishedValueError> {
+        let Some(index) = self.local_row_backings.index.local(import.key) else {
+            return Ok(());
+        };
+        self.match_local_backing_index(import, index)
+    }
+
+    fn match_local_backing_index(
+        &mut self,
+        import: &RowBacking,
+        index: LocalBackingIndex,
+    ) -> Result<(), PublishedValueError> {
+        let row = &self.local_row_backings.proofs.entries[index.index as usize];
+        if row.body.visits != 0 && row.body.kind == import.body.kind {
+            if row.body.visits != import.body.visits {
+                return Err(PublishedValueError::Invalid("shared backing visit proof"));
+            }
+            self.record_regional_row_overlap(import.body.visits)?;
+        }
+        Ok(())
+    }
+
+    fn match_regional_import_row(
+        &mut self,
+        row: &RowBacking,
+        prior: Option<RowBackingBody>,
+    ) -> Result<(), PublishedValueError> {
+        if row.body.visits != 0
+            && matches!(self.local_row_backings.index, RowBackingIndex::Regional(_))
+        {
+            let matched = match prior {
+                Some(prior) if prior.kind == row.body.kind => {
+                    if prior.visits != row.body.visits {
+                        return Err(PublishedValueError::Invalid("shared backing visit proof"));
+                    }
+                    true
+                }
+                _ => self.matches_previous_regional_row(row, prior.is_some())?,
+            };
+            if matched {
+                self.record_regional_row_overlap(row.body.visits)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn index_row_backings(
         &mut self,
         row: &PublishedNode,
-    ) -> Result<(), PublishedValueError> {
+    ) -> Result<Option<retained_facts::RowFacts>, PublishedValueError> {
+        // The checked capture still verifies row dependencies. Only the
+        // destination can deduplicate the backings that its rows retain.
+        let pass = if self.capture_regions.is_some() {
+            RowBackingPass::Validate
+        } else {
+            RowBackingPass::Both
+        };
+        self.inspect_row_backings(row, pass)
+    }
+
+    pub(super) fn complete_deferred_rows(&mut self) -> Result<(), PublishedValueError> {
+        // An aggregate seal can consume a tracked draft too. Collect the
+        // backings into that destination before computing its certificate.
+        if self.capture_regions.is_some() {
+            for index in 0..self.rows.len() {
+                self.charge_visit()?;
+                let row = self.rows[index]
+                    .take()
+                    .ok_or(PublishedValueError::Invalid("incomplete row"))?;
+                let result = (|| {
+                    if let PublishedNode::Function(function) = &row {
+                        self.admit_deferred_function_owner(function.symbol.owner())?;
+                    }
+                    self.inspect_row_backings(&row, RowBackingPass::Collect)
+                })();
+                self.rows[index] = Some(row);
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect_row_backings(
+        &mut self,
+        row: &PublishedNode,
+        pass: RowBackingPass,
+    ) -> Result<Option<retained_facts::RowFacts>, PublishedValueError> {
+        let validate = !matches!(pass, RowBackingPass::Collect);
+        let collect = !matches!(pass, RowBackingPass::Validate);
         match row {
             PublishedNode::SourceArtifact(file) => match &file.0 {
-                SourceArtifactStorage::Anchor { value, .. } => {
+                SourceArtifactStorage::Anchor { value, .. } if collect => {
                     self.charge_visit()?;
                     let backing = RowBacking::source_artifact(value)
                         .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
                     self.index_row_backing(backing)?;
                 }
-                SourceArtifactStorage::Local(id) => {
+                SourceArtifactStorage::Local(id) if validate => {
                     if !matches!(
                         self.node(*id)?,
                         PublishedNode::SourceArtifact(PublishedSourceArtifact(
@@ -140,8 +415,9 @@ impl PublishedValueArenaBuilder {
                         return Err(PublishedValueError::Invalid("source artifact anchor"));
                     }
                 }
+                _ => {}
             },
-            PublishedNode::Native(atom) => match atom.value().kind() {
+            PublishedNode::Native(atom) if collect => match atom.value().kind() {
                 AnalysisValueKind::Depset(files) => {
                     self.index_file_store(FileStore::Files(files))?
                 }
@@ -164,7 +440,7 @@ impl PublishedValueArenaBuilder {
                 }
                 _ => {}
             },
-            PublishedNode::Provider(provider) => {
+            PublishedNode::Provider(provider) if collect => {
                 if let Some(identity) = provider.identity.as_ref().user_id() {
                     self.charge_visit()?;
                     self.index_row_backing_and_bytes(
@@ -180,26 +456,39 @@ impl PublishedValueArenaBuilder {
                     self.index_files_to_run(&files.0)?;
                 }
             }
-            PublishedNode::FileTarget(target) => {
+            PublishedNode::FileTarget(target) if validate => {
                 self.charge_visit()?;
                 let files = self
-                    .file_default_view(target.default_view())
+                    .retained_file_default_view(target.default_view())
                     .ok_or(PublishedValueError::Invalid("file target default view"))?;
                 if target.identity.is_none() && PublishedFileTarget::source_label(files).is_none() {
                     return Err(PublishedValueError::Invalid("file target source identity"));
                 }
             }
-            PublishedNode::ConfiguredTarget { providers, .. } => {
+            PublishedNode::ConfiguredTarget {
+                identity,
+                providers,
+            } => {
+                let mut facts = validate.then(|| {
+                    retained_facts::RowFacts::configured_target(identity, providers.len())
+                });
                 for provider in &**providers {
                     self.charge_visit()?;
-                    if let PublishedTargetProvider::FileDefault(default) = provider
-                        && self.file_default_view(*default).is_none()
+                    if validate
+                        && let PublishedTargetProvider::FileDefault(default) = provider
+                        && self.retained_file_default_view(*default).is_none()
                     {
                         return Err(PublishedValueError::Invalid("file default view"));
                     }
                     let PublishedTargetProvider::Native { provider, .. } = provider else {
                         continue;
                     };
+                    if let Some(facts) = &mut facts {
+                        facts.add_native_provider(provider.retained_visits());
+                    }
+                    if !collect {
+                        continue;
+                    }
                     match provider.value() {
                         ProviderValue::DefaultInfo(default) => {
                             if default.has_details() {
@@ -220,10 +509,11 @@ impl PublishedValueArenaBuilder {
                         _ => {}
                     }
                 }
+                return Ok(facts);
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     fn index_files_to_run(
@@ -273,15 +563,16 @@ impl PublishedValueArenaBuilder {
         bytes: usize,
     ) -> Result<(), PublishedValueError> {
         let RowBacking { key, body } = row;
-        if let Some(entry) = self.local_row_backings.index.get(&key).copied() {
-            let LocalBackingIndex::Body(index) = entry else {
+        let (local, imported) = self.local_row_backings.index.proofs(key);
+        if let Some(entry) = local {
+            if entry.header_total.is_some() {
                 return Err(PublishedValueError::Invalid("local row backing kind"));
-            };
+            }
             if !self
                 .local_row_backings
                 .proofs
                 .entries
-                .get(index as usize)
+                .get(entry.index as usize)
                 .is_some_and(|prior| prior.key == key && prior.body == body)
             {
                 return Err(PublishedValueError::Invalid(
@@ -290,12 +581,18 @@ impl PublishedValueArenaBuilder {
             }
             return self.repeat_row_backing_facts(body.visits);
         }
-        self.reserve_row_backing_index()?;
+        self.charge_visit()?;
+        self.reserve_backing_key(key)?;
         self.charge_bytes(bytes)?;
+        self.match_regional_import_row(&row, imported)?;
         let index = self.append_row_backing(row)?;
-        self.local_row_backings
-            .index
-            .insert(key, LocalBackingIndex::Body(index));
+        self.local_row_backings.index.attach_local(
+            key,
+            LocalBackingIndex {
+                index,
+                header_total: None,
+            },
+        );
         Ok(())
     }
 
@@ -305,16 +602,17 @@ impl PublishedValueArenaBuilder {
     ) -> Result<u32, PublishedValueError> {
         self.charge_visit()?;
         let key = headers.occurrence().pointer();
-        if let Some(entry) = self.local_row_backings.index.get(&key).copied() {
-            let LocalBackingIndex::HeaderDependencies(total) = entry else {
+        let (local, imported) = self.local_row_backings.index.proofs(key);
+        if let Some(entry) = local {
+            let Some(total) = entry.header_total else {
                 return Err(PublishedValueError::Invalid(
                     "header dependency backing kind",
                 ));
             };
             // The same immutable node owns the same child slice and all its
             // descendants. The caller still pays its incoming reference.
-            self.repeat_row_backing_facts(total)?;
-            return Ok(total);
+            self.repeat_row_backing_facts(total.get())?;
+            return Ok(total.get());
         }
         let children = &headers.model().deps;
         if children.is_empty() {
@@ -328,15 +626,18 @@ impl PublishedValueArenaBuilder {
                 .checked_add(self.index_header_dependencies(child)?)
                 .ok_or(PublishedValueError::Limit("header dependency facts"))?;
         }
-        self.reserve_row_backing_index()?;
-        self.append_row_backing(RowBacking::new(
+        self.charge_visit()?;
+        self.reserve_backing_key(key)?;
+        let row = RowBacking::new(key, RowBackingKind::HeaderDependencies, direct);
+        self.match_regional_import_row(&row, imported)?;
+        let index = self.append_row_backing(row)?;
+        self.local_row_backings.index.attach_local(
             key,
-            RowBackingKind::HeaderDependencies,
-            direct,
-        ))?;
-        self.local_row_backings
-            .index
-            .insert(key, LocalBackingIndex::HeaderDependencies(total));
+            LocalBackingIndex {
+                index,
+                header_total: NonZeroU32::new(total),
+            },
+        );
         Ok(total)
     }
 
@@ -348,14 +649,24 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn reserve_row_backing_index(&mut self) -> Result<(), PublishedValueError> {
-        self.charge_visit()?;
-        let index = &self.local_row_backings.index;
-        if index.len() == index.capacity() {
-            let buckets = ((index.len() + 1) * 4).next_power_of_two().max(4);
-            let bytes = buckets * (size_of::<(usize, LocalBackingIndex)>() + 1) + 32;
-            self.producer_scratch().charge_bytes(bytes)?;
-            self.local_row_backings.index.reserve(1);
+    fn reserve_backing_key(&mut self, key: usize) -> Result<(), PublishedValueError> {
+        let (len, cell) = match &self.local_row_backings.index {
+            RowBackingIndex::Local(entries) if entries.len() == entries.capacity() => {
+                (entries.len(), size_of::<(usize, LocalBackingIndex)>())
+            }
+            RowBackingIndex::Regional(entries)
+                if entries.len() == entries.capacity() && !entries.contains_key(&key) =>
+            {
+                (entries.len(), size_of::<(usize, RegionalBackingEntry)>())
+            }
+            _ => return Ok(()),
+        };
+        let buckets = ((len + 1) * 4).next_power_of_two().max(4);
+        self.producer_scratch()
+            .charge_bytes(buckets * (cell + 1) + 32)?;
+        match &mut self.local_row_backings.index {
+            RowBackingIndex::Local(entries) => entries.reserve(1),
+            RowBackingIndex::Regional(entries) => entries.reserve(1),
         }
         Ok(())
     }
@@ -375,14 +686,118 @@ impl PublishedValueArenaBuilder {
                 .entries
                 .reserve_exact(next - capacity);
         }
+        if self.retained_backings.regional_row_overlaps.is_some() {
+            self.record_regional_row_presence(&row)?;
+        }
         self.local_row_backings.proofs.entries.push(row);
         Ok(index)
+    }
+
+    fn record_regional_row_presence(
+        &mut self,
+        row: &RowBacking,
+    ) -> Result<(), PublishedValueError> {
+        if !self.keep_region_row_backing_index {
+            return Ok(());
+        }
+        if matches!(self.local_row_backings.presence, RowMembership::Empty) {
+            let bytes = size_of::<RowPresence>() + 2 * size_of::<usize>();
+            if bytes > BYTE_LIMIT - self.charged_bytes() {
+                self.local_row_backings.presence = RowMembership::Unavailable;
+                return Ok(());
+            }
+            self.producer_scratch().charge_bytes(bytes)?;
+            self.local_row_backings.presence =
+                RowMembership::Filter(Arc::new(RowPresence([0; ROW_PRESENCE_WORDS])));
+        }
+        if let RowMembership::Filter(filter) = &mut self.local_row_backings.presence {
+            Arc::get_mut(filter)
+                .expect("unpublished row membership filter")
+                .add(row);
+        }
+        Ok(())
     }
 
     pub(super) fn finish_row_backings(&mut self) -> RowBackings {
         // Dense records were admitted and stored during row installation.
         // Only the producer's address-to-index lookup drops here.
-        std::mem::take(&mut self.local_row_backings).proofs
+        std::mem::take(&mut self.local_row_backings.proofs)
+    }
+
+    pub(super) fn take_region_row_backing_index(
+        &mut self,
+        rows: &RowBackings,
+    ) -> Result<Option<Arc<RegionRowBackingIndex>>, PublishedValueError> {
+        let complete = self.retained_backings.regional_row_overlaps.is_some()
+            && !self.retained_backings.alternate_row_kinds;
+        let previous = if complete {
+            self.retained_backings.first_row_index.take()
+        } else {
+            None
+        };
+        if !complete && rows.is_empty() {
+            return Ok(None);
+        }
+        self.producer_scratch()
+            .charge_bytes(size_of::<RegionRowBackingIndex>() + 2 * size_of::<usize>())?;
+        let index = std::mem::take(&mut self.local_row_backings.index);
+        let coverage = if complete {
+            index.len()
+                + self.closure_seen.len()
+                + self.owner_seen.len()
+                + self.shared_seen.len()
+                + previous.as_ref().map_or(0, |link| link.lookup.coverage())
+        } else {
+            rows.len()
+        };
+        let presence = self.take_regional_row_presence(previous.as_ref())?;
+        Ok(Some(Arc::new(RegionRowBackingIndex {
+            index,
+            closure: None,
+            previous,
+            coverage,
+            presence,
+        })))
+    }
+
+    pub(super) fn bind_region_closure_index(&mut self, index: &mut Arc<RegionRowBackingIndex>) {
+        if self.retained_backings.regional_row_overlaps.is_some()
+            && !self.retained_backings.alternate_row_kinds
+        {
+            Arc::get_mut(index)
+                .expect("unpublished closure index")
+                .closure = Some(self.freeze_region_closure_index());
+        }
+    }
+
+    fn take_regional_row_presence(
+        &mut self,
+        previous: Option<&ImportedRowIndex>,
+    ) -> Result<RowMembership, PublishedValueError> {
+        use RowMembership::*;
+
+        if self.retained_backings.regional_row_overlaps.is_none() {
+            return Ok(Unavailable);
+        }
+        let local = std::mem::take(&mut self.local_row_backings.presence);
+        let previous = previous.map_or(&Empty, |link| &link.lookup.presence);
+        match (local, previous) {
+            (Unavailable, _) | (_, Unavailable) => Ok(Unavailable),
+            (Empty, previous) => Ok(previous.clone()),
+            (local, Empty) => Ok(local),
+            (Filter(mut local), Filter(old)) => {
+                // Optional membership data must leave the exact proof usable.
+                if ROW_PRESENCE_WORDS > NODE_LIMIT - self.charged_visits() {
+                    return Ok(Unavailable);
+                }
+                let current = Arc::get_mut(&mut local).expect("unpublished row membership filter");
+                for (word, &prior) in current.0.iter_mut().zip(&old.0) {
+                    self.charge_visit()?;
+                    *word |= prior;
+                }
+                Ok(Filter(local))
+            }
+        }
     }
 }
 

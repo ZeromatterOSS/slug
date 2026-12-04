@@ -40,6 +40,22 @@ pub(super) fn visit_edges(
     edges: &[PublishedEdge],
     depset_inputs: &[u64],
     containment: bool,
+    visit: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
+) -> Result<(), PublishedValueError> {
+    visit_resolved_edges(
+        row,
+        containment,
+        |r| range(edges, r),
+        |d| d.successors.resolve(depset_inputs),
+        visit,
+    )
+}
+
+pub(super) fn visit_resolved_edges<'a>(
+    row: &PublishedNode,
+    containment: bool,
+    range: impl Fn(PublishedEdgeRange) -> Result<PublishedEdges<'a>, PublishedValueError>,
+    successors: impl Fn(&PublishedDepset) -> Result<PublishedDepsetInputs<'a>, PublishedValueError>,
     mut f: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
     if containment && is_symbolic(row) {
@@ -96,7 +112,7 @@ pub(super) fn visit_edges(
         }
         PublishedNode::FileTarget(target) => f(target.default_view().view())?,
         PublishedNode::Depset(d) => {
-            for input in d.successors.resolve(depset_inputs)?.iter() {
+            for input in successors(d)?.iter() {
                 f(input.edge())?;
             }
         }
@@ -111,7 +127,7 @@ pub(super) fn visit_edges(
                 match seed {
                     PublishedVariableSeed::Value(e) => f(*e)?,
                     PublishedVariableSeed::Sequence(r) => {
-                        for e in range(edges, *r)?.iter() {
+                        for e in range(*r)?.iter() {
                             f(e)?;
                         }
                     }
@@ -122,12 +138,13 @@ pub(super) fn visit_edges(
         _ => {}
     }
     for r in ranges.into_iter().flatten() {
-        for e in range(edges, r)?.iter() {
+        for e in range(r)?.iter() {
             f(e)?;
         }
     }
     Ok(())
 }
+
 pub(super) fn is_symbolic(row: &PublishedNode) -> bool {
     matches!(
         row,
@@ -157,6 +174,7 @@ fn parameters(
 pub(super) fn inspect_row(
     row: &PublishedNode,
     edges: &[PublishedEdge],
+    relocated_names: bool,
     mut check: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(usize, usize, usize), PublishedValueError> {
     let mut count = 0usize;
@@ -170,18 +188,22 @@ pub(super) fn inspect_row(
         check(e)
     })?;
     let names = |names: &[compact_str::CompactString],
+                 count: usize,
                  r: PublishedEdgeRange|
      -> Result<usize, PublishedValueError> {
         if names.len() > NODE_LIMIT {
             return Err(PublishedValueError::Limit("names"));
         }
-        if names.len() != range(edges, r)?.len() {
+        if count != range(edges, r)?.len() {
             return Err(PublishedValueError::Invalid("field count"));
         }
-        let mut seen = fxhash::FxHashSet::default();
+        let mut seen = (!relocated_names).then(fxhash::FxHashSet::default);
         let mut bytes = 0usize;
         for name in names {
-            if !seen.insert(name.as_str()) {
+            if seen
+                .as_mut()
+                .is_some_and(|seen| !seen.insert(name.as_str()))
+            {
                 return Err(PublishedValueError::Invalid("duplicate field"));
             }
             bytes = bytes
@@ -196,18 +218,24 @@ pub(super) fn inspect_row(
         PublishedNode::Dictionary(r) if range(edges, *r)?.len() % 2 != 0 => {
             return Err(PublishedValueError::Invalid("dictionary pairs"));
         }
-        PublishedNode::Struct { names: n, values } => name_bytes = names(n, *values)?,
+        PublishedNode::Struct { names: n, values } => name_bytes = names(n, n.len(), *values)?,
         PublishedNode::Provider(p) => {
             if p.has_fixed_names() {
                 if p.names.len() != range(edges, p.values)?.len() {
                     return Err(PublishedValueError::Invalid("field count"));
                 }
             } else {
-                name_bytes = names(&p.names, p.values)?;
+                if p.names.has_selection()
+                    && !relocated_names
+                    && p.names.backing.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(PublishedValueError::Invalid("provider schema order"));
+                }
+                name_bytes = names(&p.names.backing, p.names.len(), p.values)?;
             }
         }
         PublishedNode::Function(f) => {
-            name_bytes = names(&f.capture_names, f.captures)?;
+            name_bytes = names(&f.capture_names, f.capture_names.len(), f.captures)?;
             bytes = bytes.saturating_add(code_bytes(&f.code));
             bytes = bytes.saturating_add(parameter_bytes(&f.parameters));
         }
@@ -227,9 +255,9 @@ pub(super) fn inspect_row(
                 | PublishedProviderSchema::Documented(n)
                 | PublishedProviderSchema::Initialized(n) => &**n,
             };
-            let mut seen = fxhash::FxHashSet::default();
+            let mut seen = (!relocated_names).then(fxhash::FxHashSet::default);
             for name in n {
-                if !seen.insert(name) {
+                if seen.as_mut().is_some_and(|seen| !seen.insert(name)) {
                     return Err(PublishedValueError::Invalid("constructor schema"));
                 }
                 name_bytes = name_bytes
@@ -557,4 +585,5 @@ use projection_children::validate_variables;
 mod depth;
 pub(super) use depth::ProjectionAdjacency;
 pub(super) use depth::ProjectionLayout;
+pub(super) use depth::ProjectionOffsets;
 pub(super) use depth::validate_ordered;

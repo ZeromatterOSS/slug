@@ -76,9 +76,9 @@ def mapper(value):
     drop(lowerer);
     let frozen = producer.freeze().unwrap();
     let published = FrozenPublisher::new(graph, frozen.owned_extra_value().unwrap()).unwrap();
-    let first_row = published.graph.value(a).unwrap();
-    assert!(first_row.same_original(&published.graph.value(alias).unwrap()));
-    assert!(!first_row.same_original(&published.graph.value(b).unwrap()));
+    let first_row = published.published(a).unwrap();
+    assert!(first_row.same_original(&published.published(alias).unwrap()));
+    assert!(!first_row.same_original(&published.published(b).unwrap()));
     assert!(
         published
             .value(a)

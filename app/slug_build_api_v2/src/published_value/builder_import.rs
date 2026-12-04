@@ -1,11 +1,16 @@
 //! One bounded immutable owner/arena retention graph. Identity keys own guards.
 use super::*;
+
 impl PublishedValueArenaBuilder {
     pub fn import(
         &mut self,
         arena: PublishedValueArena,
     ) -> Result<PublishedImportId, PublishedValueError> {
         let result = (|| {
+            if self.capture_regions.is_some() {
+                self.observe_closure_depth(arena.shape().depth)?;
+                return self.register_import_with_storage(&arena, true);
+            }
             self.audit_arena_closure(&arena, 0)?;
             self.register_import(&arena)
         })();
@@ -14,16 +19,38 @@ impl PublishedValueArenaBuilder {
         }
         result
     }
+
+    pub(super) fn complete_deferred_imports(&mut self) -> Result<(), PublishedValueError> {
+        if self.capture_regions.is_some() {
+            for id in 0..self.imports.len() {
+                let arena = self.imports[id].clone();
+                self.audit_arena_closure(&arena, 0)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn register_import(
         &mut self,
         arena: &PublishedValueArena,
     ) -> Result<PublishedImportId, PublishedValueError> {
+        self.register_import_with_storage(arena, false)
+    }
+
+    fn register_import_with_storage(
+        &mut self,
+        arena: &PublishedValueArena,
+        deferred: bool,
+    ) -> Result<PublishedImportId, PublishedValueError> {
         self.charge_visit()?;
         let identity = arena.identity();
-        if let Some(id) = self.import_lookup.get(&identity) {
+        if let Some(&id) = self.import_lookup.get(&identity) {
             // The existing coordinate already accounts for the stored declaration.
             self.closure_walk_visits += 1;
-            return Ok(*id);
+            return Ok(id);
+        }
+        if deferred {
+            self.pay_deferred_import(arena)?;
         }
         self.charge_bytes(
             std::mem::size_of::<PublishedValueArena>() * 2
@@ -38,16 +65,37 @@ impl PublishedValueArenaBuilder {
         self.imports.push(arena.clone());
         Ok(id)
     }
+
     pub(in crate::published_value) fn audit_arena_closure(
         &mut self,
         arena: &PublishedValueArena,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
+        self.audit_arena_closure_storage(arena, depth, false)
+    }
+
+    /// Cite a prior import of the emitting draft or an already bound sibling.
+    /// Their arena bodies and all imported arena bodies were paid before
+    /// certification. Owners still follow their ordinary proof path.
+    pub(super) fn audit_prepaid_arena_closure(
+        &mut self,
+        arena: &PublishedValueArena,
+    ) -> Result<(), PublishedValueError> {
+        self.check_prepaid_arena(arena)?;
+        self.audit_arena_closure_storage(arena, 0, true)
+    }
+
+    fn audit_arena_closure_storage(
+        &mut self,
+        arena: &PublishedValueArena,
+        depth: usize,
+        prepaid: bool,
+    ) -> Result<(), PublishedValueError> {
         self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(arena.shape().depth))?;
         let key = arena.identity();
-        if self.closure_seen.contains(&key) {
+        if self.closure_seen.contains(&key) || self.inherited_arena(&key)? {
             return Ok(());
         }
         if self.arena_active.contains(&key) {
@@ -106,13 +154,22 @@ impl PublishedValueArenaBuilder {
             .bytes
             .checked_sub(reused)
             .ok_or(PublishedValueError::Invalid("import mapping byte proof"))?;
-        self.charge_storage(crate::DepsetStorageCharge {
+        let storage = crate::DepsetStorageCharge {
             nodes: shape.nodes,
             edges: shape.edges,
             bytes: retained_bytes,
             visits: 0,
-        })
-        .map_err(|error| {
+        };
+        let paid = if prepaid {
+            self.retain_relocated_bytes(storage.bytes)
+                .and_then(|()| self.charge_storage_shape(storage))
+        } else {
+            self.charge_region_body_storage(
+                region_body_accounting::RegionBody::Arena(arena),
+                storage,
+            )
+        };
+        paid.map_err(|error| {
             error
                 .with_byte_context(PublicationByteContext::ImportBody)
                 .with_edge_context(PublicationEdgeContext::ImportBody)
@@ -131,7 +188,7 @@ impl PublishedValueArenaBuilder {
             self.walk_owner(owner, depth.saturating_add(1))?;
         }
         for imported in arena.imports() {
-            self.audit_arena_closure(imported, depth.saturating_add(1))?;
+            self.audit_arena_closure_storage(imported, depth.saturating_add(1), prepaid)?;
         }
         self.charge_bytes(std::mem::size_of::<PublishedArenaIdentity>() * 3)?;
         self.arena_active.remove(&key);

@@ -5,22 +5,395 @@ pub(crate) mod project;
 
 use std::any::Any;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use compact_str::CompactString;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::published_value::PublishedArenaIdentity;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
+use slug_build_api_v2::published_value::PublishedDepset;
+use slug_build_api_v2::published_value::PublishedEdge;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedNodeId;
 use slug_build_api_v2::published_value::PublishedOriginalBinding;
 use slug_build_api_v2::published_value::PublishedProviderIdentity;
+use slug_build_api_v2::published_value::PublishedRootSlot;
 use slug_build_api_v2::published_value::PublishedValueArena;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_loading_v2::provider::StarlarkDepset;
+use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
 #[cfg(test)]
 use starlark::values::FrozenHeap;
 use starlark::values::FrozenValue;
 use starlark::values::OwnedFrozenValue;
 use starlark::values::ValueLike;
 use starlark::values::tuple::TupleRef;
+use starlark_map::unordered_map::UnorderedMap;
 
+use self::original_roots::ReplayError;
 use self::original_roots::RootLayout;
+
+/// Exact frozen provider roots and depsets restored in this rule evaluation.
+/// Each usable entry keeps its original arena and frozen heap alive.
+#[derive(Default)]
+pub(crate) struct CaptureOrigins {
+    values: UnorderedMap<NonZeroUsize, Option<PublishedValueRef>>,
+    bytes: usize,
+    file_target_arenas: UnorderedMap<PublishedArenaIdentity, ()>,
+    file_target_scan_rows: usize,
+    file_target_scan_bytes: usize,
+}
+
+enum FileDepsetOrigin {
+    Local(FrozenValue, PublishedNodeId),
+    Imported(FrozenValue, PublishedValueRef),
+}
+
+fn push_file_origin(
+    entries: &mut Vec<FileDepsetOrigin>,
+    entry: FileDepsetOrigin,
+    charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+) -> Result<(), ReplayError> {
+    let capacity = entries.capacity();
+    if entries.len() == capacity {
+        let next = (2 * capacity).max(4);
+        let bytes = project::budget::vec_peak::<FileDepsetOrigin>(next)?;
+        let prior = if capacity == 0 {
+            0
+        } else {
+            project::budget::vec_peak::<FileDepsetOrigin>(capacity)?
+        };
+        charge(0, bytes - prior)?;
+        entries.reserve_exact(next - capacity);
+    }
+    entries.push(entry);
+    Ok(())
+}
+
+impl CaptureOrigins {
+    pub(crate) fn remember_file_targets(
+        &mut self,
+        arena: &PublishedValueArena,
+        replay: &mut original_roots::OriginalReplay,
+        mut charge: impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        if self.file_target_arenas.contains_key(&arena.identity()) {
+            return Ok(());
+        }
+        let depth = arena.shape().depth + 1;
+        let bytes = depth * std::mem::size_of::<std::slice::Iter<'_, PublishedValueArena>>();
+        replay.reserve_scratch(bytes, || charge(1, bytes))?;
+        let mut pending = Vec::with_capacity(depth);
+        pending.push(std::slice::from_ref(arena).iter());
+        while let Some(siblings) = pending.last_mut() {
+            let Some(arena) = siblings.next() else {
+                pending.pop();
+                continue;
+            };
+            charge(1, 0)?;
+            if self.scan_file_target_arena(arena, replay, &mut charge)?
+                && !arena.imports().is_empty()
+            {
+                if pending.len() == depth {
+                    return Err("file target import depth".to_owned().into());
+                }
+                pending.push(arena.imports().iter());
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_file_target_arena(
+        &mut self,
+        arena: &PublishedValueArena,
+        replay: &mut original_roots::OriginalReplay,
+        mut charge: impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<bool, ReplayError> {
+        let key = arena.identity();
+        if self.file_target_arenas.contains_key(&key) {
+            return Ok(false);
+        }
+        let rows = arena.local_nodes().len();
+        let Some(total) = self
+            .file_target_scan_rows
+            .checked_add(rows)
+            .filter(|total| *total <= slug_build_api_v2::published_value::NODE_LIMIT)
+        else {
+            return Ok(false);
+        };
+        let next = project::budget::map_peak::<PublishedArenaIdentity, ()>(
+            self.file_target_arenas.len() + 1,
+        )?;
+        let bytes = next - self.file_target_scan_bytes;
+        replay.reserve_scratch(bytes, || charge(rows + 1, bytes))?;
+        self.file_target_scan_rows = total;
+        self.file_target_scan_bytes = next;
+        self.file_target_arenas.insert(key, ());
+        for (id, node) in arena.local_nodes() {
+            if !matches!(node, PublishedNode::FileTarget(_)) {
+                continue;
+            }
+            let origin = arena.value(id).map_err(|error| error.to_string())?;
+            let owned = replay.owned_root(&origin, &mut charge)?;
+            let value = owned
+                .value()
+                .unpack_frozen()
+                .ok_or_else(|| "mutable file target origin".to_owned())?;
+            self.record(value, Some(&origin), &mut |work, bytes| {
+                replay.reserve_scratch(bytes, || charge(work, bytes))
+            })?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn remember(
+        &mut self,
+        value: FrozenValue,
+        original: &PublishedValueRef,
+        mut charge: impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        match original.node() {
+            PublishedNode::Depset(depset) if self_contained_depset(depset) => {
+                return self.record(value, Some(original), &mut charge);
+            }
+            PublishedNode::Provider(_) => self.record(value, Some(original), &mut charge)?,
+            _ => return Ok(()),
+        }
+        let mut admission_error = None;
+        let fields = original_roots::visit_children(
+            original.arena(),
+            original.node(),
+            value.to_value(),
+            &mut charge,
+            |edge, value, charge| {
+                let origin = original.arena().resolve(edge).map_err(|e| e.to_string())?;
+                if let PublishedNode::Depset(depset) = origin.node()
+                    && self_contained_depset(depset)
+                {
+                    let frozen = value
+                        .unpack_frozen()
+                        .ok_or("original depset field is mutable")?;
+                    let view = slug_loading_v2::provider::StarlarkDepset::borrow_from_value(value)
+                        .ok_or("original depset field changed kind")?;
+                    if view.order != depset.order
+                        || view.depth != depset.depth
+                        || !view.occurrence.shares_with(&depset.occurrence)
+                    {
+                        return Err("original depset field changed occurrence".into());
+                    }
+                    self.record_depset_field(frozen, &origin, depset, charge)
+                        .map_err(|error| {
+                            admission_error = Some(error);
+                            "original depset origin exceeds replay budget".to_owned()
+                        })?;
+                }
+                Ok(())
+            },
+        );
+        admission_error.map_or(fields, Err)
+    }
+
+    fn record_depset_field(
+        &mut self,
+        value: FrozenValue,
+        origin: &PublishedValueRef,
+        depset: &PublishedDepset,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        let arena = origin.arena();
+        let inputs = arena
+            .depset_inputs(depset)
+            .map_err(|error| error.to_string())?;
+        if depset.element_type != AnalysisValueType::Artifact
+            || arena.local_nodes().len() <= 2 * (inputs.len() + 1)
+        {
+            return self.record(value, Some(origin), charge);
+        }
+        charge(1, 0)?;
+        if matches!(self.values.get(&value.occurrence_key()), Some(None)) {
+            return Ok(());
+        }
+        // The original replay already counted the arena bodies seen by this
+        // consumer. Rebuild deeper local inputs when that footprint leaves
+        // less than a comparable arena's worth of room for its new rows.
+        let rebuild_local_inputs = self
+            .file_target_scan_rows
+            .saturating_add(2 * arena.local_nodes().len())
+            > slug_build_api_v2::published_value::NODE_LIMIT;
+        let Some(entries) =
+            Self::plan_file_depset_field(value, origin, rebuild_local_inputs, charge)?
+        else {
+            return self.record(value, Some(origin), charge);
+        };
+        for entry in entries {
+            match entry {
+                FileDepsetOrigin::Local(value, _) => self.record(value, None, charge)?,
+                FileDepsetOrigin::Imported(value, origin) => {
+                    self.record(value, Some(&origin), charge)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn plan_file_depset_field(
+        value: FrozenValue,
+        origin: &PublishedValueRef,
+        rebuild_local_inputs: bool,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<Option<Vec<FileDepsetOrigin>>, ReplayError> {
+        let arena = origin.arena();
+        // Rebuild only the local portion. Stop the forecast before checking
+        // as many descriptors as borrowing the existing arena would retain.
+        let mut remaining = (arena.local_nodes().len() - 1) / 2;
+        let mut entries = Vec::new();
+        let words = if rebuild_local_inputs {
+            arena.local_nodes().len().div_ceil(u64::BITS as usize)
+        } else {
+            0
+        };
+        charge(0, words * std::mem::size_of::<u64>())?;
+        let mut seen = vec![0u64; words];
+        let mut position = 0;
+        let root = origin.node_id();
+        push_file_origin(&mut entries, FileDepsetOrigin::Local(value, root), charge)?;
+        if rebuild_local_inputs {
+            seen[root.index() / 64] |= 1 << (root.index() % 64);
+        }
+        while let Some(entry) = entries.get(position) {
+            position += 1;
+            let FileDepsetOrigin::Local(value, node) = *entry else {
+                continue;
+            };
+            let PublishedNode::Depset(depset) = arena.node(node).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            let inputs = arena.depset_inputs(depset).map_err(|e| e.to_string())?;
+            let work = inputs.len() + 1;
+            if work > remaining {
+                return Ok(None);
+            }
+            remaining -= work;
+            charge(work, 0)?;
+            let view = StarlarkDepset::borrow_from_value(value.to_value())
+                .ok_or_else(|| "original File depset changed kind".to_owned())?;
+            if view.order != depset.order
+                || view.depth != depset.depth
+                || !view.occurrence.shares_with(&depset.occurrence)
+                || view.successor_count() != inputs.len()
+            {
+                return Err("original File depset changed occurrence".to_owned().into());
+            }
+            for (index, input) in inputs.iter().enumerate() {
+                let child = match (input.is_transitive(), view.successor(index)) {
+                    (false, Some(StarlarkDepsetSuccessorGen::Direct(_))) => continue,
+                    (true, Some(StarlarkDepsetSuccessorGen::Transitive(child))) => child,
+                    _ => return Err("original File depset relation changed".to_owned().into()),
+                };
+                let frozen = child
+                    .unpack_frozen()
+                    .ok_or_else(|| "original File depset input is mutable".to_owned())?;
+                let child_origin = arena.resolve(input.edge()).map_err(|e| e.to_string())?;
+                let PublishedNode::Depset(child_depset) = child_origin.node() else {
+                    return Ok(None);
+                };
+                let entry = match input.edge() {
+                    PublishedEdge::Local(_) if !rebuild_local_inputs => return Ok(None),
+                    PublishedEdge::Local(id) => {
+                        let word = &mut seen[id.index() / 64];
+                        let bit = 1 << (id.index() % 64);
+                        if *word & bit != 0 {
+                            continue;
+                        }
+                        *word |= bit;
+                        FileDepsetOrigin::Local(frozen, id)
+                    }
+                    PublishedEdge::Imported { .. } => {
+                        let view = StarlarkDepset::borrow_from_value(child)
+                            .ok_or_else(|| "original File depset input changed kind".to_owned())?;
+                        if view.order != child_depset.order
+                            || view.depth != child_depset.depth
+                            || !view.occurrence.shares_with(&child_depset.occurrence)
+                        {
+                            return Err("original File depset input changed occurrence"
+                                .to_owned()
+                                .into());
+                        }
+                        FileDepsetOrigin::Imported(frozen, child_origin)
+                    }
+                };
+                push_file_origin(&mut entries, entry, charge)?;
+            }
+        }
+        Ok(Some(entries))
+    }
+
+    fn record(
+        &mut self,
+        value: FrozenValue,
+        original: Option<&PublishedValueRef>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        charge(1, 0)?;
+        let key = value.occurrence_key();
+        if let Some(previous) = self.values.get_mut(&key) {
+            let Some(original) = original else {
+                *previous = None;
+                return Ok(());
+            };
+            if let Some(prior) = previous.as_ref()
+                && !prior.same_original(original)
+            {
+                if matches!(
+                    (prior.node(), original.node()),
+                    (PublishedNode::FileTarget(_), PublishedNode::FileTarget(_))
+                ) {
+                    // The exact frozen target provides the same native file
+                    // view in each occurrence. Prefer its smaller closure.
+                    if original.arena().shape().visits < prior.arena().shape().visits {
+                        *previous = Some(original.clone());
+                    }
+                } else {
+                    *previous = None;
+                }
+            }
+        } else if self.values.len() < slug_build_api_v2::published_value::NODE_LIMIT {
+            let bytes = project::budget::map_peak::<NonZeroUsize, Option<PublishedValueRef>>(
+                self.values.len() + 1,
+            )?;
+            charge(0, bytes - self.bytes)?;
+            self.bytes = bytes;
+            self.values.insert(key, original.cloned());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn get(&self, value: starlark::values::Value<'_>) -> Option<&PublishedValueRef> {
+        let frozen = value.unpack_frozen()?;
+        self.values.get(&frozen.occurrence_key())?.as_ref()
+    }
+
+    pub(crate) fn scratch_bytes(&self) -> usize {
+        self.bytes + self.file_target_scan_bytes
+    }
+}
+
+fn self_contained_depset(depset: &PublishedDepset) -> bool {
+    matches!(
+        depset.element_type,
+        AnalysisValueType::Empty
+            | AnalysisValueType::None
+            | AnalysisValueType::Boolean
+            | AnalysisValueType::Integer
+            | AnalysisValueType::Float
+            | AnalysisValueType::String
+            | AnalysisValueType::Label
+            | AnalysisValueType::Artifact
+            | AnalysisValueType::ArtifactRoot
+    )
+}
 
 pub(crate) struct StarlarkPublishedOriginals {
     roots: OwnedFrozenValue,
@@ -107,6 +480,44 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
     }
     fn imported_arenas(&self) -> &[PublishedValueArena] {
         &self.imports
+    }
+
+    fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+        let anchor = self.layout.anchor_index(slot.index())?;
+        let tuple = TupleRef::from_value(self.roots.value())?;
+        Some(
+            tuple
+                .content()
+                .get(anchor)?
+                .unpack_frozen()?
+                .occurrence_key(),
+        )
+    }
+
+    fn decode_occurrences(
+        &self,
+        arena: &PublishedValueArena,
+        charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<[Option<NonZeroUsize>]>>, PublishedValueError> {
+        let mut refusal = None;
+        let values = original_roots::decode(arena, self, &mut |work, _| {
+            charge_work(work).map_err(|error| {
+                refusal = Some(error);
+                "original occurrence comparison work limit"
+                    .to_owned()
+                    .into()
+            })
+        });
+        let values = values.map_err(|_| {
+            refusal.unwrap_or(PublishedValueError::Invalid("original occurrence bindings"))
+        })?;
+        Ok(Some(
+            values
+                .into_vec()
+                .into_iter()
+                .map(|value| value.map(FrozenValue::occurrence_key))
+                .collect(),
+        ))
     }
 }
 

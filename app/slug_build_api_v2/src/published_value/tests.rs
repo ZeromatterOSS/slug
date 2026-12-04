@@ -312,7 +312,7 @@ impl StructuralFunctionOwnerPart for ShapePart {
         self.shape
     }
 }
-fn counted_owner() -> FunctionEvaluationOwner {
+pub(super) fn counted_owner() -> FunctionEvaluationOwner {
     let part = |id| {
         Arc::new(ShapePart {
             id,

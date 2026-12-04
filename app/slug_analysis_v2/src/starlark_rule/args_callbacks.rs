@@ -24,11 +24,15 @@ mod native;
 pub(super) mod pending;
 mod runtime;
 mod source;
+use slug_build_api_v2::published_value::BoundPublishedValueRegions;
 use slug_build_api_v2::published_value::PublishedNodeId;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+use slug_build_api_v2::published_value::PublishedValueError;
+use slug_build_api_v2::published_value::PublishedValueRef;
 
 use crate::analysis_value::published::StarlarkPublishedOriginals;
+use crate::analysis_value::published::original_roots::RegionalOriginalsDraft;
 use crate::analysis_value::published::original_roots::RootLayout;
 use crate::analysis_value::published::project::Projector;
 
@@ -82,6 +86,27 @@ impl<'v> Publisher<'v> {
             publisher.graph.resource_storage(visits, bytes, false)
         })?;
         Ok(publisher)
+    }
+
+    pub(super) fn track_retention_regions(&mut self) -> Result<(), String> {
+        self.graph.track_retention_regions()
+    }
+    pub(super) fn capture_provider(
+        &mut self,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        group: usize,
+    ) -> Result<PublishedNodeId, String> {
+        self.graph.set_retention_group(Some(group))?;
+        let result = self.capture(value, lowerer);
+        self.graph.set_retention_group(None)?;
+        result
+    }
+    pub(super) fn attach_capture_origins(
+        &mut self,
+        origins: crate::analysis_value::published::CaptureOrigins,
+    ) -> Result<(), String> {
+        self.graph.attach_capture_origins(origins)
     }
     pub(super) fn resource_storage(
         &mut self,
@@ -251,23 +276,41 @@ impl<'v> Publisher<'v> {
                 .heap()
                 .alloc(starlark::values::tuple::AllocTuple(roots)),
         );
-        Ok(DraftPublication {
+        Ok(DraftPublication::Dense {
             graph,
             layout,
             anchors,
         })
     }
+
+    pub(super) fn seal_regions(
+        mut self,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        groups: &[&[PublishedNodeId]],
+    ) -> Result<DraftPublication, String> {
+        self.graph.audit_module(lowerer)?;
+        self.graph
+            .finish_regional_publication(groups)
+            .map(DraftPublication::Regional)
+    }
 }
 
-pub(super) struct DraftPublication {
-    graph: PublishedValueArenaBuilder,
-    layout: RootLayout,
-    anchors: usize,
+pub(super) enum DraftPublication {
+    Dense {
+        graph: PublishedValueArenaBuilder,
+        layout: RootLayout,
+        anchors: usize,
+    },
+    Regional(RegionalOriginalsDraft),
+}
+
+enum FrozenArenas {
+    Dense(PublishedValueArena),
+    Regional(BoundPublishedValueRegions),
 }
 
 pub(super) struct FrozenPublisher {
-    graph: PublishedValueArena,
-    originals: Arc<StarlarkPublishedOriginals>,
+    arenas: FrozenArenas,
     projections: std::cell::RefCell<Projector>,
 }
 impl FrozenPublisher {
@@ -280,7 +323,7 @@ impl FrozenPublisher {
             .ok_or("publication original roots must be a frozen tuple")?
             .len();
         Self::from_draft(
-            DraftPublication {
+            DraftPublication::Dense {
                 graph,
                 layout: RootLayout::default(),
                 anchors,
@@ -293,44 +336,76 @@ impl FrozenPublisher {
         draft: DraftPublication,
         roots: OwnedFrozenValue,
     ) -> Result<Self, String> {
-        let DraftPublication {
-            graph,
-            layout,
-            anchors,
-        } = draft;
-        let graph = graph
-            .prepare_for_originals(layout.root_count(anchors), layout.retained_records(anchors))
-            .map_err(|error| error.to_string())?;
-        let originals = Arc::new(StarlarkPublishedOriginals::with_layout(
-            roots,
-            layout,
-            graph.imported_arenas(),
-        )?);
-        let graph = graph.bind(originals.clone()).map_err(|e| e.to_string())?;
+        let arenas = match draft {
+            DraftPublication::Dense {
+                graph,
+                layout,
+                anchors,
+            } => {
+                let graph = graph
+                    .prepare_for_originals(
+                        layout.root_count(anchors),
+                        layout.retained_records(anchors),
+                    )
+                    .map_err(|error| error.to_string())?;
+                let originals = Arc::new(StarlarkPublishedOriginals::with_layout(
+                    roots,
+                    layout,
+                    graph.imported_arenas(),
+                )?);
+                FrozenArenas::Dense(graph.bind(originals).map_err(|e| e.to_string())?)
+            }
+            DraftPublication::Regional(draft) => {
+                FrozenArenas::Regional(draft.bind(roots).map_err(|e| e.to_string())?)
+            }
+        };
         Ok(Self {
-            graph,
-            originals,
+            arenas,
             projections: std::cell::RefCell::new(Projector::default()),
         })
     }
+    fn published(&self, node: PublishedNodeId) -> Result<PublishedValueRef, PublishedValueError> {
+        match &self.arenas {
+            FrozenArenas::Dense(graph) => graph.value(node),
+            FrozenArenas::Regional(graph) => graph.value(node),
+        }
+    }
+
+    #[cfg(test)]
+    fn aggregate(&self) -> &PublishedValueArena {
+        match &self.arenas {
+            FrozenArenas::Dense(graph) => graph,
+            FrozenArenas::Regional(_) => panic!("expected a dense publication"),
+        }
+    }
+
     pub(super) fn value(&self, node: PublishedNodeId) -> Result<AnalysisValue, String> {
         self.projections
             .borrow_mut()
-            .value(&self.graph.value(node).map_err(|e| e.to_string())?)
+            .value(&self.published(node).map_err(|e| e.to_string())?)
     }
     pub(super) fn resource_original(
         &self,
         node: PublishedNodeId,
-    ) -> anyhow::Result<(
-        slug_build_api_v2::published_value::PublishedValueRef,
-        OwnedFrozenValue,
-    )> {
-        let published = self.graph.value(node)?;
+    ) -> anyhow::Result<(PublishedValueRef, OwnedFrozenValue)> {
+        self.executable_original(node, "resource callback has no original root")
+    }
+
+    fn executable_original(
+        &self,
+        node: PublishedNodeId,
+        missing_root: &'static str,
+    ) -> anyhow::Result<(PublishedValueRef, OwnedFrozenValue)> {
+        let published = self.published(node)?;
         let slot = published
             .original_slot()
-            .ok_or_else(|| anyhow::anyhow!("resource callback has no original root"))?;
-        let original = self
-            .originals
+            .ok_or_else(|| anyhow::anyhow!(missing_root))?;
+        let original = published
+            .arena()
+            .originals()
+            .as_any()
+            .downcast_ref::<StarlarkPublishedOriginals>()
+            .ok_or_else(|| anyhow::anyhow!("missing Starlark original roots"))?
             .owned_root(slot.index())
             .map_err(anyhow::Error::msg)?;
         Ok((published, original))
@@ -340,14 +415,8 @@ impl FrozenPublisher {
         draft: DraftRecipe,
     ) -> anyhow::Result<(RetainedArgsRecipe, Option<RetainedSpawnParamFilePolicy>)> {
         let vector = |value: DraftVector| -> anyhow::Result<RetainedVectorArg> {
-            let original = self.graph.value(value.node)?;
-            let slot = original
-                .original_slot()
-                .ok_or_else(|| anyhow::anyhow!("callback has no original root"))?;
-            let callable = self
-                .originals
-                .owned_root(slot.index())
-                .map_err(anyhow::Error::msg)?;
+            let (original, callable) =
+                self.executable_original(value.node, "callback has no original root")?;
             let mapper = RetainedArgsMapper::from_published(
                 original,
                 Arc::new(runtime::StarlarkRuntimeMapper::new(callable)),

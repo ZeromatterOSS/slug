@@ -20,6 +20,7 @@ fn scratch_bytes(rows: usize, references: usize) -> Option<usize> {
 }
 /// Exact expanded containment references counted as rows are installed.
 /// A stored range can contribute once for each row that uses it.
+#[derive(Clone, Copy)]
 pub(in crate::published_value) struct ProjectionLayout {
     rows: usize,
     references: usize,
@@ -102,6 +103,28 @@ impl ProjectionAdjacency {
     ) -> &[PublishedDepsetInput] {
         let index = node.index();
         &self.edges[self.offsets[index] as usize..self.offsets[index + 1] as usize]
+    }
+
+    pub(in crate::published_value) fn into_offsets(self) -> ProjectionOffsets {
+        ProjectionOffsets(self.offsets)
+    }
+}
+
+/// The original row boundaries from checked containment adjacency.
+pub(in crate::published_value) struct ProjectionOffsets(Vec<u32>);
+
+impl ProjectionOffsets {
+    #[cfg(test)]
+    pub(in crate::published_value) fn for_test(offsets: Vec<u32>) -> Self {
+        Self(offsets)
+    }
+
+    pub(in crate::published_value) fn len(&self) -> usize {
+        self.0.len() - 1
+    }
+
+    pub(in crate::published_value) fn references(&self, row: usize) -> usize {
+        (self.0[row + 1] - self.0[row]) as usize
     }
 }
 

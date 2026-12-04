@@ -53,6 +53,71 @@ impl SourceUse {
     }
 }
 
+/// Source admissions owned by a draft while its checked rows are relocated.
+pub(super) struct RelocatedSources {
+    paid_locally: fxhash::FxHashMap<usize, SourceUse>,
+    // Prevent an address in the payment table from naming another allocation.
+    _guards: Vec<CallableSourceAuthority>,
+}
+
+impl PublishedValueArenaBuilder {
+    pub(super) fn take_relocated_sources(&mut self) -> RelocatedSources {
+        RelocatedSources {
+            paid_locally: std::mem::take(&mut self.source_seen),
+            _guards: std::mem::take(&mut self.sources),
+        }
+    }
+
+    pub(super) fn admit_row_source(
+        &mut self,
+        source: &CallableSourceAuthority,
+        relocated: Option<&RelocatedSources>,
+    ) -> Result<(), PublishedValueError> {
+        let identity = source.storage_identity();
+        if self.source_seen.contains_key(&identity) {
+            return Ok(());
+        }
+        if self.inherited_source(identity)? {
+            self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
+            self.source_seen.insert(identity, SourceUse::default());
+            self.sources.push(source.clone());
+            return Ok(());
+        }
+        let needs_replay = if let Some(admissions) = relocated {
+            self.charge_visit()?;
+            let paid_locally = admissions
+                .paid_locally
+                .get(&identity)
+                .ok_or(PublishedValueError::Invalid(
+                    "relocated callable source payment",
+                ))?
+                .paid_locally;
+            if paid_locally {
+                self.retain_relocated_bytes(source.byte_cost())?;
+            } else {
+                // The original draft may have shared the mapping bytes
+                // through an import that this region does not keep.
+                self.charge_bytes(source.byte_cost())?;
+            }
+            false
+        } else if self.prepared_source_audit(source)?.is_some() {
+            false
+        } else {
+            self.charge_bytes(source.byte_cost())?;
+            true
+        };
+        self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
+        if needs_replay {
+            for _ in 0..source.fact_count() {
+                self.charge_visit()?;
+            }
+        }
+        self.source_seen.insert(identity, SourceUse::local());
+        self.sources.push(source.clone());
+        Ok(())
+    }
+}
+
 /// A trusted native producer's borrowed complete source-output admission.
 ///
 /// R plus transfer scratch stays fully paid; complete final Q must fit R.

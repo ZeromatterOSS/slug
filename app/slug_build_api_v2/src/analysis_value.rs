@@ -2259,8 +2259,7 @@ pub(crate) struct PublicationEqState {
     right_depset_occurrences: FxHashMap<usize, usize>,
     left_native_containers: FxHashMap<usize, usize>,
     right_native_containers: FxHashMap<usize, usize>,
-    left_callable_nodes: FxHashMap<(usize, u32), (usize, u32)>,
-    right_callable_nodes: FxHashMap<(usize, u32), (usize, u32)>,
+    pub(crate) callable_nodes: crate::published_value::OriginalComparison,
     left_template_variables: FxHashMap<usize, usize>,
     right_template_variables: FxHashMap<usize, usize>,
     left_cpp_fragments: FxHashMap<usize, usize>,
@@ -2301,22 +2300,6 @@ impl PublicationEqState {
             left,
             right,
         )
-    }
-
-    pub(crate) fn enter_callable_node_pair(
-        &mut self,
-        left: (usize, u32),
-        right: (usize, u32),
-    ) -> Result<bool, ()> {
-        if let Some(previous) = self.left_callable_nodes.get(&left) {
-            return (*previous == right).then_some(false).ok_or(());
-        }
-        if self.right_callable_nodes.contains_key(&right) {
-            return Err(());
-        }
-        self.left_callable_nodes.insert(left, right);
-        self.right_callable_nodes.insert(right, left);
-        Ok(true)
     }
 
     pub(crate) fn enter_template_variable_pair(&mut self, left: usize, right: usize) -> bool {

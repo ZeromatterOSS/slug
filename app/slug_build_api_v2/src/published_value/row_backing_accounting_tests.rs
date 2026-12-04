@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use slug_identity_v2::CanonicalLabel;
 
 use super::super::import_accounting::tests::finish;
@@ -38,6 +40,256 @@ fn file_store_backings(backings: &RowBackings) -> usize {
 }
 
 #[test]
+fn a_sealed_closure_keeps_addressed_imports_and_owner_guards() {
+    #[derive(Debug, allocative::Allocative)]
+    struct OwnerInput(Vec<PublishedValueArena>);
+    impl StructuralFunctionOwnerPart for OwnerInput {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn eq_part(&self, other: &dyn StructuralFunctionOwnerPart) -> bool {
+            other
+                .as_any()
+                .downcast_ref::<Self>()
+                .is_some_and(|other| self.0.len() == other.0.len())
+        }
+        fn hash_part(&self, state: &mut dyn std::hash::Hasher) {
+            state.write_usize(self.0.len());
+        }
+        fn retained_bytes(&self) -> usize {
+            size_of::<Self>() + self.0.capacity() * size_of::<PublishedValueArena>()
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &self.0
+        }
+    }
+
+    let hidden = finish(PublishedValueArenaBuilder::new()).unwrap();
+    let owner = FunctionEvaluationOwner::new(
+        FunctionOwnerDomain::ConfiguredRule,
+        Arc::new(OwnerInput(Vec::new())),
+        Arc::new(OwnerInput(vec![hidden.clone()])),
+    )
+    .unwrap();
+    let mut sibling = PublishedValueArenaBuilder::new();
+    sibling.track_regional_row_overlaps();
+    sibling.keep_region_row_backing_index = true;
+    sibling.audit_owner_shape(&owner).unwrap();
+    let prepared = sibling.prepare_for_originals(0, 0).unwrap();
+    let index = prepared.region_row_backing_index.clone().unwrap();
+    let sibling = prepared
+        .bind(Arc::new(EmptyRegionOriginals(Arc::from([]))))
+        .unwrap();
+    let direct = finish(PublishedValueArenaBuilder::new()).unwrap();
+    let build = |seed: bool| {
+        let mut child = PublishedValueArenaBuilder::new();
+        child.track_regional_row_overlaps();
+        child.register_import(&direct).unwrap();
+        child.register_import(&sibling).unwrap();
+        if seed {
+            child.audit_first_regional_import(&sibling, &index).unwrap();
+        } else {
+            child.audit_arena_closure(&sibling, 0).unwrap();
+        }
+        child.audit_arena_closure(&direct, 0).unwrap();
+        child.audit_owner_shape(&owner).unwrap();
+        child.audit_owner_shape(&owner).unwrap();
+        child.prepare_for_originals(0, 0).unwrap()
+    };
+    let regular = build(false);
+    let borrowed = build(true);
+    let imports = |draft: &PreparedPublishedValueArena| {
+        draft
+            .imported_arenas()
+            .iter()
+            .map(PublishedValueArena::identity)
+            .collect::<Vec<_>>()
+    };
+    let expected = [direct.identity(), sibling.identity()];
+    assert_eq!(imports(&borrowed), expected);
+    assert_eq!(imports(&regular), expected);
+    assert_eq!(borrowed.storage.owners.len(), 1);
+    assert_eq!(
+        borrowed.storage.owners[0]
+            .imported_arenas()
+            .next()
+            .unwrap()
+            .identity(),
+        hidden.identity()
+    );
+    assert_eq!(borrowed.storage.shape.visits, regular.storage.shape.visits);
+}
+
+#[derive(Debug)]
+struct EmptyRegionOriginals(Arc<[PublishedValueArena]>);
+impl PublishedOriginalBinding for EmptyRegionOriginals {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn root_count(&self) -> usize {
+        0
+    }
+    fn imported_arenas(&self) -> &[PublishedValueArena] {
+        &self.0
+    }
+}
+
+#[test]
+fn regional_overlap_uses_the_admitted_row_proof_in_either_order() {
+    let files = files();
+    let install = |draft: &mut PublishedValueArenaBuilder| {
+        let atom = draft.depset_atom_borrowed(&files).unwrap();
+        row(draft, PublishedNode::Native(atom));
+    };
+    let mut imported = PublishedValueArenaBuilder::new();
+    install(&mut imported);
+    let imported = finish(imported).unwrap();
+    let build = |regional: bool, local_first: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        if regional {
+            draft.track_regional_row_overlaps();
+        }
+        if local_first {
+            install(&mut draft);
+        }
+        draft.import(imported.clone()).unwrap();
+        if !local_first {
+            install(&mut draft);
+        }
+        draft.prepare_for_originals(1, 1).unwrap()
+    };
+    for local_first in [false, true] {
+        let baseline = build(false, local_first);
+        let region = build(true, local_first);
+        assert_eq!(region.storage.shape.visits, baseline.storage.shape.visits);
+        assert_eq!(
+            region.storage.local_shape.visits,
+            baseline.storage.local_shape.visits
+        );
+        assert!(region.preparation_cost.0 < baseline.preparation_cost.0);
+    }
+}
+
+#[test]
+fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
+    let local_files = files();
+    let install = |draft: &mut PublishedValueArenaBuilder| {
+        let atom = draft.depset_atom_borrowed(&local_files).unwrap();
+        row(draft, PublishedNode::Native(atom));
+    };
+    let mut leaf = PublishedValueArenaBuilder::new();
+    for n in 0..8 {
+        let label = CanonicalLabel::parse(&format!("@@//pkg:file{n}")).unwrap();
+        let atom = leaf
+            .native_atom(AnalysisValue::artifact(AnalysisArtifact::Source(label)))
+            .unwrap();
+        row(&mut leaf, PublishedNode::Native(atom));
+    }
+    install(&mut leaf);
+    let leaf = finish(leaf).unwrap();
+    let bind = |prepared: PreparedPublishedValueArena, count| {
+        #[derive(Debug)]
+        struct Originals(usize, Arc<[PublishedValueArena]>);
+        impl PublishedOriginalBinding for Originals {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn root_count(&self) -> usize {
+                self.0
+            }
+            fn imported_arenas(&self) -> &[PublishedValueArena] {
+                &self.1
+            }
+        }
+        let imports = prepared.imported_arenas();
+        prepared.bind(Arc::new(Originals(count, imports))).unwrap()
+    };
+    let mut middle = PublishedValueArenaBuilder::new();
+    middle.track_regional_row_overlaps();
+    middle.keep_region_row_backing_index = true;
+    middle.import(leaf).unwrap();
+    install(&mut middle);
+    let middle = middle.prepare_for_originals(1, 1).unwrap();
+    let middle_index = middle.region_row_backing_index.clone().unwrap();
+    let middle = bind(middle, 1);
+
+    let mut normal = PublishedValueArenaBuilder::new();
+    normal.track_regional_row_overlaps();
+    normal.import(middle.clone()).unwrap();
+    let mut sibling = PublishedValueArenaBuilder::new();
+    sibling.track_regional_row_overlaps();
+    sibling.keep_region_row_backing_index = true;
+    sibling.register_import(&middle).unwrap();
+    sibling
+        .audit_first_regional_import(&middle, &middle_index)
+        .unwrap();
+    assert!(sibling.charged_visits() < normal.charged_visits());
+    assert_eq!(
+        sibling.checked_cached_visits(),
+        normal.checked_cached_visits()
+    );
+    let sibling = sibling.prepare_for_originals(0, 0).unwrap();
+    let sibling_index = sibling.region_row_backing_index.clone().unwrap();
+    let sibling = bind(sibling, 0);
+
+    let build = |seed: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_regional_row_overlaps();
+        draft.register_import(&sibling).unwrap();
+        if seed {
+            draft
+                .audit_first_regional_import(&sibling, &sibling_index)
+                .unwrap();
+        } else {
+            draft.audit_arena_closure(&sibling, 0).unwrap();
+        }
+        install(&mut draft);
+        draft.prepare_for_originals(1, 1).unwrap()
+    };
+    let expected = build(false);
+    let seeded = build(true);
+    assert_eq!(seeded.storage.shape.visits, expected.storage.shape.visits);
+    assert!(seeded.preparation_cost.0 < expected.preparation_cost.0);
+
+    // A tight seal can omit the filter and retain the inherited exact index.
+    let mut limited = PublishedValueArenaBuilder::new();
+    limited.track_regional_row_overlaps();
+    limited.keep_region_row_backing_index = true;
+    limited.register_import(&sibling).unwrap();
+    limited
+        .audit_first_regional_import(&sibling, &sibling_index)
+        .unwrap();
+    install(&mut limited);
+    let rows = limited.finish_row_backings();
+    limited.visits = NODE_LIMIT - (ROW_PRESENCE_WORDS - 1);
+    let index = limited
+        .take_region_row_backing_index(&rows)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(index.presence, RowMembership::Unavailable));
+    assert!(index.previous.is_some());
+    assert_eq!(
+        limited.charged_visits(),
+        NODE_LIMIT - (ROW_PRESENCE_WORDS - 1)
+    );
+}
+
+#[test]
+fn regional_membership_allocation_is_optional_scratch() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.track_regional_row_overlaps();
+    builder.keep_region_row_backing_index = true;
+    builder.bytes = BYTE_LIMIT;
+    let row = RowBacking::new(1, RowBackingKind::ArtifactOutput, 1);
+    builder.record_regional_row_presence(&row).unwrap();
+    assert!(matches!(
+        builder.local_row_backings.presence,
+        RowMembership::Unavailable
+    ));
+    assert!(!builder.failed_budget);
+}
+
+#[test]
 fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
     let mut b = PublishedValueArenaBuilder::new();
     let new_identity =
@@ -54,18 +306,19 @@ fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
             PublishedNode::Provider(PublishedProvider {
                 identity: identity.into(),
                 has_schema,
-                names: Arc::from([]),
+                names: Arc::<[_]>::from([]).into(),
                 values,
                 files_to_run: None,
             }),
         );
     }
     let arena = finish(b).unwrap();
+    let rows = arena.local_nodes().map(|(_, row)| row).collect::<Vec<_>>();
     let [
         PublishedNode::Provider(first),
         PublishedNode::Provider(second),
         PublishedNode::Provider(other),
-    ] = [0, 1, 2].map(|index| arena.node(PublishedNodeId::new(index).unwrap()).unwrap())
+    ] = rows.as_slice()
     else {
         panic!("expected the three installed provider rows");
     };
@@ -85,7 +338,7 @@ fn fixed_builtin_provider_retains_its_identity_in_the_row() {
             PublishedNode::Provider(PublishedProvider {
                 identity,
                 has_schema: false,
-                names: Arc::from([]),
+                names: Arc::<[_]>::from([]).into(),
                 values,
                 files_to_run: None,
             }),
@@ -129,7 +382,7 @@ fn fixed_provider_names_keep_field_edges_and_omit_name_body() {
             PublishedNode::Provider(PublishedProvider {
                 identity: PublishedProviderIdentity::Builtin(id),
                 has_schema: false,
-                names,
+                names: names.into(),
                 values,
                 files_to_run: None,
             }),
@@ -148,13 +401,60 @@ fn fixed_provider_names_keep_field_edges_and_omit_name_body() {
     let malformed = PublishedNode::Provider(PublishedProvider {
         identity: PublishedProviderIdentity::Builtin(id),
         has_schema: false,
-        names: names.clone(),
+        names: names.clone().into(),
         values,
         files_to_run: None,
     });
     assert_eq!(
         b.set_node(root, malformed),
         Err(PublishedValueError::Invalid("field count"))
+    );
+}
+
+#[test]
+fn partial_providers_share_the_declared_schema_and_keep_their_field_order() {
+    let schema: Arc<[compact_str::CompactString]> =
+        ["a", "b", "c", "d", "e"].map(Into::into).into();
+    let selected = |bits| {
+        PublishedProviderNames::from_schema(schema.clone(), NonZeroU64::new(bits).unwrap()).unwrap()
+    };
+    let left_names = selected(0b11001);
+    assert_eq!(left_names.field_index("a"), Some(0));
+    assert_eq!(left_names.field_index("b"), None);
+    assert_eq!(left_names.field_index("e"), Some(2));
+    assert!(
+        PublishedProviderNames::from_schema(schema.clone(), NonZeroU64::new(32).unwrap()).is_none()
+    );
+    let publish = |names: PublishedProviderNames| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let leaf = draft.none_leaf().unwrap();
+        let leaf = row(&mut draft, leaf);
+        let values = draft
+            .append_edges(&[PublishedEdge::Local(leaf); 3])
+            .unwrap();
+        let root = row(
+            &mut draft,
+            PublishedNode::Provider(PublishedProvider {
+                identity: crate::ProviderIdentity::builtin("ToolchainInfo").into(),
+                has_schema: true,
+                names,
+                values,
+                files_to_run: None,
+            }),
+        );
+        finish(draft).unwrap().value(root).unwrap()
+    };
+    let left = publish(left_names);
+    let right = publish(selected(0b01101));
+    let plain = publish(["a", "d", "e"].map(Into::into).into());
+    assert!(left.publication_eq(&plain));
+    assert!(!left.publication_eq(&right));
+    let mut consumer = PublishedValueArenaBuilder::new();
+    consumer.import(left.arena().clone()).unwrap();
+    consumer.import(right.arena().clone()).unwrap();
+    assert_eq!(
+        consumer.cached_import_visits(),
+        Some(left.arena().0.local_shape.visits + right.arena().0.local_shape.visits - schema.len())
     );
 }
 
@@ -224,7 +524,7 @@ fn hidden_files(
         PublishedNode::Provider(PublishedProvider {
             identity: crate::ProviderIdentity::builtin("DefaultInfo").into(),
             has_schema: false,
-            names: Arc::from([]),
+            names: Arc::<[_]>::from([]).into(),
             values,
             files_to_run: Some(files),
         }),
@@ -323,7 +623,7 @@ fn install_file_default_view(
         b,
         PublishedNode::Provider(PublishedProvider {
             identity: crate::ProviderIdentity::builtin("FilesToRunProvider").into(),
-            names: Arc::from([]),
+            names: Arc::<[_]>::from([]).into(),
             values,
             has_schema: false,
             files_to_run: Some(files_to_run),
@@ -723,15 +1023,22 @@ fn source_artifacts_share_the_complete_backing_across_seals_and_imports() {
         assert_eq!(atom.retained_visits(), 5);
         row(builder, PublishedNode::Native(atom));
     };
-    let seal = |values: &[&AnalysisValue]| {
+    let seal = |values: &[&AnalysisValue], tracked| {
         let mut builder = PublishedValueArenaBuilder::new();
+        if tracked {
+            builder.track_retention_regions().unwrap();
+        }
         for value in values {
             install(&mut builder, value);
         }
+        assert_eq!(builder.local_row_backings.index.is_empty(), tracked);
         finish(builder).unwrap()
     };
-    let first = seal(&[&retained, &retained]);
-    let second = seal(&[&retained, &separate]);
+    let first = seal(&[&retained, &retained], false);
+    let second = seal(&[&retained, &separate], true);
+    let deferred = seal(&[&retained, &retained], true);
+    assert_eq!(deferred.shape().visits, first.shape().visits);
+    assert_eq!(deferred.0.local_shape.visits, first.0.local_shape.visits);
     assert_eq!(first.shape().visits + 5, first.0.local_shape.visits);
     assert_eq!(second.shape().visits, second.0.local_shape.visits);
     for (a, b) in [(&first, &second), (&second, &first)] {
@@ -776,6 +1083,16 @@ fn indexed_source_artifacts_reuse_only_exact_backings_and_keep_row_identity() {
         panic!("source artifact index");
     };
     assert!(matches!(backing.0, SourceArtifactStorage::Local(id) if id == first));
+    let mut visited = Vec::new();
+    source
+        .value(repeated)
+        .unwrap()
+        .visit_storage_edges(|edge| {
+            visited.push(edge);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visited, [PublishedEdge::Local(first)]);
     for (id, original) in [(first, &shared), (distinct, &separate)] {
         assert!(matches!(source.node(id).unwrap(),
             PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor { value, .. }))
@@ -822,6 +1139,84 @@ fn indexed_source_artifacts_reuse_only_exact_backings_and_keep_row_identity() {
             .set_node(id, PublishedNode::SourceArtifact(backing.clone()))
             .is_err()
     );
+}
+
+#[test]
+fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
+    let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
+    let sources = [
+        AnalysisValue::artifact(AnalysisArtifact::Source(label.clone())),
+        AnalysisValue::artifact(AnalysisArtifact::Source(label)),
+    ];
+    let count = 109;
+    let build = |pack: bool| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        for index in 0..count {
+            let id = builder.reserve().unwrap();
+            builder
+                .set_source_artifact(id, &sources[index % 2])
+                .unwrap();
+            builder
+                .set_original_slot(id, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        if !pack {
+            builder.source_rows = Default::default();
+        }
+        finish(builder).unwrap()
+    };
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
+    assert_eq!(packed.shape().nodes, count);
+    assert_eq!(packed.shape().edges, dense.shape().edges);
+    assert_eq!(
+        dense.shape().visits - packed.shape().visits,
+        107 - (1 + 2 + 3 + 2)
+    );
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    for (id, row) in packed.local_nodes() {
+        let PublishedNode::SourceArtifact(artifact) = row else {
+            panic!("expected source artifact");
+        };
+        let anchor = id.index() % 2;
+        assert!(
+            packed
+                .source_artifact(artifact)
+                .unwrap()
+                .shares_storage_with(&sources[anchor])
+        );
+        assert_eq!(packed.original_slot(id).unwrap().index(), id.index());
+        let reference = packed.value(id).unwrap();
+        let mut targets = Vec::new();
+        reference
+            .visit_storage_edges(|edge| {
+                targets.push(edge);
+                Ok(())
+            })
+            .unwrap();
+        if id.index() < 2 {
+            assert!(targets.is_empty());
+        } else {
+            let anchor = PublishedNodeId::new(anchor).unwrap();
+            assert!(matches!(artifact.0, SourceArtifactStorage::Local(id) if id == anchor));
+            assert_eq!(targets, [PublishedEdge::Local(anchor)]);
+            assert!(!reference.same_original(&packed.value(anchor).unwrap()));
+        }
+        assert!(reference.publication_eq(&dense.value(id).unwrap()));
+    }
+    let shared = packed.node(PublishedNodeId(100)).unwrap();
+    assert!(std::ptr::eq(
+        shared,
+        packed.node(PublishedNodeId(102)).unwrap()
+    ));
+    let mut foreign = PublishedValueArenaBuilder::new();
+    let slot = foreign.reserve().unwrap();
+    assert!(foreign.set_node(slot, shared.clone()).is_err());
+    let groups: &[&[PublishedNodeId]] = &[&[PublishedNodeId(100)], &[PublishedNodeId(107)]];
+    let masks =
+        |arena: &PublishedValueArena| arena.0.retention_masks(groups, |_, _| Ok(())).unwrap();
+    assert_eq!(masks(&packed), masks(&dense));
 }
 
 #[test]
@@ -889,70 +1284,4 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
             Some(raw - body - graph_body - 2 * source_visits)
         );
     }
-}
-
-#[test]
-fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
-    let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
-    let sources = [
-        AnalysisValue::artifact(AnalysisArtifact::Source(label.clone())),
-        AnalysisValue::artifact(AnalysisArtifact::Source(label)),
-    ];
-    let count = 109;
-    let build = |pack: bool| {
-        let mut builder = PublishedValueArenaBuilder::new();
-        for index in 0..count {
-            let id = builder.reserve().unwrap();
-            builder
-                .set_source_artifact(id, &sources[index % 2])
-                .unwrap();
-            builder
-                .set_original_slot(id, PublishedRootSlot::new(index).unwrap())
-                .unwrap();
-        }
-        if !pack {
-            builder.source_rows = Default::default();
-        }
-        finish(builder).unwrap()
-    };
-    let packed = build(true);
-    let dense = build(false);
-    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
-    assert_eq!(packed.shape().nodes, count);
-    assert_eq!(packed.shape().edges, dense.shape().edges);
-    assert_eq!(
-        dense.shape().visits - packed.shape().visits,
-        107 - (1 + 2 + 3 + 2)
-    );
-    assert!(packed.shape().bytes < dense.shape().bytes);
-    for (id, row) in packed.local_nodes() {
-        let PublishedNode::SourceArtifact(artifact) = row else {
-            panic!("expected source artifact");
-        };
-        let anchor = id.index() % 2;
-        assert!(
-            packed
-                .source_artifact(artifact)
-                .unwrap()
-                .shares_storage_with(&sources[anchor])
-        );
-        assert_eq!(packed.original_slot(id).unwrap().index(), id.index());
-        let reference = packed.value(id).unwrap();
-        if id.index() < 2 {
-            assert!(matches!(artifact.0, SourceArtifactStorage::Anchor { .. }));
-        } else {
-            let anchor = PublishedNodeId::new(anchor).unwrap();
-            assert!(matches!(artifact.0, SourceArtifactStorage::Local(id) if id == anchor));
-            assert!(!reference.same_original(&packed.value(anchor).unwrap()));
-        }
-        assert!(reference.publication_eq(&dense.value(id).unwrap()));
-    }
-    let shared = packed.node(PublishedNodeId(100)).unwrap();
-    assert!(std::ptr::eq(
-        shared,
-        packed.node(PublishedNodeId(102)).unwrap()
-    ));
-    let mut foreign = PublishedValueArenaBuilder::new();
-    let slot = foreign.reserve().unwrap();
-    assert!(foreign.set_node(slot, shared.clone()).is_err());
 }

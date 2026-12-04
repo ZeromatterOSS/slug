@@ -302,7 +302,7 @@ fn borrowed_target_audit_walks_complete_providers_and_declared_prior_imports() {
             PublishedNode::Provider(PublishedProvider {
                 identity: ProviderIdentity::builtin("Original").into(),
                 has_schema: false,
-                names: Arc::from([]),
+                names: Arc::<[_]>::from([]).into(),
                 values: empty,
                 files_to_run: None,
             }),

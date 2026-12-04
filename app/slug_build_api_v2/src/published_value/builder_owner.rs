@@ -8,6 +8,17 @@ pub(in crate::published_value) mod owner_completion;
 pub(super) struct SeenOwner {
     pub(super) owner: FunctionEvaluationOwner,
     rooted: bool,
+    pub(super) explicit_root: bool,
+}
+
+impl SeenOwner {
+    pub(super) fn new(owner: &FunctionEvaluationOwner) -> Self {
+        Self {
+            owner: owner.clone(),
+            rooted: false,
+            explicit_root: false,
+        }
+    }
 }
 
 impl PublishedValueArenaBuilder {
@@ -16,6 +27,12 @@ impl PublishedValueArenaBuilder {
         c: crate::DepsetStorageCharge,
     ) -> Result<(), PublishedValueError> {
         self.charge_bytes(c.bytes)?;
+        self.charge_storage_shape(c)
+    }
+    pub(super) fn charge_storage_shape(
+        &mut self,
+        c: crate::DepsetStorageCharge,
+    ) -> Result<(), PublishedValueError> {
         self.charge_owner_edges(c.edges)?;
         if c.visits > NODE_LIMIT {
             self.failed_budget = true;
@@ -196,21 +213,63 @@ impl PublishedValueArenaBuilder {
         owner: &FunctionEvaluationOwner,
         enclosing_depth: usize,
     ) -> Result<(), PublishedValueError> {
+        self.audit_owner_root(owner, enclosing_depth, true)
+    }
+
+    /// Preflight the owner of a function row before capturing its descriptor.
+    /// A regional publication retains this owner with the rows that name it.
+    pub fn audit_function_row_owner_at_depth(
+        &mut self,
+        owner: &FunctionEvaluationOwner,
+        enclosing_depth: usize,
+    ) -> Result<(), PublishedValueError> {
+        if self.capture_regions.is_some() {
+            // Capture keeps the already sealed guard in the function row.
+            // Check the occurrence depth now and admit its closure where that
+            // row will actually be retained.
+            self.charge_closure_visit()?;
+            return self.observe_closure_depth(
+                enclosing_depth.saturating_add(owner.retained_shape().depth),
+            );
+        }
+        self.audit_owner_root(owner, enclosing_depth, false)
+    }
+
+    pub(super) fn admit_deferred_function_owner(
+        &mut self,
+        owner: &FunctionEvaluationOwner,
+    ) -> Result<(), PublishedValueError> {
+        self.audit_owner_root(owner, 0, false)
+    }
+
+    fn audit_owner_root(
+        &mut self,
+        owner: &FunctionEvaluationOwner,
+        enclosing_depth: usize,
+        explicit: bool,
+    ) -> Result<(), PublishedValueError> {
         let result = (|| {
-            if !self.walk_owner(owner, enclosing_depth)? {
+            let rooted = self.walk_owner(owner, enclosing_depth)?;
+            if !rooted {
                 // Only the first direct declaration promotes the completed
                 // guard and grows the ordered root array.
                 self.charge_visit()?;
                 self.charge_bytes(std::mem::size_of::<FunctionEvaluationOwner>() * 2)?;
                 self.charge_owner_edge()?;
-                self.owner_seen
-                    .get_mut(&owner.storage_identity())
-                    .unwrap()
-                    .rooted = true;
                 self.retained_root_depth = self
                     .retained_root_depth
                     .max(owner.retained_shape().depth.saturating_add(1));
                 self.owner_roots.push(owner.clone());
+                if !self.owner_seen.contains_key(&owner.storage_identity()) {
+                    self.charge_bytes(std::mem::size_of::<(usize, SeenOwner)>() * 3)?;
+                    self.owner_seen
+                        .insert(owner.storage_identity(), SeenOwner::new(owner));
+                }
+            }
+            if explicit || !rooted {
+                let seen = self.owner_seen.get_mut(&owner.storage_identity()).unwrap();
+                seen.rooted = true;
+                seen.explicit_root |= explicit;
             }
             Ok(())
         })();
@@ -231,6 +290,9 @@ impl PublishedValueArenaBuilder {
         let key = owner.storage_identity();
         if let Some(seen) = self.owner_seen.get(&key) {
             return Ok(seen.rooted);
+        }
+        if self.inherited_owner(key)? {
+            return Ok(false);
         }
         if self.owner_active.contains(&key) {
             return Err(PublishedValueError::Invalid("owner arena cycle"));
@@ -273,12 +335,15 @@ impl PublishedValueArenaBuilder {
         // active. Completed entries retain independent owning guards.
         self.charge_bytes(std::mem::size_of::<usize>() * 3)?;
         self.owner_active.insert(key);
-        self.charge_storage(crate::DepsetStorageCharge {
-            nodes: shape.nodes,
-            edges: shape.edges,
-            bytes: shape.bytes,
-            visits: 0,
-        })
+        self.charge_region_body_storage(
+            region_body_accounting::RegionBody::Owner(owner),
+            crate::DepsetStorageCharge {
+                nodes: shape.nodes,
+                edges: shape.edges,
+                bytes: shape.bytes,
+                visits: 0,
+            },
+        )
         .map_err(|error| {
             error
                 .with_byte_context(PublicationByteContext::OwnerBody)
@@ -299,17 +364,15 @@ impl PublishedValueArenaBuilder {
         }
         for arena in owner.imported_arenas() {
             self.audit_arena_closure(arena, depth.saturating_add(1))?;
-            self.register_import(arena)?;
+            if self.retained_backings.regional_row_overlaps.is_none() {
+                // Regional row emission registers every addressed import in
+                // order. The retained owner already guards these inputs.
+                self.register_import(arena)?;
+            }
         }
         self.charge_bytes(std::mem::size_of::<(usize, SeenOwner)>() * 3)?;
         self.owner_active.remove(&key);
-        self.owner_seen.insert(
-            key,
-            SeenOwner {
-                owner: owner.clone(),
-                rooted: false,
-            },
-        );
+        self.owner_seen.insert(key, SeenOwner::new(owner));
         Ok(false)
     }
 }

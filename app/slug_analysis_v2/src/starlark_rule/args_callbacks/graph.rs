@@ -5,6 +5,7 @@ use compact_str::CompactString;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_DEPTH_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_EDGE_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
+use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedFunction;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
@@ -27,13 +28,18 @@ use starlark_map::unordered_map::UnorderedMap;
 use super::native::NativeApis;
 use super::source::SourceAuthorities;
 use crate::analysis_value::AnalysisValueLowerer;
+use crate::analysis_value::published::CaptureOrigins;
+use crate::analysis_value::published::original_roots::RegionalOriginalsDraft;
 use crate::analysis_value::published::original_roots::RootBlock;
 use crate::analysis_value::published::original_roots::RootLayout;
+use crate::analysis_value::published::original_roots::RootWitness;
 
 pub(super) struct PublicationBuilder<'v> {
     module: &'v Module,
     graph: PublishedValueArenaBuilder,
     values: UnorderedMap<ValueIdentity<'v>, PublishedNodeId>,
+    capture_origins: CaptureOrigins,
+    inside_depset_member: bool,
     sources: SourceAuthorities<'v>,
     natives: NativeApis,
     remaining: usize,
@@ -42,6 +48,8 @@ pub(super) struct PublicationBuilder<'v> {
     root_credit: storage::PeakCredit,
     original_blocks: Vec<RootBlock>,
     original_block_credit: storage::PeakCredit,
+    original_witnesses: Option<Vec<RootWitness>>,
+    witness_credit: storage::PeakCredit,
 }
 enum ValueRecord {
     Existing(PublishedNodeId),
@@ -54,6 +62,8 @@ impl<'v> PublicationBuilder<'v> {
             module,
             graph: PublishedValueArenaBuilder::new(),
             values: UnorderedMap::new(),
+            capture_origins: CaptureOrigins::default(),
+            inside_depset_member: false,
             sources: SourceAuthorities::default(),
             natives: NativeApis::new(),
             remaining: CALLABLE_GRAPH_NODE_LIMIT,
@@ -62,7 +72,29 @@ impl<'v> PublicationBuilder<'v> {
             root_credit: storage::PeakCredit::default(),
             original_blocks: Vec::new(),
             original_block_credit: storage::PeakCredit::default(),
+            original_witnesses: None,
+            witness_credit: storage::PeakCredit::default(),
         }
+    }
+    pub(super) fn track_retention_regions(&mut self) -> Result<(), String> {
+        self.graph
+            .track_retention_regions()
+            .map_err(|e| e.to_string())?;
+        self.original_witnesses = Some(Vec::new());
+        Ok(())
+    }
+    pub(super) fn set_retention_group(&mut self, group: Option<usize>) -> Result<(), String> {
+        self.graph
+            .set_retention_group(group)
+            .map_err(|e| e.to_string())
+    }
+    pub(super) fn attach_capture_origins(&mut self, origins: CaptureOrigins) -> Result<(), String> {
+        self.graph
+            .producer_scratch()
+            .charge_bytes(origins.scratch_bytes())
+            .map_err(|error| error.to_string())?;
+        self.capture_origins = origins;
+        Ok(())
     }
     pub(super) fn resource_storage(
         &mut self,
@@ -132,6 +164,24 @@ impl<'v> PublicationBuilder<'v> {
         let layout = RootLayout::pack(self.original_blocks, &mut self.roots, &mut self.graph)?;
         Ok((self.graph, self.roots, layout))
     }
+
+    pub(super) fn finish_regional_publication(
+        self,
+        groups: &[&[PublishedNodeId]],
+    ) -> Result<RegionalOriginalsDraft, String> {
+        let Self {
+            module,
+            graph,
+            roots,
+            original_witnesses,
+            ..
+        } = self;
+        let witnesses = original_witnesses.ok_or("missing original carrier witnesses")?;
+        let emitted = graph
+            .emit_regions_for_originals(roots.len(), groups)
+            .map_err(|error| error.to_string())?;
+        RegionalOriginalsDraft::prepare(module, emitted, roots, witnesses)
+    }
     fn edges(
         &mut self,
         nodes: &[PublishedNodeId],
@@ -173,7 +223,7 @@ impl<'v> PublicationBuilder<'v> {
     }
     fn record_value(&mut self, value: Value<'v>, depth: usize) -> Result<ValueRecord, String> {
         // One paid encounter owns at most one new ordinary value row. A memo
-        // hit drops the borrow without refund or storage allocation.
+        // hit records the active retention group on its existing row.
         let mut record = self.graph.begin_record(depth).map_err(|e| e.to_string())?;
         self.remaining = match self.remaining.checked_sub(1) {
             Some(remaining) => remaining,
@@ -182,8 +232,9 @@ impl<'v> PublicationBuilder<'v> {
                 return Err("Args callable inspection visit limit".into());
             }
         };
-        if let Some(id) = self.values.get(&value.identity()) {
-            return Ok(ValueRecord::Existing(*id));
+        if let Some(&id) = self.values.get(&value.identity()) {
+            record.retain(id).map_err(|e| e.to_string())?;
+            return Ok(ValueRecord::Existing(id));
         }
         // Preserve both existing aggregate pre-copy credits BEFORE the row and
         // slot arrays can grow. The token exposes only byte admission, not its
@@ -247,8 +298,11 @@ impl<'v> PublicationBuilder<'v> {
             for capture in function.captures() {
                 self.step(depth + 1)?;
                 names.push(self.text(capture.child_name)?);
-                let cell = if let Some(cell) = self.values.get(&capture.cell.identity()) {
-                    *cell
+                let cell = if let Some(&cell) = self.values.get(&capture.cell.identity()) {
+                    self.graph
+                        .record_retained_row(cell)
+                        .map_err(|e| e.to_string())?;
+                    cell
                 } else {
                     let cell = self.graph.reserve().map_err(|e| e.to_string())?;
                     self.value_credit
@@ -260,22 +314,17 @@ impl<'v> PublicationBuilder<'v> {
                     let contents = capture
                         .contents
                         .map(|value| {
-                            self.value(value, lowerer, depth + 2).map_err(|error| {
-                                format!(
-                                    "Args callable {} capture {}: {error}",
-                                    function.code().name(),
-                                    capture.child_name
-                                )
-                            })
+                            self.member_edge(None, value, lowerer, depth + 2, false)
+                                .map_err(|error| {
+                                    format!(
+                                        "Args callable {} capture {}: {error}",
+                                        function.code().name(),
+                                        capture.child_name
+                                    )
+                                })
                         })
                         .transpose()?;
-                    self.set(
-                        cell,
-                        PublishedNode::Cell {
-                            contents: contents
-                                .map(slug_build_api_v2::published_value::PublishedEdge::Local),
-                        },
-                    )?;
+                    self.set(cell, PublishedNode::Cell { contents })?;
                     cell
                 };
                 captures.push(cell);
@@ -296,7 +345,7 @@ impl<'v> PublicationBuilder<'v> {
             )?;
         } else if let Some(node) = self.native_callable(value, lowerer, depth + 1)? {
             self.set(id, node)?;
-        } else if let Some(node) = self.frontier(value, lowerer, depth + 1)? {
+        } else if let Some(node) = self.frontier(id, value, lowerer, depth + 1)? {
             self.set(id, node)?;
         } else if ListRef::from_value(value).is_some()
             || SetRef::unpack_value_opt(value).is_some()
@@ -305,7 +354,7 @@ impl<'v> PublicationBuilder<'v> {
             || StructRef::from_value(value).is_some()
             || provider_header(value).is_some()
         {
-            let node = self.container(value, lowerer, depth + 1)?;
+            let node = self.container(id, value, lowerer, depth + 1)?;
             self.set(id, node)?;
         } else {
             // This bounded borrowed audit runs BEFORE lowerer creates native copies.
@@ -322,7 +371,7 @@ impl<'v> PublicationBuilder<'v> {
                 self.set(id, PublishedNode::Native(atom))?;
                 return Ok(id);
             }
-            let node = self.container(value, lowerer, depth + 1)?;
+            let node = self.container(id, value, lowerer, depth + 1)?;
             self.set(id, node)?;
         }
         Ok(id)
@@ -384,6 +433,7 @@ impl<'v> PublicationBuilder<'v> {
     /// current container was reserved earlier and yields this same occurrence.
     fn original_child(
         &mut self,
+        carrier: PublishedNodeId,
         value: Value<'v>,
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
@@ -399,11 +449,70 @@ impl<'v> PublicationBuilder<'v> {
                     | PublishedNode::RawProviderConstructor { .. }
             )
         {
-            self.omit_original_anchor(slot)?;
+            self.omit_original_anchor(slot, id, carrier)?;
         }
         Ok(id)
     }
-    fn omit_original_anchor(&mut self, slot: usize) -> Result<(), String> {
+
+    fn member_edge(
+        &mut self,
+        carrier: Option<PublishedNodeId>,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+        allow_provider: bool,
+    ) -> Result<PublishedEdge, String> {
+        if let Some(edge) = self.reuse_captured_value(value, depth, allow_provider)? {
+            return Ok(edge);
+        }
+        let id = match carrier {
+            Some(carrier) => self.original_child(carrier, value, lowerer, depth),
+            None => self.value(value, lowerer, depth),
+        }?;
+        Ok(PublishedEdge::Local(id))
+    }
+
+    fn reuse_captured_value(
+        &mut self,
+        value: Value<'v>,
+        depth: usize,
+        allow_provider: bool,
+    ) -> Result<Option<PublishedEdge>, String> {
+        let Some(original) = self.capture_origins.get(value).cloned() else {
+            return Ok(None);
+        };
+        if self.values.contains_key(&value.identity())
+            || (!allow_provider
+                && !matches!(
+                    original.node(),
+                    PublishedNode::Depset(_) | PublishedNode::FileTarget(_)
+                ))
+        {
+            return Ok(None);
+        }
+        self.step(depth)?;
+        let arena = self
+            .graph
+            .import(original.arena().clone())
+            .map_err(|error| error.to_string())?;
+        Ok(Some(PublishedEdge::Imported {
+            arena,
+            node: original.node_id(),
+        }))
+    }
+
+    fn omit_original_anchor(
+        &mut self,
+        slot: usize,
+        row: PublishedNodeId,
+        carrier: PublishedNodeId,
+    ) -> Result<(), String> {
+        if let Some(witnesses) = &mut self.original_witnesses {
+            witnesses
+                .get_mut(slot)
+                .ok_or("missing original root witness")?
+                .omit(row, carrier)?;
+        }
         let blocks = RootBlock::blocks_for(slot);
         if blocks > self.original_blocks.len() {
             self.original_block_credit
@@ -416,6 +525,11 @@ impl<'v> PublicationBuilder<'v> {
     fn bind_reserved_value(&mut self, value: Value<'v>, id: PublishedNodeId) -> Result<(), String> {
         let slot = slug_build_api_v2::published_value::PublishedRootSlot::new(self.roots.len())
             .map_err(|e| e.to_string())?;
+        if let Some(witnesses) = &mut self.original_witnesses {
+            self.witness_credit
+                .vector::<RootWitness>(&mut self.graph.producer_scratch(), witnesses.len() + 1)?;
+            witnesses.push(RootWitness::new(id));
+        }
         self.values.insert(value.identity(), id);
         self.roots.push(value);
         self.graph
@@ -437,6 +551,7 @@ impl<'v> PublicationBuilder<'v> {
     }
     fn container(
         &mut self,
+        carrier: PublishedNodeId,
         value: Value<'v>,
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
@@ -446,34 +561,50 @@ impl<'v> PublicationBuilder<'v> {
             self.membership(set.len())?;
             let mut edges = Vec::with_capacity(set.len());
             for child in set.iter() {
-                edges.push(self.value(child, lowerer, depth + 1)?);
+                edges.push(self.member_edge(None, child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Set(self.edges(&edges)?));
+            return Ok(PublishedNode::Set(
+                self.graph
+                    .compact_edges(&edges)
+                    .map_err(|e| e.to_string())?,
+            ));
         }
         if let Some(list) = ListRef::from_value(value) {
             self.membership(list.content().len())?;
             let mut edges = Vec::new();
             for child in list.iter() {
-                edges.push(self.original_child(child, lowerer, depth + 1)?);
+                edges.push(self.member_edge(Some(carrier), child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::List(self.edges(&edges)?));
+            return Ok(PublishedNode::List(
+                self.graph
+                    .compact_edges(&edges)
+                    .map_err(|e| e.to_string())?,
+            ));
         }
         if let Some(tuple) = TupleRef::from_value(value) {
             self.membership(tuple.len())?;
             let mut edges = Vec::new();
             for child in tuple.iter() {
-                edges.push(self.original_child(child, lowerer, depth + 1)?);
+                edges.push(self.member_edge(Some(carrier), child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Tuple(self.edges(&edges)?));
+            return Ok(PublishedNode::Tuple(
+                self.graph
+                    .compact_edges(&edges)
+                    .map_err(|e| e.to_string())?,
+            ));
         }
         if let Some(dict) = DictRef::from_value(value) {
             self.membership(dict.iter().len().saturating_mul(2))?;
             let mut edges = Vec::new();
             for (k, v) in dict.iter() {
-                edges.push(self.value(k, lowerer, depth + 1)?);
-                edges.push(self.value(v, lowerer, depth + 1)?);
+                edges.push(self.member_edge(None, k, lowerer, depth + 1, false)?);
+                edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Dictionary(self.edges(&edges)?));
+            return Ok(PublishedNode::Dictionary(
+                self.graph
+                    .compact_edges(&edges)
+                    .map_err(|e| e.to_string())?,
+            ));
         }
         if let Some(fields) = StructRef::from_value(value) {
             self.membership(fields.iter().len())?;
@@ -481,11 +612,14 @@ impl<'v> PublicationBuilder<'v> {
             let mut edges = Vec::new();
             for (name, v) in fields.iter() {
                 names.push(self.text(name.as_str())?);
-                edges.push(self.value(v, lowerer, depth + 1)?);
+                edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
             }
             return Ok(PublishedNode::Struct {
                 names: names.into(),
-                values: self.edges(&edges)?,
+                values: self
+                    .graph
+                    .compact_edges(&edges)
+                    .map_err(|e| e.to_string())?,
             });
         }
         if let Some((identity, count, has_schema, hidden, shared_names)) = provider_header(value) {
@@ -504,7 +638,13 @@ impl<'v> PublicationBuilder<'v> {
                 if let Some(names) = &mut names {
                     names.push(name);
                 }
-                edges.push(self.original_child(child, lowerer, depth + 1)?);
+                edges.push(self.member_edge(
+                    Some(carrier),
+                    child,
+                    lowerer,
+                    depth + 1,
+                    self.inside_depset_member,
+                )?);
             }
             let files_to_run = hidden
                 .map(|value| {
@@ -517,10 +657,13 @@ impl<'v> PublicationBuilder<'v> {
                 slug_build_api_v2::published_value::PublishedProvider {
                     identity,
                     names: match shared_names {
-                        Some(names) => names.clone(),
-                        None => names.unwrap().into(),
+                        Some(names) => names,
+                        None => Arc::<[CompactString]>::from(names.unwrap()).into(),
                     },
-                    values: self.edges(&edges)?,
+                    values: self
+                        .graph
+                        .compact_edges(&edges)
+                        .map_err(|error| error.to_string())?,
                     has_schema,
                     files_to_run,
                 },

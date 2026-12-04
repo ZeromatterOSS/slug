@@ -83,7 +83,7 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
         PublishedNode::Provider(PublishedProvider {
             identity: crate::ProviderIdentity::builtin("ToolchainInfo").into(),
             has_schema: false,
-            names: Arc::from(["field".into()]),
+            names: Arc::<[_]>::from(["field".into()]).into(),
             values: range,
             files_to_run: Some(files),
         }),
@@ -179,7 +179,7 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
     let plain = PublishedNode::Provider(PublishedProvider {
         identity: crate::ProviderIdentity::builtin("ToolchainInfo").into(),
         has_schema: false,
-        names: Arc::from([]),
+        names: Arc::<[_]>::from([]).into(),
         values: PublishedEdgeRange { start: 0, len: 0 },
         files_to_run: None,
     });

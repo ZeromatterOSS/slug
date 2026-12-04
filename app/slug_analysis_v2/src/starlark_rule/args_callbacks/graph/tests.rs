@@ -131,6 +131,178 @@ fn native_inputs_preserve_aliases_and_admit_actual_callable_descriptors() {
     );
 }
 
+#[test]
+fn restored_depset_member_import_preserves_a_child_also_captured_locally() {
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
+    use slug_loading_v2::provider::alloc_starlark_depset_parts;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use starlark::values::tuple::AllocTuple;
+
+    use crate::analysis_value::AnalysisValueMaterializer;
+
+    let source = Module::new();
+    let item = source.frozen_heap().alloc(AllocTuple(["payload"]));
+    let child = alloc_starlark_user_provider(
+        source.frozen_heap(),
+        ProviderId::new("@@//:providers.bzl", "ChildInfo").unwrap(),
+        true,
+        [("item".into(), item)],
+    );
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&source);
+    let id = publisher.capture(child.to_value(), &mut lowerer).unwrap();
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let source = source.freeze().unwrap();
+    let sealed =
+        super::super::FrozenPublisher::from_draft(draft, source.owned_extra_value().unwrap())
+            .unwrap();
+    let child = sealed.value(id).unwrap();
+
+    let capture = |reuse: bool, split: bool| {
+        let consumer = Module::new();
+        let heap = consumer.frozen_heap();
+        let mut materializer = AnalysisValueMaterializer::new(heap);
+        if reuse {
+            materializer.track_capture_origins();
+        }
+        let restored = materializer.value(&child).unwrap();
+        let mut visible_item = None;
+        visit_provider_fields(restored.to_value(), &mut |name, value| {
+            if name == "item" {
+                visible_item = value.unpack_frozen();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let alias = if split {
+            heap.alloc(AllocTuple(["payload"]))
+        } else {
+            visible_item.unwrap()
+        };
+        let member = alloc_starlark_user_provider(
+            heap,
+            ProviderId::new("@@//:providers.bzl", "MemberInfo").unwrap(),
+            true,
+            [("dependency".into(), restored)],
+        );
+        let members = alloc_starlark_depset_parts(
+            heap,
+            DepsetOrder::Default,
+            Some("struct".into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            1,
+            vec![StarlarkDepsetSuccessorGen::Direct(member)],
+        );
+        let outer = alloc_starlark_user_provider(
+            heap,
+            ProviderId::new("@@//:providers.bzl", "OuterInfo").unwrap(),
+            true,
+            [("alias".into(), alias), ("members".into(), members)],
+        );
+        let mut lowerer = AnalysisValueLowerer::default();
+        let mut publisher = super::super::Publisher::new(&consumer);
+        publisher
+            .attach_capture_origins(materializer.into_capture_origins())
+            .unwrap();
+        let root = publisher.capture(outer.to_value(), &mut lowerer).unwrap();
+        let draft = publisher.seal(&mut lowerer).unwrap();
+        drop(lowerer);
+        let consumer = consumer.freeze().unwrap();
+        let sealed =
+            super::super::FrozenPublisher::from_draft(draft, consumer.owned_extra_value().unwrap())
+                .unwrap();
+        assert_eq!(sealed.aggregate().imports().len(), usize::from(reuse));
+        sealed.value(root).unwrap()
+    };
+    assert!(capture(true, false).publication_eq(&capture(false, false)));
+    assert!(!capture(true, false).publication_eq(&capture(false, true)));
+}
+
+#[tokio::test]
+async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
+    use slug_loading_v2::provider::alloc_starlark_depset_parts;
+
+    use crate::analysis_value::AnalysisValueMaterializer;
+
+    let loaded = support::LoadedSource::new(concat!(
+        "P = provider(fields=['sources'])\n",
+        "def entry(ctx):\n",
+        "    return P(sources=depset(['source']))\n",
+    ))
+    .await;
+    let source = Module::new();
+    let original = loaded.invoke(&source, Value::new_none());
+    let mut publisher = super::super::Publisher::new(&source);
+    let mut lowerer = AnalysisValueLowerer::default();
+    let root = publisher.capture(original, &mut lowerer).unwrap();
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let source = source.freeze().unwrap();
+    let sealed =
+        super::super::FrozenPublisher::from_draft(draft, source.owned_extra_value().unwrap())
+            .unwrap();
+    let original = sealed.value(root).unwrap();
+
+    let publish = |reuse: bool| {
+        let consumer = Module::new();
+        let heap = consumer.frozen_heap();
+        let mut materializer = AnalysisValueMaterializer::new(heap);
+        if reuse {
+            materializer.track_capture_origins();
+        }
+        let restored = materializer.value(&original).unwrap();
+        let mut sources = None;
+        visit_provider_fields(restored.to_value(), &mut |name, child| {
+            assert_eq!(name, "sources");
+            sources = child.unpack_frozen();
+            Ok(())
+        })
+        .unwrap();
+        let depset = alloc_starlark_depset_parts(
+            heap,
+            DepsetOrder::Default,
+            Some("string".into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            2,
+            vec![StarlarkDepsetSuccessorGen::Transitive(sources.unwrap())],
+        );
+        let mut publisher = super::super::Publisher::new(&consumer);
+        publisher
+            .attach_capture_origins(materializer.into_capture_origins())
+            .unwrap();
+        let mut lowerer = AnalysisValueLowerer::default();
+        let row = publisher.capture(depset.to_value(), &mut lowerer).unwrap();
+        let draft = publisher.seal(&mut lowerer).unwrap();
+        drop(lowerer);
+        let consumer = consumer.freeze().unwrap();
+        let frozen =
+            super::super::FrozenPublisher::from_draft(draft, consumer.owned_extra_value().unwrap())
+                .unwrap();
+        let value = frozen.published(row).unwrap();
+        let PublishedNode::Depset(depset) = value.node() else {
+            panic!("expected typed depset");
+        };
+        let inputs = value.arena().depset_inputs(depset).unwrap();
+        let successor = inputs.get(0).unwrap();
+        assert!(successor.is_transitive());
+        assert_eq!(
+            matches!(successor.edge(), PublishedEdge::Imported { .. }),
+            reuse
+        );
+        frozen.value(row).unwrap()
+    };
+    assert!(publish(true).publication_eq(&publish(false)));
+}
+
 #[tokio::test]
 async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() {
     use slug_build_api_v2::published_value::PublishedOriginalBinding;
@@ -171,14 +343,14 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
     let frozen =
         super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
             .unwrap();
-    assert!(frozen.originals.root_count() > 64);
-    assert!(frozen.originals.retained_root_records() < 8);
+    assert!(frozen.aggregate().originals().root_count() > 64);
+    assert!(frozen.aggregate().originals().retained_root_records() < 8);
     drop(loaded);
     drop(module);
 
     let mut replay = OriginalReplay::default();
     let parent = replay
-        .owned_root(&frozen.graph.value(parent).unwrap(), |_, _| unreachable!())
+        .owned_root(&frozen.published(parent).unwrap(), |_, _| unreachable!())
         .unwrap();
     let fields = TupleRef::from_value(parent.value()).unwrap().content()[0];
     let (mut expected, mut equal_but_distinct) = (None, None);
@@ -193,16 +365,82 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
     })
     .unwrap();
     let shared = replay
-        .owned_root(&frozen.graph.value(shared).unwrap(), |_, _| Ok(()))
+        .owned_root(&frozen.published(shared).unwrap(), |_, _| Ok(()))
         .unwrap();
     assert!(shared.value().ptr_eq(expected.unwrap()));
     assert!(!shared.value().ptr_eq(equal_but_distinct.unwrap()));
     let last = replay
-        .owned_root(&frozen.graph.value(last).unwrap(), |_, _| unreachable!())
+        .owned_root(&frozen.published(last).unwrap(), |_, _| unreachable!())
         .unwrap();
     assert!(
         last.value()
             .ptr_eq(ListRef::from_value(shared.value()).unwrap().content()[69])
+    );
+}
+
+#[test]
+fn split_originals_promote_only_the_child_with_a_foreign_carrier() {
+    use starlark::values::tuple::AllocTuple;
+
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    let module = Module::new();
+    let shared = module
+        .frozen_heap()
+        .alloc(AllocTuple((1000..1070).collect::<Vec<_>>()));
+    let expected_occurrence = shared.occurrence_key();
+    let first = module
+        .heap()
+        .alloc(AllocTuple([shared.to_value(), Value::new_none()]));
+    let second = module.heap().alloc(AllocTuple([shared.to_value()]));
+    let (draft, first, shared) = {
+        let mut publisher = super::super::Publisher::new(&module);
+        let mut lowerer = AnalysisValueLowerer::default();
+        publisher.track_retention_regions().unwrap();
+        let first = publisher.capture_provider(first, &mut lowerer, 0).unwrap();
+        let second = publisher.capture_provider(second, &mut lowerer, 1).unwrap();
+        let shared = publisher.capture(shared.to_value(), &mut lowerer).unwrap();
+        let draft = publisher
+            .seal_regions(&mut lowerer, &[&[first], &[second]])
+            .unwrap();
+        (draft, first, shared)
+    };
+    let module = module.freeze().unwrap();
+    let bound =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    let first = bound.published(first).unwrap();
+    let expected_shared = bound.published(shared).unwrap().identity();
+    assert_eq!(first.arena().imports().len(), 1);
+    assert_eq!(first.arena().local_nodes().len(), 2);
+    drop(bound);
+    drop(module);
+    let PublishedNode::Tuple(children) = first.node() else {
+        panic!("expected first tuple");
+    };
+    let child = first.arena().edges(*children).unwrap().get(0).unwrap();
+    assert!(matches!(child, PublishedEdge::Imported { .. }));
+    let shared = first.arena().resolve(child).unwrap();
+    assert_eq!(shared.identity(), expected_shared);
+    assert_eq!(shared.arena().originals().root_count(), 71);
+    assert!(shared.arena().originals().retained_root_records() < 8);
+
+    let mut replay = OriginalReplay::default();
+    let original = replay.owned_root(&shared, |_, _| Ok(())).unwrap();
+    assert_eq!(
+        original.value().unpack_frozen().unwrap().occurrence_key(),
+        expected_occurrence
+    );
+    let PublishedNode::Tuple(children) = shared.node() else {
+        panic!("expected shared tuple");
+    };
+    let last = shared.arena().edges(*children).unwrap().get(69).unwrap();
+    let last = shared.arena().resolve(last).unwrap();
+    let restored = replay.owned_root(&last, |_, _| Ok(())).unwrap();
+    assert!(
+        restored
+            .value()
+            .ptr_eq(TupleRef::from_value(original.value()).unwrap().content()[69])
     );
 }
 
@@ -267,24 +505,24 @@ fn packed_original_roots_replay_typed_depset_diamond() {
     let frozen =
         super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
             .unwrap();
-    assert!(frozen.originals.root_count() > 80);
-    assert!(frozen.originals.retained_root_records() < 8);
+    assert!(frozen.aggregate().originals().root_count() > 80);
+    assert!(frozen.aggregate().originals().retained_root_records() < 8);
     drop(module);
 
     let mut replay = OriginalReplay::default();
     let root = replay
-        .owned_root(&frozen.graph.value(root_id).unwrap(), |_, _| unreachable!())
+        .owned_root(&frozen.published(root_id).unwrap(), |_, _| unreachable!())
         .unwrap();
     let left = child(root.value(), true, 0);
     let right = child(root.value(), true, 1);
     assert!(!left.ptr_eq(right));
     let shared = replay
-        .owned_root(&frozen.graph.value(shared_id).unwrap(), |_, _| Ok(()))
+        .owned_root(&frozen.published(shared_id).unwrap(), |_, _| Ok(()))
         .unwrap();
     assert!(shared.value().ptr_eq(child(left, true, 0)));
     assert!(shared.value().ptr_eq(child(right, true, 0)));
     let last = replay
-        .owned_root(&frozen.graph.value(last_id).unwrap(), |_, _| Ok(()))
+        .owned_root(&frozen.published(last_id).unwrap(), |_, _| Ok(()))
         .unwrap();
     assert!(last.value().ptr_eq(child(shared.value(), false, 79)));
 }
@@ -401,17 +639,15 @@ fn actual_loading_builtin_rows_certify_state_and_preserve_instance_aliases() {
         super::super::FrozenPublisher::new(graph, module.owned_extra_value().unwrap()).unwrap();
     assert!(
         frozen
-            .graph
-            .value(a)
+            .published(a)
             .unwrap()
-            .publication_eq(&frozen.graph.value(b).unwrap())
+            .publication_eq(&frozen.published(b).unwrap())
     );
     assert!(
         !frozen
-            .graph
-            .value(a)
+            .published(a)
             .unwrap()
-            .publication_eq(&frozen.graph.value(c).unwrap())
+            .publication_eq(&frozen.published(c).unwrap())
     );
     assert!(
         frozen

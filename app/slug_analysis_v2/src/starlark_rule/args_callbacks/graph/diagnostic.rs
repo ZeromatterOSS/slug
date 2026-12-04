@@ -1,6 +1,7 @@
 //! Borrowed provider projection and bounded error-only class diagnostics.
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::published_value::PublishedProviderIdentity;
+use slug_build_api_v2::published_value::PublishedProviderNames;
 
 use super::*;
 
@@ -46,7 +47,7 @@ pub(super) fn provider_header(
     usize,
     bool,
     Option<&slug_build_api_v2::FilesToRunProvider>,
-    Option<&Arc<[CompactString]>>,
+    Option<PublishedProviderNames>,
 )> {
     if let Some(header) = slug_loading_v2::provider::provider_instance_header(value) {
         let identity = match header.identity {
@@ -57,15 +58,17 @@ pub(super) fn provider_header(
                 PublishedProviderIdentity::Builtin(id)
             }
         };
-        return Some((
-            identity,
-            header.len,
-            header.has_schema,
-            None,
-            header.field_names,
-        ));
+        let names = header
+            .field_names
+            .cloned()
+            .map(PublishedProviderNames::from)
+            .or_else(|| {
+                let (schema, fields) = header.field_selection.filter(|_| header.len >= 2)?;
+                PublishedProviderNames::from_schema(schema.clone(), fields)
+            });
+        return Some((identity, header.len, header.has_schema, None, names));
     }
     crate::analysis_value::published::provider_header(value)
-        .map(|(id, len, hidden, names)| (id, len, false, hidden, names))
+        .map(|(id, len, hidden, names)| (id, len, false, hidden, names.cloned().map(Into::into)))
 }
 pub(super) use crate::analysis_value::published::visit_original_provider_fields as visit_provider_fields;

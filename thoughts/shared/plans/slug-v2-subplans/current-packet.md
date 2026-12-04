@@ -106,8 +106,9 @@ Capturing the bounded local File depset graph at use retains the exact
 imported successors and clears the extractor's node and visit limits.
 Releasing finished projection scratch keeps the live byte ceiling. The
 scoped O3 replay matches Bazel 9.2 `CrateInfo`, including both artifact
-`short_path` values in 24.652 s. All 626 focused checks pass. Normal rule
-publication and activation checks remain open.
+`short_path` values in 24.652 s. Normal rule publication repeats that
+comparison in 24.734 s. All 1,863 selected O3 Build API, Loading, Analysis
+and Core checks pass. Fresh public CLI and activation checks remain open.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.

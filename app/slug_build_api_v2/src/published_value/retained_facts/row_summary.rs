@@ -25,6 +25,22 @@ impl RowFacts {
         self.native = self.native.saturating_add(row.native);
         self.bytes = self.bytes.saturating_add(row.bytes);
     }
+
+    pub(in crate::published_value::builder) fn configured_target(
+        identity: &crate::AnalysisTargetIdentity,
+        providers: usize,
+    ) -> Self {
+        // The row owns one identity and each provider has a descriptor and view edge.
+        Self::new(
+            1 + metadata::target_identity_facts(identity) + providers * 2,
+            None,
+            0,
+        )
+    }
+
+    pub(in crate::published_value::builder) fn add_native_provider(&mut self, visits: usize) {
+        self.add(Self::new(0, Some(visits), 0));
+    }
 }
 
 pub(in crate::published_value::builder) enum InspectedRow<'a> {
@@ -42,8 +58,15 @@ impl<'a> InspectedRow<'a> {
             PublishedNode::Code(code) => return Self::Deferred(Some(code)),
             PublishedNode::Intrinsic(_)
             | PublishedNode::ConfiguredTarget { .. }
-            | PublishedNode::FileTarget(_)
             | PublishedNode::CcVariables(_) => return Self::Deferred(None),
+            PublishedNode::FileTarget(target) => RowFacts::new(
+                2 + target
+                    .identity
+                    .as_ref()
+                    .map_or(0, metadata::target_identity_facts),
+                None,
+                0,
+            ),
             PublishedNode::Native(atom) => RowFacts::new(1, Some(atom.retained_visits()), 0),
             PublishedNode::SourceArtifact(file) => RowFacts {
                 retained: 1 + file.body_facts(),

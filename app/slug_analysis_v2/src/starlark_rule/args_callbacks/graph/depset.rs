@@ -18,7 +18,7 @@ struct Frame<'v> {
 #[derive(Clone, Copy)]
 enum PendingSuccessor<'v> {
     Direct(Value<'v>),
-    Transitive(PublishedNodeId),
+    Transitive(PublishedEdge),
 }
 
 #[derive(Default)]
@@ -53,6 +53,7 @@ impl<'v> PublicationBuilder<'v> {
             }
 
             let successor = frame.view.successor(frame.next).unwrap();
+            let carrier = frame.id;
             frame.next += 1;
             draft.successor_credit.vector::<PendingSuccessor<'v>>(
                 &mut self.graph.producer_scratch(),
@@ -63,6 +64,10 @@ impl<'v> PublicationBuilder<'v> {
                     draft.successors.push(PendingSuccessor::Direct(value));
                 }
                 Successor::Transitive(value) => {
+                    if let Some(edge) = self.reuse_captured_value(value, depth, false)? {
+                        draft.successors.push(PendingSuccessor::Transitive(edge));
+                        continue;
+                    }
                     // One paid encounter checks the existing row or reserves
                     // its slot. Its parent keeps the exact resolved edge.
                     let slot = self.roots.len();
@@ -71,13 +76,17 @@ impl<'v> PublicationBuilder<'v> {
                             self.graph
                                 .node(id)
                                 .map_err(|_| "incomplete or cyclic typed depset successor")?;
-                            draft.successors.push(PendingSuccessor::Transitive(id));
+                            draft
+                                .successors
+                                .push(PendingSuccessor::Transitive(PublishedEdge::Local(id)));
                         }
                         ValueRecord::Reserved(id) => {
                             let view = StarlarkDepset::borrow_from_value(value)
                                 .ok_or("transitive successor is not an actual depset")?;
-                            self.omit_original_anchor(slot)?;
-                            draft.successors.push(PendingSuccessor::Transitive(id));
+                            self.omit_original_anchor(slot, id, carrier)?;
+                            draft
+                                .successors
+                                .push(PendingSuccessor::Transitive(PublishedEdge::Local(id)));
                             self.open_depset(&mut draft, id, view)?;
                         }
                     }
@@ -119,6 +128,21 @@ impl<'v> PublicationBuilder<'v> {
         Ok(())
     }
 
+    fn depset_member(
+        &mut self,
+        carrier: PublishedNodeId,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+    ) -> Result<PublishedEdge, String> {
+        // Reuse exact providers inside depset members, where other member
+        // graphs can point at the same sealed dependency.
+        let prior = std::mem::replace(&mut self.inside_depset_member, true);
+        let edge = self.member_edge(Some(carrier), value, lowerer, depth, true);
+        self.inside_depset_member = prior;
+        edge
+    }
+
     fn finish_depset(
         &mut self,
         draft: &mut Draft<'v>,
@@ -144,15 +168,25 @@ impl<'v> PublicationBuilder<'v> {
             self.host_visit()?;
             let edge = match successor {
                 PendingSuccessor::Direct(value) => {
-                    let node = self.original_child(value, lowerer, depth + 1)?;
+                    let edge = self.depset_member(id, value, lowerer, depth + 1)?;
                     if element_type == AnalysisValueType::Empty {
-                        element_type = self.graph.value_type(node).map_err(|e| e.to_string())?;
+                        element_type = self
+                            .graph
+                            .edge_value_type(edge)
+                            .map_err(|e| e.to_string())?;
                     }
-                    PublishedDepsetInput::direct(PublishedEdge::Local(node))
+                    PublishedDepsetInput::direct(edge)
                 }
-                PendingSuccessor::Transitive(node) => {
+                PendingSuccessor::Transitive(edge) => {
                     if element_type == AnalysisValueType::Empty {
-                        element_type = match self.graph.node(node).map_err(|e| e.to_string())? {
+                        let row = match edge {
+                            PublishedEdge::Local(node) => self.graph.node(node),
+                            PublishedEdge::Imported { arena, node } => {
+                                self.graph.imports()[arena.index()].node(node)
+                            }
+                        }
+                        .map_err(|e| e.to_string())?;
+                        element_type = match row {
                             PublishedNode::Depset(row) => row.element_type,
                             PublishedNode::Native(atom) => match atom.value().kind() {
                                 AnalysisValueKind::Depset(child) => child.element_type(),
@@ -161,7 +195,7 @@ impl<'v> PublicationBuilder<'v> {
                             _ => return Err("invalid transitive depset".into()),
                         };
                     }
-                    PublishedDepsetInput::transitive(PublishedEdge::Local(node))
+                    PublishedDepsetInput::transitive(edge)
                 }
             };
             draft.edges.push(edge);

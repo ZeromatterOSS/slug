@@ -49,7 +49,7 @@ fn channel_arena() -> (PublishedValueArena, usize, usize, usize) {
         PublishedNode::Provider(PublishedProvider {
             identity: crate::ProviderIdentity::builtin("FilesToRunProvider").into(),
             has_schema: false,
-            names: Arc::from([]),
+            names: Arc::<[_]>::from([]).into(),
             values: PublishedEdgeRange { start: 0, len: 0 },
             files_to_run: Some(files),
         }),
