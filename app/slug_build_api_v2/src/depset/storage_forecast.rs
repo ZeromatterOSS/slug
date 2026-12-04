@@ -97,11 +97,7 @@ mod tests {
         let store = &projected[0].store;
         let actual_retained = std::mem::size_of::<DenseDepsetStore<u64, ()>>()
             + 2 * std::mem::size_of::<usize>()
-            + std::mem::size_of_val(store.nodes.as_ref())
-            + store.successors.retained_bytes()
-            + std::mem::size_of_val(store.leaves.as_ref())
-            + std::mem::size_of_val(store.external_depsets.as_ref())
-            + std::mem::size_of_val(store.external_rows.as_ref())
+            + store.backing_allocations().1
             + std::mem::size_of_val(projected.as_slice());
         assert!(dense::<u64, ()>(1, 0).unwrap() >= actual_retained);
         assert!(

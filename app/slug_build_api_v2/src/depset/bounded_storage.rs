@@ -164,23 +164,23 @@ fn inspect<'a, T, M, E>(
     discover(&root.store, seen, enclosing_depth, &mut pending, visitor)?;
     while let Some(store) = pending.pop() {
         let mut maximum_depth = 0;
-        for node in &store.nodes {
+        for node in store.nodes() {
             maximum_depth = maximum_depth.max(node.depth);
             visitor(AccountedStorageEvent::Node {
                 metadata: &node.metadata,
                 depth: enclosing_depth.saturating_add(node.depth),
             })?;
         }
-        for value in &store.leaves {
+        for value in store.leaves() {
             visitor(AccountedStorageEvent::Value {
                 value,
                 depth: enclosing_depth.saturating_add(maximum_depth),
             })?;
         }
-        for value in &store.external_depsets {
+        for value in store.external_depsets() {
             discover(&value.store, seen, enclosing_depth, &mut pending, visitor)?;
         }
-        for row in &store.external_rows {
+        for row in store.external_rows() {
             discover(&row.store, seen, enclosing_depth, &mut pending, visitor)?;
         }
     }
@@ -202,35 +202,31 @@ fn discover<'a, T, M, E>(
         });
     }
     let foreign = store
-        .external_depsets
+        .external_depsets()
         .len()
-        .saturating_add(store.external_rows.len());
+        .saturating_add(store.external_rows().len());
     let mut charge = DepsetStorageCharge {
         nodes: 0,
         edges: 0,
         bytes: 2 * std::mem::size_of::<usize>(),
         visits: 1usize
-            .saturating_add(store.nodes.len())
-            .saturating_add(store.successors.len())
-            .saturating_add(store.leaves.len())
+            .saturating_add(store.nodes().len())
+            .saturating_add(store.successors().len())
+            .saturating_add(store.leaves().len())
             .saturating_add(foreign),
     };
     if previous.is_none() {
-        charge.nodes = store.nodes.len();
-        charge.edges = store.successors.len().saturating_add(foreign);
+        charge.nodes = store.nodes().len();
+        charge.edges = store.successors().len().saturating_add(foreign);
         charge.bytes = std::mem::size_of::<DenseDepsetStore<T, M>>()
-            .saturating_add(std::mem::size_of_val(store.nodes.as_ref()))
-            .saturating_add(store.successors.retained_bytes())
-            .saturating_add(std::mem::size_of_val(store.leaves.as_ref()))
-            .saturating_add(std::mem::size_of_val(store.external_depsets.as_ref()))
-            .saturating_add(std::mem::size_of_val(store.external_rows.as_ref()))
+            .saturating_add(store.backing_allocations().1)
             .saturating_add(8 * std::mem::size_of::<usize>());
     }
     // Logical references remain paid even when their indexes are implicit.
     let extra_work = if previous.is_some() {
         charge.visits
     } else {
-        store.successors.len() - store.successors.retained_records()
+        store.successors().len() - store.successors().retained_records() + store.inline_records()
     };
     charge.visits -= extra_work;
     visitor(AccountedStorageEvent::Charge {

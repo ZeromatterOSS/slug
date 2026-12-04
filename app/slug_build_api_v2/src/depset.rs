@@ -503,14 +503,94 @@ struct DenseExternalRow<T, M> {
 
 #[derive(Debug, Allocative)]
 struct DenseDepsetStore<T, M> {
-    nodes: Box<[DenseNode<M>]>,
-    successors: DenseSuccessors,
-    leaves: Box<[T]>,
-    external_depsets: Box<[Depset<T, M>]>,
-    external_rows: Box<[DenseExternalRow<T, M>]>,
+    rows: DenseStoreRows<T, M>,
     // Complete strict native file audit, independent of the logical root.
     // Zero means this allocation has no shareable body certificate yet.
     file_body_visits: std::sync::atomic::AtomicU32,
+}
+
+#[derive(Debug, Allocative)]
+enum DenseStoreRows<T, M> {
+    Singleton {
+        node: DenseNode<M>,
+        leaf: T,
+    },
+    Arrays {
+        nodes: Box<[DenseNode<M>]>,
+        successors: DenseSuccessors,
+        leaves: Box<[T]>,
+        external_depsets: Box<[Depset<T, M>]>,
+        external_rows: Box<[DenseExternalRow<T, M>]>,
+    },
+}
+
+impl<T, M> DenseDepsetStore<T, M> {
+    fn nodes(&self) -> &[DenseNode<M>] {
+        match &self.rows {
+            DenseStoreRows::Singleton { node, .. } => std::slice::from_ref(node),
+            DenseStoreRows::Arrays { nodes, .. } => nodes,
+        }
+    }
+
+    fn successors(&self) -> &DenseSuccessors {
+        match &self.rows {
+            DenseStoreRows::Singleton { .. } => &DenseSuccessors::Leaves(1),
+            DenseStoreRows::Arrays { successors, .. } => successors,
+        }
+    }
+
+    fn leaves(&self) -> &[T] {
+        match &self.rows {
+            DenseStoreRows::Singleton { leaf, .. } => std::slice::from_ref(leaf),
+            DenseStoreRows::Arrays { leaves, .. } => leaves,
+        }
+    }
+
+    fn external_depsets(&self) -> &[Depset<T, M>] {
+        match &self.rows {
+            DenseStoreRows::Singleton { .. } => &[],
+            DenseStoreRows::Arrays {
+                external_depsets, ..
+            } => external_depsets,
+        }
+    }
+
+    fn external_rows(&self) -> &[DenseExternalRow<T, M>] {
+        match &self.rows {
+            DenseStoreRows::Singleton { .. } => &[],
+            DenseStoreRows::Arrays { external_rows, .. } => external_rows,
+        }
+    }
+
+    fn backing_allocations(&self) -> (usize, usize) {
+        let DenseStoreRows::Arrays {
+            nodes,
+            successors,
+            leaves,
+            external_depsets,
+            external_rows,
+        } = &self.rows
+        else {
+            return (0, 0);
+        };
+        let byte_sizes = [
+            std::mem::size_of_val(nodes.as_ref()),
+            successors.retained_bytes(),
+            std::mem::size_of_val(leaves.as_ref()),
+            std::mem::size_of_val(external_depsets.as_ref()),
+            std::mem::size_of_val(external_rows.as_ref()),
+        ];
+        (
+            byte_sizes.iter().filter(|&&bytes| bytes != 0).count(),
+            byte_sizes.into_iter().sum(),
+        )
+    }
+
+    fn inline_records(&self) -> usize {
+        // The only node lives in the store header. The leaf remains a
+        // separate payload reference and the successor is already implicit.
+        usize::from(matches!(self.rows, DenseStoreRows::Singleton { .. }))
+    }
 }
 
 #[derive(Debug)]
@@ -550,16 +630,16 @@ impl<'a, T, M> Iterator for DepsetSuccessors<'a, T, M> {
         }
         let index = self.next as usize;
         self.next += 1;
-        Some(match self.owner.successors.at(index) {
+        Some(match self.owner.successors().at(index) {
             DenseSuccessor::Leaf(index) => {
-                DepsetSuccessor::Direct(&self.owner.leaves[index as usize])
+                DepsetSuccessor::Direct(&self.owner.leaves()[index as usize])
             }
             DenseSuccessor::Local(root) => DepsetSuccessor::Transitive(Depset {
                 store: self.owner.clone(),
                 root,
             }),
             DenseSuccessor::External(index) => {
-                DepsetSuccessor::Transitive(self.owner.external_depsets[index as usize].dupe())
+                DepsetSuccessor::Transitive(self.owner.external_depsets()[index as usize].dupe())
             }
         })
     }
@@ -658,14 +738,14 @@ impl<T> Depset<T> {
 
 impl<T, M> Depset<T, M> {
     fn node(&self) -> &DenseNode<M> {
-        &self.store.nodes[self.root as usize]
+        &self.store.nodes()[self.root as usize]
     }
 
     fn canonical_row(&self) -> (&Arc<DenseDepsetStore<T, M>>, DenseRange) {
         match self.node().row {
             DenseRowRef::Local(range) => (&self.store, range),
             DenseRowRef::External(index) => {
-                let row = &self.store.external_rows[index as usize];
+                let row = &self.store.external_rows()[index as usize];
                 (&row.store, row.range)
             }
         }
@@ -716,7 +796,7 @@ impl<T, M> Depset<T, M> {
 
     /// A leaf of the backing allocation, independent of the chosen root.
     pub(crate) fn sole_local_leaf(&self) -> Option<&T> {
-        match self.store.leaves.as_ref() {
+        match self.store.leaves() {
             [leaf] => Some(leaf),
             _ => None,
         }
@@ -744,30 +824,21 @@ impl<T, M> Depset<T, M> {
                 continue;
             }
             result.stores += 1;
-            result.nodes += store.nodes.len();
-            result.successors += store.successors.len();
-            result.leaves += store.leaves.len();
-            result.external_depsets += store.external_depsets.len();
-            result.external_rows += store.external_rows.len();
-            result.allocation_objects += 1
-                + usize::from(!store.nodes.is_empty())
-                + usize::from(store.successors.retained_records() != 0)
-                + usize::from(!store.leaves.is_empty())
-                + usize::from(!store.external_depsets.is_empty())
-                + usize::from(!store.external_rows.is_empty());
-            result.estimated_bytes += std::mem::size_of::<DenseDepsetStore<T, M>>()
-                + std::mem::size_of_val(store.nodes.as_ref())
-                + store.successors.retained_bytes()
-                + std::mem::size_of_val(store.leaves.as_ref())
-                + std::mem::size_of_val(store.external_depsets.as_ref())
-                + std::mem::size_of_val(store.external_rows.as_ref());
+            result.nodes += store.nodes().len();
+            result.successors += store.successors().len();
+            result.leaves += store.leaves().len();
+            result.external_depsets += store.external_depsets().len();
+            result.external_rows += store.external_rows().len();
+            let (allocations, bytes) = store.backing_allocations();
+            result.allocation_objects += 1 + allocations;
+            result.estimated_bytes += std::mem::size_of::<DenseDepsetStore<T, M>>() + bytes;
             stack.extend(
                 store
-                    .external_depsets
+                    .external_depsets()
                     .iter()
                     .map(|value| value.store.clone()),
             );
-            stack.extend(store.external_rows.iter().map(|row| row.store.clone()));
+            stack.extend(store.external_rows().iter().map(|row| row.store.clone()));
         }
         result
     }
@@ -784,10 +855,16 @@ impl<T, M> Depset<T, M> {
 
     pub(crate) fn try_from_canonical_successors(
         order: DepsetOrder,
-        successors: Vec<DepsetSuccessor<T, Depset<T, M>>>,
+        mut successors: Vec<DepsetSuccessor<T, Depset<T, M>>>,
         depth: usize,
         metadata: M,
     ) -> Result<Self, DepsetError> {
+        if matches!(&successors[..], [DepsetSuccessor::Direct(_)]) {
+            let Some(DepsetSuccessor::Direct(leaf)) = successors.pop() else {
+                unreachable!("checked singleton successor");
+            };
+            return Ok(Self::singleton(order, depth, metadata, leaf));
+        }
         let successors = successors
             .into_iter()
             .map(|successor| match successor {
@@ -805,6 +882,24 @@ impl<T, M> Depset<T, M> {
         .expect("one canonical depset node produces one handle"))
     }
 
+    fn singleton(order: DepsetOrder, depth: usize, metadata: M, leaf: T) -> Self {
+        Self {
+            store: Arc::new(DenseDepsetStore {
+                rows: DenseStoreRows::Singleton {
+                    node: DenseNode {
+                        order,
+                        row: DenseRowRef::Local(DenseRange { start: 0, len: 1 }),
+                        depth,
+                        metadata,
+                    },
+                    leaf,
+                },
+                file_body_visits: Default::default(),
+            }),
+            root: 0,
+        }
+    }
+
     pub(crate) fn dense_graph_storage_upper_bound(nodes: usize, edges: usize) -> Option<usize> {
         storage_forecast::dense::<T, M>(nodes, edges)
     }
@@ -816,13 +911,33 @@ impl<T, M> Depset<T, M> {
     }
 
     fn from_dense_nodes_impl<C: DenseConstructionCounter>(
-        inputs: Vec<DenseDepsetNodeInput<T, M>>,
+        mut inputs: Vec<DenseDepsetNodeInput<T, M>>,
         stats: &mut C,
     ) -> Result<Vec<Self>, DepsetError> {
         u32::try_from(inputs.len()).map_err(|_| DepsetError::StorageLimitExceeded {
             kind: "node",
             count: inputs.len(),
         })?;
+        if matches!(&inputs[..], [DenseDepsetNodeInput {
+            row: DenseDepsetRowSource::Successors(successors), ..
+        }] if matches!(&successors[..], [DenseDepsetInput::Direct(_)]))
+        {
+            let Some(DenseDepsetNodeInput {
+                order,
+                row: DenseDepsetRowSource::Successors(mut successors),
+                depth,
+                metadata,
+            }) = inputs.pop()
+            else {
+                unreachable!("checked singleton row");
+            };
+            let Some(DenseDepsetInput::Direct(leaf)) = successors.pop() else {
+                unreachable!("checked singleton leaf");
+            };
+            stats.node();
+            stats.successor();
+            return Ok(vec![Self::singleton(order, depth, metadata, leaf)]);
+        }
         let mut nodes: Vec<DenseNode<M>> = Vec::with_capacity(inputs.len());
         let mut successors = Vec::new();
         let mut leaves = Vec::new();
@@ -928,14 +1043,16 @@ impl<T, M> Depset<T, M> {
         }
 
         let store = Arc::new(DenseDepsetStore {
-            nodes: nodes.into_boxed_slice(),
-            successors: DenseSuccessors::new(successors),
-            leaves: leaves.into_boxed_slice(),
-            external_depsets: external_depsets.into_boxed_slice(),
-            external_rows: external_rows.into_boxed_slice(),
+            rows: DenseStoreRows::Arrays {
+                nodes: nodes.into_boxed_slice(),
+                successors: DenseSuccessors::new(successors),
+                leaves: leaves.into_boxed_slice(),
+                external_depsets: external_depsets.into_boxed_slice(),
+                external_rows: external_rows.into_boxed_slice(),
+            },
             file_body_visits: Default::default(),
         });
-        Ok((0..store.nodes.len())
+        Ok((0..store.nodes().len())
             .map(|root| Depset {
                 store: store.clone(),
                 root: root as u32,
@@ -982,10 +1099,14 @@ impl<T: Clone + Eq + Hash> Depset<T> {
 impl<T: Clone + Eq + Hash, M> Depset<T, M> {
     pub(crate) fn new_with_metadata(
         order: DepsetOrder,
-        direct: Vec<T>,
+        mut direct: Vec<T>,
         transitive: Vec<Self>,
         metadata: M,
     ) -> Result<Self, DepsetError> {
+        if direct.len() == 1 && transitive.is_empty() {
+            let leaf = direct.pop().expect("checked singleton length");
+            return Ok(Self::singleton(order, 1, metadata, leaf));
+        }
         let built = build_depset(
             order,
             direct,
@@ -1043,9 +1164,9 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                     owner,
                     index,
                     edge: _,
-                } => match owner.successors.at(index as usize) {
+                } => match owner.successors().at(index as usize) {
                     DenseSuccessor::Leaf(leaf) => {
-                        let value = &owner.leaves[leaf as usize];
+                        let value = &owner.leaves()[leaf as usize];
                         if seen_values
                             .insert(
                                 value.clone(),
@@ -1062,7 +1183,7 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                         incoming: None,
                     }),
                     DenseSuccessor::External(external) => stack.push(DensePending::Node {
-                        value: owner.external_depsets[external as usize].dupe(),
+                        value: owner.external_depsets()[external as usize].dupe(),
                         incoming: None,
                     }),
                 },
@@ -1102,9 +1223,9 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                 }
                 DensePending::Node { .. } => {}
                 DensePending::Entry { owner, index, edge } => {
-                    match owner.successors.at(index as usize) {
+                    match owner.successors().at(index as usize) {
                         DenseSuccessor::Leaf(leaf) => {
-                            let value = &owner.leaves[leaf as usize];
+                            let value = &owner.leaves()[leaf as usize];
                             if seen_values
                                 .insert(
                                     value.clone(),
@@ -1121,7 +1242,7 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                             incoming: Some(edge),
                         }),
                         DenseSuccessor::External(external) => stack.push(DensePending::Node {
-                            value: owner.external_depsets[external as usize].dupe(),
+                            value: owner.external_depsets()[external as usize].dupe(),
                             incoming: Some(edge),
                         }),
                     }
@@ -1151,9 +1272,9 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                     }
                 }
                 DensePending::Entry { owner, index, edge } => {
-                    match owner.successors.at(index as usize) {
+                    match owner.successors().at(index as usize) {
                         DenseSuccessor::Leaf(leaf) if selected_leaves.contains(&edge) => {
-                            visitor(&owner.leaves[leaf as usize])?;
+                            visitor(&owner.leaves()[leaf as usize])?;
                         }
                         DenseSuccessor::Leaf(_) => {}
                         DenseSuccessor::Local(root) if selected_nodes.contains(&edge) => {
@@ -1164,7 +1285,7 @@ impl<T: Clone + Eq + Hash, M> Depset<T, M> {
                         }
                         DenseSuccessor::External(external) if selected_nodes.contains(&edge) => {
                             stack.push(DensePending::Node {
-                                value: owner.external_depsets[external as usize].dupe(),
+                                value: owner.external_depsets()[external as usize].dupe(),
                                 incoming: None,
                             });
                         }
@@ -1229,16 +1350,16 @@ impl<T: Clone, M> DepsetView for Depset<T, M> {
     ) -> Result<(), E> {
         let (owner, range) = self.canonical_row();
         for index in (range.start..range.start + range.len).rev() {
-            visitor(match owner.successors.at(index as usize) {
+            visitor(match owner.successors().at(index as usize) {
                 DenseSuccessor::Leaf(index) => {
-                    DepsetSuccessor::Direct(owner.leaves[index as usize].clone())
+                    DepsetSuccessor::Direct(owner.leaves()[index as usize].clone())
                 }
                 DenseSuccessor::Local(root) => DepsetSuccessor::Transitive(Depset {
                     store: owner.clone(),
                     root,
                 }),
                 DenseSuccessor::External(index) => {
-                    DepsetSuccessor::Transitive(owner.external_depsets[index as usize].dupe())
+                    DepsetSuccessor::Transitive(owner.external_depsets()[index as usize].dupe())
                 }
             })?;
         }

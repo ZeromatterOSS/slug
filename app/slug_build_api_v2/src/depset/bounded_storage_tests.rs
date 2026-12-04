@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn singleton_keeps_its_node_and_leaf_in_the_same_allocation() {
+    let direct = Depset::from_direct(DepsetOrder::Postorder, vec![7_u64]).unwrap();
+    let dense = Depset::from_dense_nodes(vec![DenseDepsetNodeInput {
+        order: DepsetOrder::Postorder,
+        row: DenseDepsetRowSource::Successors(vec![DenseDepsetInput::Direct(7_u64)]),
+        depth: 1,
+        metadata: (),
+    }])
+    .unwrap()
+    .pop()
+    .unwrap();
+    assert_eq!(direct, dense);
+    assert!(!direct.shares_store_with(&dense));
+    for depset in [&direct, &dense] {
+        assert_eq!(depset.storage_stats().allocation_objects, 1);
+        let mut inspected = (0, 0);
+        depset
+            .visit_storage_accounted(|event| {
+                match event {
+                    AccountedStorageEvent::Charge {
+                        retained,
+                        extra_work,
+                    } => {
+                        assert_eq!((retained.nodes, retained.edges), (1, 1));
+                        assert_eq!((retained.visits, extra_work), (2, 2));
+                    }
+                    AccountedStorageEvent::Node { depth, .. } => inspected.0 = depth,
+                    AccountedStorageEvent::Value { value, .. } => inspected.1 = *value,
+                }
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(inspected, (1, 7));
+    }
+    let rewrapped = Depset::rewrap(DepsetOrder::Default, &direct, ());
+    assert!(rewrapped.shares_successors_with(&direct));
+    assert_eq!(rewrapped.to_list(), vec![7]);
+}
+
+#[test]
 fn derived_successor_indexes_reduce_retained_records_and_keep_logical_work() {
     let depset = Depset::from_direct(DepsetOrder::Default, (0..130).collect()).unwrap();
     let mut accounted = None;
@@ -68,21 +108,23 @@ fn foreign_chain(count: usize) -> Depset<u8> {
         root = Depset {
             root: 0,
             store: Arc::new(DenseDepsetStore {
-                nodes: vec![DenseNode {
-                    order: DepsetOrder::Default,
-                    row: DenseRowRef::Local(DenseRange { start: 0, len: 0 }),
-                    depth: 0,
-                    metadata: (),
-                }]
-                .into_boxed_slice(),
-                successors: DenseSuccessors::new(Vec::new()),
-                leaves: Box::new([]),
-                external_depsets: Box::new([]),
-                external_rows: vec![DenseExternalRow {
-                    store: root.store.clone(),
-                    range: DenseRange { start: 0, len: 0 },
-                }]
-                .into_boxed_slice(),
+                rows: DenseStoreRows::Arrays {
+                    nodes: vec![DenseNode {
+                        order: DepsetOrder::Default,
+                        row: DenseRowRef::Local(DenseRange { start: 0, len: 0 }),
+                        depth: 0,
+                        metadata: (),
+                    }]
+                    .into_boxed_slice(),
+                    successors: DenseSuccessors::new(Vec::new()),
+                    leaves: Box::new([]),
+                    external_depsets: Box::new([]),
+                    external_rows: vec![DenseExternalRow {
+                        store: root.store.clone(),
+                        range: DenseRange { start: 0, len: 0 },
+                    }]
+                    .into_boxed_slice(),
+                },
                 file_body_visits: Default::default(),
             }),
         };

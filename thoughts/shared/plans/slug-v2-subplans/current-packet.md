@@ -84,6 +84,12 @@ exact reuse, down from 148,891. All 619 focused O3 checks pass.
 Sharing partial words across depset ranges admits `typeid`. The 25.843 s
 O3 replay reaches the next import at 132,161 against 131,072. All 619
 focused O3 checks pass with the pooled layout.
+The census finds 2,154 FilesToRun rows and only 22 repeated field-name
+records across distinct allocations. One-allocation singleton depsets keep
+each logical node, edge and leaf reference, and reduce the offered region
+from 133,570 to 131,605 arena facts. All 620 focused O3 checks pass. The
+25.474 s replay admits the prior prefix and stops at a later import with
+132,202 facts against 131,072.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
