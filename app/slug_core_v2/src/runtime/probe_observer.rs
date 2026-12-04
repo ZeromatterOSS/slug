@@ -10,6 +10,8 @@ compile_error!("native-probe-observer requires little-endian Linux x86_64 with 6
 pub(crate) mod family_counts;
 pub(crate) mod mapping;
 #[cfg(test)]
+mod root_frontiers;
+#[cfg(test)]
 pub(crate) mod snapshot_work;
 mod source_admission;
 #[cfg(test)]
@@ -183,6 +185,7 @@ pub struct Observer {
 #[derive(Default)]
 struct TestCounters {
     family_counts: family_counts::FamilyCounts,
+    root_frontiers: std::sync::Mutex<root_frontiers::RootFrontiers>,
     workspace_progress: std::sync::Mutex<workspace_progress::Totals>,
     writer_wait: std::sync::Mutex<writer_wait::WriterWait>,
 }
@@ -451,6 +454,15 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn root_frontier_report(&self) -> serde_json::Value {
+        self.test_counters
+            .root_frontiers
+            .lock()
+            .expect("root frontier sampler poisoned")
+            .report()
+    }
+
+    #[cfg(test)]
     pub(crate) fn source_attempt_refusal(
         &self,
     ) -> Option<workspace_progress::SourceAttemptRefusal> {
@@ -607,10 +619,34 @@ pub struct PhaseGuard {
 
 impl PhaseGuard {
     pub fn finish(mut self) {
+        let _ = self.close();
+    }
+
+    fn close(&mut self) -> Option<(u64, u64, u64)> {
         let exit = self.observer.record_phase(self.phase, PhaseStatus::Exit);
         self.observer
             .fold_interval(self.phase, self.entry, exit, PhaseStatus::Exit);
         self.armed = false;
+        exit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_root_frontier(
+        mut self,
+        needs: Option<&slug_bzlmod_v2::SourcePreparationNeeds>,
+    ) {
+        let exit = self.close();
+        let wall_ns = self.entry.zip(exit).and_then(|(entry, exit)| {
+            (entry.2 & exit.2 & 1 != 0)
+                .then(|| exit.0.checked_sub(entry.0))
+                .flatten()
+        });
+        self.observer
+            .test_counters
+            .root_frontiers
+            .lock()
+            .expect("root frontier sampler poisoned")
+            .record(needs, wall_ns);
     }
 
     #[cfg(test)]

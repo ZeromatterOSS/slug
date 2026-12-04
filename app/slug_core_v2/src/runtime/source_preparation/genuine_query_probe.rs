@@ -55,6 +55,7 @@ impl Drop for GenuineWorkspaceProfile {
         let observer = self.0.observer();
         println!("PINNED_PHASE_PROFILE {}", observer.phase_profile());
         let mut progress = observer.workspace_progress_report();
+        progress["root_frontiers"] = observer.root_frontier_report();
         progress["workspace_setup"] = observer.workspace_setup_report();
         progress["writer_wait"] = observer.writer_wait_report();
         if let Some(refusal) = observer.source_attempt_refusal() {

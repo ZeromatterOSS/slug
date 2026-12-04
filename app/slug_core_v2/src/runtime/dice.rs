@@ -1506,6 +1506,11 @@ impl NativeCommandCompletionContext<'_, '_> {
 trait NativeCommandRoot: Clone {
     type Terminal: Clone;
 
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    fn profile_root_frontiers(&self) -> bool {
+        false
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     fn progress_observed(
         &self,
@@ -2240,6 +2245,11 @@ impl NativeCommandRoot for SingletonRootSingleBuildCommandKey {
 #[async_trait]
 impl NativeCommandRoot for CqueryCommandRoot {
     type Terminal = CqueryCommandTerminal;
+
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    fn profile_root_frontiers(&self) -> bool {
+        true
+    }
 
     fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
         terminal.observations.as_ref()
@@ -7180,6 +7190,19 @@ impl WorkspaceRuntime {
                 #[cfg(test)]
                 self.native_demand_sessions.mark_workspace_stage("graph");
                 let root_outcome = attempt_root.compute(&mut transaction).await?;
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(phase) = root_phase {
+                    if attempt_root.profile_root_frontiers() {
+                        let needs = match &root_outcome {
+                            slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) => Some(needs),
+                            slug_bzlmod_v2::SourcePreparationOutcome::Complete(_) => None,
+                        };
+                        phase.finish_root_frontier(needs);
+                    } else {
+                        phase.finish();
+                    }
+                }
+                #[cfg(not(all(test, feature = "native-probe-observer")))]
                 finish_probe_phase!(root_phase);
                 match &root_outcome {
                     slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) => {
