@@ -32,7 +32,7 @@ const fn formatter_allows(opcode: BcOpcode) -> bool {
         // Checked field and index reads, tuple unpacking, and bounded locals
         // for tuple values and list comprehensions.
         ObjectField | ArrayIndex | Unpack | Len | TupleNPop | ListNew | ComprListAppend => true,
-        Eq | EqConst | EqPtr | EqStr | EqInt | Not => true,
+        Eq | EqConst | EqPtr | EqStr | EqInt | In | Not => true,
         // The bounded arithmetic paths only admit modeled string operations.
         Add | Percent | PercentSOne | FormatOne => true,
         Br | IfBr | IfNotBr | Iter | Continue | Break | IterStop | Return | ReturnConst => true,

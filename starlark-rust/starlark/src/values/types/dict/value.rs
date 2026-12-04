@@ -262,11 +262,28 @@ impl<'v> Dict<'v> {
         key: Value<'v>,
         budget: &ExecutionBudget,
     ) -> crate::Result<Option<Value<'v>>> {
+        self.lookup_bounded(key, budget, "indexing")
+    }
+
+    pub(crate) fn contains_bounded(
+        &self,
+        key: Value<'v>,
+        budget: &ExecutionBudget,
+    ) -> crate::Result<bool> {
+        Ok(self.lookup_bounded(key, budget, "membership")?.is_some())
+    }
+
+    fn lookup_bounded(
+        &self,
+        key: Value<'v>,
+        budget: &ExecutionBudget,
+        operation: &'static str,
+    ) -> crate::Result<Option<Value<'v>>> {
         budget.charge(1, 0)?;
         let Some(key) = key.unpack_starlark_str() else {
             return Err(budget
                 .refuse(ExecutionLimit::UnsupportedOperation {
-                    operation: "indexing",
+                    operation,
                     value_type: key.get_type(),
                 })
                 .into());

@@ -795,8 +795,8 @@ impl InstrBinOpImpl for InstrRightShiftImpl {
 
 impl InstrBinOpImpl for InstrInImpl {
     #[inline(always)]
-    fn eval<'v>(v0: Value<'v>, v1: Value<'v>, _heap: Heap<'v>) -> crate::Result<Value<'v>> {
-        Ok(Value::new_bool(v1.is_in(v0)?))
+    fn eval<'v>(v0: Value<'v>, v1: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> {
+        Ok(Value::new_bool(v1.is_in_with_heap(v0, heap)?))
     }
 }
 

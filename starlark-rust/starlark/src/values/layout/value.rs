@@ -656,6 +656,23 @@ impl<'v> Value<'v> {
         self.get_ref().is_in(other)
     }
 
+    pub(crate) fn is_in_with_heap(self, other: Value<'v>, heap: Heap<'v>) -> crate::Result<bool> {
+        let Some(budget) = heap
+            .bounded_operation_budget()
+            .filter(|budget| budget.bounds_formatter_bytecode())
+        else {
+            return self.is_in(other);
+        };
+        budget.charge(1, 0)?;
+        let dictionary = DictRef::from_value(self).ok_or_else(|| {
+            budget.refuse(ExecutionLimit::UnsupportedOperation {
+                operation: "membership",
+                value_type: self.get_type(),
+            })
+        })?;
+        dictionary.contains_bounded(other, budget)
+    }
+
     /// `+x`.
     pub fn plus(self, heap: Heap<'v>) -> crate::Result<Value<'v>> {
         self.get_ref().plus(heap)

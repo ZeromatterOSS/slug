@@ -225,6 +225,36 @@ def run(items):
 }
 
 #[test]
+fn closed_formatter_admits_string_membership_in_a_dictionary() {
+    let program = freeze(
+        "def run(key, items): return (key in items, 'missing' not in items)",
+        &Dialect::Standard,
+    );
+    let budget = Arc::new(ExecutionBudget::new(4096, 4096, 16).with_closed_formatter_bytecode());
+    let module = Module::new_with_execution_budget(budget.clone());
+    let key = module.heap().alloc("present");
+    let dictionary = module.heap().alloc(AllocDict([("present", 7)]));
+    let value = run(&program, "run", &module, &[key, dictionary]).unwrap();
+    let tuple = TupleRef::from_value(value).unwrap();
+    assert_eq!(tuple.len(), 2);
+    assert!(
+        tuple
+            .content()
+            .iter()
+            .all(|value| value.unpack_bool() == Some(true))
+    );
+    let list = module.heap().alloc_list(&[key]);
+    assert_refusal(
+        run(&program, "run", &module, &[key, list]).unwrap_err(),
+        &budget,
+        ExecutionLimit::UnsupportedOperation {
+            operation: "membership",
+            value_type: "list",
+        },
+    );
+}
+
+#[test]
 fn closed_formatter_refuses_frozen_annotations_and_captures_before_dispatch() {
     let program = freeze(
         r#"

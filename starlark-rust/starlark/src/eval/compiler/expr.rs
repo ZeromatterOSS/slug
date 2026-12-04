@@ -208,7 +208,7 @@ impl Builtin2 {
         match self {
             Builtin2::Equals => a.equals(b).map(Value::new_bool),
             Builtin2::Compare(cmp) => a.compare(b).map(|c| Value::new_bool(cmp.apply(c))),
-            Builtin2::In => b.is_in(a).map(Value::new_bool),
+            Builtin2::In => b.is_in_with_heap(a, heap).map(Value::new_bool),
             Builtin2::Sub => a.sub(b, heap),
             Builtin2::Add => a.add(b, heap),
             Builtin2::Multiply => a.mul(b, heap),
