@@ -255,7 +255,7 @@ fn configured_target_hash_preserves_complete_artifact_identity() {
                 )),
         ] {
             let mut expected = Stream::default();
-            target.label.hash(&mut expected);
+            StarlarkHashValue::new(&label).hash(&mut expected);
             expected_bucket(target.configuration(), &mut expected);
             target.should_apply_rule_transition.hash(&mut expected);
             target.toolchain_execution_platform.hash(&mut expected);
@@ -275,7 +275,32 @@ fn configured_target_hash_preserves_complete_artifact_identity() {
             };
             let artifact = target.artifact_owner();
             assert_eq!(artifact, owner);
+            assert!(std::ptr::eq(artifact.label(), target.label()));
             assert!(std::ptr::eq(artifact.configuration(), canonical));
         }
     }
+}
+
+#[test]
+fn configured_target_label_hash_collisions_keep_distinct_keys() {
+    let configuration = ConfigurationKey::target("cfg").unwrap();
+    let left = ConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@crate+example//long/package/path:left").unwrap(),
+        configuration.clone(),
+    );
+    let mut right = ConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@crate+example//long/package/path:right").unwrap(),
+        configuration,
+    );
+    right.label_hash = left.label_hash;
+    assert_eq!(bytes(&left), bytes(&right));
+    assert_ne!(left, right);
+    assert!(left < right);
+    assert_ne!(left.artifact_owner(), right.artifact_owner());
+
+    let mut keys = starlark_map::small_map::SmallMap::new();
+    keys.insert(left.clone(), "left");
+    keys.insert(right.clone(), "right");
+    assert_eq!(keys.get(&left), Some(&"left"));
+    assert_eq!(keys.get(&right), Some(&"right"));
 }

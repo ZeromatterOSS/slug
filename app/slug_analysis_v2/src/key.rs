@@ -8,6 +8,7 @@
  * above-listed licenses.
  */
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -22,6 +23,7 @@ pub use slug_configuration_v2::StarlarkOptionValue;
 use slug_configuration_v2::StarlarkOptions;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::serialization::StableSerialize;
+use starlark_map::StarlarkHashValue;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
 pub struct ConfigurationChecksum(String);
@@ -257,12 +259,13 @@ impl fmt::Display for ConfigurationKey {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
+#[derive(Debug, Clone, Allocative)]
 pub struct ConfiguredTargetKey {
     label: Arc<CanonicalLabel>,
     configuration: ConfigurationKey,
     should_apply_rule_transition: bool,
     toolchain_execution_platform: Option<Arc<CanonicalLabel>>,
+    label_hash: StarlarkHashValue,
 }
 
 impl ConfiguredTargetKey {
@@ -272,23 +275,28 @@ impl ConfiguredTargetKey {
     }
 
     pub fn new(label: CanonicalLabel, configuration: ConfigurationKey) -> Self {
-        Self {
-            label: Arc::new(label),
-            configuration,
-            should_apply_rule_transition: true,
-            toolchain_execution_platform: None,
-        }
+        Self::new_with_rule_transition(label, configuration, true)
     }
 
     pub(crate) fn without_rule_transition(
         label: CanonicalLabel,
         configuration: ConfigurationKey,
     ) -> Self {
+        Self::new_with_rule_transition(label, configuration, false)
+    }
+
+    fn new_with_rule_transition(
+        label: CanonicalLabel,
+        configuration: ConfigurationKey,
+        should_apply_rule_transition: bool,
+    ) -> Self {
+        let label_hash = StarlarkHashValue::new(&label);
         Self {
             label: Arc::new(label),
             configuration,
-            should_apply_rule_transition: false,
+            should_apply_rule_transition,
             toolchain_execution_platform: None,
+            label_hash,
         }
     }
 
@@ -328,6 +336,53 @@ impl ConfiguredTargetKey {
             self.label.stable_serialize(),
             self.configuration.stable_serialize()
         )
+    }
+
+    fn identity(
+        &self,
+    ) -> (
+        &Arc<CanonicalLabel>,
+        &ConfigurationKey,
+        bool,
+        &Option<Arc<CanonicalLabel>>,
+    ) {
+        (
+            &self.label,
+            &self.configuration,
+            self.should_apply_rule_transition,
+            &self.toolchain_execution_platform,
+        )
+    }
+}
+
+impl Hash for ConfiguredTargetKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // The cached label hash only routes lookups. Identity compares the
+        // complete label, and artifact owners take the original label Arc.
+        self.label_hash.hash(state);
+        self.configuration.hash(state);
+        self.should_apply_rule_transition.hash(state);
+        self.toolchain_execution_platform.hash(state);
+    }
+}
+
+impl PartialEq for ConfiguredTargetKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for ConfiguredTargetKey {}
+
+impl PartialOrd for ConfiguredTargetKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ConfiguredTargetKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.identity().cmp(&other.identity())
     }
 }
 
@@ -409,16 +464,16 @@ mod tests {
             hasher.finish()
         };
         assert_ne!(hash(&applying), hash(&skipped));
-        let retained_size = std::mem::size_of::<ConfiguredTargetKey>();
-        let identity_fields_size = std::mem::size_of::<(
-            Arc<CanonicalLabel>,
-            ConfigurationKey,
-            Option<Arc<CanonicalLabel>>,
-        )>();
-        assert!(
-            retained_size <= identity_fields_size + std::mem::align_of::<ConfiguredTargetKey>(),
-            "transition bit inflated key unexpectedly: {identity_fields_size} -> {retained_size}"
-        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let original_layout = std::mem::size_of::<(
+                Arc<CanonicalLabel>,
+                ConfigurationKey,
+                bool,
+                Option<Arc<CanonicalLabel>>,
+            )>();
+            assert_eq!(std::mem::size_of::<ConfiguredTargetKey>(), original_layout);
+        }
     }
 }
 

@@ -103,24 +103,14 @@ Coallocating a 64 KiB compressed-input window cuts liblzma calls from 34,789
 to 16,208 over the same bytes. XZ wall time stays near 4.1 s and the cold query
 still reaches the deadline after 55 Archives. All 90 focused and native O3
 checks pass.
-In the 16-root O3 run, 326 of 1,212 completed Cquery attempts return mixed
-path and other Needs, taking 7.89 s of 10.72 s including dependencies.
-`SLUG_TEST_MIXED_ROOT_WINDOWS` writes up to 512 monotonic intervals to one new
-scratch file. A 199 Hz profile filters to 317 intervals totaling 7.65 s. Allocator
-leaves account for at least 15.3% of mixed samples, and `memcmp` and `memmove`
-account for 12.0%. XZ decode leads the whole command at 15.9%. All 33 focused
-O3 observer and scheduling checks pass.
-A recovered mixed-retry stack shows growth while rebuilding an absolute
-path. Canonical Unix paths now transfer compact input storage. O3 passes
-107 Workspace, 35 Core and five protected native checks. The pinned replay
-again reaches the deadline after 55 Archives, with 7.77 s of mixed retries.
-Pre-sizing resolver joins removes two reallocations in each O3 path case.
-All 305 focused and native checks pass. The pinned replay still stops after
-55 Archives, with 7.91 s of mixed retries.
-Covered path Needs reuse the leading sorted slice and file-read route. Growth
-keeps sorted order and first-row ownership. O3 passes 100 Workspace, 35 Core
-and five protected native checks. The 16-root replay again stops after 55
-Archives with 903 locked Generate entries and 7.93 s of mixed-frontier work.
+Mixed Cquery retries take about 7.6–7.9 s of graph work. The 512-interval O3
+sampler identifies allocation, byte copying and label hashing. Prior receipts
+cover sampling (`ce38594ce`), path buffer transfer (`742244a3b`), pre-sized
+joins (`a27d7491d`) and covered path unions (`5d6f0f36e`).
+Configured target keys cache their label routing hash in the existing key
+layout. Alternating O3 runs sample canonical-label hashing at 1.92% of mixed
+work in the control and 1.57% in the candidate. All 312 selected checks pass.
+Each cold replay reaches the deadline after 55 Archives.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

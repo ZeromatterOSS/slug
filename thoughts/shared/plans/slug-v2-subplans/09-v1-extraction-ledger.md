@@ -116,6 +116,9 @@ lifetimes stay unchanged. Forced bucket collisions must retain complete keys;
 fixed fresh-key byte-work evidence is separate from command latency/RSS.
 The [configuration-key receipt](wp1225-configuration-key-hash-acceptance-2026-11-09.json)
 records complete identity/collision controls, unchanged layout and native proof.
+Configured target label routing reuses Buck2-derived `StarlarkHashValue`.
+The 32-bit scalar fits the existing 64-bit key layout. Full label equality,
+ordering and the artifact label owner govern identity.
 
 Shared immutable path ordering reuses the existing Arc<PathBuf> owner and
 constant-time pointer comparison as a sufficient equality witness for one path

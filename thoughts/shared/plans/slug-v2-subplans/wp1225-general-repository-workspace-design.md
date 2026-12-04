@@ -3010,6 +3010,10 @@ layout/accounting and last-owner lifetimes therefore remain unchanged. Keep test
 in separate owner-local modules; the large Loading module gets only a short Hash
 implementation and test wiring, with no unrelated extraction.
 
+Configured target keys also compute one 32-bit label routing hash on creation.
+The tested 64-bit key layout fits it in padding. Equality, ordering and
+artifact construction use the full label.
+
 Before acceptance, repeated fresh natural-key construction and hashing from the
 same immutable configuration must reduce configuration-slot bytes from the full
 canonical stream to exactly 32 per call for both families and observation keys.
