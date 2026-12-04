@@ -78,43 +78,19 @@ digest from its verified file reads using the [matched stream][distinct-workspac
 their already ordered rows directly. Native batch handoffs retain a single
 producer's validated map. Mixed batches keep sorted conflict detection and
 first-owner retention. All 70 selected default-feature O3 Core checks pass.
-The installed O3 retained Build publishes the pinned Rust executable. Four
-remote misses become four hits on repeat with identical action cache records.
-Slug verifies cached outputs before staging execution inputs. A valid hit
-needs no execution Action blob in CAS. Missing cached output bytes trigger
-remote execution after source recertification. NativeLink proves scalar and
-Tree descendant recovery, corruption refusal, and the original readback
-deadline. The same-host retained repeat falls from 4.01–4.04 s to
-3.09–3.17 s. First Build takes 6.00–6.01 s in that comparison.
-Bazel 9.2 takes 2.90–2.91 s first and 46–47 ms on repeat. Each lane verifies
-the pinned executable and four cache records. The wall gate remains open.
-Current O3 first Build has 871 SHA-256 samples of 1,752 daemon CPU samples.
-CAS readback accounts for 471, rooted full-file reads 176, and the verified
-upload stream 122. Warm repeat SHA-256 (122 of 886) is chiefly native archive
-checks and rooted reads. Packed decoder samples land in block comparison
-and prefetch workers. The pinned output and four misses followed by four hits
-pass in the same retained daemon. Keep full readback verification before Execute.
-Packed bodies share one payload allocation per four blocks. The O3 before/
-after/after/before runs verify the same pinned output and cache behavior.
-Repeat improves 14–43 ms in the two pairs. Paired peak daemon RSS shifts by
-at most 1.42 MiB. The 2 MiB construction allowance and full decode checks stay.
-In two stock O3 lanes, first Build reaches the first daemon REAPI connection
-in 3.14–3.18 s, with 2.81–2.83 s left. Repeat reaches it in 3.01–3.02 s,
-with 76–79 ms left. A 10 ms socket poll samples the boundary. Both repeats
-show 9.10 GB of daemon read accounting and zero storage-read bytes before
-connecting. The pinned output and four misses followed by four hits pass.
-An O3 diagnostic captured over 99% of that read accounting. Framed snapshot
-checks that discard the payload account for 58% of sampled repeat-read bytes
-across two lanes. The proof-backed Linux drain keeps the complete rooted read,
-scope and EOF checks. Two O3 pairs save 112–150 ms on first Build and 202–205 ms
-on repeat, with the pinned executable and cache results verified in every lane.
+
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons and removes each lane before the next. The latest O3 run measures Slug
-at 5.89–5.90 s first and 2.90 s repeat, and Bazel at 2.82–3.07 s and 41–42 ms.
-Pinned Archive writer receipts retain compact frames and look up each prior row
-once. All 33 focused O3 and five native Archive tests pass. Both retained pairs
-verify identical pinned output and cache behavior. Wall time shifts by at most
-1.1%, and paired peak daemon RSS shifts by at most 1.5 MiB.
+daemons and checks pinned CrateInfo, executable and cache records. The last
+Bazel comparison measures O3 Slug at 5.89–5.90 s first and 2.90 s repeat, and
+Bazel 9.2 at 2.82–3.07 s and 41–42 ms. The wall gate remains open. Slug verifies
+cached outputs before staging inputs. Missing bytes trigger remote execution
+after source recertification. Keep full CAS readback before Execute.
+
+Profiles locate most repeat Build time before REAPI. Discarded framed payloads
+account for 58% of sampled read bytes before the Linux drain. The drain keeps
+the complete rooted stream, scope and EOF checks. Packed bodies share one payload
+allocation per four blocks under the 2 MiB construction allowance and full
+decode checks. Pinned Archive receipts share compact frames and prior row indices.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
@@ -248,6 +224,9 @@ and [BuildInfo][buildinfo].
 Configured closure chronology is in `current-packet.md` at `09b9a74d6`,
 lines 53–178. It covers source mappings, file stores, provider and depset
 backings, producer refusals, and per-owner replay receipts.
+The retained Build chronology is in the same file at `bb8eb8180`, lines 81–117.
+It covers cache recovery, SHA-256 profiles, packed allocation, the transport
+boundary, rooted drains and compact writer receipts.
 
 Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 
