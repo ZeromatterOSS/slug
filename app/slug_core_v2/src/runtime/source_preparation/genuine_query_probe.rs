@@ -55,12 +55,8 @@ impl Drop for GenuineWorkspaceProfile {
         let observer = self.0.observer();
         println!("PINNED_PHASE_PROFILE {}", observer.phase_profile());
         let mut progress = observer.workspace_progress_report();
-        if let Some([used, stage_limit, request_remaining]) = observer.source_attempt_refusal() {
-            progress["source_attempt_refusal"] = serde_json::json!({
-                "stage_attempts": used,
-                "stage_limit": stage_limit,
-                "request_remaining_at_stage_entry": request_remaining,
-            });
+        if let Some(refusal) = observer.source_attempt_refusal() {
+            progress["source_attempt_refusal"] = refusal.report();
         }
         println!("PINNED_WORKSPACE_PROFILE {progress}");
     }

@@ -73,9 +73,10 @@ dispatches. Each final writer stage exhausts its 64 attempts after entering
 with 467 request attempts available. Graph computation takes 9.89 s across
 1,289 attempts and 10.43 s across 1,342 attempts. Archive dispatch takes 7.21 s
 and 7.09 s, including 2.18 s of nested XZ decode each. Peak native FDs are
-473 and peak backing is 7.41 GiB per run. The local full-query harness reports
-under 6 KiB per run. Identify the live roots and pending operations that
-prevent writer retirement before the stage exhausts its allowance.
+473 and peak backing is 7.41 GiB per run. At the one-root cutoff, the writer
+has 60 finalized roots, one bound root and four pending reservations before
+a frontier of four Archive operations. Those live slots prevent retirement.
+The local full-query harness reports under 7 KiB per run.
 All 27 O3 observer and staged-budget checks pass. Full configured closure
 remains open.
 The consumer captures local File depset graphs with exact imported successors.

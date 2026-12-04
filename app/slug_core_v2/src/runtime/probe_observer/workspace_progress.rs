@@ -133,6 +133,48 @@ impl BackingInventory {
 // Ten byte quotas paired with either inode quota.
 const CLOSED_ARCHIVE_QUOTA_ROWS: usize = 10 * 2;
 
+#[derive(Clone, Copy)]
+pub(crate) struct WriterRoots {
+    pub(crate) pending: usize,
+    pub(crate) bound: usize,
+    pub(crate) finalized: usize,
+    pub(crate) ready: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SourceAttemptRefusal {
+    pub(crate) stage_attempts: u64,
+    pub(crate) stage_limit: u64,
+    pub(crate) request_remaining_at_stage_entry: u64,
+    pub(crate) writer_before_dispatch: Option<WriterRoots>,
+    pub(crate) reservations: usize,
+    pub(crate) operations: usize,
+    pub(crate) archives: usize,
+    pub(crate) source_snapshots: usize,
+    pub(crate) materializations: usize,
+}
+
+impl SourceAttemptRefusal {
+    pub(crate) fn report(self) -> Value {
+        json!({
+            "stage_attempts": self.stage_attempts,
+            "stage_limit": self.stage_limit,
+            "request_remaining_at_stage_entry": self.request_remaining_at_stage_entry,
+            "writer_before_dispatch": self.writer_before_dispatch.map(|roots| json!({
+                "pending": roots.pending,
+                "bound": roots.bound,
+                "finalized": roots.finalized,
+                "ready": roots.ready,
+            })),
+            "reservations": self.reservations,
+            "operations": self.operations,
+            "archives": self.archives,
+            "source_snapshots": self.source_snapshots,
+            "materializations": self.materializations,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Totals {
     // Two independent outcomes per stage. Column pairs are calls and wall ns.
@@ -141,7 +183,7 @@ pub(super) struct Totals {
     xz: [xz_calls::Work; 2],
     snapshots: [[snapshot_work::Work; 2]; 2],
     backing_refusals: u64,
-    pub(super) source_attempt_refusal: Option<[u64; 3]>,
+    pub(super) source_attempt_refusal: Option<SourceAttemptRefusal>,
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
     backing_inventory: Option<BackingInventory>,
@@ -149,16 +191,6 @@ pub(super) struct Totals {
 }
 
 impl Totals {
-    pub(super) fn record_source_attempt_refusal(
-        &mut self,
-        used: u64,
-        stage_limit: u64,
-        request_remaining: u64,
-    ) {
-        self.source_attempt_refusal
-            .get_or_insert([used, stage_limit, request_remaining]);
-    }
-
     pub(super) fn record_backing_refusal(&mut self, live: u64, requested: u64, limit: u64) {
         self.backing_refusals = self.backing_refusals.saturating_add(1);
         self.last_backing_refusal = Some([live, requested, limit]);
@@ -505,7 +537,22 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
             invalid: false,
         }; 2]; 2],
         backing_refusals: u64::MAX,
-        source_attempt_refusal: Some([u64::MAX; 3]),
+        source_attempt_refusal: Some(SourceAttemptRefusal {
+            stage_attempts: u64::MAX,
+            stage_limit: u64::MAX,
+            request_remaining_at_stage_entry: u64::MAX,
+            writer_before_dispatch: Some(WriterRoots {
+                pending: usize::MAX,
+                bound: usize::MAX,
+                finalized: usize::MAX,
+                ready: false,
+            }),
+            reservations: usize::MAX,
+            operations: usize::MAX,
+            archives: usize::MAX,
+            source_snapshots: usize::MAX,
+            materializations: usize::MAX,
+        }),
         last_backing_refusal: Some([u64::MAX; 3]),
         last_retained_refusal: Some([usize::MAX; 3]),
         backing_inventory: Some(BackingInventory {

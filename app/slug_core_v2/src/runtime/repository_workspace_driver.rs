@@ -459,6 +459,21 @@ impl NativeDemandCommand<'_> {
             if !demanded {
                 return Ok(None);
             }
+            // A failed dispatch can consume the writer before we see its refusal.
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            let writer_before_dispatch = self.runtime.probe_observer.as_ref().and_then(|_| {
+                let staging = self
+                    .runtime
+                    .general_workspaces
+                    .as_ref()?
+                    .workspace_staging?;
+                Some(
+                    progress
+                        .command
+                        .as_ref()?
+                        .writer_roots_for_probe(staging.target.get()),
+                )
+            });
             let result = progress.progress(
                 self.runtime,
                 self.repository_session,
@@ -472,7 +487,28 @@ impl NativeDemandCommand<'_> {
                 && let Some((used, stage_limit, request_remaining)) =
                     progress.source_attempt_budget_at_refusal()
             {
-                observer.record_source_attempt_refusal(used, stage_limit, request_remaining);
+                use crate::runtime::probe_observer::workspace_progress::SourceAttemptRefusal;
+
+                observer.record_source_attempt_refusal(SourceAttemptRefusal {
+                    stage_attempts: used,
+                    stage_limit,
+                    request_remaining_at_stage_entry: request_remaining,
+                    writer_before_dispatch,
+                    reservations: needs.workspace_reservations().len(),
+                    operations: needs.workspace_operations().len(),
+                    archives: needs
+                        .workspace_operations()
+                        .values()
+                        .filter(|demand| {
+                            matches!(
+                                demand.request().operation(),
+                                slug_bzlmod_v2::RepositoryWorkspaceOperation::Archive(_)
+                            )
+                        })
+                        .count(),
+                    source_snapshots: needs.source_snapshots().len(),
+                    materializations: needs.repository_materializations().len(),
+                });
             }
             return Ok(result?.then_some(NativeDemandProgress::Workspaces));
         }

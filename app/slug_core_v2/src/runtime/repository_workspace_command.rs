@@ -499,6 +499,24 @@ impl RepositoryWorkspaceCommand {
             })
     }
 
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(in crate::runtime) fn writer_roots_for_probe(
+        &self,
+        target: usize,
+    ) -> crate::runtime::probe_observer::workspace_progress::WriterRoots {
+        let pending = self
+            .roots
+            .iter()
+            .filter(|root| root.pending_claim.is_some())
+            .count();
+        crate::runtime::probe_observer::workspace_progress::WriterRoots {
+            pending,
+            bound: self.roots.len() - pending,
+            finalized: self.finalized.len(),
+            ready: self.workspace_stage_ready(target),
+        }
+    }
+
     /// Close the native writer before allowing the materializer to advance its
     /// acquisition stage. Completed data and sealed Source mount tokens cross
     /// this boundary. Their setup controllers retire with the writer.

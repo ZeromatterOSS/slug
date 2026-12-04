@@ -439,7 +439,9 @@ impl Observer {
     }
 
     #[cfg(test)]
-    pub(crate) fn source_attempt_refusal(&self) -> Option<[u64; 3]> {
+    pub(crate) fn source_attempt_refusal(
+        &self,
+    ) -> Option<workspace_progress::SourceAttemptRefusal> {
         self.test_counters
             .workspace_progress
             .lock()
@@ -450,15 +452,14 @@ impl Observer {
     #[cfg(test)]
     pub(crate) fn record_source_attempt_refusal(
         &self,
-        used: u64,
-        stage_limit: u64,
-        request_remaining: u64,
+        refusal: workspace_progress::SourceAttemptRefusal,
     ) {
         self.test_counters
             .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
-            .record_source_attempt_refusal(used, stage_limit, request_remaining);
+            .source_attempt_refusal
+            .get_or_insert(refusal);
     }
 
     #[cfg(test)]
