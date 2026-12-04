@@ -93,10 +93,12 @@ Build. All 42 focused Core checks and eight protected native checks pass.
 After seal digest reuse, two stock O3 lanes spent 2.749–2.753 s before REAPI
 and 2.808–2.811 s after for first Build. Repeat spent 2.815–2.825 s before
 REAPI and 79–81 ms after. Daemon `rchar` rose by about 9.1 GB before REAPI
-on both builds, with zero physical reads. Before digest reuse, scope checks
-accounted for 47/821 and 48/859 pre-REAPI samples. LZ4 took 112 and 100 samples.
-Decoder entry counts attribute 1.082–1.088 GB of repeat decoding to packed
-body comparisons and 4.4 KB to publication validation.
+on both builds, with zero physical reads. After the first REAPI connection,
+SHA-256 took 71–74% of user-mode samples. Entry counts attribute 2.42–2.43 GB
+of first-Build hashing to CAS readback and 586–605 MB to upload. Repeat readback
+hashed 7.8–8.6 MB. Before REAPI, identified SHA-256 callers processed 702–729 MB,
+led by rooted file reads and compressed Archive checks. Earlier decoder counts
+attribute 1.082–1.088 GB to repeat packed comparisons and 4.4 KB to publication.
 The sealed digest drain passed 42 focused O3 Core and eight native checks.
 Retire it after first Builds slowed by 13 and 19 ms. Repeats saved 46 and 34 ms
 with the pinned output and four cache hits. Retired packed-block and scope
