@@ -80,7 +80,12 @@ producer's validated map. Mixed batches keep sorted conflict detection and
 first-owner retention. All 70 selected default-feature O3 Core checks pass.
 The installed O3 retained Build publishes the pinned Rust executable. Four
 remote misses become four hits on repeat with identical action cache records.
-Complete parity before timing cold startup and retained-daemon commands.
+Two same-host retained pairs measured 6.01–6.03 s first and 4.01–4.04 s repeat
+for Slug, and 2.89–2.94 s first and 46–54 ms repeat for Bazel 9.2. Each daemon
+was primed with exact `CrateInfo`, and each lane verified the executable and
+four cache records. The wall gate remains open. Slug's [staging path](../../../../app/slug_reapi_v2/src/action_chain.rs)
+reads required CAS bytes before the cache probe. Examine lookup-only
+preparation against the Stage 7 source certification and stale-cache gates.
 
 Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
 Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
