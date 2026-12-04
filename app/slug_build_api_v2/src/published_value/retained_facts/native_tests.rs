@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn implicit_root_package_uses_no_text_record_and_keeps_logical_work() {
+    let audit = |spelling| {
+        let label = slug_identity_v2::CanonicalLabel::parse(spelling).unwrap();
+        let mut builder = PublishedValueArenaBuilder::new();
+        let atom = builder.native_atom(AnalysisValue::label(label)).unwrap();
+        (
+            atom.retained_visits(),
+            builder.charged_visits(),
+            builder.local_shape(),
+        )
+    };
+    let (root_facts, root_work, root) = audit("@@dep//:file");
+    let (nested_facts, nested_work, nested) = audit("@@dep//pkg:file");
+    assert_eq!(root_facts + 1, nested_facts);
+    assert_eq!(root_work, nested_work);
+    assert_eq!(root.edges, nested.edges);
+    assert_eq!(
+        nested.bytes - root.bytes,
+        std::mem::size_of::<compact_str::CompactString>() + 3
+    );
+}
+
 fn create(builder: &mut PublishedValueArenaBuilder, kind: usize, borrowed: bool) -> usize {
     match kind {
         0 => {

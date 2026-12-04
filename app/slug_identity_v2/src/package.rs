@@ -9,13 +9,15 @@
  */
 
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
 
 use allocative::Allocative;
 
 use crate::repo::CanonicalRepoName;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
-pub struct PackagePath(String);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative)]
+pub struct PackagePath(Option<Box<str>>);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub struct TargetName(String);
@@ -28,7 +30,7 @@ pub struct PackageIdentifier {
 
 impl PackagePath {
     pub fn root() -> Self {
-        Self(String::new())
+        Self(None)
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -45,23 +47,40 @@ impl PackagePath {
                 ));
             }
         }
-        Ok(Self(value.to_owned()))
+        Ok(Self(Some(Box::from(value))))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_deref().unwrap_or("")
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.0.capacity()
+        self.as_str().len()
     }
 
     pub fn default_target_name(&self) -> Result<TargetName, String> {
-        let Some(name) = self.0.rsplit('/').next().filter(|name| !name.is_empty()) else {
+        let Some(name) = self
+            .as_str()
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+        else {
             return Err("root package labels require an explicit target name".to_owned());
         };
         TargetName::parse(name)
+    }
+}
+
+impl fmt::Debug for PackagePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PackagePath").field(&self.as_str()).finish()
+    }
+}
+
+impl Hash for PackagePath {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 
@@ -225,12 +244,12 @@ fn parse_bazel_package_path(value: &str) -> Result<PackagePath, String> {
     {
         return Err("package name component contains only '.' characters".to_owned());
     }
-    Ok(PackagePath(value.to_owned()))
+    Ok(PackagePath(Some(Box::from(value))))
 }
 
 impl fmt::Display for PackagePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 

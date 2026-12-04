@@ -27,9 +27,10 @@ fn strings<'a>(
     Ok(())
 }
 pub(super) fn label_texts(l: &slug_identity_v2::CanonicalLabel) -> impl Iterator<Item = &str> {
+    let package = l.package().package().as_str();
     [
         Some(l.package().repo().as_str()),
-        Some(l.package().package().as_str()),
+        (!package.is_empty()).then_some(package),
         Some(l.target().as_str()),
         l.mapping_id().map(|id| id.as_str()),
     ]
@@ -41,19 +42,20 @@ pub(super) fn charge_label_storage(
     b: &mut PublishedValueArenaBuilder,
     label: &slug_identity_v2::CanonicalLabel,
 ) -> Result<usize, PublishedValueError> {
-    let (records, bytes) = label_storage(label);
-    b.charge_owner_edges(records)?;
+    let (edges, bytes) = label_storage(label);
+    b.charge_owner_edges(edges)?;
     b.charge_bytes(bytes)?;
-    Ok(records)
+    Ok(label_visits(label) as usize)
 }
 
 pub(super) fn label_storage(label: &slug_identity_v2::CanonicalLabel) -> (usize, usize) {
-    label_texts(label).fold((0, 0usize), |(records, bytes), text| {
-        let bytes = bytes
+    let edges = 3 + usize::from(label.mapping_id().is_some());
+    let bytes = label_texts(label).fold(0usize, |bytes, text| {
+        bytes
             .saturating_add(text.len())
-            .saturating_add(std::mem::size_of::<compact_str::CompactString>());
-        (records + 1, bytes)
-    })
+            .saturating_add(std::mem::size_of::<compact_str::CompactString>())
+    });
+    (edges, bytes)
 }
 fn label(
     b: &mut PublishedValueArenaBuilder,
@@ -61,6 +63,11 @@ fn label(
 ) -> Result<(), PublishedValueError> {
     for part in label_texts(l) {
         text(b, part)?;
+    }
+    if l.package().package().as_str().is_empty() {
+        // The root path is implicit. Keep its logical edge and inspection paid.
+        b.producer_scratch().charge_visit()?;
+        b.charge_owner_edge()?;
     }
     Ok(())
 }

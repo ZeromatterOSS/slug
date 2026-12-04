@@ -277,7 +277,11 @@ impl PublishedValueArenaBuilder {
         if self.has_owner_backing(key)? {
             return Ok(());
         }
-        let (records, bytes) = native::label_storage(label);
+        let (_, bytes) = native::label_storage(label);
+        let records = native::label_visits(label);
+        if label.package().package().as_str().is_empty() {
+            self.charge_closure_visit()?;
+        }
         for _ in 0..=records {
             self.charge_visit()?;
         }

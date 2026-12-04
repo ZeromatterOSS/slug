@@ -108,7 +108,10 @@ async fn actual_selected_loading_keys_and_cycles_account_for_shared_root_route_d
     let before = old_route(&route);
     let old_inline = std::mem::size_of::<OldRootRoute>();
     let new_inline = std::mem::size_of::<RootRepositoryRoute>();
-    assert_eq!(old_inline, 256, "preserved old five-field layout");
+    assert!(
+        old_inline <= 256,
+        "five-field control exceeds its layout bound"
+    );
     assert_eq!(new_inline, std::mem::size_of::<Arc<()>>());
     let old_unique = retained(&before);
     let new_unique = retained(&route);

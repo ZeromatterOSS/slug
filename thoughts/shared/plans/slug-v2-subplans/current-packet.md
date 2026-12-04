@@ -77,6 +77,10 @@ The tagged file-provider layout keeps singleton executables in the file store
 and moves separate executables out of line. All 620 focused O3 checks pass.
 The offered region falls to 129,451 arena facts. The 25.447 s replay advances
 to an import requiring 131,425 aggregate facts against 131,072.
+Only 451 of 16,996 observed label references have a nonempty package path.
+Implicit root paths preserve logical edge and work charges and bring the
+offered region to 126,308 arena facts. All 1,890 focused O3 checks pass. The
+24.895 s replay advances to an import requiring 131,192 aggregate facts.
 [Analysis failure events][analysis-failure-events] retain their local prefix.
 The default-feature O3 sweeps pass the four Analysis regressions and all
 1,238 ordinary Loading tests.
