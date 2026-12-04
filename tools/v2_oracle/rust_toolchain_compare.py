@@ -93,6 +93,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slug", type=Path, required=True, help="absolute path to the built CLI")
     parser.add_argument("--cache-root", type=Path, required=True, help="pinned Bazel archive CAS sha256 directory")
+    parser.add_argument(
+        "--variant", choices=("original", "pinned-sha"), default="original",
+        help="choose the original module or its explicitly checksummed Rust archives",
+    )
     storage = parser.add_mutually_exclusive_group()
     storage.add_argument("--scratch-dir", type=Path, help="parent of the disposable run directory")
     storage.add_argument("--output", type=Path, help="fresh destination for retained outputs")
@@ -117,7 +121,9 @@ def main() -> int:
             managed = InstalledDaemon(output_base, slug)
             if args.output is not None:
                 destination.mkdir(mode=0o700)
-            inputs = rust_toolchain_fixture.assemble(args.cache_root, destination / "inputs")
+            inputs = rust_toolchain_fixture.assemble(
+                args.cache_root, destination / "inputs", variant=args.variant,
+            )
             _run_lane(
                 destination / "one-shot", inputs, cases, [str(slug)], args.timeout, env,
             )
@@ -128,6 +134,7 @@ def main() -> int:
                 )
         print(json.dumps({
             "fixture": rust_toolchain_fixture.FIXTURE_ROOT.name,
+            "variant": args.variant,
             "cases_per_route": len(cases),
             "routes": ["one-shot", "daemon"],
             "status": "ok",

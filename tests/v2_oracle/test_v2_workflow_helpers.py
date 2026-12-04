@@ -188,7 +188,8 @@ class WorkflowHelpersTest(unittest.TestCase):
         scratch_parent = self.root / "scratch"
         scratch_parent.mkdir()
         argv = ["rust_toolchain_compare", "--slug", sys.executable,
-                "--cache-root", str(self.root), "--scratch-dir", str(scratch_parent)]
+                "--cache-root", str(self.root), "--scratch-dir", str(scratch_parent),
+                "--variant", "pinned-sha"]
 
         def run_lane(directory, _inputs, _cases, _startup, _timeout, env, _sample=None):
             scope = directory.parent
@@ -204,7 +205,7 @@ class WorkflowHelpersTest(unittest.TestCase):
 
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(rust_toolchain_compare.rust_toolchain_fixture, "assemble"),
+            mock.patch.object(rust_toolchain_compare.rust_toolchain_fixture, "assemble") as assemble,
             mock.patch.object(rust_toolchain_compare, "_run_lane", side_effect=run_lane) as run,
             mock.patch.object(installed_daemon_witness, "InstalledDaemon") as daemon,
             redirect_stderr(StringIO()) as diagnostics,
@@ -212,6 +213,7 @@ class WorkflowHelpersTest(unittest.TestCase):
             daemon.return_value.__exit__.side_effect = retire_daemon
             self.assertEqual(1, rust_toolchain_compare.main())
             self.assertEqual(2, run.call_count)
+            self.assertEqual("pinned-sha", assemble.call_args.kwargs["variant"])
             daemon.return_value.__exit__.assert_called_once()
         self.assertIn("CrateInfo mismatch", diagnostics.getvalue())
         self.assertEqual([], list(scratch_parent.iterdir()))
