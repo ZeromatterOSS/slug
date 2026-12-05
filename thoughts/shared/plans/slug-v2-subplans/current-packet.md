@@ -91,10 +91,12 @@ Event lineage holds one version inline and uses one SmallMap lookup per
 evaluation. All 31 focused and five protected O3 checks pass. At the deadline,
 controls reach 148–153 Archives and candidates reach 149–155. Sampled Core
 PSS is 933–936 MiB in controls and 934–937 MiB with inline lineage.
-An alternating O3 stage-width trial reaches 155–156 Archives at 16 roots
-and 152–153 at eight. Peak native FDs are 493–497 and 487–489 respectively.
-All four runs pair 11 path rounds and return 903 locked Generate entries.
-Use 16 roots for the next comparison.
+After exact monitor admission, alternating O3 replays reach 160 Archives at
+24 roots and 157–158 at 16. Handoffs fall from 12 to eight and peak FD charges
+reach 393 versus 387–391. All four return 903 locked Generate entries and reach
+the deadline. At 24 roots mixed graph retries take 5.19–5.24 s and seven XZ
+decodes take 4.12–4.13 s. Use 24 roots for pinned qualification. The earlier
+eight-root comparison is at `ae0ab813d`.
 Final snapshot verification groups sibling name checks under a freshly opened
 parent and resolves the parent again after checking its children. In O3 pairs,
 filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
