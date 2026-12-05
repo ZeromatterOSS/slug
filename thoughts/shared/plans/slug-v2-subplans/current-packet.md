@@ -48,11 +48,11 @@ than one whole wire millisecond remains.
 identical frozen owner. [Image capture][sealed-image-copy] copies the full
 sealed Archive member using its verified digest.
 
-The pinned Slug self-query matches the [Bazel 9.2 CrateInfo reference][configured-frontier]
-in 24.734 s with normal O3 rule publication. It checks both artifact
-`short_path` values within the original budget. Single-allocation depsets,
-implicit root paths and bounded provider regions reduce offered rows. See the
-[row census][seal-row-counts] and [reused import proofs][canonical-import-visits].
+The scoped `sorted_vector_map` query matches the [Bazel 9.2 CrateInfo reference][configured-frontier]
+and both artifact `short_path` values in 24.734 s with normal O3 rule
+publication. Single-allocation depsets, implicit root paths and bounded provider
+regions reduce offered rows. See the [row census][seal-row-counts] and
+[reused import proofs][canonical-import-visits].
 The opt-in full CLI probe on `fb7ee35d3` accepts an explicit repository cache.
 With the pinned Slug and rules_rust Cargo archives, locked Generate returns
 903 entries in 10.637 s. Configuration reaches 64 Source attempts in 20.718 s.
@@ -68,32 +68,11 @@ reservations by stage capacity, and issues a fresh batch after handoff. Reads
 from published workspaces can share a writer turn. The spare-slot and adoption
 pairing trials triggered zero times. Earlier Source refusals, staged schedules,
 and phase measurements are recorded at `23407668e`, lines 66–103.
-Archive profiles attribute 4.56 of 6.85 s to extraction (`946b16085`).
-The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`).
-Rooted snapshot frame checks cut filesystem snapshot time from 1.30 s to
-1.16 s and advance the cutoff from 59 to 60 Archives (`22dd729a3`).
-Reusing the Archive parent cuts extraction outside liblzma from 441–451 ms to
-434 ms. All four runs reach 60 Archives with the same XZ input (`fbbd132ba`).
-Framed directory and link reads cut 16-worker filesystem snapshots from
-1.19–1.21 s to 1.15 s with full final name checks. Controls reach 85–86 Archives
-at the deadline and candidates reach 86. All 50 selected O3 checks pass.
-Mixed Cquery profiles identify allocation, byte copying and label hashing
-(`ce38594ce`). Packed path demands shrink from 160 to 144 bytes per row.
-All 213 selected O3 checks pass. All four cold replays return 903 locked
-Generate entries and reach the work deadline after 59 Archives. Mixed retry
-time is 7.52–7.67 s in controls and 7.56–7.73 s with the packed layout.
-Execute read-view manifests retain their checked metadata charge. All 200
-selected O3 checks pass. The four cold runs again return 903 Generate entries
-and reach the deadline after 59 Archives. Mixed retries take 7.66–7.73 s in
-controls and 7.70–7.72 s with the retained charge.
-The O3 `SLUG_TEST_NATIVE_DICE_WORKERS=16` diagnostic repeats a demand-count
-refusal after 64 Archives in 22.51–22.74 s. One-worker controls reach 59 at the
-deadline. All 24 focused and native checks pass across both modes. Sampled Core
-PSS is 809–811 MiB at one worker and 858–860 MiB at 16 over the stopped prefixes.
-Staged preflight now charges only the bounded batch it can issue. Both 16-worker
-reruns reach the deadline after 83–84 Archives with 448–450 native FDs and
-916–923 MiB sampled Core PSS. One-worker runs reach 58–59 Archives. All four
-return 903 locked Generate entries. All 72 focused and installed checks pass.
+The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`). Earlier rooted
+frame and Archive parent reuse, packed demands, Execute manifest accounting
+and 16-worker preflight trials are recorded at `1afd55f52`, lines 71–96.
+Charging only the staged batch clears the early demand-count refusal and
+reaches 83–84 Archives with 16 workers.
 The 16-worker O3 replay forwards `SLUG_GENUINE_QUERY_GIT_CONFIG` through
 the repository request and uses the isolated [Git oracle][git-mirror]'s
 pinned mirror. `sorted_vector_map` records two successful evaluations and
@@ -133,14 +112,14 @@ Generate entries and reach the work deadline.
 The next O3 replay reaches 155 Archives and 201 finalized workspaces. Mixed
 path retries spend 5.24 s in graph computation. Archive dispatch takes 8.30 s,
 including 4.63 s in extraction. Whole-frontier preflight takes 126 ms.
-Prior reductions cover path transfers and merges (`742244a3b`,
-`a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
-dependency labels (`c4ef42614`). Execution configuration sharing advances O3
-from 55 to 58 Archives at the deadline (`f3fda1db2`). Merging each package
-frontier once reduces dependency preparation from 0.88% to 0.56% of mixed-retry
-leaf samples. All four replays return 903 locked Generate entries and reach
-the typed work deadline after 58 Archives. Source preflight preserves the
-checked scope's failure. All 325 selected O3 checks pass.
+TAR path validation and normalization borrow the current header bytes. All 21
+focused and seven installed O3 checks pass. Candidates reach 155–156 Archives
+versus 157 in both controls. All four return 903 locked Generate entries and
+reach the work deadline. Seven XZ decodes take 4.11–4.15 s of 4.63–4.70 s
+extraction, with identical compressed and decoded byte totals.
+Earlier path, label and execution-configuration reductions are recorded at
+`1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
+preparation from 0.88% to 0.56% of mixed-retry leaf samples.
 The consumer captures local File depset graphs with exact imported successors.
 Completed projection scratch releases its credit. Exact lookup handles
 membership-filter refusal.

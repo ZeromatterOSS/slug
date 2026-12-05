@@ -393,7 +393,7 @@ fn extract_tar(
             let name = bytes[..size as usize]
                 .strip_suffix(&[0])
                 .unwrap_or(&bytes[..size as usize]);
-            pending_longname = Some(validate_path_text(name)?);
+            pending_longname = Some(validate_path_text(name)?.to_owned());
             continue;
         }
         let kind = if entry_type.is_file() {
@@ -430,11 +430,16 @@ fn extract_tar(
         if kind == EntryKind::Regular {
             tar.admit_payload(size)?;
         }
-        let raw_path = match pending_longname.take() {
+        let longname = pending_longname.take();
+        let header_path;
+        let raw_path = match longname.as_deref() {
             Some(path) => path,
-            None => validate_path_text(&header.path_bytes())?,
+            None => {
+                header_path = header.path_bytes();
+                validate_path_text(&header_path)?
+            }
         };
-        let Some(path) = normalize_path(&raw_path, kind)? else {
+        let Some(path) = normalize_path(raw_path, kind)? else {
             if kind != EntryKind::Directory {
                 return Err(materialization("generated tar has an invalid root entry"));
             }
@@ -442,7 +447,7 @@ fn extract_tar(
             continue;
         };
         let stripped = if strip_prefix.is_empty() {
-            Some(path.as_str())
+            Some(path)
         } else if path == strip_prefix {
             if kind != EntryKind::Directory {
                 return Err(materialization(
@@ -517,31 +522,27 @@ fn validate_strip_prefix(prefix: &str) -> Result<(), ArchiveMaterializationError
     {
         return Err(materialization("generated tar has an invalid strip prefix"));
     }
-    let components: Vec<_> = prefix.split('/').collect();
-    if components.len() > COMPONENT_LIMIT
-        || components
-            .iter()
-            .any(|component| component.is_empty() || matches!(*component, "." | ".."))
-    {
-        return Err(materialization("generated tar has an invalid strip prefix"));
+    for (index, component) in prefix.split('/').enumerate() {
+        if index >= COMPONENT_LIMIT || component.is_empty() || matches!(component, "." | "..") {
+            return Err(materialization("generated tar has an invalid strip prefix"));
+        }
     }
     Ok(())
 }
 
-fn validate_path_text(bytes: &[u8]) -> Result<String, ArchiveMaterializationError> {
+fn validate_path_text(bytes: &[u8]) -> Result<&str, ArchiveMaterializationError> {
     if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'\\') || bytes.len() > PATH_LIMIT
     {
         return Err(materialization("generated tar has an invalid path"));
     }
     std::str::from_utf8(bytes)
-        .map(str::to_owned)
         .map_err(|_| materialization("generated tar path is not valid Unicode"))
 }
 
 fn normalize_path(
     path: &str,
     kind: EntryKind,
-) -> Result<Option<String>, ArchiveMaterializationError> {
+) -> Result<Option<&str>, ArchiveMaterializationError> {
     let mut path = path;
     while let Some(rest) = path.strip_prefix("./") {
         path = rest;
@@ -571,7 +572,7 @@ fn normalize_path(
             "generated tar path exceeds component limit",
         ));
     }
-    Ok(Some(path.to_owned()))
+    Ok(Some(path))
 }
 
 fn set_file_mtime(
