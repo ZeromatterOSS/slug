@@ -121,19 +121,17 @@ A standalone O3 decode of the six pinned archives emits the same 820,514,816
 bytes and per-archive hashes at 64 and 256 KiB output windows. The larger
 window cuts calls from 13,757 to 4,199 and saves about 40 ms of mean decode time.
 Keep the 64 KiB payload scratch.
-The next O3 replay pairs 11 of 493 writer turns. The 32-row rule stops 474
-whole path batches. Host paths and legacy roots stop four each. The replay
-reaches 160 Archives and the work deadline. All 25 focused and seven installed
-checks pass.
-Using the rooted reader's row limit exposes Host demands in 473–475 pairing
-decisions. Each O3 lane still pairs 11 turns. Candidates reach 158–159
-Archives, both controls reach 160, and all four reach the work deadline.
-The trial passes 46 focused and seven installed checks. Keep the established
-pairing rule until Host demand ownership is established.
-The bounded Host census finds 454 sampled batches, all with workspace paths.
-There are 433 repeated fingerprints and a longest run of 179 writer turns.
-The census skips 25 larger batches. The O3 replay reaches 160 Archives with
-903 locked Generate entries. All 26 focused and seven installed checks pass.
+The 32-row rule stops 474 of 493 writer pairing decisions. The wider trial
+exposes Host demands in 473–475 decisions and still pairs 11 turns per lane
+(`80f2e987a`). The bounded Host census finds 454 sampled batches with paths
+spelled within the workspace, 433 repeated fingerprints and a longest run of
+179 turns. It skips 25 larger batches and reaches 160 Archives
+(`381736d57`).
+A path-only turn after writer progress cuts the longest Host repeat to two
+and raises path turns from 39 to 229. Candidates reach 119–120 Archives and
+controls reach 155–159. All 47 focused and seven installed checks pass, and
+all four O3 runs reach the work deadline with 903 locked Generate entries.
+The existing writer priority stays.
 Earlier path, label and execution-configuration reductions are recorded at
 `1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
 preparation from 0.88% to 0.56% of mixed-retry leaf samples.
