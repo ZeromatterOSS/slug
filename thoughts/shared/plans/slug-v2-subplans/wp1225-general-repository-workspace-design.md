@@ -4236,6 +4236,9 @@ Monitor termination alone never proves namespace death.
 Before spawning, the driver reserves one extra monitor FD per mirror in the
 validated plan. It holds this credit through proven namespace death and monitor
 reap, including cancellation. The fixed control credit covers both image copies.
+Spawn reuses pinned source descriptors at or above the closefrom boundary.
+Lower sources are duplicated and charged until spawn returns so child file
+actions cannot clobber them before use.
 
 After authenticated Done and all three EOFs, a pending proof may open one
 pidfd for the runner's still-unreaped launcher within the existing FD credit.

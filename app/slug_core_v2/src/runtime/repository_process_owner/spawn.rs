@@ -305,6 +305,55 @@ impl Drop for Actions {
         }
     }
 }
+
+struct SpawnCopies {
+    files: Vec<OwnedFd>,
+    _credit: resources::ResourceCredit,
+}
+
+fn duplicate_at_least(source: BorrowedFd<'_>, minimum: i32) -> io::Result<OwnedFd> {
+    let raw = unsafe { libc::fcntl(source.as_raw_fd(), libc::F_DUPFD_CLOEXEC, minimum) };
+    if raw < minimum {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn add_spawn_sources<'a>(
+    actions: &mut Actions,
+    sources: impl Iterator<Item = (BorrowedFd<'a>, i32)> + Clone,
+    minimum: i32,
+    resources: &Arc<RepositoryRootResources>,
+) -> Result<SpawnCopies, PhysicalRootError> {
+    // Every action target is below the closefrom boundary. An input at or
+    // above it stays pinned until all dup2 actions have used it.
+    let copies = sources
+        .clone()
+        .filter(|(source, _)| source.as_raw_fd() < minimum)
+        .count();
+    let credit = resources.reserve(4096, copies, 0)?;
+    let mut retained = SpawnCopies {
+        files: Vec::new(),
+        _credit: credit,
+    };
+    retained
+        .files
+        .try_reserve_exact(copies)
+        .map_err(|_| PhysicalRootError::Resource)?;
+    for (source, target) in sources {
+        let raw = if source.as_raw_fd() < minimum {
+            let file = duplicate_at_least(source, minimum)?;
+            let raw = file.as_raw_fd();
+            retained.files.push(file);
+            raw
+        } else {
+            source.as_raw_fd()
+        };
+        code(unsafe { libc::posix_spawn_file_actions_adddup2(actions.ptr(), raw, target) })?;
+    }
+    Ok(retained)
+}
+
 struct Attributes(libc::posix_spawnattr_t);
 impl Attributes {
     fn new() -> io::Result<Self> {
@@ -360,8 +409,6 @@ pub(super) fn launch(
         .chain(std::iter::once(ptr::null_mut()))
         .collect();
     let environment = [ptr::null_mut()];
-    // This temporary FD credit precedes the file/normalization owners below.
-    let _duplicate_credit = resources.reserve(4096, mirror.pins.len() + 8, 0)?;
     let plan_file = plan.sealed_file()?;
     let (stdout, stdout_write) = pipe()?;
     let (stderr, stderr_write) = pipe()?;
@@ -371,32 +418,28 @@ pub(super) fn launch(
     nonblocking(stderr.as_fd())?;
     nonblocking(control.as_fd())?;
     nonblocking(status.as_fd())?;
-    let minimum = 9 + mirror.pins.len() as i32;
-    let mut normalized = Vec::new();
-    normalized
-        .try_reserve_exact(mirror.pins.len() + 8)
-        .map_err(|_| PhysicalRootError::Resource)?;
-    let mut add = |source: BorrowedFd<'_>, target: i32| -> io::Result<()> {
-        let raw = unsafe { libc::fcntl(source.as_raw_fd(), libc::F_DUPFD_CLOEXEC, minimum) };
-        if raw < minimum {
-            return Err(io::Error::last_os_error());
-        }
-        normalized.push((unsafe { OwnedFd::from_raw_fd(raw) }, target));
-        Ok(())
-    };
-    add(stdout_write.as_fd(), 1)?;
-    add(stderr_write.as_fd(), 2)?;
-    add(child_control.as_fd(), 3)?;
-    add(plan_file.as_fd(), 4)?;
-    if let Some(namespace) = namespace {
-        add(namespace, 5)?;
-    }
-    for (i, pin) in mirror.pins.iter().enumerate() {
-        add(pin.file.as_fd(), 6 + i as i32)?;
-    }
-    add(bwrap_image, 6 + mirror.pins.len() as i32)?;
-    add(helper_image, 7 + mirror.pins.len() as i32)?;
-    add(status_write.as_fd(), 8 + mirror.pins.len() as i32)?;
+    let bwrap_fd = 6 + mirror.pins.len() as i32;
+    let minimum = bwrap_fd + 3;
+    let sources = [
+        (stdout_write.as_fd(), 1),
+        (stderr_write.as_fd(), 2),
+        (child_control.as_fd(), 3),
+        (plan_file.as_fd(), 4),
+    ]
+    .into_iter()
+    .chain(namespace.map(|fd| (fd, 5)))
+    .chain(
+        mirror
+            .pins
+            .iter()
+            .zip(6..bwrap_fd)
+            .map(|(pin, target)| (pin.file.as_fd(), target)),
+    )
+    .chain([
+        (bwrap_image, bwrap_fd),
+        (helper_image, bwrap_fd + 1),
+        (status_write.as_fd(), bwrap_fd + 2),
+    ]);
     let mut actions = Actions::new()?;
     code(unsafe {
         libc::posix_spawn_file_actions_addopen(
@@ -418,16 +461,12 @@ pub(super) fn launch(
             )
         })?;
     }
-    for (source, target) in &normalized {
-        code(unsafe {
-            libc::posix_spawn_file_actions_adddup2(actions.ptr(), source.as_raw_fd(), *target)
-        })?;
-    }
+    let _copies = add_spawn_sources(&mut actions, sources, minimum, resources)?;
     code(unsafe { closefrom(actions.ptr(), minimum) })?;
     let mut attrs = Attributes::new()?;
     code(unsafe { libc::posix_spawnattr_setflags(attrs.ptr(), libc::POSIX_SPAWN_SETSID) })?;
     let mut pid = 0;
-    let executable = CString::new(format!("/proc/self/fd/{}", 6 + mirror.pins.len()))
+    let executable = CString::new(format!("/proc/self/fd/{bwrap_fd}"))
         .map_err(|_| failure("invalid pinned executable"))?;
     code(unsafe {
         libc::posix_spawn(
@@ -449,6 +488,75 @@ pub(super) fn launch(
         stderr,
         status,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn spawn_normalizes_a_clobbered_source_and_reuses_a_high_source() {
+    use std::io::Seek;
+    use std::io::Write;
+
+    fn input(bytes: &[u8]) -> File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file.rewind().unwrap();
+        file
+    }
+
+    let low = duplicate_at_least(input(b"low\n").as_fd(), 3).unwrap();
+    let minimum = low.as_raw_fd() + 1;
+    let high = duplicate_at_least(input(b"high\n").as_fd(), minimum).unwrap();
+    let resources = RepositoryRootResources::new(
+        resources::RepositoryRootResourceLimits::new(1 << 20, 1, 4096).unwrap(),
+    )
+    .unwrap();
+    let mut actions = Actions::new().unwrap();
+    // The first action replaces the low source's number in the child. Its
+    // original file must still be available for the second action.
+    let sources = [(high.as_fd(), low.as_raw_fd()), (low.as_fd(), 0)].into_iter();
+    let copies = add_spawn_sources(&mut actions, sources, minimum, &resources).unwrap();
+    assert_eq!(resources.snapshot().native_fds, 1);
+    let closefrom = resolve_closefrom().unwrap();
+    code(unsafe { closefrom(actions.ptr(), minimum) }).unwrap();
+
+    let shell = c"/bin/sh";
+    let command = c"IFS= read -r low && IFS= read -r high </proc/self/fd/\"$1\" && [ \"$low\" = low ] && [ \"$high\" = high ]";
+    let target = CString::new(low.as_raw_fd().to_string()).unwrap();
+    let argv = [
+        shell.as_ptr().cast_mut(),
+        c"-c".as_ptr().cast_mut(),
+        command.as_ptr().cast_mut(),
+        c"sh".as_ptr().cast_mut(),
+        target.as_ptr().cast_mut(),
+        ptr::null_mut(),
+    ];
+    let environment = [ptr::null_mut()];
+    let mut pid = 0;
+    code(unsafe {
+        libc::posix_spawn(
+            &mut pid,
+            shell.as_ptr(),
+            actions.ptr(),
+            ptr::null(),
+            argv.as_ptr(),
+            environment.as_ptr(),
+        )
+    })
+    .unwrap();
+    drop(copies);
+    assert_eq!(resources.snapshot().native_fds, 0);
+    let mut status = 0;
+    loop {
+        let result = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if result == pid {
+            break;
+        }
+        assert_eq!(
+            io::Error::last_os_error().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
 }
 
 #[cfg(any(test, feature = "repository-workspace-test-support"))]
