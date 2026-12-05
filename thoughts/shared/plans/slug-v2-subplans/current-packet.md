@@ -82,11 +82,13 @@ returns 903 entries and the replay reaches 157 Archives and 203 finalizations
 at the work deadline. Graph computation takes 8.04 s and Archive dispatch
 8.33 s. Peaks reach 497 native FDs and 937 MiB sampled Core PSS. All 44
 focused O3 Core checks pass. The full self-query still needs verification.
-The O3 CPU sample covers the first 512 of 654 mixed retries with 4,445 user
-samples and zero lost events. DICE key lookup has 87 samples, canonical label
-hashing 68, path hashing 64, and command event activation 38. Libc accounts
-for 1,327 samples at library resolution. The sampled replay reaches 153
-Archives and returns all 903 locked Generate entries.
+The early mixed-retry CPU profile is at `f507c255e2`. The observer now retains
+the last 512 windows at the same cap. Two extended O3 replays sample all 512
+late windows at 5 ms of task CPU time with zero lost events and about 22,900
+samples per replay. The second has 539 leaf samples in DICE key lookup, 475
+in canonical label hashing and 423 in configured analysis. Call chains identify
+Slug callers for 5,632 libc samples, including 747 in string clone, 722 in
+vector growth and 362 in canonical label clone. Both replays reach the deadline.
 Event lineage holds one version inline and uses one SmallMap lookup per
 evaluation. All 31 focused and five protected O3 checks pass. At the deadline,
 controls reach 148–153 Archives and candidates reach 149–155. Sampled Core
@@ -119,8 +121,9 @@ charges, down from 363. All 47 focused and nine installed checks pass. The
 54 s diagnostic advances from 308 to 335 Archives and 381 finalizations before
 the work deadline. It reaches 512 charged FDs and records a retry at 499 plus
 14. Both return 903 locked Generate entries. The extended graph computation
-takes 25.50 s, including 22.09 s in mixed retries. Profile the later mixed
-frontier to locate repeated evaluation. Earlier FD receipts are at `d25438fb0`.
+takes 25.50 s, including 22.09 s in mixed retries. Qualify sharing configured
+dependency row labels with their node keys. Earlier FD receipts are at
+`d25438fb0`.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

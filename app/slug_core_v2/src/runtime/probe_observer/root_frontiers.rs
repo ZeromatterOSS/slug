@@ -1,4 +1,5 @@
 //! Cquery root computation grouped by returned Needs, using the phase clocks.
+use std::collections::VecDeque;
 use std::fs::File;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -88,7 +89,7 @@ impl RootFrontiers {
     pub(super) fn capture_mixed_windows(&mut self, output: File) {
         self.mixed_windows = Some(Box::new(MixedWindows {
             output,
-            intervals: Vec::with_capacity(MIXED_WINDOW_LIMIT),
+            intervals: VecDeque::with_capacity(MIXED_WINDOW_LIMIT),
             truncated: false,
             staged_path_rounds: 0,
             staged_extra_facts: 0,
@@ -181,7 +182,7 @@ impl RootFrontiers {
 
 pub(super) struct MixedWindows {
     output: File,
-    intervals: Vec<[u64; 2]>,
+    intervals: VecDeque<[u64; 2]>,
     truncated: bool,
     staged_path_rounds: usize,
     staged_extra_facts: usize,
@@ -273,10 +274,11 @@ impl HostPathFrontiers {
 impl MixedWindows {
     fn record(&mut self, interval: [u64; 2]) {
         if self.intervals.len() == MIXED_WINDOW_LIMIT {
+            // Keep the intervals nearest completion or the stopping frontier.
+            self.intervals.pop_front();
             self.truncated = true;
-        } else {
-            self.intervals.push(interval);
         }
+        self.intervals.push_back(interval);
     }
 
     pub(super) fn write(self) -> io::Result<()> {
@@ -327,14 +329,16 @@ fn mixed_root_frontier_windows_bound_storage_and_report_truncation() {
     assert_eq!(pairs["pair_outcomes"], json!(PAIR_OUTCOMES));
     assert_eq!(pairs["pair_counts"], json!([1, 0, 0, 1, 0, 0, 1, 0]));
     let capture = frontiers.mixed_windows.as_mut().unwrap();
-    for start in 0..=MIXED_WINDOW_LIMIT as u64 {
+    let last = 2 * MIXED_WINDOW_LIMIT as u64;
+    for start in 0..=last {
         capture.record([start, start + 1]);
     }
     let capture = frontiers.finish_capture().unwrap();
     assert!(capture.truncated);
     assert_eq!(capture.intervals.len(), MIXED_WINDOW_LIMIT);
-    assert_eq!(capture.intervals[0], [0, 1]);
-    assert_eq!(capture.intervals[MIXED_WINDOW_LIMIT - 1], [511, 512]);
+    let oldest = last + 1 - MIXED_WINDOW_LIMIT as u64;
+    assert_eq!(capture.intervals.front(), Some(&[oldest, oldest + 1]));
+    assert_eq!(capture.intervals.back(), Some(&[last, last + 1]));
     assert!(frontiers.finish_capture().is_none());
     capture.write().unwrap();
 }
