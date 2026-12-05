@@ -112,6 +112,10 @@ Event lineage holds one version inline and uses one SmallMap lookup per
 evaluation. All 31 focused and five protected O3 checks pass. At the deadline,
 controls reach 148–153 Archives and candidates reach 149–155. Sampled Core
 PSS is 933–936 MiB in controls and 934–937 MiB with inline lineage.
+An alternating O3 stage-width trial reaches 155–156 Archives at 16 roots
+and 152–153 at eight. Peak native FDs are 493–497 and 487–489 respectively.
+All four runs pair 11 path rounds and return 903 locked Generate entries.
+Use 16 roots for the next comparison.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
