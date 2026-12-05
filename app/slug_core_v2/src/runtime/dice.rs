@@ -6647,6 +6647,16 @@ impl WorkspaceRuntime {
         ));
         let loader = BzlModuleEvaluator::new(&workspace)?;
         let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
+        #[cfg(all(test, target_os = "linux", feature = "native-probe-observer"))]
+        if let Some(workers) = std::env::var_os("SLUG_TEST_NATIVE_DICE_WORKERS") {
+            let workers = workers
+                .to_str()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|count| (2..=16).contains(count))
+                .context("expected 2 to 16 test DICE workers")?;
+            runtime_builder = tokio::runtime::Builder::new_multi_thread();
+            runtime_builder.worker_threads(workers);
+        }
         runtime_builder.enable_all();
         // Only the explicit Linux test diagnostic bounds the shared blocking
         // pool. Queueing may select a deadline; running OS DNS remains join-owned.
