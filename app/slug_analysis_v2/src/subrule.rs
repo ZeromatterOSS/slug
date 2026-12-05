@@ -70,7 +70,7 @@ pub(crate) struct ConfiguredDependencyRow {
     pub(crate) user_name: Option<CompactString>,
     pub(crate) owner: Option<Arc<SubruleIdentity>>,
     pub(crate) kind: AttributeKind,
-    pub(crate) labels: Vec<CanonicalLabel>,
+    pub(crate) labels: Vec<Arc<CanonicalLabel>>,
     pub(crate) hidden: bool,
     pub(crate) dependency: ConfiguredAttributeDependency,
     validation: ConfiguredDependencyValidation,
@@ -93,20 +93,20 @@ impl ConfiguredDependencyRow {
         self.validation.executable
     }
 
-    pub(crate) fn into_keys(
-        &self,
+    pub(crate) fn keys<'a>(
+        &'a self,
         path_flavor: Option<HostPathFlavor>,
-        make_node: impl Fn(CanonicalLabel, &ConfiguredAttributeDependency) -> ConfiguredNodeKey,
-    ) -> Vec<DeclaredDependencyKey> {
-        let validation = self.validation.clone();
+        make_node: impl Fn(Arc<CanonicalLabel>) -> ConfiguredNodeKey + 'a,
+    ) -> impl ExactSizeIterator<Item = DeclaredDependencyKey> + 'a {
+        let validation = &self.validation;
         self.labels
             .iter()
             .cloned()
             .enumerate()
-            .map(|(index, label)| DeclaredDependencyKey {
+            .map(move |(index, label)| DeclaredDependencyKey {
                 attribute: self.attribute.clone(),
                 attribute_index: u32::try_from(index).expect("dependency index fits u32"),
-                node: make_node(label, &self.dependency),
+                node: make_node(label),
                 dependency: self.dependency.clone(),
                 hidden: self.hidden,
                 source_admitted: validation.admits_file(),
@@ -114,7 +114,6 @@ impl ConfiguredDependencyRow {
                 validation: Some(validation.clone()),
                 configured_row: Some(self.index),
             })
-            .collect()
     }
 }
 
@@ -165,7 +164,7 @@ pub(crate) fn configured_dependency_rows(
             let labels = match attribute.default() {
                 ConfiguredDependencyDefault::Literal(value) => {
                     let mut labels = Vec::new();
-                    value.labels(&mut labels);
+                    value.visit_labels(&mut |label| labels.push(Arc::new(label.clone())));
                     labels
                 }
                 ConfiguredDependencyDefault::ConfigurationField(identity) => configuration
@@ -177,6 +176,7 @@ pub(crate) fn configured_dependency_rows(
                         ))
                     })?
                     .into_iter()
+                    .map(Arc::new)
                     .collect(),
             };
             if attribute.kind() == AttributeKind::Label && labels.len() > 1 {
@@ -465,6 +465,57 @@ mod tests {
     use slug_build_api_v2::RunfilesPackageDepset;
 
     use super::*;
+
+    #[test]
+    fn configured_dependency_keys_share_the_ordered_row_labels() {
+        use crate::key::ConfigurationChecksum;
+        use crate::key::ConfigurationKey;
+        use crate::key::ConfiguredTargetKey;
+
+        let row = ConfiguredDependencyRow {
+            index: 2,
+            attribute: "deps".into(),
+            user_name: None,
+            owner: None,
+            kind: AttributeKind::LabelList,
+            labels: ["@@//pkg:first", "@@//pkg:second"]
+                .into_iter()
+                .map(|label| Arc::new(CanonicalLabel::parse(label).unwrap()))
+                .collect(),
+            hidden: true,
+            dependency: ConfiguredAttributeDependency::Target,
+            validation: ConfiguredDependencyValidation::new(
+                AttributeKind::LabelList,
+                FileAdmissibility::default(),
+                false,
+                false,
+                None,
+                false,
+                Arc::from([]),
+            ),
+        };
+        let configuration = ConfigurationKey::new(
+            ConfigurationKind::Target,
+            ConfigurationChecksum::new("shared-label-owner").unwrap(),
+        );
+        let mut keys = row.keys(None, |label| {
+            ConfiguredNodeKey::configured(ConfiguredTargetKey::from_label_owner(
+                label,
+                configuration.clone(),
+            ))
+        });
+        assert_eq!(keys.len(), 2);
+        for (index, owner) in row.labels.iter().enumerate() {
+            let key = keys.next().unwrap();
+            let target = key.node.configured_target().unwrap();
+            assert!(Arc::ptr_eq(target.label_owner(), owner));
+            assert_eq!(target.configuration(), &configuration);
+            assert_eq!(key.attribute_index as usize, index);
+            assert_eq!(key.configured_row, Some(row.index));
+            assert!(key.hidden);
+        }
+        assert!(keys.next().is_none());
+    }
 
     #[test]
     fn generated_directory_is_admitted_before_suffix_matching() {

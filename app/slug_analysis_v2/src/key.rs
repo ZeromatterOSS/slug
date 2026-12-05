@@ -275,6 +275,13 @@ impl ConfiguredTargetKey {
     }
 
     pub fn new(label: CanonicalLabel, configuration: ConfigurationKey) -> Self {
+        Self::from_label_owner(Arc::new(label), configuration)
+    }
+
+    pub(crate) fn from_label_owner(
+        label: Arc<CanonicalLabel>,
+        configuration: ConfigurationKey,
+    ) -> Self {
         Self::new_with_rule_transition(label, configuration, true)
     }
 
@@ -282,17 +289,17 @@ impl ConfiguredTargetKey {
         label: CanonicalLabel,
         configuration: ConfigurationKey,
     ) -> Self {
-        Self::new_with_rule_transition(label, configuration, false)
+        Self::new_with_rule_transition(Arc::new(label), configuration, false)
     }
 
     fn new_with_rule_transition(
-        label: CanonicalLabel,
+        label: Arc<CanonicalLabel>,
         configuration: ConfigurationKey,
         should_apply_rule_transition: bool,
     ) -> Self {
-        let label_hash = StarlarkHashValue::new(&label);
+        let label_hash = StarlarkHashValue::new(label.as_ref());
         Self {
-            label: Arc::new(label),
+            label,
             configuration,
             should_apply_rule_transition,
             toolchain_execution_platform: None,

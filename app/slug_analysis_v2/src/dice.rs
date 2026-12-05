@@ -2445,10 +2445,15 @@ where
             AttributeKind::Label => row
                 .labels
                 .first()
-                .cloned()
+                .map(|label| label.as_ref().clone())
                 .map(CoercedAttributeValue::Label)
                 .unwrap_or(CoercedAttributeValue::None),
-            AttributeKind::LabelList => CoercedAttributeValue::LabelList(row.labels.clone().into()),
+            AttributeKind::LabelList => CoercedAttributeValue::LabelList(
+                row.labels
+                    .iter()
+                    .map(|label| label.as_ref().clone())
+                    .collect(),
+            ),
             _ => unreachable!("configured dependency row kinds were validated"),
         };
     }
@@ -6473,8 +6478,8 @@ impl ConfiguredNodeAnalysisKey {
                 } else {
                     None
                 };
-                declared_dependency_keys.extend(row.into_keys(path_flavor, |label, _| {
-                    ConfiguredNodeKey::configured(ConfiguredTargetKey::new(
+                declared_dependency_keys.extend(row.keys(path_flavor, |label| {
+                    ConfiguredNodeKey::configured(ConfiguredTargetKey::from_label_owner(
                         label,
                         configured_target.configuration().clone(),
                     ))
@@ -6671,8 +6676,8 @@ impl ConfiguredNodeAnalysisKey {
                     None
                 };
                 let dependency_configuration = dependency_configuration.clone();
-                declared_dependency_keys.extend(row.into_keys(path_flavor, |label, _| {
-                    ConfiguredNodeKey::configured(ConfiguredTargetKey::new(
+                declared_dependency_keys.extend(row.keys(path_flavor, |label| {
+                    ConfiguredNodeKey::configured(ConfiguredTargetKey::from_label_owner(
                         label,
                         dependency_configuration.clone(),
                     ))

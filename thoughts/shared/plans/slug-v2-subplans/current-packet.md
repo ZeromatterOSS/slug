@@ -121,9 +121,15 @@ charges, down from 363. All 47 focused and nine installed checks pass. The
 54 s diagnostic advances from 308 to 335 Archives and 381 finalizations before
 the work deadline. It reaches 512 charged FDs and records a retry at 499 plus
 14. Both return 903 locked Generate entries. The extended graph computation
-takes 25.50 s, including 22.09 s in mixed retries. Qualify sharing configured
-dependency row labels with their node keys. Earlier FD receipts are at
-`d25438fb0`.
+takes 25.50 s, including 22.09 s in mixed retries. Earlier FD receipts are
+at `d25438fb0`.
+Configured dependency rows share label ownership with node keys and emit keys
+directly into the caller's vector. Eight owner, 25 subrule, 37 Core and nine
+installed O3 checks pass. The normal replay reaches 168 Archives and 214
+finalizations at the deadline. A profiled extended replay reaches 337 Archives
+and refuses inherited Host mirrors at 500 live FD charges plus 14 against 512.
+Canonical label clone has 391 call-chain samples versus 362 in the earlier
+profile. Attribute the live FD owners at the later refusal.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
