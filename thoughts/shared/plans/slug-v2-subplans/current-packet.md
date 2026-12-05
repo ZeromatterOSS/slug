@@ -125,6 +125,11 @@ An O3 descriptor sample reaches 161 Archives and 208 finalizations. Query
 preparation ends at 8.96 s and locked Generate ends at 10.56 s. Near the
 cutoff the sampled Core process holds 264 directory FDs and seven decoded
 Archive FDs. The command bank peaks at 507 native FD charges.
+Repository adoption shares validated rows across successive catalog projections.
+All 77 focused and seven installed O3 checks pass. In alternating pinned
+replays, candidates reach 154–156 Archives versus 156 in both controls.
+Sampled Core PSS is 931–933 MiB versus 935–936 MiB. All four return 903 locked
+Generate entries and reach the work deadline.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3

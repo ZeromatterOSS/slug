@@ -270,6 +270,7 @@ impl Fixture {
                     RepositoryMaterializationGeneration(1),
                     sealed,
                     &scope,
+                    None,
                 )
                 .unwrap();
             sources.push(request);
@@ -597,6 +598,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
                 RepositoryMaterializationGeneration(1),
                 seal,
                 stage_scope,
+                None,
             )
             .unwrap();
         let demand = PathObservationDemand::new(
@@ -844,6 +846,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
             RepositoryMaterializationGeneration(1),
             sealed,
             &fixture.scope,
+            None,
         )
         .unwrap();
     fixture

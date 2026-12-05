@@ -276,6 +276,7 @@ fn generation_with_adoption_spec(
         RepositoryMaterializationGeneration(1),
         sealed,
         scope,
+        None,
     );
     drop(command);
     drop(ticket);

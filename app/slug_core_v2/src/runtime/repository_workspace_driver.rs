@@ -806,6 +806,7 @@ impl NativeDemandCommand<'_> {
                 self.repository_session,
                 request,
                 self.inputs.generations.repository,
+                &self.repository_results,
             );
         }
         let _ = request;
@@ -1829,6 +1830,7 @@ mod native {
             token: super::super::super::repository_io::RepositorySessionToken,
             request: Arc<RepositoryMaterializationRequest>,
             generation: RepositoryMaterializationGeneration,
+            previous: &RepositoryMaterializationResultEpoch,
         ) -> Result<RepositoryMaterializationResultEpoch, NativeDemandSessionError> {
             let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
                 return Err(refusal("workspace terminal kind mismatch"));
@@ -1885,6 +1887,7 @@ mod native {
                     generation,
                     sealed,
                     &self.scope,
+                    Some(previous),
                 )
                 .map_err(NativeDemandSessionError::Repository)
         }

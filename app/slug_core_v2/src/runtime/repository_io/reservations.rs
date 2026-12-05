@@ -635,6 +635,7 @@ impl RepositoryMaterializer {
         generation: RepositoryMaterializationGeneration,
         sealed: SealedWorkspaceMaterialization,
         scope: &Arc<SourceServiceScope>,
+        previous: Option<&RepositoryMaterializationResultEpoch>,
     ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
         self.check_command_scope(token, scope)?;
         if token != ticket.token {
@@ -736,12 +737,16 @@ impl RepositoryMaterializer {
             .resources
             .reserve(peak, 0, 0)
             .map_err(|_| refusal())?;
-        let mut entries = active.entries.clone();
-        entries.push(RepositoryMaterializationEpochEntry {
+        let entry = RepositoryMaterializationEpochEntry {
             request: request.clone(),
-            result: result.clone(),
-        });
-        let epoch = complete_epoch(&self.workspace, &entries)?;
+            result,
+        };
+        let epoch = RepositoryMaterializationResultEpoch::project_entries(
+            self.workspace.clone(),
+            active.entries.iter().chain(std::iter::once(&entry)),
+            previous,
+        )
+        .map_err(|_| RepositorySessionError::WrongWorkspace)?;
         // The actor lock already proves the exact active token. Recheck the
         // borrowed original scope without recursively locking the actor.
         source_service::check_identity(Some(&general.scope), Some(scope))
@@ -753,7 +758,7 @@ impl RepositoryMaterializer {
             observation_instance: ticket.reservation.instance(),
             path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
             request: request.clone(),
-            source_identity: match &result {
+            source_identity: match &entry.result {
                 RepositoryMaterializationResult::Success(
                     RepositoryMaterializationSuccess::Immutable {
                         source_identity, ..
@@ -765,9 +770,7 @@ impl RepositoryMaterializer {
             root: RetainedRootOwner::Physical(root),
             guard: Some(credit),
         });
-        active
-            .entries
-            .push(RepositoryMaterializationEpochEntry { request, result });
+        active.entries.push(entry);
         general.slots[slot_index].adopted = true;
         general.published += 1;
         Ok(epoch)

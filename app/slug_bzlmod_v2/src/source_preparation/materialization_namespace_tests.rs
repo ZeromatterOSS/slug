@@ -47,6 +47,77 @@ fn success(
 }
 
 #[test]
+fn materialization_projection_shares_only_current_rows_with_the_same_request_owner() {
+    let kept = request("kept+", RepositoryMaterializationKind::Immutable);
+    let changed = request("changed+", RepositoryMaterializationKind::Immutable);
+    let replaced_owner = request("replaced+", RepositoryMaterializationKind::Immutable);
+    let removed = request("removed+", RepositoryMaterializationKind::Immutable);
+    let respelled = request("respelled+", RepositoryMaterializationKind::Immutable);
+    let first = RepositoryMaterializationResultEpoch::new(
+        workspace(),
+        [
+            success(&replaced_owner, 3, "/replaced"),
+            success(&kept, 1, "/kept"),
+            success(&removed, 4, "/removed"),
+            success(&changed, 2, "/changed"),
+            success(&respelled, 6, "/respelled"),
+        ],
+    )
+    .unwrap();
+    let replacement = Arc::new(replaced_owner.as_ref().clone());
+    let entries = [
+        success(&replacement, 3, "/replaced"),
+        success(&kept, 1, "/kept"),
+        success(&changed, 5, "/next"),
+        success(&respelled, 6, "/respelled/."),
+    ];
+    let projected =
+        RepositoryMaterializationResultEpoch::project_entries(workspace(), &entries, Some(&first))
+            .unwrap();
+    assert_eq!(
+        projected,
+        RepositoryMaterializationResultEpoch::new(workspace(), entries.clone()).unwrap(),
+    );
+    assert!(Arc::ptr_eq(
+        first.get(&kept).unwrap(),
+        projected.get(&kept).unwrap(),
+    ));
+    assert!(!Arc::ptr_eq(
+        first.get(&changed).unwrap(),
+        projected.get(&changed).unwrap(),
+    ));
+    assert!(Arc::ptr_eq(
+        &projected.get(&replacement).unwrap().request,
+        &replacement,
+    ));
+    assert!(projected.get(&removed).is_none());
+    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+        generation_root,
+        ..
+    }) = &projected.get(&respelled).unwrap().result
+    else {
+        panic!("the current result is immutable");
+    };
+    assert_eq!(generation_root.as_os_str(), "/respelled/.");
+    assert_eq!(
+        projected
+            .entries
+            .keys()
+            .map(CanonicalRepoName::as_str)
+            .collect::<Vec<_>>(),
+        ["changed+", "kept+", "replaced+", "respelled+"],
+    );
+    assert!(matches!(
+        RepositoryMaterializationResultEpoch::project_entries(
+            workspace(),
+            [&entries[1], &entries[1]],
+            Some(&first),
+        ),
+        Err(RepositoryMaterializationResultEpochError::DuplicateRepository { .. }),
+    ));
+}
+
+#[test]
 fn materialization_namespace_lookup_is_bounded_unique_and_borrowed() {
     use RepositoryMaterializationInstanceLookupError as Error;
     let instance = PathObservationInstanceId::new(7);

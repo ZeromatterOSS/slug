@@ -474,6 +474,7 @@ fn native_source_link_selected_general_view_requires_its_source_independently_in
                 slug_bzlmod_v2::RepositoryMaterializationGeneration(1),
                 sealed,
                 &scope,
+                None,
             )
             .unwrap();
         let (command, b_ticket) = super::source_links::general_ticket(

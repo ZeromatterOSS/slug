@@ -896,6 +896,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             RepositoryMaterializationGeneration(1),
             sealed,
             &scope,
+            None,
         )
         .unwrap();
     assert!(

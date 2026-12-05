@@ -133,6 +133,10 @@ and canonical platform. The native projector returns the shared typed Arc.
 Command event lineage stores the first version in the existing Buck2-derived
 SmallMap row. Later distinct versions promote that row to an ordered vector.
 Version cutoffs preserve silent activations and accepted event owners.
+Repository materialization projects borrowed catalog rows into the existing
+SmallMap. Following Zabel's retained payload ownership, successive catalogs
+share a row only with the same request owner and exact result spelling.
+The active repository actor supplies the full row set and owns root admission.
 
 Shared immutable path ordering reuses the existing Arc<PathBuf> owner and
 constant-time pointer comparison as a sufficient equality witness for one path

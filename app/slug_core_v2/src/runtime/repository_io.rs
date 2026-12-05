@@ -1811,7 +1811,7 @@ fn complete_epoch(
     workspace: &NormalizedAbsolutePath,
     entries: &[RepositoryMaterializationEpochEntry],
 ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
-    RepositoryMaterializationResultEpoch::new(workspace.clone(), entries.iter().cloned())
+    RepositoryMaterializationResultEpoch::project_entries(workspace.clone(), entries, None)
         .map_err(|_| RepositorySessionError::WrongWorkspace)
 }
 

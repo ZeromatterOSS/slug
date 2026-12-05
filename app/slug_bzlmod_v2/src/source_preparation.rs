@@ -11,6 +11,7 @@ mod materialization_inputs;
 mod materialization_projection;
 mod materialization_result_entry_projection;
 pub(crate) mod workspace_identity;
+use std::borrow::Borrow;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -941,27 +942,59 @@ impl RepositoryMaterializationResultEpoch {
         workspace: NormalizedAbsolutePath,
         entries: impl IntoIterator<Item = RepositoryMaterializationEpochEntry>,
     ) -> Result<Self, RepositoryMaterializationResultEpochError> {
+        Self::from_rows(workspace, entries, None, Arc::new)
+    }
+
+    /// Project the current catalog in canonical order. A prior row can share
+    /// its backing only when it has the same request owner and exact result.
+    #[doc(hidden)]
+    pub fn project_entries<'a>(
+        workspace: NormalizedAbsolutePath,
+        entries: impl IntoIterator<Item = &'a RepositoryMaterializationEpochEntry>,
+        previous: Option<&Self>,
+    ) -> Result<Self, RepositoryMaterializationResultEpochError> {
+        Self::from_rows(workspace, entries, previous, |entry| {
+            Arc::new(entry.clone())
+        })
+    }
+
+    fn from_rows<R: Borrow<RepositoryMaterializationEpochEntry>>(
+        workspace: NormalizedAbsolutePath,
+        entries: impl IntoIterator<Item = R>,
+        previous: Option<&Self>,
+        own: impl Fn(R) -> Arc<RepositoryMaterializationEpochEntry>,
+    ) -> Result<Self, RepositoryMaterializationResultEpochError> {
+        let previous = previous.filter(|prior| prior.workspace == workspace);
         let mut entries = entries.into_iter().collect::<Vec<_>>();
         entries.sort_by(|left, right| {
-            left.request
+            left.borrow()
+                .request
                 .id
                 .canonical_repo
-                .cmp(&right.request.id.canonical_repo)
+                .cmp(&right.borrow().request.id.canonical_repo)
         });
         let mut result: SmallMap<CanonicalRepoName, Arc<RepositoryMaterializationEpochEntry>> =
             SmallMap::with_capacity(entries.len());
-        for entry in entries {
+        for row in entries {
+            let entry = row.borrow();
             let canonical_repo = entry.request.id.canonical_repo.clone();
             if entry.request.id.workspace != workspace {
                 return Err(RepositoryMaterializationResultEpochError::WrongWorkspace {
                     canonical_repo,
                 });
             }
-            if matches!(
-                &entry.request.kind,
-                RepositoryMaterializationKind::GeneralWorkspace(_)
-            ) && entry.request.validate_general_workspace_binding().is_err()
-                || !result_kind_matches(&entry.request.kind, &entry.result)
+            let shared = previous
+                .and_then(|prior| prior.entries.get(&canonical_repo))
+                .filter(|prior| {
+                    Arc::ptr_eq(&prior.request, &entry.request)
+                        && same_materialization_projection(&prior.result, &entry.result)
+                });
+            if shared.is_none()
+                && ((matches!(
+                    &entry.request.kind,
+                    RepositoryMaterializationKind::GeneralWorkspace(_)
+                ) && entry.request.validate_general_workspace_binding().is_err())
+                    || !result_kind_matches(&entry.request.kind, &entry.result))
             {
                 return Err(
                     RepositoryMaterializationResultEpochError::SuccessKindMismatch {
@@ -980,7 +1013,7 @@ impl RepositoryMaterializationResultEpoch {
                     }
                 });
             }
-            result.insert(canonical_repo, Arc::new(entry));
+            result.insert(canonical_repo, shared.cloned().unwrap_or_else(|| own(row)));
         }
         Ok(Self {
             workspace,
@@ -1068,6 +1101,38 @@ impl RepositoryMaterializationResultEpoch {
         (self.workspace == request.id.workspace)
             .then(|| self.entries.get(&request.id.canonical_repo))
             .flatten()
+    }
+}
+
+fn same_materialization_projection(
+    left: &RepositoryMaterializationResult,
+    right: &RepositoryMaterializationResult,
+) -> bool {
+    use RepositoryMaterializationResult::Success;
+    use RepositoryMaterializationSuccess::Immutable;
+    // The generation root's spelling is exposed to readers. Path equality
+    // alone can treat paths with different spellings as equal.
+    match (left, right) {
+        (
+            Success(Immutable {
+                source_identity: left_source,
+                generation_root: left_root,
+                observation_instance: left_instance,
+                path_policy: left_policy,
+            }),
+            Success(Immutable {
+                source_identity: right_source,
+                generation_root: right_root,
+                observation_instance: right_instance,
+                path_policy: right_policy,
+            }),
+        ) => {
+            left_instance == right_instance
+                && left_policy == right_policy
+                && left_root.as_os_str() == right_root.as_os_str()
+                && left_source == right_source
+        }
+        _ => left == right,
     }
 }
 
