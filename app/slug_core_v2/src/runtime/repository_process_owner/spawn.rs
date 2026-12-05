@@ -132,7 +132,7 @@ impl HostMirror {
                 .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                 .ok_or(PhysicalRootError::Resource)?;
             let name = CString::new(name).map_err(|_| failure("invalid Host mirror name"))?;
-            let credit = resources.reserve(std::mem::size_of::<Pin>(), 2, 0)?;
+            let credit = resources.reserve(std::mem::size_of::<Pin>(), 1, 0)?;
             let raw = unsafe {
                 libc::openat(
                     root.as_raw_fd(),

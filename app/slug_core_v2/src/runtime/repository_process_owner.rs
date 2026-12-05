@@ -163,7 +163,7 @@ const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 10
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered; mirror pins/normalization
 // have separate credits. The two inherited image copies also fit here.
-// The monitor's mirror copies are admitted from the validated spawn plan.
+// Inherited mirror copies are admitted from the validated spawn plan.
 // At terminal EOF the four host endpoints and two pidfds fit in the fixed
 // allowance after the spawn and received-rights temporaries have retired.
 const CONTROL_FDS: usize = 48 + 2;
@@ -653,10 +653,10 @@ struct Driver<L: ProcessLaunch> {
     child: Option<spawn::Spawned>,
     life: Option<lifecycle::Lifecycle>,
     captures: Option<capture::Captures>,
-    mirror: Option<spawn::HostMirror>,
     plan: Option<RunPlan>,
     credit: Option<resources::ResourceCredit>,
     selected_broker: Option<selected_broker::SelectedBroker>,
+    helper_mirrors: Option<resources::ResourceCredit>,
     monitor_mirrors: Option<resources::ResourceCredit>,
 }
 impl<L: ProcessLaunch> Drop for Driver<L> {
@@ -751,10 +751,10 @@ fn drive<L: ProcessLaunch>(
         child: None,
         life: None,
         captures: None,
-        mirror: None,
         plan: None,
         credit: Some(credit),
         selected_broker: None,
+        helper_mirrors: None,
         monitor_mirrors: None,
     };
     let attempt_nonce = nonce()?;
@@ -775,25 +775,30 @@ fn drive<L: ProcessLaunch>(
     if let Some(interval) = mirror_interval {
         interval.finish();
     }
-    driver.mirror = Some(mirror);
     driver.plan = Some(plan(owner, rows, attempt_nonce)?);
     if stop.load(Ordering::Acquire) {
         return Err(PhysicalRootError::Inactive);
     }
     owner.scope().check()?;
     let plan = driver.plan.as_ref().unwrap();
-    // The monitor may inherit every mirror before closing its extra FDs.
-    // Arm that exact allowance in the driver before any child can exist.
-    driver.monitor_mirrors = Some(owner.resources().reserve(0, plan.mirrors.len(), 0)?);
+    // Both the helper and its monitor may inherit every mirror. Keep both
+    // allowances in the driver until their respective close proofs.
+    let count = plan.mirrors.len();
+    let mut inherited = owner.resources().reserve(0, 2 * count, 0)?;
+    driver.helper_mirrors = Some(inherited.split_descriptor_credit(count)?);
+    driver.monitor_mirrors = Some(inherited);
     let child = spawn::launch(
         &platform,
         plan,
-        driver.mirror.as_ref().unwrap(),
+        &mirror,
         owner.namespace()?,
         owner.resources(),
     )?;
     driver.life = Some(lifecycle::Lifecycle::new(child.pid));
     driver.child = Some(child);
+    // Successful spawn installed the pinned files in the child. Only the
+    // inherited copies remain open once the parent's pins are dropped.
+    drop(mirror);
     #[cfg(test)]
     {
         if let Some(stage) = &platform.observer {
@@ -870,6 +875,8 @@ fn drive<L: ProcessLaunch>(
                     Kind::Ready
                         if phase == Phase::Ready && rights.is_empty() && zero(&frame.words) =>
                     {
+                        // host_view closes all mirror FDs before sending READY.
+                        drop(driver.helper_mirrors.take());
                         if !owner.mode().is_initialize() {
                             life.sent_authority()?;
                             owner.transfer(child.control.as_fd(), &frame.nonce)?;

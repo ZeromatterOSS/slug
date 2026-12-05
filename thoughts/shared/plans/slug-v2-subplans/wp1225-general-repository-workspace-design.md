@@ -4233,12 +4233,13 @@ authority waits for this ACK. Trusted Host/image/plan/control/status descriptors
 and setup-userns authority may already be inherited. Their credits survive until
 exact helper death or trusted terminal monitor status plus owned monitor reap.
 Monitor termination alone never proves namespace death.
-Before spawning, the driver reserves one extra monitor FD per mirror in the
-validated plan. It holds this credit through proven namespace death and monitor
-reap, including cancellation. The fixed control credit covers both image copies.
-Spawn reuses pinned source descriptors at or above the closefrom boundary.
-Lower sources are duplicated and charged until spawn returns so child file
-actions cannot clobber them before use.
+The validated plan prepays separate helper and monitor FDs for every Host
+mirror. Spawn reuses parent pins at or above the closefrom boundary and charges
+copies of lower sources to prevent clobbering. Parent pins retire when spawn
+returns. Authenticated READY proves the helper closed its mirror FDs. The
+monitor credit survives through proven namespace death and reap. Cleanup
+retains any inherited credit without a close proof. The fixed control credit
+covers both inherited image copies.
 
 After authenticated Done and all three EOFs, a pending proof may open one
 pidfd for the runner's still-unreaped launcher within the existing FD credit.
