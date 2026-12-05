@@ -140,7 +140,11 @@ A path-only turn after writer progress cuts the longest Host repeat to two
 and raises path turns from 39 to 229. Candidates reach 119–120 Archives and
 controls reach 155–159. All 47 focused and seven installed checks pass, and
 all four O3 runs reach the work deadline with 903 locked Generate entries.
-The existing writer priority stays.
+Pairing up to 32 demanded workspace Host `lstat` rows after validated writer
+progress pairs 49 turns per O3 run. The paired runs reach 155–156 Archives with
+945–947 MiB sampled Core PSS. Controls reach 158–160 and 932–935 MiB. All 30
+focused and nine installed checks pass. Keep published-root pairing and the
+existing writer priority.
 Earlier path, label and execution-configuration reductions are recorded at
 `1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
 preparation from 0.88% to 0.56% of mixed-retry leaf samples.
