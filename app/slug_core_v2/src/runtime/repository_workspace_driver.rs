@@ -767,9 +767,7 @@ impl NativeDemandCommand<'_> {
         // The retired writer's publications can satisfy an existing slot on
         // reevaluation. Carry only a wholly fresh reservation frontier into
         // normal admission under the successor scope.
-        if reservations_are_fresh
-            && needs.workspace_reservations().len() <= config.limits.max_roots()
-        {
+        if reservations_are_fresh {
             let _progress = self.progress_general_workspace(needs, true)?;
             #[cfg(test)]
             if matches!(_progress, Some(NativeDemandProgress::Workspaces)) {
@@ -938,6 +936,18 @@ mod native {
         Standard,
         Staged(NonZeroUsize),
         Paths,
+    }
+
+    impl WorkspaceDispatch {
+        fn reservation_limit(self, live_tickets: usize) -> usize {
+            match self {
+                Self::Standard => usize::MAX,
+                // One extra slot permits dependency progress when the active
+                // cohort has no runnable work and cannot yet retire.
+                Self::Staged(target) => target.get().saturating_sub(live_tickets).max(1),
+                Self::Paths => 0,
+            }
+        }
     }
 
     pub(in crate::runtime::dice) struct GeneralWorkspaceRuntime {
@@ -1308,24 +1318,25 @@ mod native {
                 _credit: credit,
             })
         }
-        /// Metadata-only admission for the whole combined General/Source
-        /// frontier. This remains independent of retained history capacity.
+        /// Validate the whole General/Source frontier. Only reservations this
+        /// dispatch can issue use live root capacity in this stage.
         pub(super) fn preflight_root_capacity(
             &self,
             workspace: &NormalizedAbsolutePath,
             needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+            dispatch: WorkspaceDispatch,
         ) -> Result<(), NativeDemandSessionError> {
+            let reservations_to_issue = needs
+                .workspace_reservations()
+                .keys()
+                .filter(|key| !self.tickets.contains_key(*key))
+                .take(dispatch.reservation_limit(self.tickets.len()))
+                .count();
             if needs.workspace_operations().len() > self.max_roots
                 || self
                     .tickets
                     .len()
-                    .checked_add(
-                        needs
-                            .workspace_reservations()
-                            .keys()
-                            .filter(|key| !self.tickets.contains_key(*key))
-                            .count(),
-                    )
+                    .checked_add(reservations_to_issue)
                     .is_none_or(|count| count > self.max_roots)
             {
                 return Err(refusal("workspace demand count exceeds policy"));
@@ -1374,15 +1385,7 @@ mod native {
                 .len()
                 .checked_add(stage_sources)
                 .and_then(|n| n.checked_add(fresh_sources))
-                .and_then(|n| {
-                    n.checked_add(
-                        needs
-                            .workspace_reservations()
-                            .keys()
-                            .filter(|key| !self.tickets.contains_key(*key))
-                            .count(),
-                    )
-                })
+                .and_then(|n| n.checked_add(reservations_to_issue))
                 .ok_or_else(|| refusal("combined source root count overflow"))?;
             if roots > self.max_roots {
                 return Err(refusal("combined source root count exceeds policy"));
@@ -1418,7 +1421,11 @@ mod native {
             self.scope
                 .check()
                 .map_err(NativeDemandSessionError::SourceService)?;
-            self.preflight_root_capacity(runtime.repository_materializer.workspace(), needs)?;
+            self.preflight_root_capacity(
+                runtime.repository_materializer.workspace(),
+                needs,
+                dispatch,
+            )?;
             let active = || runtime.repository_materializer.session_is_active(token);
             let mut comparison = crate::runtime::repository_physical_root::ViewComparison::new(
                 &self.resources,
@@ -1756,15 +1763,9 @@ mod native {
                 return Ok(true);
             }
 
-            // Publish the logical paths after ready work. For staged retries,
-            // one extra slot permits dependency progress when the current
-            // cohort has no runnable work and cannot retire yet.
-            let reservation_limit = match dispatch {
-                WorkspaceDispatch::Staged(target) => {
-                    target.get().saturating_sub(self.tickets.len()).max(1)
-                }
-                _ => usize::MAX,
-            };
+            // Publish the logical paths after ready work, using the dispatch
+            // limit already accounted for during full-frontier preflight.
+            let reservation_limit = dispatch.reservation_limit(self.tickets.len());
             let mut reserved = 0;
             for demand in needs.workspace_reservations().values() {
                 if self.tickets.contains_key(demand.key()) {

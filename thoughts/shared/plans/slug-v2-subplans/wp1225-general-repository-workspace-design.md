@@ -166,8 +166,10 @@ priority over one pending writable root per frontier. Staged graph retries
 can serve fresh paths while bound roots wait or read a complete batch from
 published workspace generations after writer progress. Staged reservation
 grants fill the writer's target, with one additional slot available when
-existing work stalls on a repository dependency. A drained writer can carry
-a wholly fresh reservation frontier into its successor's normal admission.
+existing work stalls on a repository dependency. Preflight checks each offer
+and counts the same bounded batch against live General and Source root slots.
+A drained writer can carry a wholly fresh frontier into its successor's
+bounded admission. Standard preflight counts the full reservation batch.
 The current and published transcript slots determine freshness. An
 authenticated empty terminal can bind directly. The
 [deferred binding proof][deferred-root] covers this order and malformed demands.

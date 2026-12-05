@@ -448,8 +448,17 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
         WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
             .unwrap();
     let resources = bank();
+    let policy = limits();
     runtime
-        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .enable_general_repository_workspaces_for_test(
+            resources.clone(),
+            slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(
+                2,
+                policy.metadata_bytes(),
+                policy.archive_body_bytes(),
+            )
+            .unwrap(),
+        )
         .unwrap();
     runtime.enable_repository_writer_stages_for_test(
         NonZeroUsize::new(1).unwrap(),
@@ -485,16 +494,19 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
         ))
     };
     let first = reservation(normalized, "first", 0);
+    let second = reservation(normalized, "second", 1);
+    let third = reservation(normalized, "third", 2);
+    let remaining = second.try_union(&third).unwrap();
+    let offered = first.try_union(&remaining).unwrap();
     let foreign = NormalizedAbsolutePath::new(normalized.as_path().join("foreign")).unwrap();
-    assert!(
-        guard
-            .progress_graph_retry(
-                &first
-                    .try_union(&reservation(&foreign, "foreign", 1))
-                    .unwrap()
-            )
-            .is_err()
-    );
+    let malformed = offered
+        .try_union(&reservation(&foreign, "foreign", 3))
+        .unwrap();
+    assert!(matches!(
+        guard.progress_graph_retry(&malformed),
+        Err(NativeDemandSessionError::Computation(error))
+            if error.to_string() == "foreign workspace reservation demand"
+    ));
     assert!(
         guard
             .command()
@@ -504,15 +516,9 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
             .is_empty()
     );
 
-    let second = reservation(normalized, "second", 1);
-    let third = reservation(normalized, "third", 2);
-    let remaining = second.try_union(&third).unwrap();
-    for (needs, expected) in [
-        (first.try_union(&remaining).unwrap(), 1),
-        (remaining.clone(), 2),
-    ] {
+    for (needs, expected) in [(&offered, 1), (&remaining, 2)] {
         assert!(matches!(
-            guard.progress_graph_retry(&needs).unwrap(),
+            guard.progress_graph_retry(needs).unwrap(),
             NativeDemandProgress::Workspaces
         ));
         let transcripts = guard
@@ -528,6 +534,11 @@ fn staged_graph_retry_limits_reservations_after_validating_the_full_frontier() {
         );
         assert_eq!(resources.snapshot().backing_bytes, 0);
     }
+    assert!(matches!(
+        guard.progress_graph_retry(&third),
+        Err(NativeDemandSessionError::Computation(error))
+            if error.to_string() == "workspace demand count exceeds policy"
+    ));
     let command = guard.command();
     let epoch = command.current_workspace_epoch();
     let ledger = &command.workspace_input_ledger;
@@ -607,7 +618,11 @@ fn combined_root_frontier_exact_capacity_and_plus_one_precede_native_setup() {
     let overflow = exact.try_union(&reservation("second", 1)).unwrap();
     let before = resources.snapshot();
     progress
-        .preflight_root_capacity(runtime.repository_materializer.workspace(), &exact)
+        .preflight_root_capacity(
+            runtime.repository_materializer.workspace(),
+            &exact,
+            native::WorkspaceDispatch::Standard,
+        )
         .unwrap();
     assert!(matches!(
         guard.progress(&overflow),

@@ -122,7 +122,10 @@ The O3 `SLUG_TEST_NATIVE_DICE_WORKERS=16` diagnostic repeats a demand-count
 refusal after 64 Archives in 22.51–22.74 s. One-worker controls reach 59 at the
 deadline. All 24 focused and native checks pass across both modes. Sampled Core
 PSS is 809–811 MiB at one worker and 858–860 MiB at 16 over the stopped prefixes.
-Staged preflight currently counts offered reservations against live root slots.
+Staged preflight now charges only the bounded batch it can issue. Both 16-worker
+reruns reach the deadline after 83–84 Archives with 448–450 native FDs and
+916–923 MiB sampled Core PSS. One-worker runs reach 58–59 Archives. All four
+return 903 locked Generate entries. All 72 focused and installed checks pass.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
